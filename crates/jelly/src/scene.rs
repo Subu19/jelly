@@ -205,6 +205,12 @@ impl Jelly {
             size: place.size,
             scale: output.current_scale().fractional_scale(),
         };
+        if self.lock.is_some() {
+            self.add_lock(&mut p, &output, id);
+            let scene = p.scene;
+            self.labels = labels;
+            return scene;
+        }
         if cursor {
             self.add_cursor(&mut p);
         }
@@ -424,6 +430,41 @@ impl Jelly {
         p.scene.extend(wall.map(Scene::from));
     }
 
+    /// All there is to see while it is locked.
+    fn add_lock(&mut self, p: &mut Painter, output: &Output, id: OutputId) {
+        self.visible.retain(|(on, _)| *on != id);
+        let (look, rung) = (self.config.look, self.rung());
+        if self.desktop.current_output() == Some(id)
+            && let Some(lock) = &self.lock
+        {
+            let (w, h) = (p.size.w as f32, p.size.h as f32);
+            let (left, top) = (p.corner.x as f32, p.corner.y as f32);
+            let middle = |p: &mut Painter, text: &str, px, color, y, alpha| {
+                let x = left + (w - p.width(text, px) as f32) / 2.0;
+                p.text(text, px, color, (x, y), w as i32, alpha);
+            };
+            let (time, date) = crate::lock::clock();
+            middle(p, &time, (h * 0.15).round(), TEXT, top + h * 0.34, 1.0);
+            middle(p, &date, 22.0, QUIET, top + h * 0.45, 1.0);
+            let place = lock.pane.place();
+            let y = place.y + place.h / 2.0;
+            match lock.letters() {
+                _ if lock.checking() => {}
+                0 => middle(p, "type your password", 16.0, QUIET, y, 1.0),
+                count => {
+                    let dots = "\u{2022}".repeat(count.min(20));
+                    middle(p, &dots, 30.0, self.config.accent, y, 1.0);
+                }
+            }
+            let caps = self.keyboard.modifier_state().caps_lock;
+            let says = if caps { "Caps Lock is on" } else { &lock.says };
+            middle(p, says, 15.0, TEXT, place.y + place.h + 30.0, 1.0);
+            let glass = lock.pane.glass(p.shaders, look, rung, p.corner, p.scale as f32);
+            p.scene.extend(glass.map(Scene::from));
+        }
+        self.add_wall(p, output, id, 0.5);
+    }
+
     /// The list of keys and the line of hints. They say where they want to be
     /// in [`Jelly::place_panes`].
     fn add_panes(&mut self, p: &mut Painter) {
@@ -463,6 +504,13 @@ impl Jelly {
     /// Opens, moves and closes the panes to match what is going on.
     pub fn place_panes(&mut self) {
         let jelly = self.config.jelly;
+        let (password, still) = (self.lock_place(), !self.animates());
+        if let Some(lock) = &mut self.lock {
+            lock.pane.set(password, 28.0, jelly);
+            if still {
+                lock.pane.settle();
+            }
+        }
         let keys = (self.key_list != KeyList::Hidden).then(|| self.key_list_place().1);
         self.keys_pane.set(keys, PANE_RADIUS, jelly);
         let hint = self.hint_text();

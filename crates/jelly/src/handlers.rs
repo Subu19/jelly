@@ -45,6 +45,7 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf},
         drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
         keyboard_shortcuts_inhibit::{
             KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
             KeyboardShortcutsInhibitor,
@@ -599,6 +600,12 @@ impl XdgForeignHandler for Jelly {
 }
 
 impl OutputHandler for Jelly {}
+
+impl IdleNotifierHandler for Jelly {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Jelly> {
+        &mut self.idle_state
+    }
+}
 
 impl DrmSyncobjHandler for Jelly {
     fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {

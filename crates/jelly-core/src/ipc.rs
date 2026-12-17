@@ -84,6 +84,8 @@ pub struct OutputInfo {
     pub focused: bool,
     pub workspace: u8,
     pub rect: [i32; 4],
+    /// Not turned off because nobody is there.
+    pub on: bool,
     /// In thousandths of a hertz.
     pub refresh: i32,
 }
@@ -160,6 +162,7 @@ pub struct PerfInfo {
     pub moving: bool,
     /// All workspaces are shown.
     pub overview: bool,
+    pub locked: bool,
 }
 
 #[cfg(test)]

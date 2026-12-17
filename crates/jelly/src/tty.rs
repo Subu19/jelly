@@ -322,6 +322,22 @@ impl Tty {
         }
     }
 
+    pub fn go_dark(&mut self) {
+        for monitor in self.cards.values().flat_map(|card| card.monitors.values()) {
+            if let Err(error) = monitor.drm.with_compositor(|drm| drm.clear()) {
+                warn!("a monitor stays on: {error}");
+            }
+        }
+    }
+
+    /// The next picture turns them on. It has to be a whole one.
+    pub fn light_up(&mut self) {
+        for monitor in self.cards.values().flat_map(|card| card.monitors.values()) {
+            let _ = monitor.drm.frame_submitted();
+            monitor.drm.reset_buffers();
+        }
+    }
+
     pub fn set_leds(&mut self, leds: LedState) {
         self.inputs.iter_mut().for_each(|device| device.led_update(leds.into()));
     }
@@ -380,6 +396,9 @@ impl Jelly {
     fn wake_up(&mut self) {
         let Some(tty) = self.tty() else { return };
         tty.asleep = false;
+        self.dark = false;
+        self.last_input = std::time::Instant::now();
+        let Some(tty) = self.tty() else { return };
         let nodes: Vec<DrmNode> = tty.cards.keys().copied().collect();
         for card in tty.cards.values_mut() {
             if let Err(error) = card.manager.lock().activate(false) {

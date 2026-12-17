@@ -83,6 +83,19 @@ impl Backend {
         }
     }
 
+    /// Turns the monitors off until [`Backend::light_up`].
+    pub fn go_dark(&mut self) {
+        if let Backend::Tty(tty) = self {
+            tty.go_dark();
+        }
+    }
+
+    pub fn light_up(&mut self) {
+        if let Backend::Tty(tty) = self {
+            tty.light_up();
+        }
+    }
+
     pub fn set_touchpad(&mut self, touchpad: &Touchpad) {
         if let Backend::Tty(tty) = self {
             tty.set_touchpad(touchpad);

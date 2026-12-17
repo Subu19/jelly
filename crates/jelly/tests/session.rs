@@ -867,6 +867,87 @@ fn a_crashing_shell_is_given_up() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// Lock and idle
+
+#[test]
+fn locked_means_locked() {
+    let dir = std::env::temp_dir().join(format!("jelly-checker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let checker = dir.join("check");
+    let text =
+        "#!/bin/sh\nword=$(cat)\n[ \"$word\" = 'Ab1' ] && exit 0\necho \"not $word\"\nexit 1\n";
+    std::fs::write(&checker, text).unwrap();
+    std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("JELLY_TEST_CHECKER", checker.to_str().unwrap())];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    let mut app = App::open(&mut s, "secret");
+    wait(&mut [&mut app], || s.focused() == "secret");
+    s.pointer(400, 400);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.press("super+shift+o");
+    wait(&mut [&mut app], || s.perf().locked);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.keyboard_on, None, "the app lost the keys");
+    let frames = s.window("secret").frames;
+    let heard = app.data.keys.len();
+
+    // Nothing gets through or away.
+    s.press("a");
+    s.press("super+d");
+    s.press("super+shift+q");
+    s.button(0x110, true);
+    s.button(0x110, false);
+    s.press("ctrl+alt+backspace");
+    for action in ["quit", "close", "terminal", "workspace 2", "overview"] {
+        let reply = s.ask(&Request::Action(action.parse().unwrap()));
+        assert!(matches!(reply, Reply::Error(_)), "{action}: {reply:?}");
+    }
+    let id = s.window("secret").id;
+    assert!(matches!(s.ask(&Request::FocusWindow(id)), Reply::Error(_)));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.keys.len(), heard);
+    assert_eq!(s.window("secret").frames, frames, "it is not drawn");
+    assert_eq!(app.data.keyboard_on, None);
+
+    // A wrong one stays locked, and what was typed is gone after it.
+    s.press("return");
+    idle(&mut [&mut app], Duration::from_millis(300));
+    assert!(s.perf().locked);
+    s.press("x");
+    s.press("escape");
+    for key in ["shift+a", "b", "c", "backspace", "1"] {
+        s.press(key);
+    }
+    s.press("return");
+    wait(&mut [&mut app], || !s.perf().locked);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.keyboard_on.is_some(), "the app has the keys again");
+    assert_eq!(s.workspace(), 1);
+    s.press("a");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.keys.last(), Some(&(code("a"), false)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nobody_there() {
+    // In minutes: 0.9 and 1.8 seconds.
+    let mut s = session!("[idle]\nscreen_off_after = 0.015\nlock_after = 0.03");
+    let mut app = App::open(&mut s, "film");
+    let film = app.keep_awake(0);
+    idle(&mut [&mut app], Duration::from_millis(2200));
+    assert!(s.outputs()[0].on && !s.perf().locked, "a film keeps it on");
+    film.destroy();
+    wait(&mut [&mut app], || !s.outputs()[0].on);
+    assert!(!s.perf().locked);
+    let heard = app.data.keys.len();
+    s.press("a");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(s.outputs()[0].on, "a key turns it on");
+    assert_eq!(app.data.keys.len(), heard, "and does nothing else");
+    wait(&mut [&mut app], || s.perf().locked && !s.outputs()[0].on);
+}
+
 // Overview, pointer and fingers
 
 const LEFT: u32 = 0x110;

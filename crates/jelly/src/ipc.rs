@@ -122,6 +122,15 @@ pub fn names(window: &Window) -> (String, String) {
 impl Jelly {
     fn answer(&mut self, request: Request) -> Reply {
         let testing = self.options.test;
+        let harmless = |action: &Action| matches!(action, Action::Lock | Action::Adjust(_));
+        if self.lock.is_some()
+            && match &request {
+                Request::Action(action) => !harmless(action),
+                request => matches!(request, Request::FocusWindow(_)),
+            }
+        {
+            return Reply::Error("the screen is locked".into());
+        }
         match request {
             Request::Action(action) => {
                 self.act(&action);
@@ -148,6 +157,7 @@ impl Jelly {
                 gpu_ms_p95: self.perf.gpu(0.95),
                 moving: self.moving,
                 overview: self.stage.overview(),
+                locked: self.lock.is_some(),
             }),
             Request::Version => Reply::Version(env!("CARGO_PKG_VERSION").into()),
             Request::Screenshot(path) => {
@@ -157,7 +167,10 @@ impl Jelly {
             Request::Key { code, pressed } if testing => {
                 let state = if pressed { KeyState::Pressed } else { KeyState::Released };
                 // xkb counts from 8.
-                self.on_key((code + 8).into(), state, InputTime::now());
+                let code = (code + 8).into();
+                if !self.wakes_by_key(code, state) {
+                    self.on_key(code, state, InputTime::now());
+                }
                 Reply::Ok
             }
             Request::Monitor { name, size } if testing => {
@@ -233,6 +246,7 @@ impl Jelly {
                 focused: self.desktop.current_output() == Some(screen.id),
                 workspace: self.desktop.active_workspace(screen.id).unwrap_or(0),
                 rect: [area.x, area.y, area.w, area.h],
+                on: !self.dark,
                 refresh: screen.output.current_mode().map_or(0, |mode| mode.refresh),
             }
         };

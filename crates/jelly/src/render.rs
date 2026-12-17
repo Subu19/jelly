@@ -122,7 +122,7 @@ impl Jelly {
     /// Runs at the end of every turn of the main loop.
     pub fn finish_turn(&mut self) {
         for at in 0..self.screens.len() {
-            if self.screens[at].redraw == Redraw::Queued {
+            if !self.dark && self.screens[at].redraw == Redraw::Queued {
                 // Once per frame, however often the mouse reports.
                 self.follow_pointer();
                 self.draw(at);
@@ -146,7 +146,10 @@ impl Jelly {
         self.animate(refresh_time(&output));
         let scene = self.scene(renderer, at, true);
         let id = self.screens[at].id;
-        let covered = !self.moving && self.stage.overview_shown() == 0.0 && self.hides_panels(id);
+        let covered = self.lock.is_none()
+            && !self.moving
+            && self.stage.overview_shown() == 0.0
+            && self.hides_panels(id);
         if std::mem::replace(&mut self.screens[at].covered, covered) != covered {
             self.suggest_buffers(at);
         }
@@ -229,6 +232,9 @@ impl Jelly {
     pub fn step(&mut self, time: Duration) {
         let dt = time.as_secs_f32();
         self.moving = self.stage.step(dt) | self.keys_pane.step(dt) | self.hint_pane.step(dt);
+        if let Some(lock) = &mut self.lock {
+            self.moving |= lock.pane.step(dt);
+        }
         for island in self.islands.values_mut() {
             self.moving |= island.step(dt);
         }
@@ -311,7 +317,8 @@ impl Jelly {
         for win in self.windows.iter_mut().filter(|win| told.contains(&win.id)) {
             win.frames += 1;
         }
-        for layer in layer_map_for_output(output).layers() {
+        let seen = self.lock.is_none();
+        for layer in layer_map_for_output(output).layers().filter(|_| seen) {
             layer.send_frame(output, time, None, on);
         }
         let cursor = match &self.cursor {

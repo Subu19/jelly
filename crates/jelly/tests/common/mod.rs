@@ -27,6 +27,7 @@ use wayland_client::{
     },
 };
 use wayland_protocols::wp::{
+    idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1},
     keyboard_shortcuts_inhibit::zv1::client::{
         zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
     },
@@ -568,6 +569,15 @@ impl App {
         self.run();
     }
 
+    /// Keeps the screens on, like a film does.
+    pub fn keep_awake(&mut self, index: usize) -> zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1 {
+        let manager: zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let held = manager.create_inhibitor(&self.data.windows[index].surface, &self.qh, ());
+        self.run();
+        held
+    }
+
     /// Holds the pointer in place, like a game does.
     pub fn lock_pointer(&mut self, index: usize) {
         use zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1};
@@ -833,6 +843,8 @@ delegate_noop!(Data: ignore wl_shm::WlShm);
 delegate_noop!(Data: ignore wl_output::WlOutput);
 delegate_noop!(Data: ignore wl_pointer::WlPointer);
 delegate_noop!(Data: zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Data: zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1);
+delegate_noop!(Data: zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1);
 delegate_noop!(Data: zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
 
 impl Dispatch<wl_surface::WlSurface, ()> for Data {

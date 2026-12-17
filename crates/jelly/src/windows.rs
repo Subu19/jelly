@@ -200,6 +200,7 @@ impl Jelly {
         self.update_constraint();
         self.place_panes();
         self.place_islands();
+        self.tell_awake();
         self.state_changed = true;
         let outputs: Vec<OutputId> = self.screens.iter().map(|screen| screen.id).collect();
         self.stage.sync(&self.desktop, &outputs);
@@ -255,6 +256,7 @@ impl Jelly {
         let layer = self.exclusive_layer().or(self.layer_focus.clone());
         let window = || self.win(self.desktop.focused()?).map(|win| win.surface().clone());
         let wanted = layer.map(|layer| layer.wl_surface().clone()).or_else(window);
+        let wanted = wanted.filter(|_| self.lock.is_none());
         if wanted == self.focus {
             return;
         }
@@ -343,7 +345,9 @@ impl Jelly {
 
     /// The same order as in drawing, front to back.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
-        let Some(screen) = self.screen_at(at).filter(|_| self.drag.is_none()) else {
+        let Some(screen) =
+            self.screen_at(at).filter(|_| self.drag.is_none() && self.lock.is_none())
+        else {
             return Under::default();
         };
         let overview = self.stage.overview();

@@ -7,9 +7,12 @@ mod input;
 mod ipc;
 mod island;
 mod label;
+mod lock;
+mod logind;
 mod overview;
 mod paint;
 mod pane;
+mod password;
 mod render;
 mod scene;
 mod state;
@@ -121,6 +124,7 @@ fn main() -> ExitCode {
             println!("{HELP}");
             Ok(())
         }
+        Some("check-password") => return password::run(),
         Some("msg") => ipc::send(&args[1..]),
         Some("session") => return supervisor::run(&args[1..]),
         None if !in_desktop => return supervisor::run(&args),
@@ -156,6 +160,13 @@ fn run(options: Options) -> Res<()> {
         (Some((session, events)), _) => Tty::start(&event_loop, &mut jelly, session, events)?,
         (None, Some(size)) => Headless::start(&mut jelly, size)?,
         (None, None) => Nested::start(&event_loop, &mut jelly)?,
+    }
+    if options.tty {
+        logind::start(&mut jelly);
+    }
+    if options.tty || options.test {
+        jelly.user_active();
+        jelly.watch_idle();
     }
     wall::start(&mut jelly)?;
     let _socket = ipc::listen(&mut jelly)?;

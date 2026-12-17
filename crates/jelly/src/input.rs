@@ -44,13 +44,13 @@ use crate::{
     state::{Jelly, KeyList},
 };
 
-enum Emergency {
+pub enum Emergency {
     Quit,
     Terminal(i32),
 }
 
 /// Ways out that nothing may take away.
-fn emergency(modifiers: &ModifiersState, key: Keysym) -> Option<Emergency> {
+pub fn emergency(modifiers: &ModifiersState, key: Keysym) -> Option<Emergency> {
     if !(modifiers.ctrl && modifiers.alt) {
         return None;
     }
@@ -63,7 +63,7 @@ fn emergency(modifiers: &ModifiersState, key: Keysym) -> Option<Emergency> {
     }
 }
 
-fn chord(modifiers: &ModifiersState, key: Keysym) -> Chord {
+pub fn chord(modifiers: &ModifiersState, key: Keysym) -> Chord {
     Chord {
         logo: modifiers.logo,
         ctrl: modifiers.ctrl,
@@ -122,6 +122,13 @@ fn overview_key(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
 
 impl Jelly {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if let InputEvent::Keyboard { event } = &event {
+            if self.wakes_by_key(event.key_code(), event.state()) {
+                return;
+            }
+        } else if self.user_active() || self.lock.is_some() {
+            return;
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 self.on_key(event.key_code(), event.state(), Event::time(&event));
@@ -202,7 +209,20 @@ impl Jelly {
         }
     }
 
+    /// Whether this key only turned the screens on. Nobody sees what else it
+    /// would do.
+    pub fn wakes_by_key(&mut self, code: Keycode, state: KeyState) -> bool {
+        let wakes = self.user_active() && state == KeyState::Pressed;
+        if wakes {
+            self.held.push((code, None));
+        }
+        wakes
+    }
+
     pub fn on_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
+        if self.lock.is_some() {
+            return self.lock_key(code, state, time);
+        }
         let keyboard = self.keyboard.clone();
         self.key_repeat.key_event(&keyboard, code, state, time, Self::on_repeat);
         let serial = SERIAL_COUNTER.next_serial();
@@ -322,6 +342,9 @@ impl Jelly {
     }
 
     fn on_repeat(&mut self, code: Keycode, time: InputTime) {
+        if self.lock.is_some() {
+            return;
+        }
         if let Some((_, action)) = self.held.iter().find(|(held, _)| *held == code) {
             let repeats = |action: &Action| {
                 use jelly_core::desktop::Adjust::{Brighter, Darker, Louder, Quieter};
@@ -356,7 +379,7 @@ impl Jelly {
         self.show_key_list(KeyList::Hidden);
     }
 
-    fn switch_terminal(&mut self, number: i32) {
+    pub fn switch_terminal(&mut self, number: i32) {
         if let Backend::Tty(tty) = &mut self.backend
             && let Err(error) = tty.session.change_vt(number)
         {
@@ -365,6 +388,9 @@ impl Jelly {
     }
 
     pub fn act(&mut self, action: &Action) {
+        if self.lock.is_some() && !matches!(action, Action::Adjust(_)) {
+            return;
+        }
         if self.stage.overview() && self.act_in_overview(action) {
             return;
         }
@@ -415,7 +441,7 @@ impl Jelly {
             }
             Action::Spawn(command) => return self.spawn(command),
             Action::Screenshot => return self.save_screenshot(None),
-            Action::Lock => return warn!("locking is not built yet"),
+            Action::Lock => return self.lock(),
             Action::Close => {
                 let focused = self.desktop.focused().and_then(|id| self.win(id));
                 if let Some(toplevel) = focused.and_then(|win| win.window.toplevel()) {
@@ -513,6 +539,9 @@ impl Jelly {
     }
 
     pub fn on_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        if self.lock.is_some() {
+            return;
+        }
         let pointer = self.pointer.clone();
         if self.key_list == KeyList::WhileHeld {
             self.show_key_list(KeyList::Hidden);

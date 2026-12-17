@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::Deserialize;
 use toml::Spanned;
@@ -75,6 +76,36 @@ impl Default for Display {
     }
 }
 
+/// What happens when nobody is there. Times are in minutes, 0 is never.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Idle {
+    pub screen_off_after: f32,
+    pub lock_after: f32,
+    pub lock_before_sleep: bool,
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Idle { screen_off_after: 10.0, lock_after: 15.0, lock_before_sleep: true }
+    }
+}
+
+impl Idle {
+    pub fn screen_off(&self) -> Option<Duration> {
+        minutes(self.screen_off_after)
+    }
+
+    pub fn lock(&self) -> Option<Duration> {
+        minutes(self.lock_after)
+    }
+}
+
+fn minutes(time: f32) -> Option<Duration> {
+    // A week is as good as never.
+    (time > 0.0).then(|| Duration::from_secs_f32(time.min(10_080.0) * 60.0))
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub look: Look,
@@ -99,6 +130,7 @@ pub struct Config {
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
     pub display: Display,
+    pub idle: Idle,
     scale: BTreeMap<String, f64>,
     keys: BTreeMap<Chord, Binding>,
 }
@@ -128,6 +160,7 @@ struct File {
     keyboard: Keyboard,
     touchpad: Touchpad,
     display: Display,
+    idle: Idle,
     /// By the name of the monitor.
     scale: BTreeMap<String, f64>,
     keys: BTreeMap<Spanned<String>, Spanned<String>>,
@@ -150,6 +183,7 @@ impl Default for File {
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
             display: Display::default(),
+            idle: Idle::default(),
             scale: BTreeMap::new(),
             keys: BTreeMap::new(),
         }
@@ -353,6 +387,7 @@ impl Config {
             },
             touchpad: file.touchpad,
             display: file.display,
+            idle: file.idle,
             scale: file.scale,
             keys,
         })

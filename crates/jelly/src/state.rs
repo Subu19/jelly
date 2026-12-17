@@ -52,6 +52,8 @@ use smithay::{
         drm_syncobj::DrmSyncobjState,
         fixes::FixesState,
         fractional_scale::FractionalScaleManagerState,
+        idle_inhibit::IdleInhibitManagerState,
+        idle_notify::IdleNotifierState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
@@ -83,6 +85,7 @@ use crate::{
     cursor::Cursors,
     island::{Island, Opening},
     label::Labels,
+    lock::Lock,
     overview::{Drag, Fingers},
     paint::{Shaders, Still},
     pane::Pane,
@@ -217,6 +220,13 @@ pub struct Jelly {
     pub keys_pane: Pane,
     pub hint_pane: Pane,
     pub hint: String,
+    pub lock: Option<Lock>,
+    /// The screens are off because nobody is there.
+    pub dark: bool,
+    pub last_input: Instant,
+    pub idle_timer: Option<RegistrationToken>,
+    /// What asks to keep the screens on.
+    pub awake: Vec<WlSurface>,
     pub wall: Wall,
     /// Identify the workspaces in the overview to the damage tracker. Number
     /// 0 is the wallpaper itself.
@@ -267,6 +277,7 @@ pub struct Jelly {
     pub syncobj_state: Option<DrmSyncobjState>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub foreign_state: XdgForeignState,
+    pub idle_state: IdleNotifierState<Jelly>,
     pub inhibit_state: KeyboardShortcutsInhibitState,
     pub layer_shell_state: WlrLayerShellState,
     pub primary_selection_state: PrimarySelectionState,
@@ -326,6 +337,7 @@ impl Jelly {
         CursorShapeManagerState::new::<Jelly>(&dh);
         FixesState::new::<Jelly>(&dh);
         FractionalScaleManagerState::new::<Jelly>(&dh);
+        IdleInhibitManagerState::new::<Jelly>(&dh);
         OutputManagerState::new_with_xdg_output::<Jelly>(&dh);
         PointerConstraintsState::new::<Jelly>(&dh);
         PointerGesturesState::new::<Jelly>(&dh);
@@ -371,6 +383,11 @@ impl Jelly {
             keys_pane: Pane::new(),
             hint_pane: Pane::new(),
             hint: String::new(),
+            lock: None,
+            dark: false,
+            last_input: Instant::now(),
+            idle_timer: None,
+            awake: Vec::new(),
             wall: Wall::default(),
             cell_ids: HashMap::new(),
             shaders: None,
@@ -412,6 +429,7 @@ impl Jelly {
             buffers: None,
             syncobj_state: None,
             foreign_state: XdgForeignState::new::<Jelly>(&dh),
+            idle_state: IdleNotifierState::new(&dh, handle.clone()),
             inhibit_state: KeyboardShortcutsInhibitState::new::<Jelly>(&dh),
             layer_shell_state: WlrLayerShellState::new_with_filter::<Jelly, _>(&dh, trusted),
             primary_selection_state,
@@ -570,6 +588,10 @@ impl Jelly {
             keyboard.change_repeat_info(keys.repeat_rate, keys.repeat_delay);
         }
         self.backend.set_touchpad(&self.config.touchpad);
+        if self.idle_timer.is_some() || self.options.test || matches!(self.backend, Backend::Tty(_))
+        {
+            self.watch_idle();
+        }
         if let Backend::Tty(tty) = &mut self.backend {
             tty.display = self.config.display;
         }
