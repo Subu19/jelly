@@ -21,7 +21,7 @@ use smithay::{
                 solid::SolidColorRenderElement,
                 texture::{TextureBuffer, TextureRenderElement},
             },
-            gles::{GlesRenderer, GlesTexture},
+            gles::{GlesRenderer, GlesTexture, ffi},
             utils::CommitCounter,
         },
     },
@@ -460,4 +460,30 @@ fn panel_gpu_wins() {
         "falls back to the boot GPU"
     );
     assert_eq!(panel_render_node(&root), None);
+}
+
+#[test]
+fn waiting_is_not_gpu_time() {
+    let Some((mut r, _)) = rig() else { return };
+    let Some(mut timer) = jelly_glass::GpuTimer::new(&mut r) else { return };
+    let draw = |r: &mut GlesRenderer| {
+        r.with_context(|gl| unsafe {
+            gl.Clear(ffi::COLOR_BUFFER_BIT);
+            gl.Flush();
+        })
+        .unwrap();
+    };
+    let mut frame = || {
+        timer.begin(&mut r);
+        draw(&mut r);
+        timer.end(&mut r)
+    };
+    // Several on their way, so that nobody asks for the last one.
+    let mut times: Vec<_> = (0..5).flat_map(|_| frame()).collect();
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        times.extend(frame());
+    }
+    assert!(times.len() >= 5);
+    assert!(times.iter().all(|time| time.as_millis() < 50), "{times:?}");
 }

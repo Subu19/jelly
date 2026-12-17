@@ -51,6 +51,9 @@ impl GpuTimer {
         let times = renderer.with_context(|gl| unsafe {
             if let Some(query) = running {
                 gl.EndQuery(ffi::TIME_ELAPSED_EXT);
+                // Else the end is only noted when the next frame is sent, and
+                // the time between frames counts as work.
+                gl.Flush();
                 waiting.push_back(query);
             }
             let mut times = Vec::new();

@@ -1,5 +1,8 @@
 # Jelly: a liquid-glass tiling session in Rust (working name)
 
+All phases are built, see `README.md` for what there is to use. Not built:
+running apps on a second GPU, which waits for a card that works.
+
 ## Review record
 
 Phase 1 is built and measured, see `docs/proof-results.md`. Before it, two independent reviews are done; the second, on Fable 5.2, checked Smithay and GPUI source.
@@ -80,7 +83,7 @@ Smithay gives the hook but not the work. `is_framebuffer_effect()` makes it redr
 
 ### Who draws what
 
-1. The compositor starts the shell itself and hands it two private, already-open connections: its Wayland connection (`WAYLAND_SOCKET`, which GPUI supports) and a message channel. Only that client may be the island, so no other program can pose as it.
+1. The compositor starts the shell itself and hands it two private, already-open connections: its Wayland connection (`WAYLAND_SOCKET`, which GPUI supports) and, changed 2026-12-18, the ordinary message socket instead of a private channel. Only that client may be the island, so no other program can pose as it.
 2. The shell opens **one layer surface per island state**: idle pill, launcher, notification, media, volume. Each is transparent and exactly the size of its content.
 3. A surface appearing, resizing or closing *is* the message. Wayland delivers size and content together, so they cannot fall out of step.
 4. The compositor springs the glass from the old surface's shape to the new one, crossfades the content, and moves and stretches that content with the jelly. Content never gets the ripple, so text stays readable. A notification beside the pill fuses with it and splits off like a drop.
@@ -158,7 +161,7 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 - **Overview:** three-finger swipe up tracks the fingers and shrinks every workspace into a live grid. Click to enter, drag windows between workspaces. Three-finger sideways swipe switches workspace, also finger-tracked.
 - **Themes:** `liquid` (default), `solid` (same jelly motion, plain panels, about a third of the GPU cost while moving) and `minimal` (`solid` with no animation). One setting, `look`, switches at once. The automatic quality ladder lowers glass detail but never changes the look the user picked. Palette from the config file.
 - **Config:** one `~/.config/jelly/config.toml`, reloaded on save. A bad edit keeps the old config and logs the error.
-- **Default keys** (changed 2026-12-17 by the user): those of the user's i3 config wherever Jelly has the feature, listed in `docs/gate-a.md`. Super+Tab is the next workspace, so the overview needs another key in plan 3. Super+R resizes with plain keys until Enter. Super+/ keeps the list of keys open.
+- **Default keys** (changed 2026-12-17 by the user): those of the user's i3 config wherever Jelly has the feature, listed in `README.md`. Super+Tab is the next workspace, so the overview is Super+O. Super+R resizes with plain keys until Enter. Super+/ keeps the list of keys open.
 
 ## Safety
 
@@ -170,7 +173,7 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 - Layer-shell, session-lock and screen-capture are hidden from sandboxed apps.
 - Logs go to the journal.
 - If the shell crashes 3 times in a minute, restarts stop; tiling and keys still work.
-- Locking uses `ext-session-lock` with swaylock. If the locker dies, the screen stays locked.
+- The compositor draws the lock screen itself (changed 2026-12-18). A helper process checks the password through PAM. If the helper dies, the screen stays locked. Other lockers are not supported.
 
 ## Build phases
 

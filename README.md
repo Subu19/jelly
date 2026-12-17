@@ -118,7 +118,18 @@ explicit_sync = true
 # "Super+2" = "none"
 ```
 
-`look = "solid"` takes less than half of the graphics time of `"liquid"`.
+Graphics time per frame on an Intel UHD laptop at 2560x1440 and 165 Hz, where
+6.06 ms is the limit. Half of the frames take less than the first number, and
+95 in 100 less than the second:
+
+| | `liquid` | `solid` |
+|---|---|---|
+| opening and closing the launcher | 1.5, 4.3 ms | 0.7, 4.3 ms |
+| moving windows and workspaces | 1.8, 3.3 ms | 0.8, 3.2 ms |
+| the overview | 2.4, 5.4 ms | 2.3, 4.9 ms |
+
+`minimal` takes about as long per frame, but draws almost none: things jump to
+their place. When nothing happens, no look draws anything.
 Jelly lowers the quality of the glass by itself when the GPU is late.
 
 ## When something is wrong
