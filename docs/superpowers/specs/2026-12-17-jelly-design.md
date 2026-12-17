@@ -30,6 +30,8 @@ The user wants the fastest, smoothest workspace they can log into on CachyOS: ti
 - Integrated graphics first. Must work fully on laptops with no discrete GPU. NVIDIA is an optional extra.
 - GPUI for shell UI. rust-glass is a reference.
 - i3 is not the template for looks, features, config or IPC.
+- **Performance first, looks second** (added 2026-12-17). When the two conflict, speed wins.
+- **Keyboard first** (added 2026-12-17). Everything works without a mouse: tiling, resizing, the overview (move with H/J/K/L, Enter opens, Shift moves the window), the launcher, notifications and media. Mouse and gestures are extras and never the only way. A key acts at once and never waits for an animation.
 - **Not an iOS or macOS look-alike** (added 2026-12-17). Icons, controls, shapes and layouts are Jelly's own; no Apple icons or copies of them. rust-glass is a reference for how light bends, not for how the interface looks.
 
 **Goals:** input never waits for animation; no missed frames in normal use; idle desktop draws nothing; a crash returns to the login screen, not a frozen laptop.
@@ -121,6 +123,7 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 
 - Drive the display from the GPU the internal panel is attached to, else the boot GPU, with a config override. Intel and AMD need no special code.
 - A second GPU that fails to initialise is logged and skipped, never fatal.
+- The shell starts with `VK_LOADER_DRIVERS_DISABLE=nvidia*` unless the panel hangs on the NVIDIA card. Measured: the dead card otherwise delays GPUI by 26 s.
 - When a working dGPU exists, launcher entries get "Run on dGPU" (NVIDIA PRIME variables, or `DRI_PRIME=1`). Monitors wired to it use Smithay's multi-GPU renderer.
 - Software rendering selects the `solid` theme.
 
@@ -143,7 +146,7 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 - **Dwindle:** a new window splits the focused one along its longer side. Closing gives space back to its sibling. Move, swap, resize, float and fullscreen are supported. Dialogs float.
 - **Workspaces:** created on demand, per monitor. Unplugging a monitor moves its workspaces; replugging returns them.
 - **Overview:** three-finger swipe up tracks the fingers and shrinks every workspace into a live grid. Click to enter, drag windows between workspaces. Three-finger sideways swipe switches workspace, also finger-tracked.
-- **Themes:** `liquid` (default) and `solid`. Palette from the config file.
+- **Themes:** `liquid` (default), `solid` (same jelly motion, plain panels, about a third of the GPU cost while moving) and `minimal` (`solid` with no animation). One setting, `look`, switches at once. The automatic quality ladder lowers glass detail but never changes the look the user picked. Palette from the config file.
 - **Config:** one `~/.config/jelly/config.toml`, reloaded on save. A bad edit keeps the old config and logs the error.
 - **Default keys:** Super+Return terminal, Super+Space launcher, Super+Q close, Super+H/J/K/L focus, add Shift to move, Super+1..9 workspace, Super+F fullscreen, Super+T float, Super+Tab overview, Super+Shift+S screenshot, Super+Escape lock.
 

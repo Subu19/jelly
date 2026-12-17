@@ -1,7 +1,11 @@
 # Proof results
 
-Status on 2026-12-17: glass and overview measured. **GPUI not tested yet**: it
-needs Rust 1.100 and this machine has 1.99.1.
+Status on 2026-12-17: all three risks measured. Glass, overview and GPUI are
+usable on the Intel GPU.
+
+Decisions: full glass at rest, reduced while moving, single sample when frames
+run late (switching between them is untested). Three looks for the user:
+`liquid`, `solid`, `minimal`.
 
 Machine: i7-11800H, Intel UHD (TGL GT1), on mains power, i3 and normal apps
 running beside it. Battery was not measured. Nothing here was shown on the real
@@ -36,6 +40,53 @@ slowing down between frames, not the amount of work.
 Optics beside rust-glass's own captures: edge compression, mirrored rim, color
 fringes and rim light are all there. White text over a white window would be
 hard to read on this glass; the theme has to darken behind text.
+
+## Glass against plain panels
+
+Same shapes, same jelly motion, p95 in milliseconds, paced at 165 Hz, two runs
+of 900 frames (one for the notification).
+
+| whole frame | full | reduced | single | solid | no panel |
+|---|---|---|---|---|---|
+| launcher moving | 4.28, 4.35 | 3.63, 3.40 | 3.04, 3.43 | 1.75, 1.71 | 1.10, 1.09 |
+| launcher with a drop | 5.68, 5.49 | 5.29, 5.12 | 4.25, 4.29 | 3.05, 2.92 | |
+| notification beside the pill | 2.40 | 2.04 | 1.91 | 1.55 | |
+
+| panel only | full | reduced | single | solid |
+|---|---|---|---|---|
+| launcher moving | 2.84, 2.84 | 2.04, 2.04 | 1.59, 1.59 | 0.60, 0.59 |
+| notification beside the pill | 1.26 | 0.99 | 0.80 | 0.46 |
+
+While a launcher moves, plain panels cost about a third of reduced glass, so a
+switch is worth having. When nothing moves, neither draws anything. The drop
+beside a launcher is a stress case; the design splits notifications off the
+small pill, which stays within budget at full glass.
+
+![Reduced glass, plain panel, notification beside the pill](proof/looks.png)
+
+## GPUI 0.3.0
+
+Run on Anvil inside an off-screen KWin, so nothing touched the real desktop.
+
+| check | result |
+|---|---|
+| builds | Needs Rust 1.100. Built with 1.100.1 in `target/toolchain` |
+| transparent | pass: only 0.4% of pixels changed, those of text and a test block |
+| picks Intel | pass, but see below |
+| typed keys reach the launcher | pass, through a virtual keyboard |
+| keys after closing reach nothing of ours | pass. Focus returning to another app was not tested |
+| launcher opens, 20 times, p95 | pass: 15.2 ms, limit 100 |
+| resize while open | pass in 6 screenshots; a one-frame flash could have been missed |
+| idle | pass: no commits for 14 s |
+| start to first frame | 194 ms cold, 83 ms warm, after the fix below |
+| memory | 127 MB resident, 31 MB of it private |
+
+**The broken NVIDIA card costs 26 s at start.** Vulkan asks every driver, and
+the NVIDIA one waits for the dead card: `vulkaninfo` takes 5.3 s with it and
+0.01 s without. GPUI asks several times. The compositor must start the shell
+with `VK_LOADER_DRIVERS_DISABLE=nvidia*` unless the panel hangs on that card.
+
+![Typed into the launcher](proof/gpui.png)
 
 ## All numbers
 
