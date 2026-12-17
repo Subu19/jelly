@@ -1,0 +1,16 @@
+# Throwaway: finds out whether GPUI can draw the island. Not part of Jelly.
+[package]
+name = "island"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+env_logger = "0.11"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
