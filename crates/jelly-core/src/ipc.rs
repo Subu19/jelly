@@ -5,11 +5,14 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::desktop::Action;
+use crate::desktop::{Action, Adjust};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
     Action(Action),
+    /// Events follow on this connection, one per line, instead of replies.
+    Subscribe,
+    FocusWindow(u64),
     Windows,
     Outputs,
     Perf,
@@ -84,6 +87,63 @@ pub struct OutputInfo {
     /// In thousandths of a hertz.
     pub refresh: i32,
 }
+
+/// What the shell shows and does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    State(State),
+    Open(Panel),
+    Adjust(Adjust),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Panel {
+    Launcher,
+    Power,
+    Clipboard,
+    Emoji,
+    Notices,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub monitors: Vec<MonitorState>,
+    pub windows: Vec<WindowName>,
+    /// Cards in the deck.
+    pub deck: usize,
+    pub accent: [u8; 3],
+    pub terminal: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MonitorState {
+    pub name: String,
+    pub focused: bool,
+    pub workspace: u8,
+    /// By a fullscreen window.
+    pub covered: bool,
+    /// Those with windows, and the one on screen.
+    pub workspaces: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowName {
+    pub id: u64,
+    pub app_id: String,
+    pub title: String,
+}
+
+/// Where the compositor of a Wayland display listens.
+pub fn socket_path(display: &std::ffi::OsStr) -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(PathBuf::from(dir).join(format!("jelly-{}.sock", display.to_string_lossy())))
+}
+
+/// Surfaces of the shell are named after what they are. The pill of a
+/// monitor has the monitor's name behind it.
+pub const PILL: &str = "jelly-pill:";
+pub const PANEL: &str = "jelly-panel";
+pub const DROP: &str = "jelly-drop";
 
 /// Counters since the start, and times over the last few hundred frames.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

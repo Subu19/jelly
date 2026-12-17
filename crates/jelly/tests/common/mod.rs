@@ -92,7 +92,9 @@ impl Session {
         command.args(["--headless", "1600x900", "--test", "--config"]);
         command.arg(dir.join("config.toml")).args(args);
         command.env("XDG_RUNTIME_DIR", &dir).env("HOME", &dir).env_remove("RUST_LOG");
-        for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_CONFIG_HOME"] {
+        for name in
+            ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_CONFIG_HOME", "JELLY_SHELL"]
+        {
             command.env_remove(name);
         }
         command.envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null());
@@ -339,6 +341,8 @@ pub struct Data {
     pub windows: Vec<TestWindow>,
     /// Keys with their state, in order.
     pub keys: Vec<(u32, bool)>,
+    /// Every change of them, as xkb counts.
+    pub modifiers: Vec<u32>,
     pub keyboard_on: Option<wl_surface::WlSurface>,
     pub serial: u32,
     offers: Vec<wl_data_offer::WlDataOffer>,
@@ -379,6 +383,7 @@ impl App {
             dir: session.dir.clone(),
             windows: Vec::new(),
             keys: Vec::new(),
+            modifiers: Vec::new(),
             keyboard_on: None,
             serial: 0,
             offers: Vec::new(),
@@ -715,6 +720,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Data {
                 data.serial = serial;
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
                 data.keys.push((key, pressed));
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                data.modifiers.push(mods_depressed);
             }
             _ => {}
         }

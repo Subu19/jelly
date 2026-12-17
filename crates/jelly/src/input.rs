@@ -2,7 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use jelly_core::{config::Chord, desktop::Action, dwindle::Direction};
+use jelly_core::{
+    config::Chord,
+    desktop::Action,
+    dwindle::Direction,
+    ipc::{Event as Told, Panel},
+};
 use smithay::{
     backend::{
         input::{
@@ -227,6 +232,14 @@ impl Jelly {
                     jelly.held.push((code, None));
                     return FilterResult::Intercept(());
                 }
+                // Typed faster than the launcher opens.
+                None if !(modifiers.logo || modifiers.ctrl || modifiers.alt)
+                    && jelly.exclusive_layer().is_none()
+                    && jelly.keep_key(code, *modifiers) =>
+                {
+                    jelly.held.push((code, None));
+                    return FilterResult::Intercept(());
+                }
                 // All plain keys are ours here. Apps must not get them.
                 None if in_overview && !(modifiers.logo || modifiers.ctrl || modifiers.alt) => {
                     jelly.held.push((code, overview_key(modifiers, key)));
@@ -241,7 +254,13 @@ impl Jelly {
                     // Apps may take the shortcuts, but never the way to close them.
                     let closes = match action {
                         Some(Action::Dismiss) => true,
-                        Some(Action::Launcher | Action::Power) => jelly.exclusive_layer().is_some(),
+                        Some(
+                            Action::Launcher
+                            | Action::Power
+                            | Action::Clipboard
+                            | Action::Emoji
+                            | Action::Notices,
+                        ) => jelly.exclusive_layer().is_some(),
                         _ => false,
                     };
                     action.filter(|_| !inhibited || closes)
@@ -304,7 +323,14 @@ impl Jelly {
 
     fn on_repeat(&mut self, code: Keycode, time: InputTime) {
         if let Some((_, action)) = self.held.iter().find(|(held, _)| *held == code) {
-            if let Some(action @ Action::Resize(_)) = action.clone() {
+            let repeats = |action: &Action| {
+                use jelly_core::desktop::Adjust::{Brighter, Darker, Louder, Quieter};
+                matches!(
+                    action,
+                    Action::Resize(_) | Action::Adjust(Louder | Quieter | Brighter | Darker)
+                )
+            };
+            if let Some(action) = action.clone().filter(repeats) {
                 self.act(&action);
             }
             return;
@@ -349,13 +375,33 @@ impl Jelly {
             }
             Action::Terminal => return self.spawn(&self.config.terminal),
             // The same key closes them again.
-            Action::Launcher | Action::Power => {
+            Action::Launcher
+            | Action::Power
+            | Action::Clipboard
+            | Action::Emoji
+            | Action::Notices => {
                 if let Some(layer) = self.exclusive_layer() {
                     return self.dismiss_layer(&layer);
                 }
-                let power = *action == Action::Power;
-                let menu = if power { &self.config.power_menu } else { &self.config.launcher };
-                return self.spawn(menu);
+                let (panel, command) = match action {
+                    Action::Launcher => (Panel::Launcher, Some(self.config.launcher.clone())),
+                    Action::Power => (Panel::Power, Some(self.config.power_menu.clone())),
+                    Action::Clipboard => (Panel::Clipboard, None),
+                    Action::Emoji => (Panel::Emoji, None),
+                    _ => (Panel::Notices, None),
+                };
+                if !self.open_panel(panel)
+                    && let Some(command) = command
+                {
+                    self.spawn(&command);
+                }
+                return;
+            }
+            Action::Adjust(what) => {
+                if !self.tell(&Told::Adjust(*what)) {
+                    self.spawn(what.command());
+                }
+                return;
             }
             Action::Overview => return self.set_overview(!self.stage.overview()),
             Action::ResizeMode => {

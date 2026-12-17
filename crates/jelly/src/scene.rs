@@ -20,7 +20,7 @@ use smithay::{
         gles::GlesRenderer,
         utils::CommitCounter,
     },
-    desktop::{PopupManager, Window, layer_map_for_output},
+    desktop::{LayerSurface, PopupManager, Window, layer_map_for_output},
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -30,7 +30,7 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
-    label::Labels,
+    label::{Label, Labels},
     paint::{Fitted, FrameLook, Scene, Shaders, Still},
     state::{Jelly, KeyList, area},
 };
@@ -99,14 +99,14 @@ impl Painter<'_> {
         }
     }
 
-    fn layers(&mut self, output: &Output, kind: Layer) {
+    fn layers(&mut self, output: &Output, kind: Layer, alpha: impl Fn(&LayerSurface) -> f32) {
         let map = layer_map_for_output(output);
         for layer in map.layers_on(kind).rev() {
             let Some(place) = map.layer_geometry(layer) else { continue };
             let at = self.corner + place.loc;
             self.popups(layer.wl_surface(), at);
             let at = self.point(at.to_f64());
-            let parts = self.surfaces(layer.wl_surface(), at, 1.0);
+            let parts = self.surfaces(layer.wl_surface(), at, alpha(layer));
             self.scene.extend(parts.into_iter().map(Scene::from));
         }
     }
@@ -121,7 +121,10 @@ impl Painter<'_> {
         width: i32,
         alpha: f32,
     ) {
-        if let Some((picture, size)) = self.labels.get(text, px, color, width, self.scale) {
+        if let Some(Label { picture, size, pixels }) =
+            self.labels.get(text, px, color, width, self.scale)
+        {
+            let part = Some(Rectangle::from_size(pixels));
             let at = Point::<f64, Logical>::from((
                 at.0.into(),
                 f64::from(at.1) - f64::from(size.h) / 2.0,
@@ -133,7 +136,7 @@ impl Painter<'_> {
                 at,
                 &picture,
                 alpha,
-                None,
+                part,
                 Some(size),
                 Kind::Unspecified,
             );
@@ -142,7 +145,7 @@ impl Painter<'_> {
     }
 
     fn width(&mut self, text: &str, px: f32) -> i32 {
-        self.labels.get(text, px, TEXT, self.size.w, self.scale).map_or(0, |(_, size)| size.w)
+        self.labels.get(text, px, TEXT, self.size.w, self.scale).map_or(0, |label| label.size.w)
     }
 
     fn frame(&mut self, id: &Id, rect: Rect, radius: f32, look: FrameLook) {
@@ -209,9 +212,15 @@ impl Jelly {
         if current {
             self.add_panes(&mut p);
         }
-        p.layers(&output, Layer::Overlay);
-        if !self.hides_panels(id) {
-            p.layers(&output, Layer::Top);
+        let hides = self.hides_panels(id);
+        p.layers(&output, Layer::Overlay, |layer| self.island_text(id, layer));
+        if !hides {
+            p.layers(&output, Layer::Top, |layer| self.island_text(id, layer));
+        }
+        let (look, rung, scale) = (self.config.look, self.rung(), p.scale as f32);
+        if let Some(island) = self.islands.get(&id) {
+            let glass = island.glass(p.shaders, look, rung, p.corner, scale, hides);
+            p.scene.extend(glass.map(Scene::from));
         }
         let shown = self.stage.picture(&self.desktop, id);
         self.visible.retain(|(on, _)| *on != id);
@@ -243,8 +252,8 @@ impl Jelly {
                 self.add_window(&mut p, s);
             }
         }
-        p.layers(&output, Layer::Bottom);
-        p.layers(&output, Layer::Background);
+        p.layers(&output, Layer::Bottom, |_| 1.0);
+        p.layers(&output, Layer::Background, |_| 1.0);
         self.add_wall(&mut p, &output, id, over);
         let scene = p.scene;
         self.labels = labels;
@@ -462,7 +471,7 @@ impl Jelly {
         let place = hint.zip(screen).map(|(hint, screen)| {
             let (on, scale) = (screen.area(), screen.output.current_scale().fractional_scale());
             let label = self.labels.get(&hint, KEY_TEXT, TEXT, on.size.w - 64, scale);
-            let (w, h) = (label.map_or(0, |(_, size)| size.w) as f32 + 48.0, 44.0);
+            let (w, h) = (label.map_or(0, |label| label.size.w) as f32 + 48.0, 44.0);
             self.hint = hint;
             let x = on.loc.x as f32 + (on.size.w as f32 - w) / 2.0;
             let y = (on.loc.y + on.size.h) as f32 - h - 20.0;

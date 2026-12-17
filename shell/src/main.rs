@@ -1,0 +1,428 @@
+//! Bar, launcher and notifications of Jelly. Draws only content: the glass
+//! below is the compositor's work, which also decides what is where.
+
+mod apps;
+mod copies;
+mod device;
+mod find;
+mod link;
+mod media;
+mod notices;
+mod panel;
+mod pill;
+mod sum;
+mod theme;
+
+use std::{collections::HashMap, path::PathBuf, time::Duration};
+
+use futures::{StreamExt, channel::mpsc::unbounded};
+use gpui::{
+    App, AppContext, Bounds, Context, Entity, Render, SharedString, Size, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
+    point, px,
+};
+use jelly_core::{
+    desktop::Adjust,
+    ipc::{DROP, PILL, Panel, State},
+};
+
+use crate::{
+    apps::AppEntry,
+    device::{Battery, Flash},
+    link::{News, Requests},
+    media::Track,
+    notices::{Closed, Notice},
+    panel::PanelView,
+    pill::{DropView, PillView},
+    theme::{PILL_HEIGHT, TOP},
+};
+
+/// How long sound and light stay in the pill.
+const FLASH: Duration = Duration::from_millis(1400);
+const COPIES: usize = 50;
+const PAST: usize = 50;
+/// Notices on screen at once.
+pub const NOTICES: usize = 3;
+
+/// Everything the shell knows.
+pub struct Model {
+    pub state: State,
+    pub clock: SharedString,
+    pub battery: Option<Battery>,
+    pub flash: Option<Flash>,
+    /// Counts them, so an old timer does not end a new one.
+    flashes: u64,
+    pub track: Option<Track>,
+    /// On screen, the newest first.
+    pub notices: Vec<Notice>,
+    pub past: Vec<Notice>,
+    pub copies: Vec<String>,
+    pub apps: Vec<AppEntry>,
+    used: HashMap<String, u32>,
+    pub requests: Requests,
+    bus: Option<zbus::blocking::Connection>,
+    tell: link::Teller,
+    /// `None` while they open.
+    pills: HashMap<String, Option<WindowHandle<PillView>>>,
+    panel: Option<WindowHandle<PanelView>>,
+    drop: Option<WindowHandle<DropView>>,
+    drop_opens: bool,
+}
+
+/// A transparent surface at the top of the screen.
+pub struct Surface<'a> {
+    pub name: &'a str,
+    pub size: (f32, f32),
+    pub below: f32,
+    pub layer: Layer,
+    /// Takes the keyboard.
+    pub keys: bool,
+    /// Room that tiles leave for it.
+    pub room: Option<f32>,
+}
+
+pub fn open<V: Render + 'static>(
+    surface: Surface,
+    cx: &mut App,
+    view: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    then: impl FnOnce(WindowHandle<V>, &mut App) + 'static,
+) {
+    let (w, h) = surface.size;
+    let keyboard =
+        if surface.keys { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::None };
+    let opened = cx.open_window(
+        WindowOptions {
+            titlebar: None,
+            focus: surface.keys,
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: point(px(0.0), px(0.0)),
+                size: Size::new(px(w), px(h)),
+            })),
+            window_background: WindowBackgroundAppearance::Transparent,
+            inactive_frame_interval: None,
+            kind: WindowKind::LayerShell(LayerShellOptions {
+                namespace: surface.name.into(),
+                layer: surface.layer,
+                anchor: Anchor::TOP,
+                exclusive_zone: Some(px(surface.room.unwrap_or(-1.0))),
+                margin: Some((px(surface.below), px(0.0), px(0.0), px(0.0))),
+                keyboard_interactivity: keyboard,
+                ..LayerShellOptions::default()
+            }),
+            ..WindowOptions::default()
+        },
+        |window, cx| cx.new(|cx| view(window, cx)),
+    );
+    cx.spawn(async move |cx| match opened.await {
+        Ok(handle) => cx.update(|cx| then(handle, cx)),
+        // Jelly starts us again, or goes on without us.
+        Err(error) => {
+            log::error!("could not open a surface: {error}");
+            std::process::exit(1);
+        }
+    })
+    .detach();
+}
+
+impl Model {
+    fn hear(&mut self, news: News, cx: &mut Context<Self>) {
+        match news {
+            News::State(state) => {
+                self.state = state;
+                self.keep_pills(cx);
+            }
+            News::Open(panel) => return self.open_panel(panel, cx),
+            News::Adjust(what) => return self.adjust(what),
+            News::Clock(clock) => self.clock = clock.into(),
+            News::Battery(battery) => {
+                let low = |b: &Battery| b.level <= 0.1 && !b.charging;
+                if low(&battery) && !self.battery.as_ref().is_some_and(low) {
+                    self.add_notice(
+                        Notice {
+                            id: 0,
+                            app: "Battery".into(),
+                            title: "Battery is almost empty".into(),
+                            body: format!("{:.0} percent left", battery.level * 100.0),
+                            actions: Vec::new(),
+                            urgent: true,
+                            stays: None,
+                        },
+                        cx,
+                    );
+                }
+                self.battery = Some(battery);
+            }
+            News::Flash(flash) => {
+                self.flash = Some(flash);
+                self.flashes += 1;
+                let count = self.flashes;
+                cx.spawn(async move |model, cx| {
+                    cx.background_executor().timer(FLASH).await;
+                    let _ = model.update(cx, |model, cx| {
+                        if model.flashes == count {
+                            model.flash = None;
+                            model.keep_drop(cx);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+                self.keep_drop(cx);
+            }
+            News::Track(track) => self.track = track,
+            News::Notice(notice) => self.add_notice(notice, cx),
+            News::CloseNotice(id) => self.close_notice(id, None, Closed::Asked, cx),
+            News::Copied(text) => {
+                self.copies.retain(|known| *known != text);
+                self.copies.insert(0, text);
+                self.copies.truncate(COPIES);
+            }
+            News::Apps(apps) => self.apps = apps,
+        }
+        cx.notify();
+    }
+
+    /// One pill for every monitor.
+    fn keep_pills(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self.state.monitors.iter().map(|m| m.name.clone()).collect();
+        self.pills.retain(|name, window| {
+            let stays = names.contains(name);
+            if let Some(window) = window.filter(|_| !stays) {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+            stays
+        });
+        for name in names {
+            let known = self.pills.get(&name);
+            let mut alive = |pill: &WindowHandle<_>| pill.update(cx, |_, _, _| ()).is_ok();
+            if known.is_some_and(|pill| pill.as_ref().is_none_or(&mut alive)) {
+                continue;
+            }
+            self.pills.insert(name.clone(), None);
+            let (model, of) = (cx.entity(), name.clone());
+            let keeper = model.clone();
+            let surface = Surface {
+                name: &format!("{PILL}{name}"),
+                size: (180.0, PILL_HEIGHT),
+                below: TOP,
+                layer: Layer::Top,
+                keys: false,
+                room: Some(PILL_HEIGHT),
+            };
+            let view = move |_: &mut Window, cx: &mut Context<_>| PillView::new(model, of, cx);
+            open(surface, cx, view, move |pill, cx| {
+                keeper.update(cx, |model, _| model.pills.insert(name, Some(pill)));
+            });
+        }
+    }
+
+    fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        // The compositor closes it, so an open one only changes.
+        if let Some(open) = &self.panel
+            && open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
+        {
+            return;
+        }
+        let model = cx.entity();
+        let surface = Surface {
+            name: jelly_core::ipc::PANEL,
+            size: panel::size(panel),
+            below: TOP,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+        };
+        let view = {
+            let model = model.clone();
+            move |window: &mut Window, cx: &mut Context<PanelView>| {
+                PanelView::new(model, panel, window, cx)
+            }
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, _| model.panel = Some(window));
+        });
+    }
+
+    fn adjust(&mut self, what: Adjust) {
+        let (tell, track) = (self.tell.clone(), self.track.clone());
+        std::thread::spawn(move || match what {
+            Adjust::PlayPause | Adjust::NextTrack | Adjust::PreviousTrack => {
+                track.inspect(|track| media::control(what, track));
+            }
+            _ => {
+                let flash = device::adjust(what);
+                flash.map(|flash| tell.unbounded_send(News::Flash(flash)));
+            }
+        });
+    }
+
+    fn add_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        let id = notice.id;
+        self.past.retain(|known| known.id != id);
+        self.past.insert(0, notice.clone());
+        self.past.truncate(PAST);
+        self.notices.retain(|known| known.id != id);
+        if let Some(stays) = notice.stays {
+            let same = notice.clone();
+            cx.spawn(async move |model, cx| {
+                cx.background_executor().timer(stays).await;
+                let _ = model.update(cx, |model, cx| {
+                    // A newer one with the same number has its own timer.
+                    if model.notices.contains(&same) {
+                        model.close_notice(id, None, Closed::TimedOut, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        self.notices.insert(0, notice);
+        while self.notices.len() > NOTICES {
+            // Urgent ones give way last.
+            let at = self.notices.iter().rposition(|n| !n.urgent).unwrap_or(NOTICES);
+            let old = self.notices[at].id;
+            self.close_notice(old, None, Closed::TimedOut, cx);
+        }
+        self.keep_drop(cx);
+    }
+
+    pub fn close_notice(
+        &mut self,
+        id: u32,
+        action: Option<String>,
+        closed: Closed,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.notices.len();
+        self.notices.retain(|notice| notice.id != id);
+        if before == self.notices.len() && action.is_none() {
+            return;
+        }
+        if let Some(bus) = self.bus.clone().filter(|_| id != 0) {
+            std::thread::spawn(move || notices::report(&bus, id, action.as_deref(), closed));
+        }
+        self.keep_drop(cx);
+        cx.notify();
+    }
+
+    /// The pill is covered by a fullscreen window.
+    pub fn covered(&self) -> bool {
+        self.state.monitors.iter().any(|monitor| monitor.focused && monitor.covered)
+    }
+
+    /// Opens and closes the drop below the pill. It has the notices, and
+    /// what would show in the pill if that were not covered.
+    fn keep_drop(&mut self, cx: &mut Context<Self>) {
+        let height = DropView::height(self);
+        if height == 0.0 {
+            if let Some(window) = self.drop.take() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+            return;
+        }
+        let size = (pill::DROP_WIDTH, height);
+        if let Some(window) = &self.drop {
+            let to = Size::new(px(size.0), px(size.1));
+            let _ = window.update(cx, |_, window, _| window.resize(to));
+            return;
+        }
+        if std::mem::replace(&mut self.drop_opens, true) {
+            return;
+        }
+        let model = cx.entity();
+        let surface = Surface {
+            name: DROP,
+            size,
+            below: TOP + PILL_HEIGHT + 20.0,
+            layer: Layer::Overlay,
+            keys: false,
+            room: None,
+        };
+        let view = {
+            let model = model.clone();
+            move |_: &mut Window, cx: &mut Context<DropView>| DropView::new(model, cx)
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, cx| {
+                (model.drop, model.drop_opens) = (Some(window), false);
+                // It may be over already, or need more room.
+                model.keep_drop(cx);
+            });
+        });
+    }
+
+    pub fn used(&self, app: &str) -> u32 {
+        self.used.get(app).copied().unwrap_or(0)
+    }
+
+    pub fn count_use(&mut self, app: &str) {
+        *self.used.entry(app.into()).or_default() += 1;
+        if let Some(path) = used_path()
+            && let Ok(text) = serde_json::to_string(&self.used)
+        {
+            let folder = path.parent().map(std::fs::create_dir_all);
+            if let Err(error) = folder.unwrap_or(Ok(())).and_then(|()| std::fs::write(path, text)) {
+                log::warn!("could not remember which apps are used: {error}");
+            }
+        }
+    }
+}
+
+fn used_path() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state"));
+    Some(state.or_else(home)?.join("jelly/apps.json"))
+}
+
+fn main() {
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("error,jelly_shell=warn,wgpu_hal=off"),
+    )
+    .init();
+    let (tell, mut news) = unbounded();
+    let requests = match link::start(tell.clone()) {
+        Ok(requests) => requests,
+        Err(error) => {
+            eprintln!("jelly-shell is started by Jelly itself: {error}");
+            std::process::exit(1);
+        }
+    };
+    device::watch(tell.clone());
+    media::watch(tell.clone());
+    copies::watch(tell.clone());
+    let bus = notices::serve(tell.clone());
+    std::thread::spawn({
+        let tell = tell.clone();
+        move || tell.unbounded_send(News::Apps(apps::load()))
+    });
+    let used = used_path().and_then(|path| std::fs::read_to_string(path).ok());
+    let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    gpui_platform::application().run(move |cx: &mut App| {
+        let model: Entity<Model> = cx.new(|_| Model {
+            state: State::default(),
+            clock: SharedString::default(),
+            battery: None,
+            flash: None,
+            flashes: 0,
+            track: None,
+            notices: Vec::new(),
+            past: Vec::new(),
+            copies: Vec::new(),
+            apps: Vec::new(),
+            used,
+            requests,
+            bus,
+            tell,
+            pills: HashMap::new(),
+            panel: None,
+            drop: None,
+            drop_opens: false,
+        });
+        cx.spawn(async move |cx| {
+            while let Some(news) = news.next().await {
+                model.update(cx, |model, cx| model.hear(news, cx));
+            }
+        })
+        .detach();
+    });
+}

@@ -19,7 +19,14 @@ struct Key {
     max_width: i32,
 }
 
-pub type Label = (MemoryRenderBuffer, Size<i32, Logical>);
+#[derive(Clone)]
+pub struct Label {
+    pub picture: MemoryRenderBuffer,
+    /// On screen.
+    pub size: Size<i32, Logical>,
+    /// Of the picture.
+    pub pixels: Size<f64, Logical>,
+}
 
 #[derive(Default)]
 pub struct Labels {
@@ -100,7 +107,8 @@ impl Labels {
             None,
         );
         let logical = |v: i32| (v as f32 / scale).round() as i32;
-        let label = (picture, Size::from((logical(w).max(1), logical(h).max(1))));
+        let size = Size::from((logical(w).max(1), logical(h).max(1)));
+        let label = Label { picture, size, pixels: Size::from((f64::from(w), f64::from(h))) };
         if self.cached.len() >= MAX_CACHED {
             self.cached.clear();
         }
@@ -119,8 +127,10 @@ mod tests {
         let mut get = |text: &str, max| labels.get(text, 13.0, [255; 3], max, 1.0);
         assert!(get("", 100).is_none());
         assert!(get("\n\t", 100).is_none());
-        let Some((_, short)) = get("ab", 500) else { return eprintln!("skipped: no fonts") };
-        let (_, long) = get(&"long title ".repeat(1000), 500).unwrap();
+        let Some(Label { size: short, .. }) = get("ab", 500) else {
+            return eprintln!("skipped: no fonts");
+        };
+        let Label { size: long, .. } = get(&"long title ".repeat(1000), 500).unwrap();
         assert!(short.w < 40 && long.w == 500, "{short:?} {long:?}");
         for n in 0..200 {
             get(&format!("title {n}"), 500).unwrap();

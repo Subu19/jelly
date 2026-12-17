@@ -61,6 +61,13 @@ impl Pane {
         }
     }
 
+    /// Opens out of `from`, like a drop that splits off.
+    pub fn start_from(&mut self, from: Rect, radius: f32, jelly: f32) {
+        self.blob = Blob::new(from, radius, jelly);
+        self.place = from;
+        self.show = Fade::new(1.0, 1.0);
+    }
+
     /// Opens at `place`, moves there, or goes away.
     pub fn set(&mut self, place: Option<Rect>, radius: f32, jelly: f32) {
         if let Some(place) = place {
@@ -98,8 +105,18 @@ impl Pane {
 
     /// Text shows once the glass is nearly open.
     pub fn text(&self) -> f32 {
-        let open = self.blob.shape().half[1] * 2.0 / self.place.h;
-        self.show.get() * ((open - 0.8) / 0.2).clamp(0.0, 1.0)
+        let GlassShape { half: [w, h], .. } = self.blob.shape();
+        let off = |now: f32, then: f32| (now * 2.0 / then - 1.0).abs();
+        let off = off(w, self.place.w).max(off(h, self.place.h));
+        self.show.get() * (1.0 - (off - 0.04) / 0.2).clamp(0.0, 1.0)
+    }
+
+    pub fn shape(&self) -> GlassShape {
+        self.blob.shape()
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.show.get()
     }
 
     pub fn glass(

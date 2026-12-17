@@ -12,7 +12,8 @@ use std::{
 
 use jelly_core::{
     desktop::{Action, Role},
-    ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo},
+    dwindle::WindowId,
+    ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo, socket_path},
 };
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
@@ -32,11 +33,6 @@ type Res<T> = Result<T, Box<dyn std::error::Error>>;
 /// No request is longer than this.
 const MAX_LINE: usize = 64 * 1024;
 
-fn socket_path(display: &std::ffi::OsStr) -> Res<PathBuf> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
-    Ok(PathBuf::from(dir).join(format!("jelly-{}.sock", display.to_string_lossy())))
-}
-
 /// Removes the socket at the end.
 pub struct Socket(PathBuf);
 
@@ -47,7 +43,7 @@ impl Drop for Socket {
 }
 
 pub fn listen(jelly: &mut Jelly) -> Res<Socket> {
-    let path = socket_path(&jelly.socket)?;
+    let path = socket_path(&jelly.socket).ok_or("XDG_RUNTIME_DIR is not set")?;
     // The Wayland socket of this name is locked by us, so this one is stale.
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
@@ -86,6 +82,12 @@ fn serve(jelly: &mut Jelly, stream: UnixStream) -> Res<()> {
         while let Some(end) = input.iter().position(|byte| *byte == b'\n') {
             let line: Vec<u8> = input.drain(..=end).collect();
             let reply = match serde_json::from_slice(&line) {
+                Ok(Request::Subscribe) => {
+                    let Ok(copy) = stream.try_clone() else { return Ok(PostAction::Remove) };
+                    jelly.listeners.push(copy);
+                    (jelly.told, jelly.state_changed) = (None, true);
+                    continue;
+                }
                 Ok(request) => jelly.answer(request),
                 Err(error) => Reply::Error(error.to_string()),
             };
@@ -123,6 +125,16 @@ impl Jelly {
         match request {
             Request::Action(action) => {
                 self.act(&action);
+                Reply::Ok
+            }
+            Request::FocusWindow(id) => {
+                let id = WindowId(id);
+                if self.win(id).is_none() {
+                    return Reply::Error("no such window".into());
+                }
+                self.stage.set_overview(false);
+                self.desktop.focus_window(id);
+                self.refresh();
                 Reply::Ok
             }
             Request::Windows => Reply::Windows(self.window_infos()),
@@ -242,7 +254,7 @@ pub fn send(words: &[String]) -> Res<()> {
         _ => Request::Action(words.join(" ").parse::<Action>()?),
     };
     let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("not inside a Wayland session")?;
-    let path = socket_path(&display)?;
+    let path = socket_path(&display).ok_or("XDG_RUNTIME_DIR is not set")?;
     let mut stream = UnixStream::connect(&path)
         .map_err(|error| format!("this session is not Jelly ({}: {error})", path.display()))?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;

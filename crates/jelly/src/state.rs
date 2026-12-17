@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
+    os::unix::net::UnixStream,
     path::PathBuf,
     process::{Command, Stdio},
     rc::Rc,
@@ -30,7 +31,7 @@ use smithay::{
         keyboard::{KeyboardHandle, Keycode, XkbConfig, repeat::KeyRepeat, xkb},
         pointer::{CursorImageStatus, PointerHandle},
     },
-    output::Output,
+    output::{Output, Scale},
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
@@ -47,7 +48,8 @@ use smithay::{
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
-        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
+        dmabuf::{DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
+        drm_syncobj::DrmSyncobjState,
         fixes::FixesState,
         fractional_scale::FractionalScaleManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
@@ -79,6 +81,7 @@ use crate::{
     Options,
     backend::Backend,
     cursor::Cursors,
+    island::{Island, Opening},
     label::Labels,
     overview::{Drag, Fingers},
     paint::{Shaders, Still},
@@ -131,6 +134,10 @@ pub struct Screen {
     pub flip_since: Option<Instant>,
     /// When drawing started to fail, if it does.
     pub failing_since: Option<Instant>,
+    /// By one fullscreen window that rests.
+    pub covered: bool,
+    /// What apps should draw to so this monitor can show it directly.
+    pub near: Option<DmabufFeedback>,
 }
 
 impl Screen {
@@ -154,6 +161,8 @@ pub struct ClientState {
     pub compositor: CompositorClientState,
     /// Set for sandboxed apps.
     pub sandbox: Option<SecurityContext>,
+    /// It is our own shell.
+    pub shell: bool,
 }
 
 impl ClientData for ClientState {}
@@ -198,6 +207,13 @@ pub struct Jelly {
     /// Windows with a picture on screen, from the last scenes.
     pub visible: Vec<(OutputId, WindowId)>,
     pub ghosts: Vec<Ghost>,
+    pub islands: HashMap<OutputId, Island>,
+    pub opening: Option<Opening>,
+    pub shell_starts: Vec<Instant>,
+    /// Connections that want to hear about changes.
+    pub listeners: Vec<UnixStream>,
+    pub state_changed: bool,
+    pub told: Option<jelly_core::ipc::State>,
     pub keys_pane: Pane,
     pub hint_pane: Pane,
     pub hint: String,
@@ -247,6 +263,8 @@ pub struct Jelly {
     pub data_control_state: DataControlState,
     pub data_device_state: DataDeviceState,
     pub dmabuf_state: DmabufState,
+    pub buffers: Option<DmabufFeedback>,
+    pub syncobj_state: Option<DrmSyncobjState>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub foreign_state: XdgForeignState,
     pub inhibit_state: KeyboardShortcutsInhibitState,
@@ -344,6 +362,12 @@ impl Jelly {
             last_step: None,
             visible: Vec::new(),
             ghosts: Vec::new(),
+            islands: HashMap::new(),
+            opening: None,
+            shell_starts: Vec::new(),
+            listeners: Vec::new(),
+            state_changed: false,
+            told: None,
             keys_pane: Pane::new(),
             hint_pane: Pane::new(),
             hint: String::new(),
@@ -385,6 +409,8 @@ impl Jelly {
             data_device_state: DataDeviceState::new::<Jelly>(&dh),
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            buffers: None,
+            syncobj_state: None,
             foreign_state: XdgForeignState::new::<Jelly>(&dh),
             inhibit_state: KeyboardShortcutsInhibitState::new::<Jelly>(&dh),
             layer_shell_state: WlrLayerShellState::new_with_filter::<Jelly, _>(&dh, trusted),
@@ -407,7 +433,11 @@ impl Jelly {
         });
         self.dmabuf_global = Some(match feedback {
             Some(feedback) => {
-                self.dmabuf_state.create_global_with_default_feedback::<Jelly>(&self.dh, &feedback)
+                let state = &mut self.dmabuf_state;
+                let global =
+                    state.create_global_with_default_feedback::<Jelly>(&self.dh, &feedback);
+                self.buffers = Some(feedback);
+                global
             }
             None => self.dmabuf_state.create_global::<Jelly>(&self.dh, formats),
         });
@@ -433,8 +463,10 @@ impl Jelly {
         let id = OutputId(self.next_id);
         let global = output.create_global::<Jelly>(&self.dh);
         let x = self.screens.iter().map(|s| s.area()).map(|a| a.loc.x + a.size.w).max();
-        output.change_current_state(None, None, None, Some((x.unwrap_or(0), 0).into()));
         let name = output.name();
+        let scale = Scale::Fractional(self.config.scale(&name));
+        let place = (x.unwrap_or(0), 0).into();
+        output.change_current_state(None, None, Some(scale), Some(place));
         info!("monitor {name} connected");
         let redraw = Redraw::Idle;
         self.screens.push(Screen {
@@ -445,6 +477,8 @@ impl Jelly {
             timer: None,
             flip_since: None,
             failing_since: None,
+            covered: false,
+            near: None,
         });
         let area = rect(self.screens.last().expect("just added").area());
         self.desktop.output_added(id, &name, area);
@@ -488,7 +522,8 @@ impl Jelly {
     pub fn arrange_screens(&mut self) {
         let mut x = 0;
         for screen in &self.screens {
-            screen.output.change_current_state(None, None, None, Some((x, 0).into()));
+            let scale = Scale::Fractional(self.config.scale(&screen.output.name()));
+            screen.output.change_current_state(None, None, Some(scale), Some((x, 0).into()));
             layer_map_for_output(&screen.output).arrange();
             x += screen.area().size.w;
             self.desktop.output_changed(screen.id, rect(screen.area()));
@@ -535,10 +570,13 @@ impl Jelly {
             keyboard.change_repeat_info(keys.repeat_rate, keys.repeat_delay);
         }
         self.backend.set_touchpad(&self.config.touchpad);
+        if let Backend::Tty(tty) = &mut self.backend {
+            tty.display = self.config.display;
+        }
         self.desktop.set_gap(self.config.gap);
         self.stage.set_style(stage_style(&self.config));
         self.wall.set_path(self.config.wallpaper.clone());
-        self.refresh();
+        self.arrange_screens();
     }
 
     // Programs

@@ -8,7 +8,7 @@ use std::str::FromStr;
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::desktop::Action;
+use crate::desktop::{Action, Adjust};
 use crate::dwindle::Direction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -56,6 +56,25 @@ impl Default for Touchpad {
     }
 }
 
+/// Shortcuts to the display. Each can be turned off in case a graphics
+/// driver does not get along with it.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Display {
+    /// Fullscreen apps go to the display without being copied.
+    pub direct: bool,
+    /// The display waits for fullscreen apps instead of the other way round.
+    pub vrr: bool,
+    /// Apps and GPU tell each other exactly when a picture is ready.
+    pub explicit_sync: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Display { direct: true, vrr: true, explicit_sync: true }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub look: Look,
@@ -72,11 +91,15 @@ pub struct Config {
     pub launcher: String,
     /// Shown by the dismiss key when nothing is open.
     pub power_menu: String,
+    /// Our own bar, launcher and notifications.
+    pub shell: bool,
     /// The display device to use instead of the panel's, like
     /// `/dev/dri/card1`.
     pub gpu: Option<PathBuf>,
     pub keyboard: Keyboard,
     pub touchpad: Touchpad,
+    pub display: Display,
+    scale: BTreeMap<String, f64>,
     keys: BTreeMap<Chord, Binding>,
 }
 
@@ -100,9 +123,13 @@ struct File {
     terminal: String,
     launcher: String,
     power_menu: String,
+    shell: bool,
     gpu: Option<PathBuf>,
     keyboard: Keyboard,
     touchpad: Touchpad,
+    display: Display,
+    /// By the name of the monitor.
+    scale: BTreeMap<String, f64>,
     keys: BTreeMap<Spanned<String>, Spanned<String>>,
 }
 
@@ -118,9 +145,12 @@ impl Default for File {
             terminal: "alacritty".into(),
             launcher: "rofi -show drun".into(),
             power_menu: POWER_MENU.into(),
+            shell: true,
             gpu: None,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
+            display: Display::default(),
+            scale: BTreeMap::new(),
             keys: BTreeMap::new(),
         }
     }
@@ -262,12 +292,19 @@ Print = screenshot
 Super+Print = screenshot
 Shift+Print = screenshot
 Super+Shift+S = screenshot
-XF86AudioRaiseVolume = spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 10%+
-XF86AudioLowerVolume = spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 10%-
-XF86AudioMute = spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
-XF86AudioMicMute = spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
-XF86MonBrightnessUp = spawn brightnessctl set 5%+
-XF86MonBrightnessDown = spawn brightnessctl set 5%-";
+Super+V = clipboard
+Super+. = emoji
+Super+N = notices
+XF86AudioRaiseVolume = volume up
+XF86AudioLowerVolume = volume down
+XF86AudioMute = volume mute
+XF86AudioMicMute = mic mute
+XF86MonBrightnessUp = brightness up
+XF86MonBrightnessDown = brightness down
+XF86AudioPlay = media play
+XF86AudioPause = media play
+XF86AudioNext = media next
+XF86AudioPrev = media previous";
 
 impl Config {
     /// Reads a config file. Settings left out keep their defaults, and keys
@@ -307,6 +344,7 @@ impl Config {
             terminal: file.terminal,
             launcher: file.launcher,
             power_menu: file.power_menu,
+            shell: file.shell,
             gpu: file.gpu,
             keyboard: Keyboard {
                 repeat_rate: repeat_rate.clamp(1, 200),
@@ -314,8 +352,17 @@ impl Config {
                 ..file.keyboard
             },
             touchpad: file.touchpad,
+            display: file.display,
+            scale: file.scale,
             keys,
         })
+    }
+
+    /// How much larger everything is on a monitor.
+    pub fn scale(&self, monitor: &str) -> f64 {
+        let scale = self.scale.get(monitor).copied().unwrap_or(1.0);
+        // Apps count in 120ths.
+        if scale.is_finite() { (scale.clamp(0.5, 4.0) * 120.0).round() / 120.0 } else { 1.0 }
     }
 
     pub fn action(&self, chord: Chord) -> Option<&Action> {
@@ -344,7 +391,7 @@ impl Config {
     pub fn key_list(&self) -> Vec<(String, &'static str)> {
         use Action::*;
         use Direction::{Down, Left, Right, Up};
-        let rows: [(&[Action], &str); 25] = [
+        let rows: [(&[Action], &str); 28] = [
             (&[Terminal], "terminal"),
             (&[Launcher], "apps"),
             (&[Close], "close the window"),
@@ -366,6 +413,9 @@ impl Config {
             (&[StackInto], "stack onto the neighbour"),
             (&[StackOut], "take out of the stack"),
             (&[StackPrev, StackNext], "flip through the stack"),
+            (&[Clipboard], "what was copied before"),
+            (&[Emoji], "emoji"),
+            (&[Notices], "earlier notifications"),
             (&[Screenshot], "screenshot"),
             (&[Power], "power menu"),
             (&[Keys], "keep this list open"),
@@ -445,6 +495,10 @@ fn word(action: &Action) -> &'static str {
         Action::Launcher => "launcher",
         Action::Screenshot => "screenshot",
         Action::Lock => "lock",
+        Action::Clipboard => "copied before",
+        Action::Emoji => "emoji",
+        Action::Notices => "notifications",
+        Action::Adjust(_) => "sound and light",
         Action::Spawn(_) => "run",
         Action::Quit => "quit",
     }
@@ -458,7 +512,19 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 23] = [
+const PLAIN: [(&str, Action); 35] = [
+    ("clipboard", Action::Clipboard),
+    ("emoji", Action::Emoji),
+    ("notices", Action::Notices),
+    ("volume up", Action::Adjust(Adjust::Louder)),
+    ("volume down", Action::Adjust(Adjust::Quieter)),
+    ("volume mute", Action::Adjust(Adjust::Mute)),
+    ("mic mute", Action::Adjust(Adjust::MicMute)),
+    ("brightness up", Action::Adjust(Adjust::Brighter)),
+    ("brightness down", Action::Adjust(Adjust::Darker)),
+    ("media play", Action::Adjust(Adjust::PlayPause)),
+    ("media next", Action::Adjust(Adjust::NextTrack)),
+    ("media previous", Action::Adjust(Adjust::PreviousTrack)),
     ("overview", Action::Overview),
     ("focus-layer", Action::FocusLayer),
     ("focus-next", Action::FocusNext),
@@ -584,6 +650,14 @@ mod tests {
     fn none_removes_a_key() {
         let config = parse("[keys]\n\"Super+H\" = \"none\"").unwrap();
         assert_eq!(action(&config, "Super+H"), None);
+    }
+
+    #[test]
+    fn monitors_have_their_own_scale() {
+        let config = parse("[scale]\neDP-1 = 1.25\nbad = nan\nhuge = 99\n").unwrap();
+        assert_eq!(config.scale("eDP-1"), 1.25);
+        assert_eq!((config.scale("DP-1"), config.scale("bad")), (1.0, 1.0));
+        assert_eq!(config.scale("huge"), 4.0);
     }
 
     #[test]

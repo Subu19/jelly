@@ -3,14 +3,17 @@
 mod common;
 
 use std::{
-    io::Write,
+    io::{BufRead, BufReader, Write},
     os::unix::{fs::PermissionsExt, net::UnixStream},
     process::Command,
     time::{Duration, Instant},
 };
 
 use common::{App, SUPER, Session, code, idle, read_all, wait};
-use jelly_core::ipc::{Reply, Request};
+use jelly_core::{
+    desktop::Adjust,
+    ipc::{Event, Panel, Reply, Request},
+};
 
 const RED: [u8; 3] = [200, 60, 60];
 
@@ -762,6 +765,106 @@ fn all_looks_rest_when_nothing_happens() {
         assert!(woken < 10, "{look}: woke up {woken} times");
         assert_eq!(s.perf().frames, before.0, "{look}");
     }
+}
+
+#[test]
+fn monitors_can_be_scaled() {
+    let mut s = session!("[scale]\ntest-1 = 1.5");
+    let mut app = App::open(&mut s, "one");
+    let [x, y, w, h] = s.window("one").rect.unwrap();
+    assert_eq!((w, h), (1067 - 16, 600 - 16));
+    let shot = s.screenshot();
+    assert_eq!(shot.at((x + w) * 3 / 2 - 4, (y + h) * 3 / 2 - 4), RED);
+    assert_ne!(shot.at(4, 4), RED);
+    std::fs::write(s.dir.join("config.toml"), "look = 'minimal'").unwrap();
+    wait(&mut [&mut app], || s.window("one").size == [1584, 884]);
+}
+
+// The shell
+
+/// Listens like the shell does.
+fn subscribe(s: &Session) -> BufReader<UnixStream> {
+    let mut stream = UnixStream::connect(s.dir.join(format!("jelly-{}.sock", s.display))).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.write_all(b"\"Subscribe\"\n").unwrap();
+    BufReader::new(stream)
+}
+
+fn event(from: &mut BufReader<UnixStream>) -> Event {
+    let mut line = String::new();
+    from.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn the_shell_hears_what_changes() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    let Event::State(state) = event(&mut shell) else { panic!() };
+    assert_eq!((state.monitors.len(), state.windows.len(), state.deck), (1, 0, 0));
+    let _app = App::open(&mut s, "one");
+    let mut last = state;
+    while last.windows.is_empty() {
+        let Event::State(state) = event(&mut shell) else { panic!() };
+        last = state;
+    }
+    assert_eq!(last.windows[0].title, "one");
+    s.act("workspace 3");
+    let Event::State(state) = event(&mut shell) else { panic!() };
+    assert_eq!((state.monitors[0].workspace, &state.monitors[0].workspaces[..]), (3, &[1, 3][..]));
+    s.press("super+v");
+    assert_eq!(event(&mut shell), Event::Open(Panel::Clipboard));
+    s.act("volume up");
+    assert_eq!(event(&mut shell), Event::Adjust(Adjust::Louder));
+    // It picks a window by its number.
+    let id = last.windows[0].id;
+    assert_eq!(s.ask(&Request::FocusWindow(id)), Reply::Ok);
+    assert_eq!(s.workspace(), 1);
+    assert!(matches!(s.ask(&Request::FocusWindow(999)), Reply::Error(_)));
+}
+
+#[test]
+fn keys_typed_before_the_launcher_opens_are_kept() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    s.press("super+d");
+    s.press("f");
+    s.press("shift+i");
+    idle(&mut [&mut app], Duration::from_millis(30));
+    let pressed = |app: &App| -> Vec<u32> {
+        app.data.keys.iter().filter(|(_, down)| *down).map(|(key, _)| *key).collect()
+    };
+    let letters = [code("f"), code("i")];
+    assert!(!letters.iter().any(|l| pressed(&app).contains(l)), "the window must not get them");
+    let mut launcher = App::connect(&s);
+    launcher.exclusive_panel();
+    idle(&mut [&mut launcher], Duration::from_millis(100));
+    assert_eq!(pressed(&launcher), letters);
+    assert!(launcher.data.modifiers.contains(&1), "with Shift: {:?}", launcher.data.modifiers);
+    assert_eq!(launcher.data.modifiers.last(), Some(&0));
+    s.press("r");
+    idle(&mut [&mut launcher], Duration::from_millis(50));
+    assert_eq!(pressed(&launcher).last(), Some(&code("r")));
+}
+
+#[test]
+fn a_crashing_shell_is_given_up() {
+    let dir = std::env::temp_dir().join(format!("jelly-fake-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, starts) = (dir.join("shell"), dir.join("starts"));
+    let text = format!("#!/bin/sh\necho \"$WAYLAND_SOCKET\" >> {}\nexit 1\n", starts.display());
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("JELLY_SHELL", script.to_str().unwrap())];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    std::thread::sleep(Duration::from_millis(600));
+    let seen = std::fs::read_to_string(&starts).unwrap();
+    assert_eq!(seen.lines().count(), 3, "{seen}");
+    assert!(seen.lines().all(|line| line.parse::<u32>().is_ok()), "{seen}");
+    assert_eq!(s.windows(), [], "and the session goes on");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 // Overview, pointer and fingers

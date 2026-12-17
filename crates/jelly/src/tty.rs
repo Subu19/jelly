@@ -7,7 +7,10 @@ use std::{
     time::Duration,
 };
 
-use jelly_core::{config::Touchpad, desktop::OutputId};
+use jelly_core::{
+    config::{Display, Touchpad},
+    desktop::OutputId,
+};
 use smithay::{
     backend::{
         allocator::{
@@ -17,7 +20,7 @@ use smithay::{
         },
         drm::{
             DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
-            NodeType,
+            NodeType, VrrSupport,
             compositor::{FrameError, FrameFlags},
             exporter::gbm::{GbmFramebufferExporter, NodeFilter},
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -25,7 +28,7 @@ use smithay::{
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::gles::GlesRenderer,
+        renderer::{ImportDma, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
@@ -37,10 +40,17 @@ use smithay::{
         drm::control::{ModeFlags, ModeTypeFlags, connector, crtc},
         input::{Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
-        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+        wayland_protocols::wp::{
+            linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
+            presentation_time::server::wp_presentation_feedback::Kind,
+        },
     },
     utils::DeviceFd,
-    wayland::presentation::Refresh,
+    wayland::{
+        dmabuf::DmabufFeedbackBuilder,
+        drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
+        presentation::Refresh,
+    },
 };
 use smithay_drm_extras::{
     display_info,
@@ -74,6 +84,8 @@ struct Card {
 struct Monitor {
     id: OutputId,
     drm: DrmOutput<Allocator, Exporter, Frame, DrmDeviceFd>,
+    /// Its refresh rate can follow an app.
+    vrr: bool,
     /// Its card was reset because of this monitor. Once has to be enough.
     reset: bool,
 }
@@ -87,6 +99,7 @@ pub struct Tty {
     cards: HashMap<DrmNode, Card>,
     inputs: Vec<InputDevice>,
     touchpad: Touchpad,
+    pub display: Display,
     asleep: bool,
 }
 
@@ -177,11 +190,16 @@ impl Tty {
             cards: HashMap::new(),
             inputs: Vec::new(),
             touchpad: jelly.config.touchpad.clone(),
+            display: jelly.config.display,
             asleep: false,
         }));
         let render = main.node_with_type(NodeType::Render).and_then(Result::ok);
         jelly.announce_buffers(render.or(Some(main)));
         jelly.prepare_drawing()?;
+        let device = opened.drm.device_fd().clone();
+        if jelly.config.display.explicit_sync && supports_syncobj_eventfd(&device) {
+            jelly.syncobj_state = Some(DrmSyncobjState::new::<Jelly>(&jelly.dh, device));
+        }
         jelly.add_card(main, opened)?;
         for (node, path) in devices.into_iter().filter(|(node, _)| *node != main) {
             jelly.open_card(node, &path);
@@ -242,9 +260,19 @@ impl Tty {
         }
         let found = self.cards.values_mut().flat_map(|c| c.monitors.values_mut());
         let monitor = found.into_iter().find(|m| m.id == screen.id).ok_or("no such monitor")?;
-        // Only the pointer gets its own plane. Showing windows directly
-        // comes with the motion work, where it can be measured.
-        let flags = FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let covered = screen.covered;
+        let mut flags = FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        if covered && self.display.direct {
+            flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT;
+        }
+        let vrr = covered && self.display.vrr && monitor.vrr;
+        monitor.drm.with_compositor(|drm| {
+            if drm.vrr_enabled() != vrr
+                && let Err(error) = drm.use_vrr(vrr)
+            {
+                warn!("the refresh rate stays fixed: {error}");
+            }
+        });
         let result = monitor
             .drm
             .render_frame(&mut self.renderer, scene, BACKGROUND, flags)
@@ -506,9 +534,30 @@ impl Jelly {
             }
         }
         let drm = attempt?;
+        let (vrr, formats, device) = drm.with_compositor(|drm| {
+            let vrr = drm.vrr_supported(info.handle());
+            let surface = drm.surface();
+            let formats = surface.plane_info().formats.clone();
+            (matches!(vrr, Ok(VrrSupport::Supported)), formats, surface.device_fd().dev_id())
+        });
+        // Always something the GPU can draw as well, in case the display
+        // refuses after all.
+        let usable = tty.renderer.dmabuf_formats();
+        let (id_of_main, all) = (tty.main.dev_id(), usable.iter().copied().collect::<Vec<_>>());
+        let both: Vec<_> = formats.iter().filter(|f| usable.contains(f)).copied().collect();
+        let near = device.ok().and_then(|device| {
+            DmabufFeedbackBuilder::new(id_of_main, all)
+                .add_preference_tranche(device, TrancheFlags::Scanout, both, 4..=6)
+                .build()
+                .ok()
+        });
+        info!("{name}: {} refresh rate", if vrr { "variable" } else { "fixed" });
         let id = self.add_screen(output);
+        if let Some(screen) = self.screens.iter_mut().find(|screen| screen.id == id) {
+            screen.near = near;
+        }
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
-            card.monitors.insert(crtc, Monitor { id, drm, reset: false });
+            card.monitors.insert(crtc, Monitor { id, drm, vrr, reset: false });
         }
         Ok(())
     }

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use jelly_core::ipc::PILL;
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -42,6 +43,7 @@ use smithay::{
             with_states,
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf},
+        drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         keyboard_shortcuts_inhibit::{
             KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
@@ -112,6 +114,10 @@ impl CompositorHandler for Jelly {
         // A frame the GPU has not finished must not hold up the screen: the
         // commit waits, and the last picture stays.
         add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            let ready = with_states(surface, |states| {
+                let mut sync = states.cached_state.get::<DrmSyncobjCachedState>();
+                sync.pending().acquire_point.clone()
+            });
             let dmabuf = with_states(surface, |states| {
                 let mut attributes = states.cached_state.get::<SurfaceAttributes>();
                 match attributes.pending().buffer.as_ref() {
@@ -119,9 +125,21 @@ impl CompositorHandler for Jelly {
                     _ => None,
                 }
             });
-            if let Some(client) = surface.client()
-                && let Some(Ok((blocker, source))) =
-                    dmabuf.map(|dmabuf| dmabuf.generate_blocker(Interest::READ))
+            let (Some(client), true) = (surface.client(), dmabuf.is_some()) else { return };
+            // The app says itself when it is ready, or the kernel knows.
+            if let Some(Ok((blocker, source))) = ready.map(|ready| ready.generate_blocker()) {
+                let client = client.clone();
+                let added = state.handle.insert_source(source, move |_, _, state| {
+                    let dh = state.dh.clone();
+                    state.client_compositor_state(&client).blocker_cleared(state, &dh);
+                    Ok(())
+                });
+                if added.is_ok() {
+                    return add_blocker(surface, blocker);
+                }
+            }
+            if let Some(Ok((blocker, source))) =
+                dmabuf.map(|dmabuf| dmabuf.generate_blocker(Interest::READ))
             {
                 let added = state.handle.insert_source(source, move |_, _, state| {
                     let dh = state.dh.clone();
@@ -173,6 +191,7 @@ impl Jelly {
             layer.layer_surface().send_configure();
         }
         self.refresh();
+        self.replay_keys();
     }
 
     /// Whether a change of this window, panel, popup or cursor shows.
@@ -225,6 +244,10 @@ impl DmabufHandler for Jelly {
 }
 
 impl XdgShellHandler for Jelly {
+    fn app_id_changed(&mut self, _surface: ToplevelSurface) {
+        self.state_changed = true;
+    }
+
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
     }
@@ -239,6 +262,7 @@ impl XdgShellHandler for Jelly {
     }
 
     fn title_changed(&mut self, _surface: ToplevelSurface) {
+        self.state_changed = true;
         // Title strips show it.
         self.queue_redraw();
     }
@@ -335,7 +359,12 @@ impl WlrLayerShellHandler for Jelly {
         namespace: String,
     ) {
         let focused = self.screens.iter().find(|s| Some(s.id) == self.desktop.current_output());
-        let wanted = output.as_ref().and_then(Output::from_resource);
+        let mut wanted = output.as_ref().and_then(Output::from_resource);
+        // The shell has a pill for every monitor and names it.
+        if let Some(name) = namespace.strip_prefix(PILL) {
+            let mut screens = self.screens.iter();
+            wanted = screens.find(|s| s.output.name() == name).map(|s| s.output.clone());
+        }
         let Some(output) = wanted.or(focused.map(|s| s.output.clone())) else {
             return surface.send_close();
         };
@@ -570,6 +599,12 @@ impl XdgForeignHandler for Jelly {
 }
 
 impl OutputHandler for Jelly {}
+
+impl DrmSyncobjHandler for Jelly {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.syncobj_state.as_mut()
+    }
+}
 
 impl Jelly {
     fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {

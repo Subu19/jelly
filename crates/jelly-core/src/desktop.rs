@@ -51,8 +51,28 @@ pub enum Action {
     Keys,
     Screenshot,
     Lock,
+    /// What was copied before.
+    Clipboard,
+    Emoji,
+    /// Earlier notifications.
+    Notices,
+    Adjust(Adjust),
     Spawn(String),
     Quit,
+}
+
+/// Keys for sound, light and music.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Adjust {
+    Louder,
+    Quieter,
+    Mute,
+    MicMute,
+    Brighter,
+    Darker,
+    PlayPause,
+    NextTrack,
+    PreviousTrack,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +97,24 @@ pub struct Placement {
     pub output: OutputId,
     pub rect: IRect,
     pub role: Role,
+}
+
+impl Adjust {
+    /// A command that does it, for when the shell is not there to do it.
+    pub fn command(self) -> &'static str {
+        match self {
+            Adjust::Louder => "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+",
+            Adjust::Quieter => "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-",
+            Adjust::Mute => "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+            Adjust::MicMute => "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle",
+            Adjust::Brighter => "brightnessctl set 5%+",
+            // Never all the way to black.
+            Adjust::Darker => "brightnessctl --min-value=1 set 5%-",
+            Adjust::PlayPause => "playerctl play-pause",
+            Adjust::NextTrack => "playerctl next",
+            Adjust::PreviousTrack => "playerctl previous",
+        }
+    }
 }
 
 impl Placement {
@@ -785,6 +823,10 @@ impl Desktop {
             | Action::Keys
             | Action::Screenshot
             | Action::Lock
+            | Action::Clipboard
+            | Action::Emoji
+            | Action::Notices
+            | Action::Adjust(_)
             | Action::Spawn(_)
             | Action::Quit => false,
         }

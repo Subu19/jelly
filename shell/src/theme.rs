@@ -1,0 +1,101 @@
+//! Colors, sizes and icons. The glass itself comes from the compositor.
+
+use gpui::{
+    Bounds, Hsla, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, point, px, rgb, svg,
+};
+
+pub const PILL_HEIGHT: f32 = 34.0;
+/// Between the top of the screen and the island.
+pub const TOP: f32 = 6.0;
+
+pub fn ink() -> Hsla {
+    rgb(0xecf0ee).into()
+}
+
+pub fn quiet() -> Hsla {
+    rgb(0xa9bbbc).into()
+}
+
+pub fn faint() -> Hsla {
+    ink().opacity(0.16)
+}
+
+pub fn alarm() -> Hsla {
+    rgb(0xff5d6c).into()
+}
+
+pub fn color([r, g, b]: [u8; 3]) -> Hsla {
+    let part = |v: u8| f32::from(v) / 255.0;
+    Rgba { r: part(r), g: part(g), b: part(b), a: 1.0 }.into()
+}
+
+pub fn icon(data: &'static [u8], size: f32, color: Hsla) -> impl IntoElement {
+    svg().data(data).size(px(size)).flex_none().text_color(color)
+}
+
+/// A line that ripples as far as the level goes.
+pub fn wave(level: f32, color: Hsla) -> impl IntoElement + Styled {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            let (left, middle) = (bounds.left(), bounds.center().y);
+            let (width, level) = (f32::from(bounds.size.width), level.clamp(0.0, 1.0));
+            let split = width * level;
+            let height = |x: f32| {
+                // Calm at both ends, so it joins the still part.
+                let ends = (x / 10.0).min((split - x) / 10.0).clamp(0.0, 1.0);
+                (x / 5.2).sin() * 4.2 * ends
+            };
+            let mut still = PathBuilder::stroke(px(2.0));
+            still.move_to(point(left + px(split), middle));
+            still.line_to(point(left + px(width), middle));
+            let mut rippling = PathBuilder::stroke(px(2.6));
+            rippling.move_to(point(left, middle));
+            for step in 1..=split as usize {
+                let x = step as f32;
+                rippling.line_to(point(left + px(x), middle + px(height(x))));
+            }
+            if let Ok(path) = still.build() {
+                window.paint_path(path, faint());
+            }
+            if split >= 1.0
+                && let Ok(path) = rippling.build()
+            {
+                window.paint_path(path, color);
+            }
+        },
+    )
+}
+
+/// Our own icons: round strokes with a wave or a drop wherever one fits.
+pub mod icons {
+    macro_rules! icons {
+        ($($name:ident = $body:literal;)*) => {
+            $(pub const $name: &[u8] = concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" "#,
+                r#"stroke="black" stroke-width="1.7" stroke-linecap="round" "#,
+                r#"stroke-linejoin="round">"#, $body, "</svg>"
+            ).as_bytes();)*
+        };
+    }
+    icons! {
+        SPEAKER = r#"<path d="M3 10c1.3 0 2.2-3.8 3.5-3.8S8.700 15 10 15s2.200-11 3.500-11S15.700 10 17 10"/>"#;
+        MUTED = r#"<path d="M3 10h14"/><path d="M6 5l8 10"/>"#;
+        MIC = r#"<path d="M10 2.500c2 2.700 3 4.500 3 6.200a3 3 0 0 1-6 0c0-1.700 1-3.500 3-6.200z"/><path d="M4.500 9.500c0 3 2.300 5 5.500 5s5.500-2 5.500-5M10 14.500v3"/>"#;
+        MIC_OFF = r#"<path d="M10 2.500c2 2.700 3 4.500 3 6.200a3 3 0 0 1-6 0c0-1.700 1-3.500 3-6.200z"/><path d="M10 14.500v3M3.500 3.500l13 13"/>"#;
+        SUN = r#"<path d="M5 12a5 5 0 0 1 10 0"/><path d="M2 15.500c1.300-1.200 2.700-1.200 4 0s2.700 1.200 4 0 2.700-1.200 4 0 2.700 1.200 4 0M10 2.500v2M3.700 5.200l1.300 1.300M16.300 5.200L15 6.500"/>"#;
+        NOTE = r#"<path d="M4 12.500V8M8 15V5M12 13V7M16 11.500V9"/>"#;
+        DECK = r#"<path d="M6 4h8M4.500 7h11"/><rect x="3" y="10" width="14" height="7" rx="2.500"/>"#;
+        LOCK = r#"<path d="M10 3c3 3.600 5 6.300 5 9a5 5 0 0 1-10 0c0-2.700 2-5.400 5-9z"/><path d="M10 11v2.500"/>"#;
+        SLEEP = r#"<path d="M3 8c1.200-1.300 2.500-1.300 3.700 0s2.500 1.300 3.700 0 2.400-1.300 3.600 0 2 1.300 3 .4M5 13c1-1 2-1 3 0s2 1 3 0 2-1 3 0"/>"#;
+        LEAVE = r#"<path d="M8 3.500H5.500A2.500 2.500 0 0 0 3 6v8a2.500 2.500 0 0 0 2.500 2.500H8M8 10h9M13.500 6.500L17 10l-3.500 3.500"/>"#;
+        RESTART = r#"<path d="M16.500 10A6.500 6.500 0 1 1 14 4.900M14.500 1.800V5.300H11"/>"#;
+        POWER = r#"<path d="M6 5a6.500 6.500 0 1 0 8 0M10 2.500V9"/>"#;
+        RUN = r#"<path d="M4 5.500L8.500 10 4 14.500M10.500 15H16"/>"#;
+        SUM = r#"<path d="M4 7.500h12M4 12.500h12"/>"#;
+        WINDOW = r#"<rect x="3" y="4" width="14" height="12" rx="3"/><path d="M10 4v12"/>"#;
+        COPY = r#"<rect x="3" y="3" width="10" height="10" rx="3"/><path d="M16 7.500c.600.500 1 1.200 1 2V14a3 3 0 0 1-3 3H9.500c-.800 0-1.500-.400-2-1"/>"#;
+        BELL = r#"<path d="M4 13.500c2-1.500 1-9.500 6-9.500s4 8 6 9.500c-2 1.200-3 0-4 0s-1 2.500-2 2.500-1-2.500-2-2.500-2 1.200-4 0z"/>"#;
+        FIND = r#"<circle cx="9" cy="9" r="5.500"/><path d="M13.200 13.200L17 17"/>"#;
+    }
+}

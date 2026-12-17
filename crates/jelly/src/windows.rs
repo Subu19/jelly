@@ -15,9 +15,12 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::State,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Size},
+    utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Size, Transform},
     wayland::{
-        compositor::with_states,
+        compositor::{
+            TraversalAction, send_surface_state, with_states, with_surface_tree_downward,
+        },
+        fractional_scale::with_fractional_scale,
         keyboard_shortcuts_inhibit::{KeyboardShortcutsInhibitor, KeyboardShortcutsInhibitorSeat},
         pointer_constraints::with_pointer_constraint,
         shell::{
@@ -191,13 +194,44 @@ impl Jelly {
                 output_update(&screen.output, place.map(|_| win.window.bbox()), win.surface());
             }
         }
+        self.tell_scales();
         self.update_focus();
         self.update_pointer();
         self.update_constraint();
         self.place_panes();
+        self.place_islands();
+        self.state_changed = true;
         let outputs: Vec<OutputId> = self.screens.iter().map(|screen| screen.id).collect();
         self.stage.sync(&self.desktop, &outputs);
         self.queue_redraw();
+    }
+
+    /// Tells apps how large to draw on the monitor they are on.
+    fn tell_scales(&self) {
+        for screen in &self.screens {
+            let scale = screen.output.current_scale();
+            let tell = |surface: &WlSurface| {
+                with_surface_tree_downward(
+                    surface,
+                    (),
+                    |_, _, ()| TraversalAction::DoChildren(()),
+                    |surface, states, ()| {
+                        let whole = scale.integer_scale();
+                        send_surface_state(surface, states, whole, Transform::Normal);
+                        let exact = scale.fractional_scale();
+                        with_fractional_scale(states, |s| s.set_preferred_scale(exact));
+                    },
+                    |_, _, ()| true,
+                );
+            };
+            for place in self.placements.iter().filter(|p| p.output == screen.id) {
+                let Some(win) = self.win(place.window) else { continue };
+                tell(win.surface());
+                PopupManager::popups_for_surface(win.surface())
+                    .for_each(|(popup, _)| tell(popup.wl_surface()));
+            }
+            layer_map_for_output(&screen.output).layers().for_each(|l| tell(l.wl_surface()));
+        }
     }
 
     /// A panel that takes all keys while it is open, like a launcher.

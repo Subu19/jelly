@@ -1,0 +1,170 @@
+//! Installed apps, from their desktop files.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppEntry {
+    /// Name of its file, to count how often it is used.
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub keywords: String,
+    pub command: String,
+    pub terminal: bool,
+    pub icon: Option<PathBuf>,
+}
+
+fn data_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let own = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let shared = std::env::var("XDG_DATA_DIRS").ok().filter(|dirs| !dirs.is_empty());
+    let shared = shared.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let flatpak =
+        [home.join(".local/share/flatpak/exports/share"), "/var/lib/flatpak/exports/share".into()];
+    let own = own.unwrap_or_else(|| home.join(".local/share"));
+    let mut dirs = vec![own];
+    dirs.extend(std::env::split_paths(&shared));
+    dirs.extend(flatpak);
+    let mut seen = Vec::new();
+    dirs.retain(|dir| {
+        !seen.contains(dir) && {
+            seen.push(dir.clone());
+            true
+        }
+    });
+    dirs
+}
+
+/// The command without the places for files, which nobody gives us.
+fn command(exec: &str) -> String {
+    let mut out = String::new();
+    let mut letters = exec.chars();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '%' => {
+                if letters.next() == Some('%') {
+                    out.push('%');
+                }
+            }
+            letter => out.push(letter),
+        }
+    }
+    out.trim().to_string()
+}
+
+fn parse(id: &str, text: &str, find_icon: impl Fn(&str) -> Option<PathBuf>) -> Option<AppEntry> {
+    let mut values: HashMap<&str, &str> = HashMap::new();
+    let section = text.lines().skip_while(|line| line.trim() != "[Desktop Entry]").skip(1);
+    for line in section.take_while(|line| !line.starts_with('[')) {
+        if let Some((key, value)) = line.split_once('=') {
+            values.entry(key.trim()).or_insert(value.trim());
+        }
+    }
+    let get = |key: &str| values.get(key).copied().unwrap_or_default();
+    let off = |key| get(key) == "true";
+    let desktops = |key| get(key).split(';').any(|name| name.eq_ignore_ascii_case("jelly"));
+    let elsewhere = !get("OnlyShowIn").is_empty() && !desktops("OnlyShowIn");
+    if get("Type") != "Application"
+        || off("NoDisplay")
+        || off("Hidden")
+        || elsewhere
+        || desktops("NotShowIn")
+        || get("Exec").is_empty()
+        || get("Name").is_empty()
+    {
+        return None;
+    }
+    let about = if get("GenericName").is_empty() { get("Comment") } else { get("GenericName") };
+    Some(AppEntry {
+        id: id.into(),
+        name: get("Name").into(),
+        about: about.into(),
+        keywords: format!("{} {}", get("Keywords").replace(';', " "), get("GenericName")),
+        command: command(get("Exec")),
+        terminal: off("Terminal"),
+        icon: find_icon(get("Icon")),
+    })
+}
+
+/// Every app icon by name. Larger ones win, drawings win over all.
+fn icons(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
+    let mut found: HashMap<String, (u32, PathBuf)> = HashMap::new();
+    let mut add = |folder: &Path, worth: u32| {
+        for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = file.path();
+            let known = path.extension().is_some_and(|kind| kind == "svg" || kind == "png");
+            let Some(name) = path.file_stem().and_then(|name| name.to_str()) else { continue };
+            if known && found.get(name).is_none_or(|(best, _)| *best < worth) {
+                found.insert(name.into(), (worth, path.clone()));
+            }
+        }
+    };
+    for dir in dirs {
+        add(&dir.join("pixmaps"), 1);
+        for (theme, plus) in [("hicolor", 10), ("breeze", 0), ("Adwaita", 0)] {
+            for size in [32, 48, 64, 96, 128, 256] {
+                let folder = dir.join(format!("icons/{theme}/{size}x{size}/apps"));
+                // Huge pictures only cost time to shrink.
+                let worth = if size == 256 { 40 } else { size };
+                add(&folder, worth + plus);
+                add(&dir.join(format!("icons/{theme}/apps/{size}")), worth + plus);
+            }
+            add(&dir.join(format!("icons/{theme}/scalable/apps")), 1000 + plus);
+        }
+    }
+    found.into_iter().map(|(name, (_, path))| (name, path)).collect()
+}
+
+/// Reads them all. Takes a moment, so not for the main thread.
+pub fn load() -> Vec<AppEntry> {
+    let dirs = data_dirs();
+    let icons = icons(&dirs);
+    let find_icon = |name: &str| {
+        let path = Path::new(name);
+        if path.is_absolute() { Some(path.into()) } else { icons.get(name).cloned() }
+    };
+    let mut apps: HashMap<String, Option<AppEntry>> = HashMap::new();
+    for dir in dirs {
+        let files = std::fs::read_dir(dir.join("applications")).into_iter().flatten().flatten();
+        for file in files {
+            let id = file.file_name().to_string_lossy().into_owned();
+            // The user's own version of a file counts.
+            if id.ends_with(".desktop") && !apps.contains_key(&id) {
+                let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+                apps.insert(id.clone(), parse(&id, &text, find_icon));
+            }
+        }
+    }
+    let mut apps: Vec<AppEntry> = apps.into_values().flatten().collect();
+    apps.sort_by_key(|app| app.name.to_lowercase());
+    apps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = "[Desktop Entry]\nType=Application\nName=Files\nName[de]=Dateien\n\
+        Exec=files --new %U\nIcon=files\nTerminal=false\n\n[Desktop Action x]\nName=Other\n";
+
+    #[test]
+    fn desktop_files_are_read() {
+        let app = parse("files.desktop", FILE, |_| None).unwrap();
+        assert_eq!((app.name.as_str(), app.command.as_str()), ("Files", "files --new"));
+        assert!(!app.terminal);
+        for hidden in ["NoDisplay=true", "Hidden=true", "OnlyShowIn=KDE;", "NotShowIn=jelly;"] {
+            let text = FILE.replace("Terminal=false", hidden);
+            assert_eq!(parse("x", &text, |_| None), None, "{hidden}");
+        }
+        assert!(parse("x", "", |_| None).is_none());
+    }
+
+    #[test]
+    fn percent_signs_survive() {
+        assert_eq!(command("sh -c \"date +%%H\" %f"), "sh -c \"date +%H\"");
+        assert_eq!(command("odd %"), "odd");
+    }
+}

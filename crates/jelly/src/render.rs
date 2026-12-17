@@ -128,6 +128,7 @@ impl Jelly {
                 self.draw(at);
             }
         }
+        self.tell_state();
         self.popups.cleanup();
         if let Err(error) = self.dh.flush_clients() {
             warn!("could not send to apps: {error}");
@@ -144,6 +145,11 @@ impl Jelly {
         let output = self.screens[at].output.clone();
         self.animate(refresh_time(&output));
         let scene = self.scene(renderer, at, true);
+        let id = self.screens[at].id;
+        let covered = !self.moving && self.stage.overview_shown() == 0.0 && self.hides_panels(id);
+        if std::mem::replace(&mut self.screens[at].covered, covered) != covered {
+            self.suggest_buffers(at);
+        }
         if let Some(timer) = &mut self.gpu_timer {
             timer.begin(renderer);
         }
@@ -193,6 +199,17 @@ impl Jelly {
         self.send_frames(&output);
     }
 
+    /// A fullscreen app should draw to memory the display can read itself.
+    fn suggest_buffers(&self, at: usize) {
+        let screen = &self.screens[at];
+        let (Some(usual), Some(near)) = (&self.buffers, &screen.near) else { return };
+        let best = if screen.covered && self.config.display.direct { near } else { usual };
+        for win in self.drawn_windows(&screen.output) {
+            let output = |_: &WlSurface, _: &_| Some(screen.output.clone());
+            win.window.send_dmabuf_feedback(&screen.output, output, |_, _| best);
+        }
+    }
+
     /// Whether anything may move by itself.
     pub fn animates(&self) -> bool {
         self.config.look != Look::Minimal
@@ -212,6 +229,9 @@ impl Jelly {
     pub fn step(&mut self, time: Duration) {
         let dt = time.as_secs_f32();
         self.moving = self.stage.step(dt) | self.keys_pane.step(dt) | self.hint_pane.step(dt);
+        for island in self.islands.values_mut() {
+            self.moving |= island.step(dt);
+        }
         if !self.moving {
             self.last_step = None;
         }
