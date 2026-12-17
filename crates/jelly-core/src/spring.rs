@@ -1,0 +1,205 @@
+//! Springs. Everything that moves runs on one, so any motion can be
+//! interrupted or retargeted without a jump.
+//!
+//! Derived from rust-glass (see NOTICE).
+
+use crate::geom::Rect;
+
+/// How a spring moves. `response` is the period of the undamped spring in
+/// seconds. `damping` is the damping ratio: 1 arrives without overshoot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tuning {
+    pub response: f32,
+    pub damping: f32,
+}
+
+impl Tuning {
+    pub const SNAP: Tuning = Tuning { response: 0.22, damping: 1.0 };
+    pub const SMOOTH: Tuning = Tuning { response: 0.38, damping: 0.86 };
+    pub const PRESS: Tuning = Tuning { response: 0.36, damping: 0.62 };
+    pub const BOUNCY: Tuning = Tuning { response: 0.48, damping: 0.68 };
+
+    /// Scales the bounce: 1 keeps this tuning, 0 removes all overshoot.
+    pub fn with_jelly(self, jelly: f32) -> Tuning {
+        let calm = 1.0 - jelly.clamp(0.0, 1.0);
+        Tuning { damping: self.damping + (1.0 - self.damping) * calm, ..self }
+    }
+}
+
+/// A value that follows its target like a damped spring.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spring {
+    pub value: f32,
+    pub velocity: f32,
+}
+
+impl Spring {
+    /// The spring stops once the rest of its motion stays this close to the
+    /// target.
+    const PRECISION: f32 = 0.002;
+
+    pub fn new(value: f32) -> Self {
+        Self { value, velocity: 0.0 }
+    }
+
+    /// Moves towards `target` by `dt` seconds. Returns `true` while moving.
+    ///
+    /// Uses the exact solution of the damped oscillator, so the result does
+    /// not depend on the frame rate and a long frame cannot make it unstable.
+    pub fn step(&mut self, target: f32, tuning: Tuning, dt: f32) -> bool {
+        // A clock that jumps back must not leave the spring broken for good.
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let w = std::f32::consts::TAU / tuning.response.max(0.01);
+        let z = tuning.damping.clamp(0.05, 1.0);
+        let x0 = self.value - target;
+        let v0 = self.velocity;
+        // `reach` bounds how far the value can still get from the target.
+        let (x, v, reach) = if z > 0.999 {
+            let c = v0 + w * x0;
+            let e = (-w * dt).exp();
+            let (x, v) = ((x0 + c * dt) * e, (v0 - w * c * dt) * e);
+            (x, v, x.abs() + (v + w * x).abs() / (std::f32::consts::E * w))
+        } else {
+            let wd = w * (1.0 - z * z).sqrt();
+            let e = (-z * w * dt).exp();
+            let (s, c) = (wd * dt).sin_cos();
+            let b = (v0 + z * w * x0) / wd;
+            let (x, v) = (e * (x0 * c + b * s), e * (v0 * c - (z * w * b + wd * x0) * s));
+            (x, v, x.hypot((v + z * w * x) / wd))
+        };
+        if reach < Self::PRECISION {
+            *self = Self::new(target);
+            return false;
+        }
+        *self = Self { value: target + x, velocity: v };
+        true
+    }
+}
+
+/// A rectangle whose center and size move on separate springs, which is what
+/// makes a shape change look liquid.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SpringRect {
+    center: [Spring; 2],
+    size: [Spring; 2],
+}
+
+impl SpringRect {
+    pub fn new(rect: Rect) -> Self {
+        Self { center: rect.center().map(Spring::new), size: [rect.w, rect.h].map(Spring::new) }
+    }
+
+    pub fn step(&mut self, target: Rect, center: Tuning, size: Tuning, dt: f32) -> bool {
+        let [cx, cy] = target.center();
+        // `|`, not `||`: every spring has to take its step.
+        self.center[0].step(cx, center, dt)
+            | self.center[1].step(cy, center, dt)
+            | self.size[0].step(target.w, size, dt)
+            | self.size[1].step(target.h, size, dt)
+    }
+
+    pub fn rect(&self) -> Rect {
+        let (w, h) = (self.size[0].value.max(1.0), self.size[1].value.max(1.0));
+        Rect { x: self.center[0].value - w * 0.5, y: self.center[1].value - h * 0.5, w, h }
+    }
+
+    /// Velocity of the center, in pixels per second.
+    pub fn velocity(&self) -> [f32; 2] {
+        self.center.map(|s| s.velocity)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Tuning; 4] = [Tuning::SNAP, Tuning::SMOOTH, Tuning::PRESS, Tuning::BOUNCY];
+
+    #[test]
+    fn same_result_at_60_and_240_hz() {
+        let run = |dt: f32, n: usize| {
+            let mut s = Spring::new(0.0);
+            for _ in 0..n {
+                s.step(1.0, Tuning::PRESS, dt);
+            }
+            s.value
+        };
+        assert!((run(1.0 / 60.0, 12) - run(1.0 / 240.0, 48)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn settles_exactly() {
+        for tuning in ALL {
+            let mut s = Spring::new(0.0);
+            let mut steps = 0;
+            while s.step(1.0, tuning, 1.0 / 165.0) {
+                steps += 1;
+                assert!(steps < 330, "{tuning:?} still moving after 2 s");
+            }
+            assert!(steps > 5, "{tuning:?} jumped instead of moving");
+            assert_eq!((s.value, s.velocity), (1.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn ignores_broken_time_steps() {
+        for dt in [-3600.0, -1.0, f32::NAN, f32::INFINITY] {
+            let mut spring = Spring::new(0.0);
+            spring.step(100.0, Tuning::SMOOTH, 0.05);
+            spring.step(100.0, Tuning::SMOOTH, dt);
+            assert!((0.0..=110.0).contains(&spring.value), "{dt}: {}", spring.value);
+            spring.step(100.0, Tuning::SMOOTH, 3600.0);
+            assert_eq!(spring.value, 100.0, "never recovers from {dt}");
+        }
+    }
+
+    #[test]
+    fn survives_suspend() {
+        for tuning in ALL {
+            let mut s = Spring::new(0.0);
+            s.step(100.0, tuning, 3600.0);
+            assert!(s.value.is_finite() && s.velocity.is_finite());
+            assert!((s.value - 100.0).abs() < 1.0, "{tuning:?} at {}", s.value);
+        }
+    }
+
+    #[test]
+    fn retarget_keeps_velocity() {
+        let mut s = Spring::new(0.0);
+        for _ in 0..8 {
+            s.step(1.0, Tuning::SMOOTH, 1.0 / 120.0);
+        }
+        let before = s.velocity;
+        assert!(before > 1.0);
+        s.step(-1.0, Tuning::SMOOTH, 1e-5);
+        assert!((s.velocity - before).abs() < before * 0.01);
+    }
+
+    #[test]
+    fn jelly_zero_never_overshoots() {
+        let peak = |tuning: Tuning| {
+            let mut s = Spring::new(0.0);
+            let mut peak: f32 = 0.0;
+            for _ in 0..400 {
+                s.step(1.0, tuning, 1.0 / 165.0);
+                peak = peak.max(s.value);
+            }
+            peak
+        };
+        assert!(peak(Tuning::BOUNCY.with_jelly(0.0)) <= 1.0001);
+        assert!(peak(Tuning::BOUNCY.with_jelly(1.0)) > 1.02);
+    }
+
+    #[test]
+    fn rect_moves_center_and_size_apart() {
+        let from = Rect { x: 0.0, y: 0.0, w: 100.0, h: 40.0 };
+        let to = Rect { x: 200.0, y: 0.0, w: 300.0, h: 80.0 };
+        let mut r = SpringRect::new(from);
+        assert_eq!(r.rect(), from);
+        r.step(to, Tuning::SNAP, Tuning::BOUNCY, 1.0 / 60.0);
+        assert!(r.velocity()[0] > 0.0);
+        while r.step(to, Tuning::SNAP, Tuning::BOUNCY, 1.0 / 60.0) {}
+        assert_eq!(r.rect(), to);
+        assert_eq!(r.velocity(), [0.0, 0.0]);
+    }
+}

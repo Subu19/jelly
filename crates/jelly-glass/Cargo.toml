@@ -1,0 +1,16 @@
+[package]
+name = "jelly-glass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jelly-core = { path = "../jelly-core" }
+png = "0.18"
+thiserror = "2"
+
+[dependencies.smithay]
+git = "https://github.com/Smithay/smithay"
+rev = "af83268ff7ff058625599378edcea95e9de3fe1f"
+default-features = false
+features = ["backend_drm", "backend_egl", "backend_gbm", "renderer_gl"]

@@ -1,0 +1,217 @@
+//! The jelly motion of one piece of glass.
+
+use crate::geom::Rect;
+use crate::spring::{Spring, SpringRect, Tuning};
+
+/// What the glass shader draws. `stretch` is a direction times an amount:
+/// the shape grows by `1 + s` along it and by `1 / (1 + s)` across it, which
+/// keeps its area.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlassShape {
+    pub center: [f32; 2],
+    pub half: [f32; 2],
+    pub radius: f32,
+    pub stretch: [f32; 2],
+    /// Height of the ripple in the outline, in pixels.
+    pub wobble: f32,
+}
+
+/// How text and icons on the glass move with it. They never ripple, so they
+/// stay readable.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ContentTransform {
+    pub center: [f32; 2],
+    pub stretch: [f32; 2],
+}
+
+const MAX_STRETCH: f32 = 0.18;
+const MAX_WOBBLE: f32 = 8.0;
+/// Speed in pixels per second at which the stretch reaches its limit.
+const FULL_STRETCH_SPEED: f32 = 4000.0;
+/// Ripple speed gained per unit of speed lost while slowing down.
+const WOBBLE_KICK: f32 = 0.12;
+const WOBBLE: Tuning = Tuning { response: 0.28, damping: 0.32 };
+/// The springs stop within 0.002 of their target. These units make that an
+/// invisible error: stretch in percent, ripple in steps of 20 pixels.
+const STRETCH_UNIT: f32 = 0.01;
+const WOBBLE_UNIT: f32 = 20.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Blob {
+    rect: SpringRect,
+    target: Rect,
+    radius: Spring,
+    target_radius: f32,
+    stretch: [Spring; 2],
+    wobble: Spring,
+    jelly: f32,
+}
+
+impl Blob {
+    /// `jelly` runs from 0 (no stretch, ripple or overshoot) to 1.
+    pub fn new(rect: Rect, radius: f32, jelly: f32) -> Self {
+        Self {
+            rect: SpringRect::new(rect),
+            target: rect,
+            radius: Spring::new(radius),
+            target_radius: radius,
+            stretch: Default::default(),
+            wobble: Spring::default(),
+            jelly: jelly.clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn retarget(&mut self, rect: Rect, radius: f32) {
+        self.target = rect;
+        self.target_radius = radius;
+    }
+
+    /// Moves by `dt` seconds. Returns `true` while anything still moves.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let speed = |v: [f32; 2]| v[0].hypot(v[1]);
+        let center = Tuning::SMOOTH.with_jelly(self.jelly);
+        let size = Tuning::BOUNCY.with_jelly(self.jelly);
+
+        let before = speed(self.rect.velocity());
+        let mut moving = self.rect.step(self.target, center, size, dt);
+        moving |= self.radius.step(self.target_radius, center, dt);
+
+        let velocity = self.rect.velocity();
+        let lost = (before - speed(velocity)).max(0.0);
+        self.wobble.velocity += lost * WOBBLE_KICK * self.jelly / WOBBLE_UNIT;
+        moving |= self.wobble.step(0.0, WOBBLE, dt);
+
+        let pull = MAX_STRETCH / FULL_STRETCH_SPEED * self.jelly / STRETCH_UNIT;
+        for (spring, v) in self.stretch.iter_mut().zip(velocity) {
+            moving |= spring.step(v * pull, Tuning::PRESS, dt);
+        }
+        moving
+    }
+
+    pub fn shape(&self) -> GlassShape {
+        let rect = self.rect.rect();
+        let half = [rect.w * 0.5, rect.h * 0.5];
+        let short = half[0].min(half[1]);
+        let most = MAX_WOBBLE.min(short * 0.2);
+        GlassShape {
+            center: rect.center(),
+            half,
+            radius: self.radius.value.clamp(0.0, short),
+            stretch: self.stretch(),
+            wobble: (self.wobble.value * WOBBLE_UNIT).clamp(-most, most),
+        }
+    }
+
+    pub fn content(&self) -> ContentTransform {
+        ContentTransform { center: self.rect.rect().center(), stretch: self.stretch() }
+    }
+
+    fn stretch(&self) -> [f32; 2] {
+        let s = self.stretch.map(|s| s.value * STRETCH_UNIT);
+        let scale = (MAX_STRETCH / s[0].hypot(s[1]).max(MAX_STRETCH)).min(1.0);
+        s.map(|s| s * scale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PILL: Rect = Rect { x: 1100.0, y: 8.0, w: 360.0, h: 44.0 };
+    const LAUNCHER: Rect = Rect { x: 960.0, y: 8.0, w: 640.0, h: 420.0 };
+    const DT: f32 = 1.0 / 165.0;
+
+    /// Moves a blob to `to` and returns every frame until it rests.
+    fn run(from: Rect, to: Rect, jelly: f32) -> (Vec<GlassShape>, Blob) {
+        let mut blob = Blob::new(from, 22.0, jelly);
+        blob.retarget(to, 28.0);
+        let mut frames = Vec::new();
+        while blob.step(DT) {
+            frames.push(blob.shape());
+            assert!(frames.len() < 1000, "never came to rest");
+        }
+        frames.push(blob.shape());
+        (frames, blob)
+    }
+
+    fn length(v: [f32; 2]) -> f32 {
+        v[0].hypot(v[1])
+    }
+
+    #[test]
+    fn stretch_is_capped() {
+        let far = Rect { x: PILL.x + 2000.0, ..PILL };
+        let (frames, _) = run(PILL, far, 1.0);
+        let most = frames.iter().map(|f| length(f.stretch)).fold(0.0, f32::max);
+        assert!(most <= 0.18 + 1e-6, "{most}");
+        assert!(most > 0.1, "a fast move should stretch visibly, got {most}");
+        assert!(frames[20].stretch[0].abs() > frames[20].stretch[1].abs() * 10.0);
+    }
+
+    #[test]
+    fn wobbles_after_arrival() {
+        let (frames, _) = run(PILL, LAUNCHER, 1.0);
+        let signs: Vec<bool> =
+            frames.iter().filter(|f| f.wobble.abs() > 0.05).map(|f| f.wobble > 0.0).collect();
+        let flips = signs.windows(2).filter(|s| s[0] != s[1]).count();
+        assert!(flips >= 2, "{flips} flips");
+    }
+
+    #[test]
+    fn comes_to_rest() {
+        let far = Rect { x: PILL.x + 2000.0, ..LAUNCHER };
+        for to in [LAUNCHER, far] {
+            let (frames, mut blob) = run(PILL, to, 1.0);
+            assert!(frames.len() as f32 * DT < 1.5, "took {} s", frames.len() as f32 * DT);
+            let end = blob.shape();
+            assert_eq!((end.stretch, end.wobble), ([0.0, 0.0], 0.0));
+            assert_eq!((end.center, end.half), (to.center(), [to.w * 0.5, to.h * 0.5]));
+            assert_eq!(end.radius, 28.0);
+            assert!(!blob.step(DT), "stays at rest");
+        }
+    }
+
+    #[test]
+    fn jelly_zero_is_calm() {
+        let (frames, _) = run(PILL, LAUNCHER, 0.0);
+        assert!(frames.len() > 10);
+        for f in frames {
+            assert_eq!((f.stretch, f.wobble), ([0.0, 0.0], 0.0));
+            assert!(f.half[0] <= 320.01 && f.half[1] <= 210.01, "overshoot: {f:?}");
+        }
+    }
+
+    #[test]
+    fn size_stays_positive() {
+        let dot = Rect { x: 1280.0, y: 8.0, w: 1.0, h: 1.0 };
+        for f in run(LAUNCHER, dot, 1.0).0 {
+            assert!(f.half[0] > 0.0 && f.half[1] > 0.0, "{f:?}");
+            assert!(f.radius >= 0.0 && f.radius <= f.half[0].min(f.half[1]), "{f:?}");
+        }
+    }
+
+    #[test]
+    fn survives_suspend_mid_flight() {
+        let mut blob = Blob::new(PILL, 22.0, 1.0);
+        blob.retarget(LAUNCHER, 28.0);
+        for _ in 0..20 {
+            blob.step(DT);
+        }
+        blob.step(3600.0);
+        let f = blob.shape();
+        assert!((f.center[1] - 218.0).abs() < 1.0);
+        assert!(length(f.stretch) <= 0.18 && f.wobble.abs() <= 8.0, "{f:?}");
+    }
+
+    #[test]
+    fn content_rides_without_the_ripple() {
+        let mut blob = Blob::new(PILL, 22.0, 1.0);
+        blob.retarget(LAUNCHER, 28.0);
+        for _ in 0..20 {
+            blob.step(DT);
+        }
+        let (shape, content) = (blob.shape(), blob.content());
+        assert_eq!((content.center, content.stretch), (shape.center, shape.stretch));
+        assert!(length(content.stretch) > 0.0);
+    }
+}

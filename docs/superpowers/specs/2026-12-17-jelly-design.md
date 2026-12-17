@@ -2,7 +2,7 @@
 
 ## Review record
 
-Nothing is built, installed or measured yet. Two independent reviews are done; the second, on Fable 5.2, checked Smithay and GPUI source.
+Phase 1 is built and measured, see `docs/proof-results.md`. Before it, two independent reviews are done; the second, on Fable 5.2, checked Smithay and GPUI source.
 
 | Fable's finding | Outcome |
 |---|---|
@@ -30,6 +30,9 @@ The user wants the fastest, smoothest workspace they can log into on CachyOS: ti
 - Integrated graphics first. Must work fully on laptops with no discrete GPU. NVIDIA is an optional extra.
 - GPUI for shell UI. rust-glass is a reference.
 - i3 is not the template for looks, features, config or IPC.
+- **Performance first, looks second** (added 2026-12-17). When the two conflict, speed wins.
+- **Keyboard first** (added 2026-12-17). Everything works without a mouse: tiling, resizing, the overview (move with H/J/K/L, Enter opens, Shift moves the window), the launcher, notifications and media. Mouse and gestures are extras and never the only way. A key acts at once and never waits for an animation.
+- **Not an iOS or macOS look-alike** (added 2026-12-17). Icons, controls, shapes and layouts are Jelly's own; no Apple icons or copies of them. rust-glass is a reference for how light bends, not for how the interface looks.
 
 **Goals:** input never waits for animation; no missed frames in normal use; idle desktop draws nothing; a crash returns to the login screen, not a frozen laptop.
 
@@ -120,6 +123,7 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 
 - Drive the display from the GPU the internal panel is attached to, else the boot GPU, with a config override. Intel and AMD need no special code.
 - A second GPU that fails to initialise is logged and skipped, never fatal.
+- The shell starts with `VK_LOADER_DRIVERS_DISABLE=nvidia*` unless the panel hangs on the NVIDIA card. Measured: the dead card otherwise delays GPUI by 26 s.
 - When a working dGPU exists, launcher entries get "Run on dGPU" (NVIDIA PRIME variables, or `DRI_PRIME=1`). Monitors wired to it use Smithay's multi-GPU renderer.
 - Software rendering selects the `solid` theme.
 
@@ -140,11 +144,21 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 - **Monitors:** every monitor shows the idle pill, so tiles never jump when focus moves. Launcher, notifications and other expanded states open on the focused one.
 - **Wallpaper:** drawn by the compositor from an image path in the config, with a colourful bundled default. It is what the idle pill bends. The launcher, notifications and floating panels bend the windows beneath them.
 - **Dwindle:** a new window splits the focused one along its longer side. Closing gives space back to its sibling. Move, swap, resize, float and fullscreen are supported. Dialogs float.
+- **Deck** (added 2026-12-17): a stack of floating windows over the tiles, the user's take on a scratchpad. One deck, shared by all workspaces and monitors.
+  - Super+S shows it with the last used card on top. Pressed again, the next card comes up and the top one goes to the back, without end. With a single card it hides it.
+  - Super+Shift+S puts the focused window into the deck, or takes the top card out as a tile.
+  - Super+Escape puts it away. So does focusing a tile or switching workspace. Focus returns to the tile it came from. Closing the top card brings up the next.
+  - Put away, it is a small drop beside the pill with the number of cards.
+  - Only the top card is drawn in full. Those behind are title strips; a hidden deck costs no drawing and its windows get no frame callbacks.
+  - Order, size and position are kept. After a new login Jelly remembers the apps and starts each when its card is first reached. Their contents are not restored.
+- **Stacked tiles** (added 2026-12-17): a tile can hold several windows with the same peeking edges, flipped with Super+[ and Super+]. Shares the deck's stack code.
+- **Keys on screen** (added 2026-12-17): whatever opens over the tiles shows its keys in a quiet line for as long as it is open, always including Super+Escape. Holding Super alone for half a second grows the pill into a list of the keys that work right now. Both read the real config. Shortcuts are never delayed by this.
+- **Super+Escape** always means "put away what is open" (deck, launcher, overview) and nothing else. With nothing open it does nothing, so a double press never locks the screen.
 - **Workspaces:** created on demand, per monitor. Unplugging a monitor moves its workspaces; replugging returns them.
 - **Overview:** three-finger swipe up tracks the fingers and shrinks every workspace into a live grid. Click to enter, drag windows between workspaces. Three-finger sideways swipe switches workspace, also finger-tracked.
-- **Themes:** `liquid` (default) and `solid`. Palette from the config file.
+- **Themes:** `liquid` (default), `solid` (same jelly motion, plain panels, about a third of the GPU cost while moving) and `minimal` (`solid` with no animation). One setting, `look`, switches at once. The automatic quality ladder lowers glass detail but never changes the look the user picked. Palette from the config file.
 - **Config:** one `~/.config/jelly/config.toml`, reloaded on save. A bad edit keeps the old config and logs the error.
-- **Default keys:** Super+Return terminal, Super+Space launcher, Super+Q close, Super+H/J/K/L focus, add Shift to move, Super+1..9 workspace, Super+F fullscreen, Super+T float, Super+Tab overview, Super+Shift+S screenshot, Super+Escape lock.
+- **Default keys:** Super+Return terminal, Super+Space launcher, Super+Q close, Super+H/J/K/L focus, add Shift to move or Ctrl to resize, Super+1..9 workspace, add Shift to send the window there, Super+F fullscreen, Super+T float, Super+Tab overview, Super+S deck, Super+Shift+S into or out of the deck, Super+[ and Super+] flip a stacked tile, Super+Shift+] stack onto the neighbour, Super+Shift+[ take out, Super+Escape dismiss, Super+Shift+Escape lock, Print or Super+P screenshot.
 
 ## Safety
 
@@ -179,7 +193,7 @@ Each ends in something runnable. Daily development runs nested in a window insid
 | Glass too slow on Intel | Measured in phase 1; quality ladder |
 | GPUI 0.3.0 is new as a standalone crate | Tested in phase 1; isolated in its own process |
 | Overview too heavy for 165 Hz | Measured in phase 1; two fallbacks listed under Rendering |
-| GPUI's own repo pins Rust 1.100; we have 1.99.1 | Try first. If refused, the user swaps the `rust` package for `rustup` |
+| GPUI needs Rust 1.100; the system has 1.99.1 | A private 1.100.1 in `target/toolchain` builds the shell until the system is updated |
 | Suspend, hotplug, driver quirks | Start from Anvil's backend; tested by hand at the gates |
 | Screen sharing: xdg-desktop-portal-wlr has source for Smithay's capture protocol, but it is untested here | Check early in phase 5; otherwise implement wlr-screencopy |
 
