@@ -2,7 +2,7 @@
 
 ## Review record
 
-Nothing is built, installed or measured yet. Two independent reviews are done; the second, on Fable 5.2, checked Smithay and GPUI source.
+Phase 1 is built and measured, see `docs/proof-results.md`. Before it, two independent reviews are done; the second, on Fable 5.2, checked Smithay and GPUI source.
 
 | Fable's finding | Outcome |
 |---|---|
@@ -158,7 +158,7 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 - **Overview:** three-finger swipe up tracks the fingers and shrinks every workspace into a live grid. Click to enter, drag windows between workspaces. Three-finger sideways swipe switches workspace, also finger-tracked.
 - **Themes:** `liquid` (default), `solid` (same jelly motion, plain panels, about a third of the GPU cost while moving) and `minimal` (`solid` with no animation). One setting, `look`, switches at once. The automatic quality ladder lowers glass detail but never changes the look the user picked. Palette from the config file.
 - **Config:** one `~/.config/jelly/config.toml`, reloaded on save. A bad edit keeps the old config and logs the error.
-- **Default keys:** Super+Return terminal, Super+Space launcher, Super+Q close, Super+H/J/K/L focus, add Shift to move, Super+1..9 workspace, Super+F fullscreen, Super+T float, Super+Tab overview, Super+S deck, Super+Shift+S into or out of the deck, Super+[ and Super+] flip a stacked tile, Super+Escape dismiss, Super+Shift+Escape lock, Print or Super+P screenshot.
+- **Default keys:** Super+Return terminal, Super+Space launcher, Super+Q close, Super+H/J/K/L focus, add Shift to move or Ctrl to resize, Super+1..9 workspace, add Shift to send the window there, Super+F fullscreen, Super+T float, Super+Tab overview, Super+S deck, Super+Shift+S into or out of the deck, Super+[ and Super+] flip a stacked tile, Super+Shift+] stack onto the neighbour, Super+Shift+[ take out, Super+Escape dismiss, Super+Shift+Escape lock, Print or Super+P screenshot.
 
 ## Safety
 
@@ -193,7 +193,7 @@ Each ends in something runnable. Daily development runs nested in a window insid
 | Glass too slow on Intel | Measured in phase 1; quality ladder |
 | GPUI 0.3.0 is new as a standalone crate | Tested in phase 1; isolated in its own process |
 | Overview too heavy for 165 Hz | Measured in phase 1; two fallbacks listed under Rendering |
-| GPUI's own repo pins Rust 1.100; we have 1.99.1 | Try first. If refused, the user swaps the `rust` package for `rustup` |
+| GPUI needs Rust 1.100; the system has 1.99.1 | A private 1.100.1 in `target/toolchain` builds the shell until the system is updated |
 | Suspend, hotplug, driver quirks | Start from Anvil's backend; tested by hand at the gates |
 | Screen sharing: xdg-desktop-portal-wlr has source for Smithay's capture protocol, but it is untested here | Check early in phase 5; otherwise implement wlr-screencopy |
 

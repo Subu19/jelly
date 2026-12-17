@@ -116,3 +116,23 @@ Milliseconds, p50 / p95 / p99. Glass is capture, blur and lens.
 | drop single | 165 Hz | 1.72 / 2.90 / 3.08 | 2.63 / 4.71 / 6.47 | 0.14 / 0.21 / 0.30 |
 | overview | flat out | - | 1.34 / 1.78 / 2.53 | 0.24 / 0.40 / 0.63 |
 | overview | 165 Hz | - | 2.17 / 3.36 / 4.66 | 0.22 / 0.31 / 0.45 |
+
+Raw rows for solid, notification and no panel are in the tables above only.
+
+## Choices made along the way
+
+- Layout keeps every tile at 120x80 when there is room, so a resize can stop before the 10% to 90% limit.
+- Lens tests use a brightness ramp, not stripes, and check the bend over the first 8 pixels: at 12 this lens bends only 1.4 px by design.
+- Reduced glass uses plain blur lookups and 4 samples, without a half-resolution middle. It looks the same as full.
+- The benchmark needs GPU timer queries and has no fallback.
+- `cargo clean` deletes the private Rust and the reference sources, all under `target/`.
+
+## Known gaps from the review
+
+- Extreme gap or position values overflow in debug builds. The config clamps them in Plan 2.
+- Tiles can overlap on monitors of about 20 pixels or less.
+- GPU tests count as passed on a machine without a GPU.
+- `clean_at_screen_edge` sees black but not smears, and redrawing from the cache has no test. The reviewer checked both by hand.
+- The benchmark draws into one buffer. A real screen alternates buffers and redraws a little more, so whole-frame times in motion are somewhat low. It does not check for GPU clock interruptions.
+- No clear error on a GPU limited to GLES 2, none if programs are shared between renderers, and zero shapes are only caught in debug builds.
+- With two built-in panels connected, the first card wins.
