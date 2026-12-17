@@ -319,6 +319,37 @@ fn idle_costs_nothing() {
 }
 
 #[test]
+fn changing_the_rung_looks_like_a_fresh_start() {
+    let Some((mut r, p)) = rig() else { return };
+    let scene =
+        backdrop(
+            &mut r,
+            |x, y| if (x / 8 + y / 8) % 2 == 0 { [240, 60, 30] } else { [10, 40, 200] },
+        );
+    let id = Id::new();
+    // The caller keeps the same commit throughout.
+    let frame = |rung| {
+        let (commit, style) = (CommitCounter::default(), GlassStyle::liquid());
+        [
+            GlassElement::new(p.clone(), id.clone(), commit, vec![panel()], 0.0, style, rung)
+                .into(),
+            place(&scene),
+        ]
+    };
+    for (from, to) in [
+        (Rung::SingleSample, Rung::Full),
+        (Rung::SingleSample, Rung::Reduced),
+        (Rung::Solid, Rung::Full),
+    ] {
+        let mut out = Output::new(&mut r, W, H, Transform::Normal);
+        out.draw(&mut r, 0, &frame(from));
+        out.draw(&mut r, 1, &frame(to));
+        let (switched, fresh) = (out.read(&mut r), render(&mut r, &frame(to)));
+        assert_eq!(switched.max_difference(|x, y| fresh.at(x, y)), 0, "{from:?} to {to:?}");
+    }
+}
+
+#[test]
 fn follows_what_moves_behind_it() {
     let Some((mut r, p)) = rig() else { return };
     let black = backdrop(&mut r, |_, _| [0; 3]);

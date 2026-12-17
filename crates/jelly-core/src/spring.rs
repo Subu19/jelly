@@ -47,6 +47,8 @@ impl Spring {
     /// Uses the exact solution of the damped oscillator, so the result does
     /// not depend on the frame rate and a long frame cannot make it unstable.
     pub fn step(&mut self, target: f32, tuning: Tuning, dt: f32) -> bool {
+        // A clock that jumps back must not leave the spring broken for good.
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let w = std::f32::consts::TAU / tuning.response.max(0.01);
         let z = tuning.damping.clamp(0.05, 1.0);
         let x0 = self.value - target;
@@ -136,6 +138,18 @@ mod tests {
             }
             assert!(steps > 5, "{tuning:?} jumped instead of moving");
             assert_eq!((s.value, s.velocity), (1.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn ignores_broken_time_steps() {
+        for dt in [-3600.0, -1.0, f32::NAN, f32::INFINITY] {
+            let mut spring = Spring::new(0.0);
+            spring.step(100.0, Tuning::SMOOTH, 0.05);
+            spring.step(100.0, Tuning::SMOOTH, dt);
+            assert!((0.0..=110.0).contains(&spring.value), "{dt}: {}", spring.value);
+            spring.step(100.0, Tuning::SMOOTH, 3600.0);
+            assert_eq!(spring.value, 100.0, "never recovers from {dt}");
         }
     }
 

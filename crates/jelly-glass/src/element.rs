@@ -25,7 +25,8 @@ const LEVELS: i32 = 6;
 /// Glass made of 1 to 8 shapes, which melt together when they are closer than
 /// `fuse` pixels. Shapes are in output pixels.
 ///
-/// Give it a new commit whenever the shapes or the style change.
+/// Give it a new commit whenever the shapes or the style change. Changing the
+/// rung needs none.
 pub struct GlassElement {
     programs: Rc<GlassPrograms>,
     id: Id,
@@ -61,6 +62,10 @@ impl GlassElement {
         } else {
             0.0
         };
+        // Each rung captures different blur levels, so changing it has to count
+        // as a change even when the caller's commit stays the same.
+        let count = commit.distance(Some(CommitCounter::default())).unwrap_or(0);
+        let commit = CommitCounter::from(count.wrapping_mul(4).wrapping_add(rung as usize));
         let reach = spill.max(style.outer_refraction * (1.0 + style.dispersion) + style.blur * 2.0);
         GlassElement {
             programs,
