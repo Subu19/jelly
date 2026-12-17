@@ -1011,56 +1011,89 @@ impl Desktop {
         fit(IRect { y: wanted.y - room, ..wanted }, below)
     }
 
-    /// Everything on screen, bottom to top. Other windows are hidden.
+    /// What is on screen, monitor by monitor, bottom to top.
     pub fn placements(&self) -> Vec<Placement> {
-        let mut out = Vec::new();
-        for output in &self.outputs {
-            let mut add = |window, rect, role| {
-                out.push(Placement { window, output: output.id, rect, role });
-            };
-            if let Some(at) = self.find(output.id, output.active) {
-                let ws = &self.workspaces[at];
-                if let Some(id) = ws.fullscreen {
-                    add(id, output.area, Role::Fullscreen);
-                } else {
-                    for (key, tile) in ws.layout.layout(inset(output.usable, self.gap), self.gap) {
-                        let mut stack = ws.tiles[&key].iter();
-                        let Some(top) = stack.next() else { continue };
-                        let room = (tile.h - crate::dwindle::MIN_TILE.1) / EDGE;
-                        let behind: Vec<_> =
-                            stack.take(room.clamp(0, MAX_EDGES) as usize).collect();
-                        let above = behind.len() as i32 * EDGE;
-                        let rect = IRect { y: tile.y + above, h: tile.h - above, ..tile };
-                        for (id, rect, depth) in edges(rect, behind) {
-                            add(id, rect, Role::StackEdge { depth });
-                        }
-                        add(top, rect, Role::Tile);
-                    }
-                }
-                for id in &ws.floats {
-                    if self.in_front(at, *id) && ws.fullscreen != Some(*id) {
-                        add(*id, self.float_rect(*id, output.usable), Role::Float);
-                    }
-                }
+        let shown = |output: &Output| {
+            let mut places = self.placements_on(output.id, output.active);
+            if self.current == Some(output.id) {
+                places.extend(self.deck_placements());
             }
-            if let Some(top) = self.deck.top()
-                && self.deck_open
-                && self.current == Some(output.id)
-            {
-                let rect = self.card_rect(top, output.usable);
-                let behind = self.deck.iter().skip(1).take(MAX_EDGES as usize).collect();
+            places
+        };
+        self.outputs.iter().flat_map(shown).collect()
+    }
+
+    /// The workspaces of a monitor that have windows or are on screen.
+    pub fn numbers(&self, output: OutputId) -> Vec<u8> {
+        let here = self.workspaces.iter().filter_map(|ws| ws.at);
+        let mut numbers: Vec<u8> = here.filter(|(o, _)| *o == output).map(|(_, n)| n).collect();
+        numbers.extend(self.active_workspace(output));
+        numbers.sort_unstable();
+        numbers.dedup();
+        numbers
+    }
+
+    /// Where the windows of a workspace are, or would be if it were on screen.
+    pub fn placements_on(&self, output: OutputId, number: u8) -> Vec<Placement> {
+        let mut out = Vec::new();
+        let (Some(output), Some(at)) = (self.output(output), self.find(output, number)) else {
+            return out;
+        };
+        let mut add = |window, rect, role| {
+            out.push(Placement { window, output: output.id, rect, role });
+        };
+        let ws = &self.workspaces[at];
+        if let Some(id) = ws.fullscreen {
+            add(id, output.area, Role::Fullscreen);
+        } else {
+            for (key, tile) in ws.layout.layout(inset(output.usable, self.gap), self.gap) {
+                let mut stack = ws.tiles[&key].iter();
+                let Some(top) = stack.next() else { continue };
+                let room = (tile.h - crate::dwindle::MIN_TILE.1) / EDGE;
+                let behind: Vec<_> = stack.take(room.clamp(0, MAX_EDGES) as usize).collect();
+                let above = behind.len() as i32 * EDGE;
+                let rect = IRect { y: tile.y + above, h: tile.h - above, ..tile };
                 for (id, rect, depth) in edges(rect, behind) {
-                    add(id, rect, Role::DeckEdge { depth });
+                    add(id, rect, Role::StackEdge { depth });
                 }
-                add(top, rect, Role::DeckCard);
-                for id in &self.deck_history {
-                    if *id != top && self.card_of(*id) == Some(top) {
-                        add(*id, self.float_rect(*id, output.usable), Role::Float);
-                    }
-                }
+                add(top, rect, Role::Tile);
+            }
+        }
+        for id in &ws.floats {
+            if self.in_front(at, *id) && ws.fullscreen != Some(*id) {
+                add(*id, self.float_rect(*id, output.usable), Role::Float);
             }
         }
         out
+    }
+
+    /// The deck on the monitor with focus, if it is open.
+    fn deck_placements(&self) -> Vec<Placement> {
+        let mut out = Vec::new();
+        let output = self.current.and_then(|id| self.output(id));
+        let (true, Some(top), Some(output)) = (self.deck_open, self.deck.top(), output) else {
+            return out;
+        };
+        let mut add = |window, rect, role| {
+            out.push(Placement { window, output: output.id, rect, role });
+        };
+        let rect = self.card_rect(top, output.usable);
+        let behind = self.deck.iter().skip(1).take(MAX_EDGES as usize).collect();
+        for (id, rect, depth) in edges(rect, behind) {
+            add(id, rect, Role::DeckEdge { depth });
+        }
+        add(top, rect, Role::DeckCard);
+        for id in &self.deck_history {
+            if *id != top && self.card_of(*id) == Some(top) {
+                add(*id, self.float_rect(*id, output.usable), Role::Float);
+            }
+        }
+        out
+    }
+
+    /// The area of a monitor, with and without what bars take.
+    pub fn areas(&self, output: OutputId) -> Option<(IRect, IRect)> {
+        self.output(output).map(|o| (o.area, o.usable))
     }
 }
 

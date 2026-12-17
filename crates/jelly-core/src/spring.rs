@@ -67,7 +67,8 @@ impl Spring {
             let (x, v) = (e * (x0 * c + b * s), e * (v0 * c - (z * w * b + wd * x0) * s));
             (x, v, x.hypot((v + z * w * x) / wd))
         };
-        if reach < Self::PRECISION {
+        // Far from zero the steps of an f32 are too coarse to get that close.
+        if reach < Self::PRECISION.max(target.abs() * 4e-6) {
             *self = Self::new(target);
             return false;
         }
@@ -96,6 +97,16 @@ impl SpringRect {
             | self.center[1].step(cy, center, dt)
             | self.size[0].step(target.w, size, dt)
             | self.size[1].step(target.h, size, dt)
+    }
+
+    /// Goes to `rect` at once. `keep` keeps the velocity for when the springs
+    /// take over again.
+    pub fn follow(&mut self, rect: Rect, keep: bool) {
+        let velocity = [self.center[0].velocity, self.center[1].velocity];
+        *self = SpringRect::new(rect);
+        if keep {
+            (self.center[0].velocity, self.center[1].velocity) = (velocity[0], velocity[1]);
+        }
     }
 
     pub fn rect(&self) -> Rect {
@@ -138,6 +149,17 @@ mod tests {
             }
             assert!(steps > 5, "{tuning:?} jumped instead of moving");
             assert_eq!((s.value, s.velocity), (1.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn settles_far_from_zero() {
+        for target in [2560.0, 3840.0, 11520.0] {
+            for tuning in ALL {
+                let mut s = Spring::new(target - 60.0);
+                let steps = (0..400).take_while(|_| s.step(target, tuning, 1.0 / 165.0)).count();
+                assert!(steps < 400, "{tuning:?} never reaches {target}: {s:?}");
+            }
         }
     }
 

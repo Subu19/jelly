@@ -8,3 +8,4 @@ pub mod geom;
 pub mod ipc;
 pub mod spring;
 pub mod stack;
+pub mod stage;
