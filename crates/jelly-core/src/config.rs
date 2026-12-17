@@ -221,6 +221,7 @@ Super+R = resize-mode
 Super+E = turn-split
 Alt+Tab = focus-next
 Super+Tab = workspace-next
+Super+O = overview
 Super+1 = workspace 1
 Super+2 = workspace 2
 Super+3 = workspace 3
@@ -343,7 +344,7 @@ impl Config {
     pub fn key_list(&self) -> Vec<(String, &'static str)> {
         use Action::*;
         use Direction::{Down, Left, Right, Up};
-        let rows: [(&[Action], &str); 24] = [
+        let rows: [(&[Action], &str); 25] = [
             (&[Terminal], "terminal"),
             (&[Launcher], "apps"),
             (&[Close], "close the window"),
@@ -359,6 +360,7 @@ impl Config {
             (&[Workspace(1), Workspace(2), Workspace(3)], "... go to a workspace"),
             (&[SendToWorkspace(1), SendToWorkspace(2), SendToWorkspace(3)], "... send there"),
             (&[WorkspaceNext], "next workspace"),
+            (&[Overview], "all workspaces at once"),
             (&[Deck], "deck, then its next card"),
             (&[DeckMove], "into the deck, or out of it"),
             (&[StackInto], "stack onto the neighbour"),
@@ -426,6 +428,7 @@ fn word(action: &Action) -> &'static str {
         Action::Power => "power",
         Action::ResizeMode => "resize",
         Action::Keys => "keys",
+        Action::Overview => "overview",
         Action::Close => "close",
         Action::Workspace(_) => "workspace",
         Action::SendToWorkspace(_) => "send to workspace",
@@ -455,7 +458,8 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 22] = [
+const PLAIN: [(&str, Action); 23] = [
+    ("overview", Action::Overview),
     ("focus-layer", Action::FocusLayer),
     ("focus-next", Action::FocusNext),
     ("workspace-next", Action::WorkspaceNext),

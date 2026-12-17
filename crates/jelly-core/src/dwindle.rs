@@ -114,6 +114,12 @@ impl Dwindle {
             && self.root.as_mut().is_some_and(|r| r.resize(id, dir, delta) == Some(true))
     }
 
+    /// Moves the edge of `id` that faces `dir` to a pixel of the area. Returns
+    /// `false` if that edge is the edge of the area.
+    pub fn pull(&mut self, id: WindowId, dir: Direction, to: i32, area: IRect, gap: i32) -> bool {
+        self.root.as_mut().is_some_and(|root| root.pull(id, dir, to, area, gap) == Some(true))
+    }
+
     /// Turns the split that holds `id`: side by side becomes one above the
     /// other, and back.
     pub fn turn(&mut self, id: WindowId) -> bool {
@@ -230,6 +236,41 @@ impl Node {
         None
     }
 
+    /// The same with a place for the edge instead of a share.
+    fn pull(
+        &mut self,
+        id: WindowId,
+        dir: Direction,
+        to: i32,
+        area: IRect,
+        gap: i32,
+    ) -> Option<bool> {
+        let areas = match self {
+            Node::Leaf(w) => return (*w == id).then_some(false),
+            Node::Split { .. } => self.halves(area, gap),
+        };
+        let Node::Split { axis, ratio, children } = self else { return None };
+        let (wanted, owner) = match dir {
+            Direction::Right => (Axis::X, 0),
+            Direction::Left => (Axis::X, 1),
+            Direction::Down => (Axis::Y, 0),
+            Direction::Up => (Axis::Y, 1),
+        };
+        let (start, total) = if wanted == Axis::X { (area.x, area.w) } else { (area.y, area.h) };
+        for (side, child) in children.iter_mut().enumerate() {
+            match child.pull(id, dir, to, areas[side], gap) {
+                Some(false) if *axis == wanted && side == owner => {
+                    let first = to - start - if side == 1 { gap } else { 0 };
+                    *ratio = ((first as f32 + 0.5) / (total - gap).max(2) as f32).clamp(0.1, 0.9);
+                    return Some(true);
+                }
+                None => {}
+                found => return found,
+            }
+        }
+        None
+    }
+
     /// The smallest size at which every tile still has [`MIN_TILE`].
     fn min_size(&self, gap: i32) -> (i32, i32) {
         let Node::Split { axis, children, .. } = self else { return MIN_TILE };
@@ -241,13 +282,19 @@ impl Node {
     }
 
     fn place(&self, area: IRect, gap: i32, out: &mut Vec<(WindowId, IRect)>) {
-        let (axis, ratio, children) = match self {
-            Node::Leaf(w) => {
-                out.push((*w, IRect { w: area.w.max(1), h: area.h.max(1), ..area }));
-                return;
+        match self {
+            Node::Leaf(w) => out.push((*w, IRect { w: area.w.max(1), h: area.h.max(1), ..area })),
+            Node::Split { children, .. } => {
+                for (child, area) in children.iter().zip(self.halves(area, gap)) {
+                    child.place(area, gap, out);
+                }
             }
-            Node::Split { axis, ratio, children } => (axis, *ratio, children),
-        };
+        }
+    }
+
+    /// The areas of the children of a split.
+    fn halves(&self, area: IRect, gap: i32) -> [IRect; 2] {
+        let Node::Split { axis, ratio, children } = self else { return [area; 2] };
         let mins = [children[0].min_size(gap), children[1].min_size(gap)];
         let (total, a, b) = match axis {
             Axis::X => (area.w, mins[0].0, mins[1].0),
@@ -273,8 +320,7 @@ impl Node {
                 two.h = space - first;
             }
         }
-        children[0].place(one, gap, out);
-        children[1].place(two, gap, out);
+        [one, two]
     }
 }
 
@@ -323,6 +369,23 @@ mod tests {
         assert_eq!(rect_of(&d, 3, AREA, 0), r(750, 0, 250, 600));
         assert!(!d.turn(WindowId(9)));
         assert!(!tree(1, AREA, 0).turn(WindowId(1)));
+    }
+
+    #[test]
+    fn edges_go_where_they_are_pulled() {
+        let mut d = tree(3, AREA, 8);
+        for (id, dir, to) in [(1, Direction::Right, 333), (3, Direction::Left, 700)] {
+            assert!(d.pull(WindowId(id), dir, to, AREA, 8));
+            let rect = rect_of(&d, id, AREA, 8);
+            assert_eq!(if id == 1 { rect.right() } else { rect.x }, to);
+        }
+        assert!(d.pull(WindowId(2), Direction::Down, 200, AREA, 8));
+        assert_eq!(rect_of(&d, 2, AREA, 8).bottom(), 200);
+        assert!(!d.pull(WindowId(1), Direction::Left, 50, AREA, 8), "the edge of the screen");
+        assert!(!d.pull(WindowId(9), Direction::Right, 50, AREA, 8));
+        // Never past the neighbour.
+        assert!(d.pull(WindowId(1), Direction::Right, 5000, AREA, 8));
+        assert!(rect_of(&d, 2, AREA, 8).w >= MIN_TILE.0);
     }
 
     #[test]

@@ -20,10 +20,14 @@ use crate::{
 const CELL_GAP: f32 = 48.0;
 /// Windows open from and close to this part of their size.
 const SMALL: f32 = 0.86;
+/// Kept free below the overview, for the line of hints.
+const HINTS: i32 = 56;
 
 const CENTER: Tuning = Tuning { response: 0.28, damping: 0.80 };
 const SIZE: Tuning = Tuning { response: 0.34, damping: 0.70 };
 const VIEW: Tuning = Tuning { response: 0.36, damping: 0.88 };
+/// A window under the pointer trails it a little.
+const HELD: Tuning = Tuning { response: 0.09, damping: 1.0 };
 const FADE: Tuning = Tuning { response: 0.20, damping: 1.0 };
 /// The springs stop within 0.002 of their target, which is too rough for
 /// values between 0 and 1.
@@ -116,6 +120,8 @@ pub struct Stage {
     /// Fingers on the touchpad: how far the workspaces are pushed aside, in
     /// screens, or how far the overview is open.
     swipe: Option<Swipe>,
+    /// The window the pointer drags, and where on screen.
+    held: Option<(WindowId, Rect)>,
     /// How far the overview has come.
     over: Fade,
     style: Style,
@@ -210,6 +216,7 @@ impl Stage {
             views: HashMap::new(),
             overview: false,
             swipe: None,
+            held: None,
             over: Fade::new(0.0, 0.0),
             style,
             moving: false,
@@ -249,7 +256,8 @@ impl Stage {
             numbers.push(free);
             numbers.sort_unstable();
         }
-        let cells = grid(usable, numbers.len());
+        let free = IRect { h: (usable.h - HINTS).max(1), ..usable };
+        let cells = grid(free, numbers.len());
         numbers.into_iter().zip(cells).collect()
     }
 
@@ -308,6 +316,17 @@ impl Stage {
             let at = below.map_or(0, |at| at + 1);
             self.actors.insert(at, actor);
         }
+        if let Some((window, rect)) = self.held
+            && let Some(at) = self.actors.iter().position(|a| a.window == window && !a.closing)
+        {
+            let (output, home) = (self.actors[at].output, self.actors[at].home);
+            if let Some((area, _)) = desktop.areas(output) {
+                let area = real(area);
+                self.actors[at].target = back_through(self.view(output, home, area), area, rect);
+            }
+            let actor = self.actors.remove(at);
+            self.actors.push(actor);
+        }
         self.over.target = match self.swipe {
             Some(Swipe::Zoom(zoom)) => zoom.clamp(0.0, 1.0),
             _ => f32::from(u8::from(self.overview)),
@@ -344,8 +363,15 @@ impl Stage {
             if zoom > 0.0 {
                 numbers = cells.iter().map(|(n, _)| *n).collect();
             }
+            let rank = |number| numbers.iter().position(|n| *n == number);
             for number in &numbers {
-                let side = (*number as i32 - active as i32).signum() as f32;
+                let mut side = (*number as i32 - active as i32).signum() as f32;
+                if let Some(Swipe::Sideways(on, _)) = self.swipe
+                    && on == *output
+                    && let (Some(a), Some(b)) = (rank(*number), rank(active))
+                {
+                    side = a as f32 - b as f32;
+                }
                 let mut target = beside(side);
                 if let Some(Swipe::Sideways(on, by)) = self.swipe
                     && on == *output
@@ -360,7 +386,9 @@ impl Stage {
                 let hidden = side != 0.0 && zoom == 0.0 && self.swipe.is_none();
                 let key = (*output, *number);
                 seen.insert(key);
-                let new = || View { rect: SpringRect::new(target), target, beside: hidden };
+                // One that only the overview has comes in from the side.
+                let from = if self.over.get() < 1.0 { beside(side) } else { target };
+                let new = || View { rect: SpringRect::new(from), target, beside: hidden };
                 let view = self.views.entry(key).or_insert_with(new);
                 // Under the fingers it follows at once. From one side to the
                 // other it would cross the screen for nothing.
@@ -458,12 +486,14 @@ impl Stage {
         true
     }
 
-    /// Pushes a window to where the pointer holds it.
-    pub fn hold(&mut self, window: WindowId, rect: Rect) {
-        if let Some(actor) = self.actors.iter_mut().find(|a| a.window == window && !a.closing) {
-            actor.rect.follow(rect, true);
-            self.moving = true;
-        }
+    /// Keeps a window where the pointer holds it, on top of everything, or
+    /// (`None`) lets it go. Call [`Stage::sync`] after it.
+    pub fn hold(&mut self, held: Option<(WindowId, Rect)>) {
+        self.held = held;
+    }
+
+    pub fn held(&self) -> Option<WindowId> {
+        self.held.map(|(window, _)| window)
     }
 
     /// Moves everything by `dt` seconds. Returns `true` while anything moves.
@@ -481,6 +511,8 @@ impl Stage {
         }
         for actor in &mut self.actors {
             let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
+            let held = self.held.is_some_and(|(window, _)| window == actor.window);
+            let center = if held { HELD } else { center };
             moving |= actor.rect.step(actor.target, center, size, dt)
                 | actor.radius.step(radius, FADE, dt)
                 | actor.alpha.step(dt)
@@ -554,7 +586,8 @@ impl Stage {
             })
             .collect();
         // The deck lies over everything, also cards that are leaving.
-        shown.sort_by_key(|s| s.home == Home::Deck);
+        let held = self.held();
+        shown.sort_by_key(|s| (s.home == Home::Deck, held == Some(s.window)));
         shown
     }
 }
@@ -650,6 +683,48 @@ mod tests {
                 let shown: Vec<_> = shown.iter().map(|s| (s.window, s.rect, s.role)).collect();
                 assert_eq!(shown, places);
             }
+        }
+    }
+
+    #[test]
+    fn swiping_shows_only_the_neighbour() {
+        let mut play = Play::new(1);
+        for number in [2, 5] {
+            play.act(Action::Workspace(number));
+            play.open(u64::from(number));
+        }
+        play.act(Action::Workspace(1));
+        play.rest();
+        play.stage.set_swipe(Some(Swipe::Sideways(A, 0.5)));
+        play.sync();
+        play.rest();
+        assert!(play.find(1).is_some() && play.find(2).is_some());
+        assert_eq!(play.find(5), None, "it is two workspaces away");
+        play.stage.set_swipe(None);
+        play.sync();
+        play.rest();
+        play.check();
+    }
+
+    #[test]
+    fn a_held_window_is_on_top_under_the_pointer() {
+        for overview in [false, true] {
+            let mut play = Play::new(3);
+            play.stage.set_overview(overview);
+            play.sync();
+            play.rest();
+            let to = Rect { x: 1200.0, y: 300.0, w: 320.0, h: 200.0 };
+            play.stage.hold(Some((WindowId(1), to)));
+            play.sync();
+            play.rest();
+            let last = *play.shown().last().unwrap();
+            assert_eq!(last.window, WindowId(1));
+            assert!((last.rect.x - to.x).abs() < 0.1 && (last.rect.w - to.w).abs() < 0.1);
+            play.stage.hold(None);
+            play.stage.set_overview(false);
+            play.sync();
+            play.rest();
+            play.check();
         }
     }
 

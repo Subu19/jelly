@@ -6,16 +6,22 @@ use jelly_core::{config::Chord, desktop::Action, dwindle::Direction};
 use smithay::{
     backend::{
         input::{
-            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-            InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-            PointerMotionEvent,
+            AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
+            GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _,
+            InputBackend, InputEvent, InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent,
+            PointerButtonEvent, PointerMotionEvent,
         },
         session::Session,
     },
     desktop::{LayerSurface, layer_map_for_output},
     input::{
         keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState, keysyms},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
+            GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+            GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
+            RelativeMotionEvent,
+        },
     },
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
@@ -91,6 +97,24 @@ fn resize_key(modifiers: &ModifiersState, key: Keysym) -> Option<Option<Directio
     })
 }
 
+/// What plain keys do in the overview.
+fn overview_key(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
+    let dir = match key.raw() {
+        keysyms::KEY_Left | keysyms::KEY_h | keysyms::KEY_j => Direction::Left,
+        keysyms::KEY_Down | keysyms::KEY_k => Direction::Down,
+        keysyms::KEY_Up | keysyms::KEY_l => Direction::Up,
+        keysyms::KEY_Right | keysyms::KEY_semicolon => Direction::Right,
+        number @ keysyms::KEY_1..=keysyms::KEY_9 => {
+            return Some(Action::Workspace((number - keysyms::KEY_0) as u8));
+        }
+        keysyms::KEY_0 => return Some(Action::Workspace(10)),
+        keysyms::KEY_Tab => return Some(Action::FocusNext),
+        keysyms::KEY_Return | keysyms::KEY_Escape => return Some(Action::Overview),
+        _ => return None,
+    };
+    Some(if modifiers.shift { Action::Move(dir) } else { Action::Focus(dir) })
+}
+
 impl Jelly {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
@@ -108,6 +132,67 @@ impl Jelly {
                 self.on_button(event.button_code(), event.state(), Event::time(&event));
             }
             InputEvent::PointerAxis { event } => self.on_axis::<B>(&event),
+            event => self.on_gesture(event),
+        }
+    }
+
+    /// Three fingers are ours, everything else is for apps.
+    fn on_gesture<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        let (pointer, serial) = (self.pointer.clone(), SERIAL_COUNTER.next_serial());
+        match event {
+            InputEvent::GestureSwipeBegin { event } => {
+                self.swiping = event.fingers() == 3;
+                if !self.swiping {
+                    let (time, fingers) = (Event::time(&event), event.fingers());
+                    let event = GestureSwipeBeginEvent { serial, time, fingers };
+                    pointer.gesture_swipe_begin(self, &event);
+                }
+            }
+            InputEvent::GestureSwipeUpdate { event } if self.swiping => {
+                self.swipe_moved(event.delta());
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                let (time, delta) = (Event::time(&event), event.delta());
+                pointer.gesture_swipe_update(self, &GestureSwipeUpdateEvent { time, delta });
+            }
+            InputEvent::GestureSwipeEnd { event } if self.swiping => {
+                self.swiping = false;
+                self.swipe_ended(event.cancelled());
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                let (time, cancelled) = (Event::time(&event), event.cancelled());
+                let event = GestureSwipeEndEvent { serial, time, cancelled };
+                pointer.gesture_swipe_end(self, &event);
+            }
+            InputEvent::GesturePinchBegin { event } => {
+                let (time, fingers) = (Event::time(&event), event.fingers());
+                let event = GesturePinchBeginEvent { serial, time, fingers };
+                pointer.gesture_pinch_begin(self, &event);
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                let event = GesturePinchUpdateEvent {
+                    time: Event::time(&event),
+                    delta: event.delta(),
+                    scale: event.scale(),
+                    rotation: event.rotation(),
+                };
+                pointer.gesture_pinch_update(self, &event);
+            }
+            InputEvent::GesturePinchEnd { event } => {
+                let (time, cancelled) = (Event::time(&event), event.cancelled());
+                let event = GesturePinchEndEvent { serial, time, cancelled };
+                pointer.gesture_pinch_end(self, &event);
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                let (time, fingers) = (Event::time(&event), event.fingers());
+                let event = GestureHoldBeginEvent { serial, time, fingers };
+                pointer.gesture_hold_begin(self, &event);
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                let (time, cancelled) = (Event::time(&event), event.cancelled());
+                let event = GestureHoldEndEvent { serial, time, cancelled };
+                pointer.gesture_hold_end(self, &event);
+            }
             _ => {}
         }
     }
@@ -129,6 +214,7 @@ impl Jelly {
             let Some(key) = key.filter(|_| !modifier) else { return FilterResult::Forward };
             let resize = resize_key(modifiers, key)
                 .filter(|_| jelly.resizing && jelly.exclusive_layer().is_none());
+            let in_overview = jelly.stage.overview() && jelly.exclusive_layer().is_none();
             let action = match emergency(modifiers, key) {
                 Some(Emergency::Quit) => Some(Action::Quit),
                 Some(Emergency::Terminal(number)) => {
@@ -141,11 +227,17 @@ impl Jelly {
                     jelly.held.push((code, None));
                     return FilterResult::Intercept(());
                 }
+                // All plain keys are ours here. Apps must not get them.
+                None if in_overview && !(modifiers.logo || modifiers.ctrl || modifiers.alt) => {
+                    jelly.held.push((code, overview_key(modifiers, key)));
+                    return FilterResult::Intercept(());
+                }
                 None if resize == Some(None) => Some(Action::ResizeMode),
                 None if resize.is_some() => resize.flatten().map(Action::Resize),
                 None => {
                     let action = jelly.config.action(chord(modifiers, key)).cloned();
-                    let inhibited = jelly.inhibitor().is_some_and(|i| i.is_active());
+                    let inhibited =
+                        !in_overview && jelly.inhibitor().is_some_and(|i| i.is_active());
                     // Apps may take the shortcuts, but never the way to close them.
                     let closes = match action {
                         Some(Action::Dismiss) => true,
@@ -229,6 +321,11 @@ impl Jelly {
             self.on_key(code, KeyState::Released, InputTime::now());
         }
         self.held.clear();
+        if self.drag.take().is_some() || self.fingers.is_some() {
+            self.stage.hold(None);
+            self.swipe_ended(true);
+            self.refresh();
+        }
         self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
         self.show_key_list(KeyList::Hidden);
     }
@@ -242,6 +339,9 @@ impl Jelly {
     }
 
     pub fn act(&mut self, action: &Action) {
+        if self.stage.overview() && self.act_in_overview(action) {
+            return;
+        }
         match action {
             Action::Quit => {
                 info!("quitting");
@@ -257,6 +357,7 @@ impl Jelly {
                 let menu = if power { &self.config.power_menu } else { &self.config.launcher };
                 return self.spawn(menu);
             }
+            Action::Overview => return self.set_overview(!self.stage.overview()),
             Action::ResizeMode => {
                 self.resizing = !self.resizing;
                 self.place_panes();
@@ -293,6 +394,10 @@ impl Jelly {
     fn dismiss(&mut self) -> bool {
         if let Some(layer) = self.exclusive_layer() {
             self.dismiss_layer(&layer);
+            return true;
+        }
+        if self.stage.overview() {
+            self.set_overview(false);
             return true;
         }
         // Shortcuts or the pointer, held by an app.
@@ -361,8 +466,15 @@ impl Jelly {
         self.dh.backend_handle().kill_client(app.id(), reason);
     }
 
-    fn on_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+    pub fn on_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
         let pointer = self.pointer.clone();
+        if self.key_list == KeyList::WhileHeld {
+            self.show_key_list(KeyList::Hidden);
+        }
+        self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
+        if !pointer.is_grabbed() && self.press(button, state) {
+            return;
+        }
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             let under = self.under(pointer.current_location());
             self.layer_focus = under.layer.filter(|layer| layer.can_receive_keyboard_focus());
@@ -376,7 +488,7 @@ impl Jelly {
         pointer.frame(self);
     }
 
-    fn move_pointer(&mut self, to: Point<f64, Logical>, time: InputTime) {
+    pub fn move_pointer(&mut self, to: Point<f64, Logical>, time: InputTime) {
         let location = self.clamp_to_screens(to);
         let under = self.under(location).surface;
         self.under_pointer = under.clone();
@@ -384,6 +496,7 @@ impl Jelly {
         pointer.motion(self, under, &MotionEvent { location, serial, time });
         pointer.frame(self);
         self.update_constraint();
+        self.drag_moved();
         self.queue_redraw();
     }
 

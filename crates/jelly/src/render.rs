@@ -99,11 +99,9 @@ impl Perf {
 }
 
 fn share_of(mut times: Vec<f32>, share: f32) -> f32 {
-    {
-        times.sort_by(f32::total_cmp);
-        let at = (times.len() as f32 * share) as usize;
-        times.get(at.min(times.len().saturating_sub(1))).copied().unwrap_or_default()
-    }
+    times.sort_by(f32::total_cmp);
+    let at = (times.len() as f32 * share) as usize;
+    times.get(at.min(times.len().saturating_sub(1))).copied().unwrap_or_default()
 }
 
 pub fn refresh_time(output: &Output) -> Duration {
@@ -125,6 +123,8 @@ impl Jelly {
     pub fn finish_turn(&mut self) {
         for at in 0..self.screens.len() {
             if self.screens[at].redraw == Redraw::Queued {
+                // Once per frame, however often the mouse reports.
+                self.follow_pointer();
                 self.draw(at);
             }
         }

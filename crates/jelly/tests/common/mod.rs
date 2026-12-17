@@ -173,6 +173,13 @@ impl Session {
         outputs
     }
 
+    pub fn workspace(&mut self) -> u8 {
+        match self.ask(&Request::Outputs) {
+            Reply::Outputs(outputs) => outputs.iter().find(|o| o.focused).unwrap().workspace,
+            other => panic!("{other:?}"),
+        }
+    }
+
     pub fn perf(&mut self) -> PerfInfo {
         let Reply::Perf(perf) = self.ask(&Request::Perf) else { panic!() };
         perf
@@ -188,6 +195,32 @@ impl Session {
     pub fn rest(&mut self, apps: &mut [&mut App]) {
         idle(apps, Duration::from_millis(60));
         wait(apps, || !self.perf().moving);
+    }
+
+    pub fn pointer(&mut self, x: i32, y: i32) {
+        let at = Request::Pointer { x: x.into(), y: y.into() };
+        assert_eq!(self.ask(&at), Reply::Ok);
+    }
+
+    pub fn button(&mut self, code: u32, pressed: bool) {
+        assert_eq!(self.ask(&Request::Button { code, pressed }), Reply::Ok);
+    }
+
+    /// Presses a button at one place and lets go at another.
+    pub fn drag(&mut self, code: u32, from: (i32, i32), to: (i32, i32)) {
+        self.pointer(from.0, from.1);
+        self.button(code, true);
+        self.pointer((from.0 + to.0) / 2, (from.1 + to.1) / 2);
+        self.pointer(to.0, to.1);
+        self.button(code, false);
+    }
+
+    /// Swipes with three fingers in small steps.
+    pub fn swipe(&mut self, dx: f64, dy: f64) {
+        for _ in 0..10 {
+            let by = Request::Swipe { dx: dx / 10.0, dy: dy / 10.0 };
+            assert_eq!(self.ask(&by), Reply::Ok);
+        }
     }
 
     pub fn key(&mut self, code: u32, pressed: bool) {

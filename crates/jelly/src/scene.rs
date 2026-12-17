@@ -227,6 +227,12 @@ impl Jelly {
             }
         }
         let over = self.stage.overview_shown();
+        let held = self.stage.held();
+        if over > 0.0
+            && let Some(s) = shown.iter().find(|s| Some(s.window) == held)
+        {
+            self.add_window(&mut p, s);
+        }
         for s in shown.iter().rev().filter(|s| s.home == Home::Deck) {
             self.add_window(&mut p, s);
         }
@@ -332,18 +338,24 @@ impl Jelly {
     fn add_cells(&mut self, p: &mut Painter, id: OutputId, shown: &[Shown]) {
         let over = self.stage.overview_shown();
         let active = self.desktop.active_workspace(id);
-        let cells = self.stage.cells(&self.desktop, id);
+        let mut cells = self.stage.cells(&self.desktop, id);
+        // The one that grows or shrinks covers the others.
+        cells.sort_by_key(|(number, _)| active != Some(*number));
         let corner = self.config.corners;
-        for (number, cell) in cells {
+        let (held, drop) = (self.stage.held(), self.drop_cell());
+        for (number, _) in cells {
             let Some(view) = self.stage.view_of(id, number) else { continue };
             let zoom = view.w / p.size.w as f32;
             let name = if number == 10 { "10".into() } else { number.to_string() };
-            let chosen = active == Some(number);
+            let chosen = drop.map_or(active == Some(number), |drop| drop == (id, number));
             let ink = if chosen { self.config.accent } else { QUIET };
             let width = p.width(&name, 15.0) as f32;
-            let at = (cell.x as f32 + (cell.w as f32 - width) / 2.0, view.y + view.h + 22.0);
+            let at = (view.x + (view.w - width) / 2.0, view.y + view.h + 22.0);
             p.text(&name, 15.0, ink, at, 60, over);
             for s in shown.iter().rev().filter(|s| s.home == Home::Workspace(number)) {
+                if Some(s.window) == held {
+                    continue;
+                }
                 self.add_window(p, s);
             }
             let ids = self.cell_ids.entry((id, number)).or_insert_with(|| [Id::new(), Id::new()]);

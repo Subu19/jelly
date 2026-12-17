@@ -53,6 +53,7 @@ use smithay::{
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         security_context::{SecurityContext, SecurityContextState},
@@ -79,6 +80,7 @@ use crate::{
     backend::Backend,
     cursor::Cursors,
     label::Labels,
+    overview::{Drag, Fingers},
     paint::{Shaders, Still},
     pane::Pane,
     render::{Perf, Redraw},
@@ -217,6 +219,11 @@ pub struct Jelly {
     pub held: Vec<(Keycode, Option<Action>)>,
     /// Plain keys resize the focused window.
     pub resizing: bool,
+    /// A window the pointer moves or resizes.
+    pub drag: Option<Drag>,
+    pub fingers: Option<Fingers>,
+    /// The swipe on the touchpad is ours, not an app's.
+    pub swiping: bool,
     pub key_list: KeyList,
     /// Runs while Super is held alone, before the list of keys shows.
     pub super_timer: Option<RegistrationToken>,
@@ -303,6 +310,7 @@ impl Jelly {
         FractionalScaleManagerState::new::<Jelly>(&dh);
         OutputManagerState::new_with_xdg_output::<Jelly>(&dh);
         PointerConstraintsState::new::<Jelly>(&dh);
+        PointerGesturesState::new::<Jelly>(&dh);
         PresentationState::new::<Jelly>(&dh, clock.id() as u32);
         RelativePointerManagerState::new::<Jelly>(&dh);
         SecurityContextState::new::<Jelly, _>(&dh, trusted);
@@ -357,6 +365,9 @@ impl Jelly {
             key_repeat: KeyRepeat::new(handle.clone()),
             held: Vec::new(),
             resizing: false,
+            drag: None,
+            fingers: None,
+            swiping: false,
             key_list: KeyList::Hidden,
             super_timer: None,
             cursor: CursorImageStatus::default_named(),

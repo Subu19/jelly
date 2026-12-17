@@ -740,6 +740,13 @@ fn a_dead_app_fades_out_too() {
 }
 
 #[test]
+fn the_first_picture_comes_by_itself() {
+    let mut s = session!("");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(s.perf().frames > 0);
+}
+
+#[test]
 fn all_looks_rest_when_nothing_happens() {
     for look in ["liquid", "solid"] {
         let mut s = session!(&format!("look = '{look}'"));
@@ -755,6 +762,159 @@ fn all_looks_rest_when_nothing_happens() {
         assert!(woken < 10, "{look}: woke up {woken} times");
         assert_eq!(s.perf().frames, before.0, "{look}");
     }
+}
+
+// Overview, pointer and fingers
+
+const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
+
+#[test]
+fn the_overview_shows_all_workspaces_and_takes_the_keys() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.act("workspace 2");
+    app.prepare("two");
+    app.set_color(1, [30, 200, 30]);
+    app.show(&mut s, 1, "two");
+    s.act("workspace 1");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let frames = s.window("two").frames;
+
+    s.press("super+o");
+    assert!(s.perf().overview);
+    // Cells: 1 and 2 in use, 3 is free. 1600x900 leaves two above one.
+    let shot = s.screenshot();
+    let colors: Vec<_> = (0..1600)
+        .step_by(20)
+        .flat_map(|x| (0..900).step_by(20).map(move |y| (x, y)))
+        .map(|(x, y)| shot.at(x, y))
+        .collect();
+    let count = |color| colors.iter().filter(|c| **c == color).count();
+    assert!(count(RED) > 50, "{}", count(RED));
+    assert!(count([30, 200, 30]) > 50);
+    app.redraw(1);
+    wait(&mut [&mut app], || s.window("two").frames > frames);
+
+    let typed = app.data.keys.len();
+    s.press("a");
+    s.press("right");
+    assert_eq!(s.workspace(), 2, "arrows go from cell to cell");
+    s.press("return");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(!s.perf().overview);
+    assert_eq!(app.data.keys.len(), typed, "apps saw none of these keys");
+    assert_eq!(s.focused(), "two");
+
+    s.press("super+o");
+    s.press("1");
+    assert!(!s.perf().overview, "a number goes there at once");
+    assert_eq!(s.focused(), "one");
+
+    s.press("super+o");
+    s.press("shift+right");
+    s.press("escape");
+    assert_eq!((s.workspace(), s.focused().as_str()), (2, "one"), "took the window along");
+    assert!(s.window("two").rect.is_some());
+}
+
+#[test]
+fn windows_are_dragged_between_workspaces() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    s.press("super+o");
+    // Two cells side by side: the windows are on 1, 2 is free.
+    s.drag(LEFT, (200, 450), (1200, 450));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(s.perf().overview, "there may be more to move");
+    assert_eq!(s.window("one").role, "hidden");
+    assert_eq!(s.window("two").role, "tile");
+    s.press("2");
+    assert_eq!(s.focused(), "one");
+
+    // A click goes to the window.
+    s.press("super+o");
+    s.pointer(230, 300);
+    s.button(LEFT, true);
+    s.button(LEFT, false);
+    assert!(!s.perf().overview);
+    assert_eq!((s.workspace(), s.focused().as_str()), (1, "two"));
+}
+
+#[test]
+fn super_and_the_mouse_move_and_resize() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    let rect = |s: &mut Session, title: &str| s.window(title).rect.unwrap();
+    let (one, two) = (rect(&mut s, "one"), rect(&mut s, "two"));
+    s.key(SUPER, true);
+    s.drag(LEFT, (300, 400), (1300, 400));
+    assert_eq!((rect(&mut s, "one"), rect(&mut s, "two")), (two, one), "tiles trade places");
+
+    // "two" is on the left now. Its right edge moves.
+    s.drag(RIGHT, (600, 400), (700, 400));
+    assert_eq!(rect(&mut s, "two")[2], one[2] + 100);
+    s.key(SUPER, false);
+    s.act("float");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let [x, y, w, h] = rect(&mut s, "two");
+    s.key(SUPER, true);
+    s.drag(LEFT, (x + 20, y + 20), (x + 60, y + 50));
+    assert_eq!(rect(&mut s, "two"), [x + 40, y + 30, w, h]);
+    s.drag(RIGHT, (x + 45, y + 35), (x + 35, y + 25));
+    assert_eq!(rect(&mut s, "two"), [x + 30, y + 20, w + 10, h + 10]);
+    s.key(SUPER, false);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(s.window("two").size, [w + 10, h + 10]);
+}
+
+#[test]
+fn closing_a_dragged_window_moves_nothing_else() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    s.act("float");
+    s.act("focus-layer");
+    s.act("float");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let two = s.window("two").rect;
+    let [x, y, ..] = s.window("one").rect.unwrap();
+    s.key(SUPER, true);
+    s.pointer(x + 10, y + 10);
+    s.button(LEFT, true);
+    s.pointer(x + 40, y + 40);
+    app.close(0);
+    wait(&mut [&mut app], || s.windows().len() == 1);
+    s.pointer(x + 200, y + 200);
+    s.button(LEFT, false);
+    s.key(SUPER, false);
+    assert_eq!(s.window("two").rect, two);
+}
+
+#[test]
+fn three_fingers_switch_workspaces_and_open_the_overview() {
+    let mut s = session!("look = 'solid'");
+    let mut app = App::open(&mut s, "one");
+    s.act("workspace 4");
+    app.window(&mut s, "four");
+    let go = |s: &mut Session, dx: f64, dy: f64| {
+        s.swipe(dx, dy);
+        assert_eq!(s.ask(&Request::SwipeEnd), Reply::Ok);
+        s.workspace()
+    };
+    assert_eq!(go(&mut s, 60.0, 0.0), 4, "too short");
+    assert_eq!(go(&mut s, 300.0, 0.0), 1);
+    assert_eq!(go(&mut s, 300.0, 0.0), 1, "nothing further left");
+    assert_eq!(go(&mut s, -300.0, 0.0), 4);
+    assert_eq!(go(&mut s, -300.0, 0.0), 5, "a fresh one");
+    assert_eq!(go(&mut s, -300.0, 0.0), 5, "one empty workspace is enough");
+    go(&mut s, 0.0, -200.0);
+    assert!(s.perf().overview);
+    go(&mut s, 0.0, 200.0);
+    assert!(!s.perf().overview);
+    s.rest(&mut [&mut app]);
 }
 
 // Apps among each other

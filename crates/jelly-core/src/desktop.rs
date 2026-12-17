@@ -43,6 +43,8 @@ pub enum Action {
     Terminal,
     Launcher,
     Power,
+    /// Shows all workspaces at once, and back.
+    Overview,
     /// Plain keys resize until Enter.
     ResizeMode,
     /// Shows the list of keys.
@@ -530,6 +532,12 @@ impl Desktop {
         self.current
     }
 
+    pub fn focus_output(&mut self, output: OutputId) {
+        if self.output(output).is_some() {
+            self.current = Some(output);
+        }
+    }
+
     /// The number of the workspace a monitor shows.
     pub fn active_workspace(&self, output: OutputId) -> Option<u8> {
         self.output(output).map(|o| o.active)
@@ -620,17 +628,21 @@ impl Desktop {
         None
     }
 
-    /// Takes the focused window out of its place. Returns it with its
-    /// dialogs; a focused dialog takes its parent along.
     fn take_focused(&mut self) -> Option<Vec<WindowId>> {
-        let id = self.focused()?;
-        let group: Vec<WindowId> = if self.deck_open {
+        self.take(self.focused()?)
+    }
+
+    /// Takes a window out of its place. Returns it with its dialogs; a dialog
+    /// takes its parent along.
+    fn take(&mut self, id: WindowId) -> Option<Vec<WindowId>> {
+        let at = self.workspace_of(id);
+        let group: Vec<WindowId> = if at.is_none() {
             let card = self.card_of(id)?;
             let rest = self.deck_history.iter().copied();
             let rest = rest.filter(|w| *w != card && self.card_of(*w) == Some(card));
             std::iter::once(card).chain(rest).collect()
         } else {
-            let ws = &self.workspaces[self.active()?];
+            let ws = &self.workspaces[at?];
             let mut root = id;
             while let Some(parent) = self.windows[&root].parent
                 && ws.floats.contains(&root)
@@ -652,6 +664,43 @@ impl Desktop {
             self.attach(at, *id, i > 0);
         }
         self.tidy();
+    }
+
+    /// Moves a window to a workspace, with its dialogs. What is on screen
+    /// stays. Returns `false` if it is there already.
+    pub fn send(&mut self, id: WindowId, output: OutputId, number: u8) -> bool {
+        let here = self.workspace_of(id).and_then(|at| self.workspaces[at].at);
+        if here == Some((output, number)) || number == 0 || self.output(output).is_none() {
+            return false;
+        }
+        let Some(group) = self.take(id) else { return false };
+        let at = self.workspace(output, number);
+        self.put(at, &group);
+        true
+    }
+
+    /// Lets two tiles of the same workspace trade places.
+    pub fn swap(&mut self, a: WindowId, b: WindowId) -> bool {
+        let Some(at) = self.workspace_of(a).filter(|_| a != b) else { return false };
+        let ws = &mut self.workspaces[at];
+        let (Some(a), Some(b)) = (ws.tile_of(a), ws.tile_of(b)) else { return false };
+        ws.fullscreen.is_none() && ws.layout.swap(a, b)
+    }
+
+    /// Puts the focused window somewhere, if it floats or is a card.
+    pub fn place_focused(&mut self, rect: IRect) -> bool {
+        let usable = self.current.and_then(|id| self.output(id)).map(|output| output.usable);
+        let Some(usable) = usable else { return false };
+        self.change_float(|_| IRect { x: rect.x - usable.x, y: rect.y - usable.y, ..rect })
+    }
+
+    /// Moves an edge of the focused tile to a pixel on screen.
+    pub fn pull_focused(&mut self, dir: Direction, to: i32) -> bool {
+        let (Some(at), Some(id)) = (self.active(), self.focused()) else { return false };
+        let area = inset(self.usable(at), self.gap);
+        let ws = &mut self.workspaces[at];
+        let key = ws.tile_of(id).filter(|_| ws.fullscreen.is_none());
+        key.is_some_and(|key| ws.layout.pull(key, dir, to, area, self.gap))
     }
 
     // Actions
@@ -732,6 +781,7 @@ impl Desktop {
             | Action::Launcher
             | Action::Power
             | Action::ResizeMode
+            | Action::Overview
             | Action::Keys
             | Action::Screenshot
             | Action::Lock

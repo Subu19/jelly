@@ -6,6 +6,7 @@ mod handlers;
 mod input;
 mod ipc;
 mod label;
+mod overview;
 mod paint;
 mod pane;
 mod render;
@@ -164,6 +165,8 @@ fn run(options: Options) -> Res<()> {
         x11::start(&mut jelly);
     }
     info!("ready on {}", jelly.socket.display());
+    // The first picture must not wait until something happens.
+    jelly.finish_turn();
     event_loop.run(None, &mut jelly, Jelly::finish_turn)?;
     Ok(())
 }

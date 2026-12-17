@@ -175,18 +175,19 @@ impl Jelly {
         }
         self.placements = self.desktop.placements();
         let focused = self.desktop.focused();
+        let seen = self.seen_places();
         for win in &mut self.windows {
             let active = focused == Some(win.id);
             win.urgent &= !active;
             let toplevel = win.window.toplevel().expect("only Wayland windows are added");
-            let place = self.placements.iter().find(|p| p.window == win.id);
+            let place = seen.iter().find(|p| p.window == win.id);
             instruct(toplevel, place, self.desktop.picks_own_size(win.id), active);
             toplevel.send_pending_configure();
         }
         for screen in &self.screens {
             for win in &self.windows {
                 let here = |p: &&Placement| p.window == win.id && p.output == screen.id;
-                let place = self.placements.iter().find(here).filter(|p| p.drawn_in_full());
+                let place = seen.iter().find(here).filter(|p| p.drawn_in_full());
                 output_update(&screen.output, place.map(|_| win.window.bbox()), win.surface());
             }
         }
@@ -308,7 +309,10 @@ impl Jelly {
 
     /// The same order as in drawing, front to back.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
-        let Some(screen) = self.screen_at(at) else { return Under::default() };
+        let Some(screen) = self.screen_at(at).filter(|_| self.drag.is_none()) else {
+            return Under::default();
+        };
+        let overview = self.stage.overview();
         // Asked first, because it needs the same map.
         let full = self.hides_panels(screen.id);
         let map = layer_map_for_output(&screen.output);
@@ -326,6 +330,7 @@ impl Jelly {
 
         on_layers(Layer::Overlay)
             .or_else(|| if full { None } else { on_layers(Layer::Top) })
+            .or_else(|| overview.then(Under::default))
             .or_else(|| {
                 places().filter(|p| p.drawn_in_full()).find_map(|place| {
                     let win = self.win(place.window)?;

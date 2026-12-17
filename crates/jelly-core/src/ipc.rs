@@ -27,6 +27,21 @@ pub enum Request {
         code: u32,
         pressed: bool,
     },
+    /// Moves the pointer. Only works in test runs, like the next three.
+    Pointer {
+        x: f64,
+        y: f64,
+    },
+    Button {
+        code: u32,
+        pressed: bool,
+    },
+    /// Three fingers move on the touchpad, until `SwipeEnd`.
+    Swipe {
+        dx: f64,
+        dy: f64,
+    },
+    SwipeEnd,
     /// Lets milliseconds pass for everything that moves. Only works in test
     /// runs.
     Step(u64),
@@ -83,6 +98,8 @@ pub struct PerfInfo {
     pub gpu_ms_p95: f32,
     /// Something is in motion right now.
     pub moving: bool,
+    /// All workspaces are shown.
+    pub overview: bool,
 }
 
 #[cfg(test)]

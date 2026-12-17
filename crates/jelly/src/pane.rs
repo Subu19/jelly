@@ -25,9 +25,9 @@ pub struct Pane {
 pub fn style(look: Look, scale: f32) -> GlassStyle {
     let style = match look {
         Look::Liquid => GlassStyle {
-            tint: [0.020, 0.045, 0.060, 0.52],
-            blur: 5.0,
-            range: (0.02, 0.62),
+            tint: [0.020, 0.045, 0.060, 0.34],
+            blur: 3.0,
+            range: (0.03, 0.66),
             ..GlassStyle::liquid()
         },
         Look::Solid => GlassStyle { tint: [0.055, 0.085, 0.105, 1.0], ..GlassStyle::solid() },

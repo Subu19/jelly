@@ -15,7 +15,7 @@ use jelly_core::{
     ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo},
 };
 use smithay::{
-    backend::input::{InputTime, KeyState},
+    backend::input::{ButtonState, InputTime, KeyState},
     desktop::Window,
     reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
@@ -135,6 +135,7 @@ impl Jelly {
                 gpu_ms_p50: self.perf.gpu(0.5),
                 gpu_ms_p95: self.perf.gpu(0.95),
                 moving: self.moving,
+                overview: self.stage.overview(),
             }),
             Request::Version => Reply::Version(env!("CARGO_PKG_VERSION").into()),
             Request::Screenshot(path) => {
@@ -157,14 +158,29 @@ impl Jelly {
                 }
                 Reply::Ok
             }
+            Request::Pointer { x, y } if testing => {
+                self.move_pointer((x, y).into(), InputTime::now());
+                Reply::Ok
+            }
+            Request::Button { code, pressed } if testing => {
+                let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
+                self.on_button(code, state, InputTime::now());
+                Reply::Ok
+            }
+            Request::Swipe { dx, dy } if testing => {
+                self.swipe_moved((dx, dy).into());
+                Reply::Ok
+            }
+            Request::SwipeEnd if testing => {
+                self.swipe_ended(false);
+                Reply::Ok
+            }
             Request::Step(ms) if testing => {
                 self.step(Duration::from_millis(ms));
                 self.queue_redraw();
                 Reply::Ok
             }
-            Request::Key { .. } | Request::Monitor { .. } | Request::Step(_) => {
-                Reply::Error("only works in test runs".into())
-            }
+            _ => Reply::Error("only works in test runs".into()),
         }
     }
 
