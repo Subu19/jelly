@@ -132,6 +132,9 @@ impl Jelly {
                 missed: self.perf.missed,
                 cpu_ms_p50: self.perf.cpu(0.5),
                 cpu_ms_p95: self.perf.cpu(0.95),
+                gpu_ms_p50: self.perf.gpu(0.5),
+                gpu_ms_p95: self.perf.gpu(0.95),
+                moving: self.moving,
             }),
             Request::Version => Reply::Version(env!("CARGO_PKG_VERSION").into()),
             Request::Screenshot(path) => {
@@ -154,7 +157,12 @@ impl Jelly {
                 }
                 Reply::Ok
             }
-            Request::Key { .. } | Request::Monitor { .. } => {
+            Request::Step(ms) if testing => {
+                self.step(Duration::from_millis(ms));
+                self.queue_redraw();
+                Reply::Ok
+            }
+            Request::Key { .. } | Request::Monitor { .. } | Request::Step(_) => {
                 Reply::Error("only works in test runs".into())
             }
         }

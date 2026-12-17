@@ -181,7 +181,7 @@ impl Jelly {
             return false;
         }
         match self.windows.iter().find(|win| win.surface() == root) {
-            Some(win) => self.placements.iter().any(|p| p.window == win.id && p.drawn_in_full()),
+            Some(win) => self.visible.iter().any(|(_, id)| *id == win.id),
             None => true,
         }
     }

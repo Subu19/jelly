@@ -6,10 +6,14 @@ mod handlers;
 mod input;
 mod ipc;
 mod label;
+mod paint;
+mod pane;
 mod render;
+mod scene;
 mod state;
 mod supervisor;
 mod tty;
+mod wall;
 mod windows;
 mod x11;
 
@@ -66,6 +70,8 @@ pub struct Options {
     x11: bool,
     /// Accept messages that only make sense in tests.
     pub test: bool,
+    /// Time only passes when a test says so.
+    pub manual_time: bool,
 }
 
 fn options(args: &[String]) -> Res<Options> {
@@ -84,6 +90,7 @@ fn options(args: &[String]) -> Res<Options> {
             "--heartbeat" => options.heartbeat = true,
             "--x11" => options.x11 = true,
             "--test" => options.test = true,
+            "--manual-time" => options.manual_time = true,
             "--headless" => {
                 let size = value()?.split_once('x').and_then(|(w, h)| {
                     let size = (w.parse().ok()?, h.parse().ok()?);
@@ -148,6 +155,7 @@ fn run(options: Options) -> Res<()> {
         (None, Some(size)) => Headless::start(&mut jelly, size)?,
         (None, None) => Nested::start(&event_loop, &mut jelly)?,
     }
+    wall::start(&mut jelly)?;
     let _socket = ipc::listen(&mut jelly)?;
     if let Err(error) = watch_config(&mut jelly) {
         info!("changes to the config need a restart: {error}");

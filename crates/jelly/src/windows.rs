@@ -29,6 +29,7 @@ use smithay::{
 
 use crate::{
     handlers::{has_picture, root_of},
+    scene::{Ghost, title_of},
     state::{Jelly, Win, area, rect},
 };
 
@@ -142,8 +143,9 @@ impl Jelly {
         if window.toplevel().is_some_and(wants_fullscreen) {
             self.desktop.set_fullscreen(id, true);
         }
-        let rim = std::array::from_fn(|_| Id::new());
-        self.windows.push(Win { id, window, urgent: false, frames: 0, strip: Id::new(), rim });
+        let (strip, halo) = (Id::new(), Id::new());
+        let last = Vec::new();
+        self.windows.push(Win { id, window, urgent: false, frames: 0, strip, halo, last });
         self.refresh();
     }
 
@@ -151,6 +153,11 @@ impl Jelly {
         let Some(at) = self.windows.iter().position(|win| win.surface() == surface) else { return };
         let win = self.windows.remove(at);
         self.desktop.close(win.id);
+        if self.stage.close(win.id) {
+            let (title, size) = (title_of(&win.window), win.window.geometry().size);
+            let Win { id, strip, halo, last: parts, .. } = win;
+            self.ghosts.push(Ghost { id, title, size, parts, strip, halo });
+        }
         self.refresh();
     }
 
@@ -186,6 +193,9 @@ impl Jelly {
         self.update_focus();
         self.update_pointer();
         self.update_constraint();
+        self.place_panes();
+        let outputs: Vec<OutputId> = self.screens.iter().map(|screen| screen.id).collect();
+        self.stage.sync(&self.desktop, &outputs);
         self.queue_redraw();
     }
 

@@ -663,6 +663,100 @@ fn holding_super_shows_the_keys() {
     assert_eq!(look(&mut s).changed(&plain), 0);
 }
 
+// Looks
+
+#[test]
+fn windows_have_round_corners_and_the_wallpaper_shows() {
+    let mut s = session!("look = 'solid'");
+    let mut app = App::open(&mut s, "one");
+    s.rest(&mut [&mut app]);
+    let shot = s.screenshot();
+    let [x, y, w, h] = s.window("one").rect.unwrap();
+    for (x, y) in [(x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1)] {
+        assert_ne!(shot.at(x, y), RED, "the corner at {x},{y}");
+    }
+    for (x, y) in [(x + 20, y), (x, y + 20), (x + w - 1, y + h - 20), (x + 6, y + 6)] {
+        assert_eq!(shot.at(x, y), RED, "{x},{y}");
+    }
+    s.act("fullscreen");
+    s.rest(&mut [&mut app]);
+    let shot = s.screenshot();
+    assert_eq!((shot.at(0, 0), shot.at(1599, 899)), (RED, RED), "nothing round in fullscreen");
+}
+
+#[test]
+fn windows_move_and_fade_in_time() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::open(&mut s, "one");
+    s.step(2000);
+    app.prepare("two");
+    app.set_color(1, [30, 200, 30]);
+    app.show(&mut s, 1, "two");
+    let soon = Duration::from_millis(60);
+    idle(&mut [&mut app], soon);
+    s.step(40);
+    let early = s.screenshot();
+    let [x, y, w, h] = s.window("two").rect.unwrap();
+    let middle = early.at(x + w / 2, y + h / 2);
+    assert!(middle != [30, 200, 30] && middle[1] > 60, "half there: {middle:?}");
+    s.step(2000);
+    let there = s.screenshot();
+    assert_eq!(there.at(x + w / 2, y + h / 2), [30, 200, 30]);
+
+    // Keys count at once, whatever is still on its way.
+    s.act("focus left");
+    assert_eq!(s.focused(), "one");
+    app.close(1);
+    wait(&mut [&mut app], || s.windows().len() == 1);
+    idle(&mut [&mut app], soon);
+    s.step(30);
+    let fading = s.screenshot().at(x + w - 60, y + h / 2);
+    assert!(fading[1] > fading[0] && fading != [30, 200, 30], "still fading: {fading:?}");
+    s.step(2000);
+    assert_eq!(s.screenshot().at(x + w - 60, y + h / 2), RED, "the other took the space");
+}
+
+#[test]
+fn a_dead_app_fades_out_too() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::open(&mut s, "only");
+    s.step(2000);
+    let full = s.screenshot();
+    assert_eq!(full.at(800, 450), RED);
+    let mut watcher = App::connect(&s);
+    app.toplevel(0).set_title("bye".into());
+    app.run();
+    drop(app);
+    wait(&mut [&mut watcher], || s.windows().is_empty());
+    s.step(30);
+    let half = s.screenshot().at(800, 450);
+    assert!(half != RED && half[0] > 80, "{half:?}");
+    s.step(2000);
+    assert!(s.screenshot().at(800, 450) != half);
+}
+
+#[test]
+fn all_looks_rest_when_nothing_happens() {
+    for look in ["liquid", "solid"] {
+        let mut s = session!(&format!("look = '{look}'"));
+        let mut app = App::open(&mut s, "one");
+        app.window(&mut s, "two");
+        s.act("deck-move");
+        s.act("deck");
+        s.rest(&mut [&mut app]);
+        idle(&mut [&mut app], Duration::from_millis(100));
+        let before = (s.perf().frames, s.wakeups());
+        idle(&mut [&mut app], Duration::from_secs(1));
+        let woken = s.wakeups() - before.1;
+        assert!(woken < 10, "{look}: woke up {woken} times");
+        assert_eq!(s.perf().frames, before.0, "{look}");
+    }
+}
+
 // Apps among each other
 
 #[test]

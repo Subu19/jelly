@@ -50,7 +50,8 @@ use tracing::{error, info, warn};
 
 use crate::{
     backend::{Backend, Drawn, Feedback},
-    render::{BACKGROUND, Redraw, Scene, refresh_time},
+    paint::Scene,
+    render::{BACKGROUND, Redraw, refresh_time},
     state::{Jelly, Screen},
 };
 
@@ -180,6 +181,7 @@ impl Tty {
         }));
         let render = main.node_with_type(NodeType::Render).and_then(Result::ok);
         jelly.announce_buffers(render.or(Some(main)));
+        jelly.prepare_drawing()?;
         jelly.add_card(main, opened)?;
         for (node, path) in devices.into_iter().filter(|(node, _)| *node != main) {
             jelly.open_card(node, &path);

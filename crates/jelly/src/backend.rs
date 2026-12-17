@@ -26,7 +26,8 @@ use smithay::{
 };
 
 use crate::{
-    render::{BACKGROUND, Scene, refresh_time},
+    paint::Scene,
+    render::{BACKGROUND, refresh_time},
     state::{Jelly, Screen},
     tty::Tty,
 };
@@ -123,6 +124,7 @@ impl Headless {
         let headless = Headless { renderer, targets: HashMap::new() };
         jelly.backend = Backend::Headless(Box::new(headless));
         jelly.announce_buffers(None);
+        jelly.prepare_drawing()?;
         Headless::plug(jelly, "test-1", size);
         Ok(())
     }
@@ -163,6 +165,7 @@ impl Nested {
         let tracker = OutputDamageTracker::from_output(&output);
         jelly.backend = Backend::Window(Box::new(Nested { backend, tracker }));
         jelly.announce_buffers(None);
+        jelly.prepare_drawing()?;
         jelly.add_screen(output.clone());
         let source =
             event_loop.handle().insert_source(events, move |event, _, jelly| match event {

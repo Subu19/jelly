@@ -1,0 +1,391 @@
+//! What can be on a screen, and the shaders that draw it.
+
+use std::rc::Rc;
+
+use jelly_glass::{GlassElement, GlassPrograms};
+use smithay::{
+    backend::renderer::{
+        element::{
+            Element, Id, Kind, RenderElement, UnderlyingStorage,
+            memory::MemoryRenderBufferRenderElement,
+            render_elements,
+            solid::SolidColorRenderElement,
+            surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
+            utils::{CropRenderElement, RescaleRenderElement},
+        },
+        gles::{
+            GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture,
+            Uniform, UniformName, UniformType,
+        },
+        utils::{CommitCounter, DamageSet, OpaqueRegions},
+    },
+    utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap},
+};
+
+/// Moved, stretched and cut to a part of the screen.
+pub type Fitted<E> = CropRenderElement<RescaleRenderElement<E>>;
+
+render_elements! {
+    pub Scene<=GlesRenderer>;
+    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Window=Rounded<Fitted<WaylandSurfaceRenderElement<GlesRenderer>>>,
+    Ghost=Rounded<Fitted<Still>>,
+    Picture=MemoryRenderBufferRenderElement<GlesRenderer>,
+    Plain=SolidColorRenderElement,
+    Still=Still,
+    Frame=Frame,
+    Glass=GlassElement,
+}
+
+pub struct Shaders {
+    pub glass: Rc<GlassPrograms>,
+    rounded: GlesTexProgram,
+    frame: GlesPixelProgram,
+    pub wall: GlesPixelProgram,
+}
+
+impl Shaders {
+    pub fn new(renderer: &mut GlesRenderer) -> Result<Shaders, Box<dyn std::error::Error>> {
+        let name = |name, kind| UniformName::new(name, kind);
+        let shape = include_str!("shape.glsl");
+        let rounded = include_str!("rounded.frag").replace("//_SHAPE_", shape);
+        let frame = include_str!("frame.frag").replace("//_SHAPE_", shape);
+        let rounded_names = [name("u_rect", UniformType::_4f), name("u_look", UniformType::_2f)];
+        let frame_names = [
+            name("u_fill", UniformType::_4f),
+            name("u_edge", UniformType::_4f),
+            name("u_look", UniformType::_4f),
+        ];
+        Ok(Shaders {
+            glass: Rc::new(GlassPrograms::new(renderer)?),
+            rounded: renderer.compile_custom_texture_shader(rounded, &rounded_names)?,
+            frame: renderer.compile_custom_pixel_shader(frame, &frame_names)?,
+            wall: renderer.compile_custom_pixel_shader(include_str!("wall.frag"), &[])?,
+        })
+    }
+
+    /// Rounds the corners of `clip`, in output pixels.
+    pub fn round<E: Element>(
+        &self,
+        inner: E,
+        clip: Rectangle<f64, Physical>,
+        radius: f32,
+        zoom: f32,
+    ) -> Rounded<E> {
+        Rounded { inner, clip, radius, zoom, program: self.rounded.clone() }
+    }
+
+    pub fn frame(
+        &self,
+        id: Id,
+        place: Rectangle<f64, Physical>,
+        radius: f32,
+        look: FrameLook,
+    ) -> Frame {
+        Frame { id, place, radius, look, program: self.frame.clone() }
+    }
+}
+
+/// Counts as another version for every other set of values.
+pub fn fingerprint(values: impl Iterator<Item = f32>) -> CommitCounter {
+    let hash = values.fold(17u64, |hash, value| {
+        (hash ^ u64::from(value.to_bits())).wrapping_mul(0x0100_0000_01b3).rotate_left(23)
+    });
+    CommitCounter::from(hash as usize)
+}
+
+/// How far corners reach along the edges, see shape.glsl.
+fn corner_reach(radius: f32) -> f64 {
+    f64::from(radius) * 1.35
+}
+
+/// Cuts an element to a rectangle with round corners.
+pub struct Rounded<E> {
+    inner: E,
+    clip: Rectangle<f64, Physical>,
+    radius: f32,
+    /// Below 1 it is drawn smaller than it is and needs more samples.
+    zoom: f32,
+    program: GlesTexProgram,
+}
+
+impl<E: Element> Element for Rounded<E> {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.inner.src()
+    }
+
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+
+    /// Without the corners, where something behind shows.
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        let place = self.inner.geometry(scale);
+        let reach = corner_reach(self.radius);
+        let (from, to) = (self.clip.loc, self.clip.loc + self.clip.size);
+        let part = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            let (x0, y0) = (x0.ceil() as i32, y0.ceil() as i32);
+            let (w, h) = ((x1.floor() as i32 - x0).max(0), (y1.floor() as i32 - y0).max(0));
+            Rectangle::<i32, Physical>::new((x0, y0).into(), (w, h).into())
+        };
+        let bands = [
+            part(from.x, from.y + reach, to.x, to.y - reach),
+            part(from.x + reach, from.y, to.x - reach, from.y + reach),
+            part(from.x + reach, to.y - reach, to.x - reach, to.y),
+        ];
+        let regions = self.inner.opaque_regions(scale);
+        let cut = regions.iter().flat_map(|region| {
+            let region = Rectangle::new(region.loc + place.loc, region.size);
+            bands.iter().filter_map(move |band| band.intersection(region))
+        });
+        cut.filter(|r| !r.is_empty()).map(|r| Rectangle::new(r.loc - place.loc, r.size)).collect()
+    }
+
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Rounded<E> {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let (from, to) = (self.clip.loc, self.clip.loc + self.clip.size);
+        let place = [from.x as f32, from.y as f32, to.x as f32, to.y as f32];
+        let uniforms = vec![
+            Uniform::new("u_rect", jelly_glass::on_framebuffer(frame, place)),
+            Uniform::new("u_look", (self.radius, self.zoom)),
+        ];
+        frame.override_default_tex_program(self.program.clone(), uniforms);
+        let result = self.inner.draw(frame, src, dst, damage, opaque_regions, cache);
+        frame.clear_tex_program_override();
+        result
+    }
+}
+
+/// A texture that does not change any more, like the last picture of a window
+/// that was closed.
+#[derive(Clone, Debug)]
+pub struct Still {
+    id: Id,
+    texture: GlesTexture,
+    src: Rectangle<f64, Buffer>,
+    place: Rectangle<f64, Physical>,
+    transform: Transform,
+    alpha: f32,
+    opaque: bool,
+}
+
+impl Still {
+    pub fn new(
+        id: Id,
+        texture: GlesTexture,
+        place: Rectangle<f64, Physical>,
+        opaque: bool,
+    ) -> Still {
+        use smithay::backend::renderer::Texture;
+        let src = Rectangle::from_size(texture.size().to_f64());
+        Still { id, texture, src, place, transform: Transform::Normal, alpha: 1.0, opaque }
+    }
+
+    /// What a window shows, relative to `origin`.
+    pub fn of_surface(
+        element: &WaylandSurfaceRenderElement<GlesRenderer>,
+        origin: Point<i32, Physical>,
+        scale: f64,
+    ) -> Option<Still> {
+        let WaylandSurfaceTexture::Texture(texture) = element.texture() else { return None };
+        let mut place = element.geometry(scale.into());
+        place.loc -= origin;
+        Some(Still {
+            id: Id::new(),
+            texture: texture.clone(),
+            src: element.src(),
+            place: place.to_f64(),
+            transform: element.transform(),
+            alpha: 1.0,
+            opaque: false,
+        })
+    }
+
+    pub fn at(&self, origin: Point<i32, Physical>, alpha: f32) -> Still {
+        let mut still = self.clone();
+        still.place.loc += origin.to_f64();
+        still.alpha = alpha;
+        still
+    }
+}
+
+impl Element for Still {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        CommitCounter::default()
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.src
+    }
+
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.place.to_i32_round()
+    }
+
+    fn transform(&self) -> Transform {
+        self.transform
+    }
+
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        let whole = Rectangle::from_size(self.geometry(scale).size);
+        if self.opaque && self.alpha >= 1.0 {
+            OpaqueRegions::from_slice(&[whole])
+        } else {
+            OpaqueRegions::default()
+        }
+    }
+
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+}
+
+impl RenderElement<GlesRenderer> for Still {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let (texture, transform) = (&self.texture, self.transform);
+        frame.render_texture_from_to(
+            texture,
+            src,
+            dst,
+            damage,
+            opaque_regions,
+            transform,
+            self.alpha,
+            None,
+            &[],
+        )
+    }
+
+    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+        None
+    }
+}
+
+/// Colors are not premultiplied. Lengths are in output pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameLook {
+    pub fill: [f32; 4],
+    /// The line around it, outside.
+    pub edge: [f32; 4],
+    pub edge_width: f32,
+    /// Strength and reach of the shadow.
+    pub shadow: f32,
+    pub reach: f32,
+    pub alpha: f32,
+}
+
+/// A rectangle with round corners, a line around it and a shadow.
+pub struct Frame {
+    id: Id,
+    place: Rectangle<f64, Physical>,
+    radius: f32,
+    look: FrameLook,
+    program: GlesPixelProgram,
+}
+
+impl Frame {
+    fn pad(&self) -> f64 {
+        f64::from(self.look.reach.max(self.look.edge_width + 1.0)).ceil()
+    }
+}
+
+impl Element for Frame {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    /// Made of everything that changes the picture but not its place.
+    fn current_commit(&self) -> CommitCounter {
+        let look = &self.look;
+        let sizes = [self.radius, look.edge_width, look.shadow, look.reach, look.alpha];
+        let within = self.place.loc - self.place.loc.to_i32_floor::<i32>().to_f64();
+        let part =
+            [within.x as f32, within.y as f32, self.place.size.w as f32, self.place.size.h as f32];
+        let all = look.fill.iter().chain(&look.edge).chain(&sizes).chain(&part);
+        fingerprint(all.copied())
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        let size = self.geometry(1.0.into()).size;
+        Rectangle::from_size((f64::from(size.w), f64::from(size.h)).into())
+    }
+
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        let pad = self.pad();
+        let mut place = self.place;
+        place.loc -= Point::from((pad, pad));
+        place.size += Size::from((2.0 * pad, 2.0 * pad));
+        place.to_i32_up()
+    }
+}
+
+impl RenderElement<GlesRenderer> for Frame {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let look = &self.look;
+        let uniforms = [
+            Uniform::new("u_fill", look.fill),
+            Uniform::new("u_edge", look.edge),
+            Uniform::new("u_look", (self.radius, look.edge_width, look.shadow, self.pad() as f32)),
+        ];
+        let size: Size<i32, Buffer> = (dst.size.w, dst.size.h).into();
+        let program = &self.program;
+        frame.render_pixel_shader_to(program, src, dst, size, Some(damage), look.alpha, &uniforms)
+    }
+}

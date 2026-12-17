@@ -206,6 +206,7 @@ impl Jelly {
 
     fn show_key_list(&mut self, list: KeyList) {
         self.key_list = list;
+        self.place_panes();
         self.queue_redraw();
     }
 
@@ -258,6 +259,7 @@ impl Jelly {
             }
             Action::ResizeMode => {
                 self.resizing = !self.resizing;
+                self.place_panes();
                 return self.queue_redraw();
             }
             Action::Keys => {

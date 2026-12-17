@@ -27,6 +27,9 @@ pub enum Request {
         code: u32,
         pressed: bool,
     },
+    /// Lets milliseconds pass for everything that moves. Only works in test
+    /// runs.
+    Step(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +79,10 @@ pub struct PerfInfo {
     pub missed: u64,
     pub cpu_ms_p50: f32,
     pub cpu_ms_p95: f32,
+    pub gpu_ms_p50: f32,
+    pub gpu_ms_p95: f32,
+    /// Something is in motion right now.
+    pub moving: bool,
 }
 
 #[cfg(test)]

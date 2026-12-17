@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 jelly-core = { path = "../jelly-core" }
 jelly-glass = { path = "../jelly-glass" }
 png = "0.18"

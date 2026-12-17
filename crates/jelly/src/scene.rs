@@ -1,0 +1,547 @@
+//! Everything on a monitor, from front to back.
+
+use jelly_core::{
+    config::Look,
+    desktop::{Action, OutputId, Role},
+    dwindle::WindowId,
+    geom::Rect,
+    stage::{Home, Shown},
+};
+use jelly_glass::Rung;
+use smithay::{
+    backend::renderer::{
+        element::{
+            Id, Kind,
+            memory::MemoryRenderBufferRenderElement,
+            solid::SolidColorRenderElement,
+            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+            utils::{CropRenderElement, RescaleRenderElement},
+        },
+        gles::GlesRenderer,
+        utils::CommitCounter,
+    },
+    desktop::{PopupManager, Window, layer_map_for_output},
+    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Scale, Size},
+    wayland::{compositor::with_states, shell::wlr_layer::Layer},
+};
+use tracing::warn;
+
+use crate::{
+    label::Labels,
+    paint::{Fitted, FrameLook, Scene, Shaders, Still},
+    state::{Jelly, KeyList, area},
+};
+
+const STRIP: [f32; 4] = [0.075, 0.120, 0.145, 1.0];
+const URGENT: [f32; 4] = [0.98, 0.32, 0.40, 1.0];
+const TEXT: [u8; 3] = [236, 240, 238];
+const QUIET: [u8; 3] = [160, 178, 180];
+/// The list of keys: size of the text and height of a row.
+const KEY_TEXT: f32 = 15.0;
+const KEY_ROW: i32 = 28;
+const PANE_RADIUS: f32 = 26.0;
+
+/// A window that is closed but still fades out.
+pub struct Ghost {
+    pub id: WindowId,
+    pub title: String,
+    pub size: Size<i32, Logical>,
+    pub parts: Vec<Still>,
+    pub strip: Id,
+    pub halo: Id,
+}
+
+pub fn title_of(window: &Window) -> String {
+    let (app, title) = crate::ipc::names(window);
+    if title.is_empty() { app } else { title }
+}
+
+/// One monitor while its scene is put together.
+struct Painter<'a> {
+    renderer: &'a mut GlesRenderer,
+    shaders: &'a Shaders,
+    labels: &'a mut Labels,
+    scene: Vec<Scene>,
+    corner: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    scale: f64,
+}
+
+impl Painter<'_> {
+    fn point(&self, at: Point<f64, Logical>) -> Point<i32, Physical> {
+        (at - self.corner.to_f64()).to_physical_precise_round(self.scale)
+    }
+
+    fn rect(&self, rect: Rect) -> Rectangle<f64, Physical> {
+        let loc = Point::<f64, Logical>::from((rect.x.into(), rect.y.into()));
+        let size = Size::<f64, Logical>::from((rect.w.into(), rect.h.into()));
+        Rectangle::new(loc - self.corner.to_f64(), size).to_physical(self.scale)
+    }
+
+    fn surfaces(
+        &mut self,
+        surface: &WlSurface,
+        at: Point<i32, Physical>,
+        alpha: f32,
+    ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+        let kind = Kind::ScanoutCandidate;
+        render_elements_from_surface_tree(self.renderer, surface, at, self.scale, alpha, kind)
+    }
+
+    fn popups(&mut self, root: &WlSurface, at: Point<i32, Logical>) {
+        for (popup, offset) in PopupManager::popups_for_surface(root) {
+            let at = self.point((at + offset - popup.geometry().loc).to_f64());
+            let parts = self.surfaces(popup.wl_surface(), at, 1.0);
+            self.scene.extend(parts.into_iter().map(Scene::from));
+        }
+    }
+
+    fn layers(&mut self, output: &Output, kind: Layer) {
+        let map = layer_map_for_output(output);
+        for layer in map.layers_on(kind).rev() {
+            let Some(place) = map.layer_geometry(layer) else { continue };
+            let at = self.corner + place.loc;
+            self.popups(layer.wl_surface(), at);
+            let at = self.point(at.to_f64());
+            let parts = self.surfaces(layer.wl_surface(), at, 1.0);
+            self.scene.extend(parts.into_iter().map(Scene::from));
+        }
+    }
+
+    /// Draws a line of text with its left end in the middle of `at`.
+    fn text(
+        &mut self,
+        text: &str,
+        px: f32,
+        color: [u8; 3],
+        at: (f32, f32),
+        width: i32,
+        alpha: f32,
+    ) {
+        if let Some((picture, size)) = self.labels.get(text, px, color, width, self.scale) {
+            let at = Point::<f64, Logical>::from((
+                at.0.into(),
+                f64::from(at.1) - f64::from(size.h) / 2.0,
+            ));
+            let at = self.point(at).to_f64();
+            let (renderer, alpha) = (&mut *self.renderer, Some(alpha));
+            let element = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                at,
+                &picture,
+                alpha,
+                None,
+                Some(size),
+                Kind::Unspecified,
+            );
+            self.scene.extend(element.ok().map(Scene::from));
+        }
+    }
+
+    fn width(&mut self, text: &str, px: f32) -> i32 {
+        self.labels.get(text, px, TEXT, self.size.w, self.scale).map_or(0, |(_, size)| size.w)
+    }
+
+    fn frame(&mut self, id: &Id, rect: Rect, radius: f32, look: FrameLook) {
+        let (rect, scale) = (self.rect(rect), self.scale as f32);
+        let look =
+            FrameLook { edge_width: look.edge_width * scale, reach: look.reach * scale, ..look };
+        self.scene.push(self.shaders.frame(id.clone(), rect, radius * scale, look).into());
+    }
+
+    /// Cuts a part of a window to where the window is, stretched by `by`.
+    fn fitted<E: smithay::backend::renderer::element::Element>(
+        &self,
+        part: E,
+        clip: Rectangle<f64, Physical>,
+        by: Scale<f64>,
+    ) -> Option<Fitted<E>> {
+        let part = RescaleRenderElement::from_element(part, clip.loc.to_i32_round(), by);
+        CropRenderElement::from_element(part, self.scale, clip.to_i32_round())
+    }
+}
+
+/// `[r, g, b]` as the shaders take it.
+fn paint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
+    let part = |v: u8| f32::from(v) / 255.0;
+    [part(r), part(g), part(b), alpha]
+}
+
+fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+impl Jelly {
+    /// How much work glass may take right now.
+    pub fn rung(&self) -> Rung {
+        match self.config.look {
+            Look::Solid | Look::Minimal => Rung::Solid,
+            Look::Liquid if !self.moving => Rung::Full,
+            Look::Liquid if self.perf.is_slow() => Rung::SingleSample,
+            Look::Liquid => Rung::Reduced,
+        }
+    }
+
+    /// Everything on a monitor, front to back. [`Jelly::under`] has the same
+    /// order.
+    pub fn scene(&mut self, renderer: &mut GlesRenderer, at: usize, cursor: bool) -> Vec<Scene> {
+        let Some(shaders) = self.shaders.clone() else { return Vec::new() };
+        let mut labels = std::mem::take(&mut self.labels);
+        let screen = &self.screens[at];
+        let (id, output) = (screen.id, screen.output.clone());
+        let place = screen.area();
+        let mut p = Painter {
+            renderer,
+            shaders: &shaders,
+            labels: &mut labels,
+            scene: Vec::new(),
+            corner: place.loc,
+            size: place.size,
+            scale: output.current_scale().fractional_scale(),
+        };
+        if cursor {
+            self.add_cursor(&mut p);
+        }
+        let current = self.desktop.current_output() == Some(id);
+        if current {
+            self.add_panes(&mut p);
+        }
+        p.layers(&output, Layer::Overlay);
+        if !self.hides_panels(id) {
+            p.layers(&output, Layer::Top);
+        }
+        let shown = self.stage.picture(&self.desktop, id);
+        self.visible.retain(|(on, _)| *on != id);
+        self.visible.extend(shown.iter().filter(|s| s.content > 0.0).map(|s| (id, s.window)));
+        if self.stage.overview_shown() < 0.5 {
+            for place in self.placements.iter().rev() {
+                if place.output == id
+                    && place.drawn_in_full()
+                    && let Some(win) = self.win(place.window)
+                {
+                    p.popups(win.surface(), area(place.rect).loc);
+                }
+            }
+        }
+        let over = self.stage.overview_shown();
+        for s in shown.iter().rev().filter(|s| s.home == Home::Deck) {
+            self.add_window(&mut p, s);
+        }
+        if over > 0.0 {
+            self.add_cells(&mut p, id, &shown);
+        } else {
+            for s in shown.iter().rev().filter(|s| s.home != Home::Deck) {
+                self.add_window(&mut p, s);
+            }
+        }
+        p.layers(&output, Layer::Bottom);
+        p.layers(&output, Layer::Background);
+        self.add_wall(&mut p, &output, id, over);
+        let scene = p.scene;
+        self.labels = labels;
+        scene
+    }
+
+    fn add_window(&mut self, p: &mut Painter, s: &Shown) {
+        let minimal = self.config.look == Look::Minimal;
+        let (strip, halo, title, size, urgent);
+        let found = self.windows.iter().position(|win| win.id == s.window);
+        let ghost = self.ghosts.iter().position(|ghost| ghost.id == s.window);
+        if let Some(win) = found.map(|at| &self.windows[at]) {
+            (strip, halo, urgent) = (win.strip.clone(), win.halo.clone(), win.urgent);
+            title = if s.content < 1.0 { title_of(&win.window) } else { String::new() };
+            size = win.natural_size((s.size.0 as i32, s.size.1 as i32).into());
+        } else if let Some(ghost) = ghost.map(|at| &self.ghosts[at]) {
+            (strip, halo, urgent) = (ghost.strip.clone(), ghost.halo.clone(), false);
+            (title, size) = (ghost.title.clone(), ghost.size);
+        } else {
+            return;
+        }
+        let clip = p.rect(s.rect);
+        let radius = s.radius * p.scale as f32;
+
+        let label = s.alpha * (1.0 - s.content);
+        if label > 0.004 {
+            let middle = s.rect.y + s.rect.h.min(28.0) / 2.0;
+            p.text(&title, 13.0, QUIET, (s.rect.x + 14.0, middle), s.rect.w as i32 - 28, label);
+            let look = FrameLook { fill: STRIP, alpha: label, ..FrameLook::default() };
+            p.frame(&strip, s.rect, s.radius.min(s.rect.h / 2.0), look);
+        }
+        let alpha = s.alpha * s.content;
+        if alpha > 0.004 {
+            let by = Scale::from((
+                f64::from(s.rect.w) / f64::from(size.w.max(1)),
+                f64::from(s.rect.h) / f64::from(size.h.max(1)),
+            ));
+            let origin: Point<i32, Physical> = clip.loc.to_i32_round();
+            if let Some(win) = found.map(|at| &mut self.windows[at]) {
+                let inset = win.window.geometry().loc.to_physical_precise_round(p.scale);
+                let parts = p.surfaces(win.surface(), origin - inset, alpha);
+                let still = |part| Still::of_surface(part, origin, p.scale);
+                win.last = parts.iter().filter_map(still).collect();
+                // Alone on the screen it can go to the display directly.
+                let plain = radius == 0.0 && by == Scale::from(1.0);
+                let covers = s.role == Role::Fullscreen && size == p.size;
+                for part in parts {
+                    if plain && covers && win.window.geometry().loc == Point::default() {
+                        p.scene.push(Scene::Surface(part));
+                    } else if let Some(part) = p.fitted(part, clip, by) {
+                        p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
+                    }
+                }
+            } else if let Some(ghost) = ghost.map(|at| &self.ghosts[at]) {
+                for part in &ghost.parts {
+                    if let Some(part) = p.fitted(part.at(origin, alpha), clip, by) {
+                        p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
+                    }
+                }
+            }
+        }
+        if s.role == Role::Fullscreen && s.at_rest {
+            return;
+        }
+        let floats = !matches!(s.role, Role::Tile | Role::StackEdge { .. });
+        let edge = if urgent { URGENT } else { [1.0, 1.0, 1.0, if minimal { 0.0 } else { 0.13 }] };
+        let look = FrameLook {
+            fill: [0.0; 4],
+            edge: mix(edge, paint(self.config.accent, 1.0), s.focus),
+            edge_width: (1.0 + s.focus) * s.zoom.max(0.5),
+            shadow: if minimal {
+                0.0
+            } else if floats {
+                0.55
+            } else {
+                0.34
+            },
+            reach: if minimal {
+                0.0
+            } else if floats {
+                40.0
+            } else {
+                18.0
+            } * s.zoom,
+            alpha: s.alpha,
+        };
+        p.frame(&halo, s.rect, s.radius.min(s.rect.h / 2.0), look);
+    }
+
+    /// The workspaces as small pictures, side by side.
+    fn add_cells(&mut self, p: &mut Painter, id: OutputId, shown: &[Shown]) {
+        let over = self.stage.overview_shown();
+        let active = self.desktop.active_workspace(id);
+        let cells = self.stage.cells(&self.desktop, id);
+        let corner = self.config.corners;
+        for (number, cell) in cells {
+            let Some(view) = self.stage.view_of(id, number) else { continue };
+            let zoom = view.w / p.size.w as f32;
+            let name = if number == 10 { "10".into() } else { number.to_string() };
+            let chosen = active == Some(number);
+            let ink = if chosen { self.config.accent } else { QUIET };
+            let width = p.width(&name, 15.0) as f32;
+            let at = (cell.x as f32 + (cell.w as f32 - width) / 2.0, view.y + view.h + 22.0);
+            p.text(&name, 15.0, ink, at, 60, over);
+            for s in shown.iter().rev().filter(|s| s.home == Home::Workspace(number)) {
+                self.add_window(p, s);
+            }
+            let ids = self.cell_ids.entry((id, number)).or_insert_with(|| [Id::new(), Id::new()]);
+            let [back, halo] = ids.clone();
+            let clip = p.rect(view);
+            let radius = corner * 1.4 * zoom.max(0.4);
+            if let Some(wall) = self.wall_texture(p, back, clip) {
+                let by = Scale::from(1.0);
+                if let Some(wall) = p.fitted(wall, clip, by) {
+                    let round = radius * p.scale as f32 * over;
+                    p.scene.push(p.shaders.round(wall, clip, round, zoom).into());
+                }
+            }
+            let (faint, accent) = ([1.0, 1.0, 1.0, 0.16], paint(self.config.accent, 1.0));
+            let look = FrameLook {
+                edge: if chosen { accent } else { faint },
+                edge_width: if chosen { 3.0 } else { 1.0 },
+                shadow: 0.5,
+                reach: 44.0,
+                alpha: over,
+                ..FrameLook::default()
+            };
+            p.frame(&halo, view, radius, look);
+        }
+    }
+
+    fn wall_texture(
+        &mut self,
+        p: &mut Painter,
+        id: Id,
+        place: Rectangle<f64, Physical>,
+    ) -> Option<Still> {
+        let size: Size<i32, Physical> = p.size.to_f64().to_physical(p.scale).to_i32_round();
+        match self.wall.get(p.renderer, &p.shaders.wall, size) {
+            Ok(texture) => Some(Still::new(id, texture, place, true)),
+            Err(error) => {
+                warn!("no wallpaper: {error}");
+                None
+            }
+        }
+    }
+
+    fn add_wall(&mut self, p: &mut Painter, output: &Output, id: OutputId, over: f32) {
+        let ids = self.cell_ids.entry((id, 0)).or_insert_with(|| [Id::new(), Id::new()]);
+        let [back, shade] = ids.clone();
+        let Some(mode) = output.current_mode() else { return };
+        let size = output.current_transform().transform_size(mode.size);
+        if over > 0.0 {
+            let dark = [0.0, 0.0, 0.0, 0.62 * over];
+            let version = CommitCounter::from((over * 1000.0) as usize);
+            let whole = Rectangle::from_size(size);
+            let kind = Kind::Unspecified;
+            p.scene.push(SolidColorRenderElement::new(shade, whole, version, dark, kind).into());
+        }
+        let whole = Rectangle::from_size(size.to_f64());
+        let wall = self.wall_texture(p, back, whole);
+        p.scene.extend(wall.map(Scene::from));
+    }
+
+    /// The list of keys and the line of hints. They say where they want to be
+    /// in [`Jelly::place_panes`].
+    fn add_panes(&mut self, p: &mut Painter) {
+        let (look, rung) = (self.config.look, self.rung());
+        if self.keys_pane.shown() {
+            let (list, place) = self.key_list_place();
+            let alpha = self.keys_pane.text();
+            for (row, (keys, what)) in list.iter().enumerate() {
+                let y = place.y + 20.0 + (row as f32 + 0.5) * KEY_ROW as f32;
+                p.text(keys, KEY_TEXT, TEXT, (place.x + 32.0, y), 220, alpha);
+                p.text(what, KEY_TEXT, QUIET, (place.x + 256.0, y), 380, alpha);
+            }
+            let glass = self.keys_pane.glass(p.shaders, look, rung, p.corner, p.scale as f32);
+            p.scene.extend(glass.map(Scene::from));
+        }
+        if self.hint_pane.shown() {
+            let place = self.hint_pane.place();
+            let at = (place.x + 24.0, place.y + place.h / 2.0);
+            let alpha = self.hint_pane.text();
+            p.text(&self.hint, KEY_TEXT, TEXT, at, place.w as i32, alpha);
+            let glass = self.hint_pane.glass(p.shaders, look, rung, p.corner, p.scale as f32);
+            p.scene.extend(glass.map(Scene::from));
+        }
+    }
+
+    fn key_list_place(&self) -> (Vec<(String, &'static str)>, Rect) {
+        let list = self.config.key_list();
+        let current = self.desktop.current_output();
+        let screen = self.screens.iter().find(|s| Some(s.id) == current);
+        let on = screen.map(|s| s.area()).unwrap_or_default();
+        let (w, h) = (660.0, list.len() as f32 * KEY_ROW as f32 + 40.0);
+        let x = on.loc.x as f32 + (on.size.w as f32 - w) / 2.0;
+        let y = on.loc.y as f32 + (on.size.h as f32 - h) / 2.0;
+        (list, Rect { x: x.round(), y: y.round(), w, h })
+    }
+
+    /// Opens, moves and closes the panes to match what is going on.
+    pub fn place_panes(&mut self) {
+        let jelly = self.config.jelly;
+        let keys = (self.key_list != KeyList::Hidden).then(|| self.key_list_place().1);
+        self.keys_pane.set(keys, PANE_RADIUS, jelly);
+        let hint = self.hint_text();
+        let current = self.desktop.current_output();
+        let screen = self.screens.iter().find(|s| Some(s.id) == current);
+        let place = hint.zip(screen).map(|(hint, screen)| {
+            let (on, scale) = (screen.area(), screen.output.current_scale().fractional_scale());
+            let label = self.labels.get(&hint, KEY_TEXT, TEXT, on.size.w - 64, scale);
+            let (w, h) = (label.map_or(0, |(_, size)| size.w) as f32 + 48.0, 44.0);
+            self.hint = hint;
+            let x = on.loc.x as f32 + (on.size.w as f32 - w) / 2.0;
+            let y = (on.loc.y + on.size.h) as f32 - h - 20.0;
+            Rect { x: x.round(), y, w, h }
+        });
+        self.hint_pane.set(place, 22.0, jelly);
+        if !self.animates() {
+            self.keys_pane.settle();
+            self.hint_pane.settle();
+        }
+    }
+
+    /// What the keys do right now, for when that is not plain.
+    fn hint_text(&self) -> Option<String> {
+        if self.resizing {
+            return Some("Resizing:   arrows or J K L ;      Enter  done".into());
+        }
+        if self.stage.overview() {
+            return Some(
+                "arrows or numbers  workspace      Tab  window      Enter  go there".into(),
+            );
+        }
+        if self.desktop.deck_open() {
+            let more = if self.desktop.deck().len() > 1 { "next card" } else { "put away" };
+            let keys = [
+                (Action::Deck, more),
+                (Action::DeckMove, "make it a tile"),
+                (Action::Dismiss, "put away"),
+            ];
+            return Some(self.keys_line(&keys));
+        }
+        let current = self.desktop.current_output()?;
+        let empty = !self.placements.iter().any(|p| p.output == current);
+        empty.then(|| {
+            self.keys_line(&[
+                (Action::Terminal, "terminal"),
+                (Action::Launcher, "apps"),
+                (Action::Deck, "deck"),
+                (Action::Dismiss, "power"),
+                (Action::Keys, "all keys"),
+            ])
+        })
+    }
+
+    /// The keys for some actions as one line, with a word for each.
+    fn keys_line(&self, actions: &[(Action, &str)]) -> String {
+        let part = |(action, word): &(Action, &str)| {
+            let (keys, _) = self.config.hints(std::slice::from_ref(action)).pop()?;
+            Some(format!("{keys}  {word}"))
+        };
+        actions.iter().filter_map(part).collect::<Vec<_>>().join("      ")
+    }
+
+    fn add_cursor(&mut self, p: &mut Painter) {
+        if matches!(&self.cursor, CursorImageStatus::Surface(surface) if !surface.alive()) {
+            self.cursor = CursorImageStatus::default_named();
+        }
+        self.drag_icon = self.drag_icon.take().filter(|icon| icon.alive());
+        let (at, scale) = (self.pointer.current_location() - p.corner.to_f64(), p.scale);
+        let tree = |renderer: &mut GlesRenderer, surface: &WlSurface, at: Point<f64, Logical>| {
+            let at: Point<i32, Physical> = at.to_physical_precise_round(scale);
+            render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, Kind::Cursor)
+        };
+        match self.cursor.clone() {
+            CursorImageStatus::Hidden => {}
+            CursorImageStatus::Named(icon) => {
+                let (image, hotspot) = self.cursors.get(icon);
+                let at: Point<f64, Physical> = (at - hotspot.to_f64()).to_physical(scale);
+                let cursor = MemoryRenderBufferRenderElement::from_buffer(
+                    p.renderer,
+                    at,
+                    &image,
+                    None,
+                    None,
+                    None,
+                    Kind::Cursor,
+                );
+                p.scene.extend(cursor.ok().map(Scene::from));
+            }
+            CursorImageStatus::Surface(surface) => {
+                let hotspot = with_states(&surface, |states| {
+                    let data = states.data_map.get::<CursorImageSurfaceData>();
+                    data.map(|data| data.lock().unwrap().hotspot).unwrap_or_default()
+                });
+                let cursor = tree(p.renderer, &surface, at - hotspot.to_f64());
+                p.scene.extend(cursor);
+            }
+        }
+        if let Some(icon) = self.drag_icon.clone() {
+            let icon = tree(p.renderer, &icon, at);
+            p.scene.extend(icon);
+        }
+    }
+}

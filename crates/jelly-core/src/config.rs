@@ -62,6 +62,12 @@ pub struct Config {
     pub gap: i32,
     /// 0 is calm, 1 is full jelly.
     pub jelly: f32,
+    /// How round the corners of windows are.
+    pub corners: f32,
+    /// A picture. `None`: our own.
+    pub wallpaper: Option<PathBuf>,
+    /// Marks the window in use, and what is chosen.
+    pub accent: [u8; 3],
     pub terminal: String,
     pub launcher: String,
     /// Shown by the dismiss key when nothing is open.
@@ -88,6 +94,9 @@ struct File {
     look: Look,
     gap: i32,
     jelly: f32,
+    corners: f32,
+    wallpaper: Option<PathBuf>,
+    accent: String,
     terminal: String,
     launcher: String,
     power_menu: String,
@@ -103,6 +112,9 @@ impl Default for File {
             look: Look::Liquid,
             gap: 8,
             jelly: 1.0,
+            corners: 14.0,
+            wallpaper: None,
+            accent: "#ffb570".into(),
             terminal: "alacritty".into(),
             launcher: "rofi -show drun".into(),
             power_menu: POWER_MENU.into(),
@@ -286,6 +298,11 @@ impl Config {
             look: file.look,
             gap: file.gap.clamp(0, 64),
             jelly: if file.jelly.is_nan() { 1.0 } else { file.jelly.clamp(0.0, 1.0) },
+            corners: if file.corners.is_nan() { 14.0 } else { file.corners.clamp(0.0, 40.0) },
+            wallpaper: file.wallpaper.map(|path| in_home(&path)),
+            accent: color(&file.accent).ok_or_else(|| {
+                ConfigError(format!("`{}` is not a color like #ffb570", file.accent))
+            })?,
             terminal: file.terminal,
             launcher: file.launcher,
             power_menu: file.power_menu,
@@ -367,6 +384,20 @@ impl Config {
         list.push(("Ctrl+Alt+Backspace".into(), "quit Jelly at once"));
         list.push(("Ctrl+Alt+F1".into(), "back to another session"));
         list
+    }
+}
+
+fn color(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6 && d.is_ascii())?;
+    let part = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some([part(0)?, part(2)?, part(4)?])
+}
+
+/// `~/` is the home folder, as in a shell.
+fn in_home(path: &std::path::Path) -> PathBuf {
+    match (path.strip_prefix("~"), std::env::var_os("HOME")) {
+        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => path.to_owned(),
     }
 }
 
@@ -549,6 +580,15 @@ mod tests {
     fn none_removes_a_key() {
         let config = parse("[keys]\n\"Super+H\" = \"none\"").unwrap();
         assert_eq!(action(&config, "Super+H"), None);
+    }
+
+    #[test]
+    fn colors_are_read_or_refused() {
+        let config = |text: &str| Config::parse(text, names);
+        assert_eq!(config("accent = '#01Ff80'").unwrap().accent, [1, 255, 128]);
+        for wrong in ["red", "#12345", "#12345g", "#é234", "ffffff"] {
+            assert!(config(&format!("accent = '{wrong}'")).is_err(), "{wrong}");
+        }
     }
 
     #[test]

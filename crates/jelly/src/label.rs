@@ -21,22 +21,18 @@ struct Key {
 
 pub type Label = (MemoryRenderBuffer, Size<i32, Logical>);
 
+#[derive(Default)]
 pub struct Labels {
     /// Finding the fonts takes a moment, so it starts early, on the side.
     loading: Option<JoinHandle<FontSystem>>,
     fonts: Option<FontSystem>,
-    glyphs: SwashCache,
+    glyphs: Option<SwashCache>,
     cached: HashMap<Key, Label>,
 }
 
 impl Labels {
     pub fn new() -> Labels {
-        Labels {
-            loading: Some(std::thread::spawn(FontSystem::new)),
-            fonts: None,
-            glyphs: SwashCache::new(),
-            cached: HashMap::new(),
-        }
+        Labels { loading: Some(std::thread::spawn(FontSystem::new)), ..Labels::default() }
     }
 
     /// Draws one line of text, cut off at `max_width`. Sizes are in logical
@@ -75,19 +71,26 @@ impl Labels {
         }
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         let ink = Color::rgb(color[0], color[1], color[2]);
-        buffer.draw(fonts, &mut self.glyphs, ink, |x, y, gw, gh, color| {
-            for (x, y) in (y..y + gh as i32).flat_map(|y| (x..x + gw as i32).map(move |x| (x, y))) {
-                if x < 0 || y < 0 || x >= w || y >= h {
-                    continue;
+        buffer.draw(
+            fonts,
+            self.glyphs.get_or_insert_with(SwashCache::new),
+            ink,
+            |x, y, gw, gh, color| {
+                for (x, y) in
+                    (y..y + gh as i32).flat_map(|y| (x..x + gw as i32).map(move |x| (x, y)))
+                {
+                    if x < 0 || y < 0 || x >= w || y >= h {
+                        continue;
+                    }
+                    let at = ((y * w + x) * 4) as usize;
+                    let [r, g, b, a] = color.as_rgba().map(u32::from);
+                    for (pixel, value) in pixels[at..at + 4].iter_mut().zip([r, g, b, 255]) {
+                        let over = value * a / 255 + u32::from(*pixel) * (255 - a) / 255;
+                        *pixel = over.min(255) as u8;
+                    }
                 }
-                let at = ((y * w + x) * 4) as usize;
-                let [r, g, b, a] = color.as_rgba().map(u32::from);
-                for (pixel, value) in pixels[at..at + 4].iter_mut().zip([r, g, b, 255]) {
-                    let over = value * a / 255 + u32::from(*pixel) * (255 - a) / 255;
-                    *pixel = over.min(255) as u8;
-                }
-            }
-        });
+            },
+        );
         let picture = MemoryRenderBuffer::from_slice(
             &pixels,
             Fourcc::Abgr8888,

@@ -1,19 +1,23 @@
 //! Everything the compositor knows, and how it starts.
 
 use std::{
+    collections::HashMap,
     ffi::OsString,
     path::PathBuf,
     process::{Command, Stdio},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use jelly_core::{
-    config::Config,
+    config::{Config, Look},
     desktop::{Action, Desktop, OutputId, Placement},
     dwindle::WindowId,
     geom::IRect,
+    stage::{Stage, Style},
 };
+use jelly_glass::GpuTimer;
 use smithay::{
     backend::{
         allocator::{Format, dmabuf::Dmabuf},
@@ -39,7 +43,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Clock, Logical, Monotonic, Point, Rectangle},
+    utils::{Clock, Logical, Monotonic, Point, Rectangle, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
@@ -75,7 +79,11 @@ use crate::{
     backend::Backend,
     cursor::Cursors,
     label::Labels,
+    paint::{Shaders, Still},
+    pane::Pane,
     render::{Perf, Redraw},
+    scene::Ghost,
+    wall::Wall,
 };
 
 /// A window that has drawn itself at least once.
@@ -87,12 +95,26 @@ pub struct Win {
     pub frames: u64,
     /// Identifies its title strip to the damage tracker.
     pub strip: Id,
-    pub rim: [Id; 4],
+    /// The same for its edge and shadow.
+    pub halo: Id,
+    /// What it showed last, for fading out.
+    pub last: Vec<Still>,
 }
 
 impl Win {
     pub fn surface(&self) -> &WlSurface {
         self.window.toplevel().expect("only Wayland windows are added").wl_surface()
+    }
+
+    /// The size its picture stands for. Until the app has drawn itself at the
+    /// size we asked for, the old picture gets stretched. After that the app
+    /// decides: a terminal may leave out half a letter.
+    pub fn natural_size(&self, asked: Size<i32, Logical>) -> Size<i32, Logical> {
+        let toplevel = self.window.toplevel().expect("only Wayland windows are added");
+        let answered = toplevel.with_committed_state(|state| {
+            state.is_some_and(|state| state.size.is_none_or(|size| size == asked))
+        });
+        if answered { asked } else { self.window.geometry().size }
     }
 }
 
@@ -165,6 +187,24 @@ pub struct Jelly {
     pub next_id: u64,
     pub screens: Vec<Screen>,
     pub popups: PopupManager,
+    /// Where everything is drawn, on its way to where it belongs.
+    pub stage: Stage,
+    /// Something is on its way.
+    pub moving: bool,
+    /// When things last moved. `None` while all is at rest.
+    pub last_step: Option<Instant>,
+    /// Windows with a picture on screen, from the last scenes.
+    pub visible: Vec<(OutputId, WindowId)>,
+    pub ghosts: Vec<Ghost>,
+    pub keys_pane: Pane,
+    pub hint_pane: Pane,
+    pub hint: String,
+    pub wall: Wall,
+    /// Identify the workspaces in the overview to the damage tracker. Number
+    /// 0 is the wallpaper itself.
+    pub cell_ids: HashMap<(OutputId, u8), [Id; 2]>,
+    pub shaders: Option<Rc<Shaders>>,
+    pub gpu_timer: Option<GpuTimer>,
     /// A panel that took focus by a click.
     pub layer_focus: Option<LayerSurface>,
     pub focus: Option<WlSurface>,
@@ -180,7 +220,6 @@ pub struct Jelly {
     pub key_list: KeyList,
     /// Runs while Super is held alone, before the list of keys shows.
     pub super_timer: Option<RegistrationToken>,
-    pub key_list_id: Id,
     pub cursor: CursorImageStatus,
     pub cursors: Cursors,
     /// What apps last heard about the pointer: the surface under it and where
@@ -291,8 +330,20 @@ impl Jelly {
             backend: Backend::None,
             x11_display: None,
             desktop: Desktop::new(config.gap),
-            config,
             placements: Vec::new(),
+            stage: Stage::new(stage_style(&config)),
+            moving: false,
+            last_step: None,
+            visible: Vec::new(),
+            ghosts: Vec::new(),
+            keys_pane: Pane::new(),
+            hint_pane: Pane::new(),
+            hint: String::new(),
+            wall: Wall::default(),
+            cell_ids: HashMap::new(),
+            shaders: None,
+            gpu_timer: None,
+            config,
             windows: Vec::new(),
             waiting: Vec::new(),
             next_id: 0,
@@ -308,7 +359,6 @@ impl Jelly {
             resizing: false,
             key_list: KeyList::Hidden,
             super_timer: None,
-            key_list_id: Id::new(),
             cursor: CursorImageStatus::default_named(),
             cursors: Cursors::new(),
             under_pointer: None,
@@ -350,6 +400,15 @@ impl Jelly {
             }
             None => self.dmabuf_state.create_global::<Jelly>(&self.dh, formats),
         });
+    }
+
+    /// Makes what drawing needs. Needs the backend.
+    pub fn prepare_drawing(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        self.wall.set_path(self.config.wallpaper.clone());
+        let renderer = self.backend.renderer().ok_or("no GPU")?;
+        self.shaders = Some(Rc::new(Shaders::new(renderer)?));
+        self.gpu_timer = GpuTimer::new(renderer);
+        Ok(())
     }
 
     pub fn import(&mut self, dmabuf: &Dmabuf) -> bool {
@@ -410,6 +469,7 @@ impl Jelly {
             warn!("could not set a timer: {error}");
         }
         self.desktop.output_removed(id);
+        self.cell_ids.retain(|(output, _), _| *output != id);
         self.arrange_screens();
     }
 
@@ -422,6 +482,8 @@ impl Jelly {
             x += screen.area().size.w;
             self.desktop.output_changed(screen.id, rect(screen.area()));
         }
+        let sizes: Vec<_> = self.screens.iter().filter_map(|s| s.output.current_mode()).collect();
+        self.wall.keep_only(&sizes.iter().map(|mode| mode.size).collect::<Vec<_>>());
         let location = self.clamp_to_screens(self.pointer.current_location());
         self.pointer.set_location(location);
         self.refresh();
@@ -463,6 +525,8 @@ impl Jelly {
         }
         self.backend.set_touchpad(&self.config.touchpad);
         self.desktop.set_gap(self.config.gap);
+        self.stage.set_style(stage_style(&self.config));
+        self.wall.set_path(self.config.wallpaper.clone());
         self.refresh();
     }
 
@@ -505,6 +569,12 @@ impl Jelly {
         // The supervisor listens on our stdout.
         process.stdin(Stdio::null()).stdout(Stdio::null());
     }
+}
+
+fn stage_style(config: &Config) -> Style {
+    let minimal = config.look == Look::Minimal;
+    let radius = if minimal { 0.0 } else { config.corners };
+    Style { jelly: config.jelly, still: minimal, radius }
 }
 
 fn nvidia_works() -> bool {

@@ -203,6 +203,17 @@ fn to_framebuffer(projection: &[f32; 9], fb: Size<i32, Physical>) -> [f32; 9] {
     [p[0] * w, p[1] * h, 0.0, p[3] * w, p[4] * h, 0.0, p[6] * w + w, p[7] * h + h, 1.0]
 }
 
+/// Where a rectangle of the output (left, top, right, bottom) lies in the
+/// framebuffer, as `gl_FragCoord` counts.
+pub fn on_framebuffer(frame: &GlesFrame<'_, '_>, rect: [f32; 4]) -> [f32; 4] {
+    let output = frame.output_size();
+    let fb = if swaps_axes(frame.transformation()) { (output.h, output.w).into() } else { output };
+    let m = to_framebuffer(frame.projection(), fb);
+    let at = |x: f32, y: f32| (m[0] * x + m[3] * y + m[6], m[1] * x + m[4] * y + m[7]);
+    let (a, b) = (at(rect[0], rect[1]), at(rect[2], rect[3]));
+    [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
+}
+
 fn map(m: &[f32; 9], p: Point<i32, Physical>) -> Point<i32, Physical> {
     let (x, y) = (p.x as f32, p.y as f32);
     ((m[0] * x + m[3] * y + m[6]).round() as i32, (m[1] * x + m[4] * y + m[7]).round() as i32)

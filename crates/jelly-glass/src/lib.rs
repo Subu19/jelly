@@ -10,10 +10,12 @@
 mod element;
 mod gpu;
 mod programs;
+mod timer;
 
-pub use element::GlassElement;
+pub use element::{GlassElement, on_framebuffer};
 pub use gpu::{headless_renderer, panel_render_node};
 pub use programs::GlassPrograms;
+pub use timer::GpuTimer;
 
 /// How much work a panel takes per pixel. Every rung of glass bends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +122,21 @@ impl GlassStyle {
             shadow_y: 8.0,
             darkness: 1.0,
             ..GlassStyle::blur(0.0)
+        }
+    }
+
+    /// The same look on an output with this scale.
+    pub fn scaled(self, by: f32) -> Self {
+        GlassStyle {
+            refraction: self.refraction * by,
+            depth: self.depth * by,
+            outer_refraction: self.outer_refraction * by,
+            outer_depth: self.outer_depth * by,
+            blur: self.blur * by,
+            rim_width: self.rim_width * by,
+            shadow_radius: self.shadow_radius * by,
+            shadow_y: self.shadow_y * by,
+            ..self
         }
     }
 

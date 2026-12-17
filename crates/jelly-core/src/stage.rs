@@ -16,8 +16,6 @@ use crate::{
     spring::{Spring, SpringRect, Tuning},
 };
 
-/// Corners of windows, in layout pixels.
-pub const RADIUS: f32 = 14.0;
 /// Between the cells of the overview, and between workspaces that slide.
 const CELL_GAP: f32 = 48.0;
 /// Windows open from and close to this part of their size.
@@ -41,25 +39,25 @@ pub enum Home {
 
 /// A value between 0 and 1 that fades.
 #[derive(Clone, Copy, Debug)]
-struct Fade {
+pub struct Fade {
     spring: Spring,
-    target: f32,
+    pub target: f32,
 }
 
 impl Fade {
-    fn new(value: f32, target: f32) -> Fade {
+    pub fn new(value: f32, target: f32) -> Fade {
         Fade { spring: Spring::new(value / FADE_UNIT), target }
     }
 
-    fn step(&mut self, dt: f32) -> bool {
+    pub fn step(&mut self, dt: f32) -> bool {
         self.spring.step(self.target / FADE_UNIT, FADE, dt)
     }
 
-    fn snap(&mut self) {
+    pub fn snap(&mut self) {
         *self = Fade::new(self.target, self.target);
     }
 
-    fn get(&self) -> f32 {
+    pub fn get(&self) -> f32 {
         (self.spring.value * FADE_UNIT).clamp(0.0, 1.0)
     }
 }
@@ -100,6 +98,8 @@ pub struct Shown {
     /// How much smaller its workspace is drawn.
     pub zoom: f32,
     pub radius: f32,
+    /// How large it is in the layout, before any zoom or motion.
+    pub size: (f32, f32),
     pub alpha: f32,
     pub content: f32,
     pub focus: f32,
@@ -116,10 +116,20 @@ pub struct Stage {
     /// Fingers on the touchpad: how far the workspaces are pushed aside, in
     /// screens, or how far the overview is open.
     swipe: Option<Swipe>,
-    jelly: f32,
-    /// No animation at all.
-    still: bool,
+    /// How far the overview has come.
+    over: Fade,
+    style: Style,
     moving: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    /// 0 is calm, 1 is full jelly.
+    pub jelly: f32,
+    /// No animation at all.
+    pub still: bool,
+    /// Corners of windows, in layout pixels.
+    pub radius: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,21 +204,22 @@ pub fn grid(area: IRect, count: usize) -> Vec<IRect> {
 }
 
 impl Stage {
-    pub fn new(jelly: f32, still: bool) -> Stage {
+    pub fn new(style: Style) -> Stage {
         Stage {
             actors: Vec::new(),
             views: HashMap::new(),
             overview: false,
             swipe: None,
-            jelly,
-            still,
+            over: Fade::new(0.0, 0.0),
+            style,
             moving: false,
         }
     }
 
-    pub fn set_style(&mut self, jelly: f32, still: bool) {
-        (self.jelly, self.still) = (jelly, still);
-        if still {
+    pub fn set_style(&mut self, style: Style) {
+        self.style = style;
+        self.moving = true;
+        if style.still {
             self.settle();
         }
     }
@@ -297,10 +308,23 @@ impl Stage {
             let at = below.map_or(0, |at| at + 1);
             self.actors.insert(at, actor);
         }
+        self.over.target = match self.swipe {
+            Some(Swipe::Zoom(zoom)) => zoom.clamp(0.0, 1.0),
+            _ => f32::from(u8::from(self.overview)),
+        };
         self.moving = true;
-        if self.still {
+        if self.style.still {
             self.settle();
         }
+    }
+
+    /// From 0, the normal picture, to 1, the overview.
+    pub fn overview_shown(&self) -> f32 {
+        self.over.get()
+    }
+
+    pub fn moving(&self) -> bool {
+        self.moving
     }
 
     fn sync_views(&mut self, desktop: &Desktop, outputs: &[OutputId]) {
@@ -383,7 +407,7 @@ impl Stage {
             role: place.role,
             rect: SpringRect::new(from),
             target,
-            radius: Spring::new(RADIUS),
+            radius: Spring::new(self.style.radius),
             alpha: Fade::new(0.0, 1.0),
             content: Fade::new(1.0, 1.0),
             focus: Fade::new(0.0, 0.0),
@@ -424,7 +448,7 @@ impl Stage {
     /// there is nothing to fade.
     pub fn close(&mut self, window: WindowId) -> bool {
         let Some(at) = self.actors.iter().position(|a| a.window == window) else { return false };
-        if self.still || self.actors[at].alpha.get() == 0.0 {
+        if self.style.still || self.actors[at].alpha.get() == 0.0 {
             self.actors.remove(at);
             return false;
         }
@@ -447,14 +471,16 @@ impl Stage {
         if !self.moving {
             return false;
         }
-        let mut moving = false;
-        let (center, size) = (CENTER.with_jelly(self.jelly), SIZE.with_jelly(self.jelly));
+        let mut moving = self.over.step(dt);
+        let rest = self.style.radius;
+        let (center, size) =
+            (CENTER.with_jelly(self.style.jelly), SIZE.with_jelly(self.style.jelly));
         for view in self.views.values_mut() {
-            let tuning = VIEW.with_jelly(self.jelly);
+            let tuning = VIEW.with_jelly(self.style.jelly);
             moving |= view.rect.step(view.target, tuning, tuning, dt);
         }
         for actor in &mut self.actors {
-            let radius = if actor.role == Role::Fullscreen { 0.0 } else { RADIUS };
+            let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
             moving |= actor.rect.step(actor.target, center, size, dt)
                 | actor.radius.step(radius, FADE, dt)
                 | actor.alpha.step(dt)
@@ -476,11 +502,12 @@ impl Stage {
     }
 
     fn settle(&mut self) {
+        self.over.snap();
         for view in self.views.values_mut() {
             view.rect = SpringRect::new(view.target);
         }
         for actor in &mut self.actors {
-            let radius = if actor.role == Role::Fullscreen { 0.0 } else { RADIUS };
+            let radius = if actor.role == Role::Fullscreen { 0.0 } else { self.style.radius };
             actor.rect = SpringRect::new(actor.target);
             actor.radius = Spring::new(radius);
             actor.alpha.snap();
@@ -518,6 +545,7 @@ impl Stage {
                     rect,
                     zoom,
                     radius: actor.radius.value.max(0.0) * zoom,
+                    size: (actor.target.w, actor.target.h),
                     alpha,
                     content: actor.content.get(),
                     focus: actor.focus.get(),
@@ -551,6 +579,7 @@ mod tests {
     const A: OutputId = OutputId(1);
     const B: OutputId = OutputId(2);
     const DT: f32 = 1.0 / 165.0;
+    const STYLE: Style = Style { jelly: 1.0, still: false, radius: 14.0 };
     const SCREEN: IRect = IRect { x: 0, y: 0, w: 2560, h: 1440 };
 
     struct Play {
@@ -563,7 +592,7 @@ mod tests {
         fn new(windows: u64) -> Play {
             let mut desktop = Desktop::new(8);
             desktop.output_added(A, "one", SCREEN);
-            let mut play = Play { desktop, stage: Stage::new(1.0, false), outputs: vec![A] };
+            let mut play = Play { desktop, stage: Stage::new(STYLE), outputs: vec![A] };
             (1..=windows).for_each(|id| play.open(id));
             play.rest();
             play
@@ -784,7 +813,7 @@ mod tests {
     #[test]
     fn still_jumps() {
         let mut play = Play::new(2);
-        play.stage.set_style(1.0, true);
+        play.stage.set_style(Style { still: true, ..STYLE });
         play.act(Action::SendToWorkspace(3));
         play.check();
         assert!(!play.stage.step(DT));

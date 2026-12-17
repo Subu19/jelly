@@ -61,6 +61,11 @@ impl Blob {
         }
     }
 
+    /// Is where it should be, at once.
+    pub fn settle(&mut self) {
+        *self = Blob::new(self.target, self.target_radius, self.jelly);
+    }
+
     pub fn retarget(&mut self, rect: Rect, radius: f32) {
         self.target = rect;
         self.target_radius = radius;

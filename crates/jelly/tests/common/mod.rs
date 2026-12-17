@@ -85,7 +85,9 @@ impl Session {
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("jelly-test-{}-{count}", std::process::id()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        std::fs::write(dir.join("config.toml"), config).unwrap();
+        // Most tests look at what happens, not at how it gets there.
+        let look = if config.contains("look") { "" } else { "look = 'minimal'\n" };
+        std::fs::write(dir.join("config.toml"), format!("{look}{config}")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_jelly"));
         command.args(["--headless", "1600x900", "--test", "--config"]);
         command.arg(dir.join("config.toml")).args(args);
@@ -174,6 +176,18 @@ impl Session {
     pub fn perf(&mut self) -> PerfInfo {
         let Reply::Perf(perf) = self.ask(&Request::Perf) else { panic!() };
         perf
+    }
+
+    /// Lets time pass for everything that moves.
+    pub fn step(&mut self, ms: u64) {
+        assert_eq!(self.ask(&Request::Step(ms)), Reply::Ok);
+    }
+
+    /// Waits until nothing moves.
+    #[track_caller]
+    pub fn rest(&mut self, apps: &mut [&mut App]) {
+        idle(apps, Duration::from_millis(60));
+        wait(apps, || !self.perf().moving);
     }
 
     pub fn key(&mut self, code: u32, pressed: bool) {
