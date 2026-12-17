@@ -294,7 +294,9 @@ fn apps_are_told_about_this_session_only() {
 
 #[test]
 fn every_default_key_acts() {
-    let mut s = session!("terminal = 'touch $HOME/terminal'\nlauncher = 'touch $HOME/launcher'");
+    let mut s = session!(
+        "terminal = 'touch $HOME/terminal'\nlauncher = 'touch $HOME/launcher'\npower_menu = 'true'"
+    );
     s.press("super+return");
     s.press("super+space");
     let dir = s.dir.clone();
@@ -495,6 +497,27 @@ fn only_the_app_in_use_holds_the_pointer() {
     s.press("super+escape");
     idle(&mut [&mut game, &mut chat], soon);
     assert!(!game.data.locked);
+}
+
+#[test]
+fn super_esc_puts_away_first_and_then_shows_the_power_menu() {
+    let mut s = session!("power_menu = 'echo \"$JELLY\" >> $HOME/menu'");
+    let menu = s.dir.join("menu");
+    let shown = || std::fs::read_to_string(&menu).map_or(0, |text| text.lines().count());
+    let mut app = App::open(&mut s, "tile");
+    app.window(&mut s, "card");
+    s.act("deck-move");
+    s.act("deck");
+    s.press("super+escape");
+    idle(&mut [&mut app], Duration::from_millis(200));
+    assert_eq!((s.window("card").role.as_str(), shown()), ("hidden", 0), "only the deck goes");
+    s.press("super+escape");
+    wait(&mut [&mut app], || shown() == 1);
+    let program = std::fs::read_to_string(&menu).unwrap();
+    assert_eq!(program.trim(), env!("CARGO_BIN_EXE_jelly"), "the menu can log out");
+    s.act("dismiss");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert_eq!(shown(), 1, "a message only puts away");
 }
 
 // Apps among each other

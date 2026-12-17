@@ -468,6 +468,9 @@ impl Jelly {
             process.env_remove(name);
         }
         process.env("WAYLAND_DISPLAY", &self.socket);
+        if let Ok(program) = std::env::current_exe() {
+            process.env("JELLY", program);
+        }
         process.env("XDG_CURRENT_DESKTOP", "jelly").env("XDG_SESSION_TYPE", "wayland");
         if let Some(display) = &self.x11_display {
             process.env("DISPLAY", display);

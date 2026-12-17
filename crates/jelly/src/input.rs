@@ -112,8 +112,10 @@ impl Jelly {
         let used = keyboard.input::<(), _>(self, code, state, serial, time, filter).is_some();
         if used && state == KeyState::Pressed {
             let action = self.held.last().and_then(|(_, action)| action.clone());
-            if let Some(action) = action {
-                self.act(&action);
+            match action {
+                Some(Action::Dismiss) if !self.dismiss() => self.spawn(&self.config.power_menu),
+                Some(Action::Dismiss) | None => {}
+                Some(action) => self.act(&action),
             }
         }
     }
@@ -166,17 +168,8 @@ impl Jelly {
                 return;
             }
             Action::Dismiss => {
-                if let Some(layer) = self.exclusive_layer() {
-                    return self.dismiss_layer(&layer);
-                }
-                // Super+Esc also takes back what an app holds on to.
-                let inhibitor = self.inhibitor().filter(|i| i.is_active());
-                if inhibitor.is_some() || self.update_constraint() {
-                    inhibitor.inspect(|i| i.inactivate());
-                    self.let_go = self.focus.clone();
-                    self.update_constraint();
-                    return;
-                }
+                self.dismiss();
+                return;
             }
             _ => {}
         }
@@ -184,6 +177,29 @@ impl Jelly {
         if self.desktop.apply(action) || left_panel {
             self.refresh();
         }
+    }
+
+    /// Puts away what is open, one thing at a time. Returns whether there was
+    /// anything.
+    fn dismiss(&mut self) -> bool {
+        if let Some(layer) = self.exclusive_layer() {
+            self.dismiss_layer(&layer);
+            return true;
+        }
+        // Shortcuts or the pointer, held by an app.
+        let inhibitor = self.inhibitor().filter(|i| i.is_active());
+        if inhibitor.is_some() || self.update_constraint() {
+            inhibitor.inspect(|i| i.inactivate());
+            self.let_go = self.focus.clone();
+            self.update_constraint();
+            return true;
+        }
+        let left_panel = self.layer_focus.take().is_some();
+        let open = self.desktop.apply(&Action::Dismiss) || left_panel;
+        if open {
+            self.refresh();
+        }
+        open
     }
 
     /// Takes a panel off the screen at once. Some, like rofi, ignore being

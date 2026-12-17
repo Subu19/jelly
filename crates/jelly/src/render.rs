@@ -393,7 +393,7 @@ impl Jelly {
                 (Action::Terminal, "terminal"),
                 (Action::Launcher, "apps"),
                 (Action::Deck, "deck"),
-                (Action::Workspace(1), "workspace 1"),
+                (Action::Dismiss, "power"),
             ]);
             let label = self.labels.get(&hint, 15.0, QUIET, screen_area.size.w, scale);
             scene.extend(label.and_then(|(picture, size)| {

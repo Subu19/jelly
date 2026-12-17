@@ -64,6 +64,8 @@ pub struct Config {
     pub jelly: f32,
     pub terminal: String,
     pub launcher: String,
+    /// Shown by the dismiss key when nothing is open.
+    pub power_menu: String,
     /// The display device to use instead of the panel's, like
     /// `/dev/dri/card1`.
     pub gpu: Option<PathBuf>,
@@ -88,6 +90,7 @@ struct File {
     jelly: f32,
     terminal: String,
     launcher: String,
+    power_menu: String,
     gpu: Option<PathBuf>,
     keyboard: Keyboard,
     touchpad: Touchpad,
@@ -102,6 +105,7 @@ impl Default for File {
             jelly: 1.0,
             terminal: "alacritty".into(),
             launcher: "rofi -show drun".into(),
+            power_menu: POWER_MENU.into(),
             gpu: None,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
@@ -164,6 +168,15 @@ impl Chord {
 fn is_f_key(name: &str) -> bool {
     name.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok())
 }
+
+/// Runs in a shell, with `$JELLY` as our own program. Plan 4 replaces it.
+const POWER_MENU: &str = r#"
+case "$(printf 'Suspend\nLog out\nRestart\nShut down' | rofi -dmenu -i -no-custom -p Power)" in
+    Suspend) systemctl suspend ;;
+    "Log out") "$JELLY" msg quit ;;
+    Restart) systemctl reboot ;;
+    "Shut down") systemctl poweroff ;;
+esac"#;
 
 pub const DEFAULT_KEYS: &str = "\
 Super+Return = terminal
@@ -250,6 +263,7 @@ impl Config {
             jelly: if file.jelly.is_nan() { 1.0 } else { file.jelly.clamp(0.0, 1.0) },
             terminal: file.terminal,
             launcher: file.launcher,
+            power_menu: file.power_menu,
             gpu: file.gpu,
             keyboard: Keyboard {
                 repeat_rate: repeat_rate.clamp(1, 200),

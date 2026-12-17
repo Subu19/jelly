@@ -38,7 +38,7 @@ You should see a dark screen with a line of key hints in the middle.
 | Super+Shift+T | switch between floating windows and tiles |
 | Super+S | show the deck, then the next card |
 | Super+Shift+S | put the window in the deck, or make the card a tile |
-| Super+Esc | put the deck or a launcher away, take the keys and mouse back from an app that holds them |
+| Super+Esc | put the deck or a launcher away, take the keys and mouse back from an app that holds them. With nothing open: the power menu |
 | Super+Shift+] and [ | stack the window onto its neighbour, take it out |
 | Super+] and [ | next and previous window in a stack |
 | Super+P or Print | screenshot into `~/Pictures` |
@@ -59,6 +59,7 @@ terminal = "ghostty"
 
 - [ ] Three terminals tile, and typing feels immediate.
 - [ ] The deck shows, turns and goes away. Closing the card on top works.
+- [ ] Super+Esc with nothing open shows the power menu, and again hides it.
 - [ ] Windows stack, and the title strips are readable.
 - [ ] Workspaces, fullscreen and floating windows work.
 - [ ] Copy in one app, paste in another.
