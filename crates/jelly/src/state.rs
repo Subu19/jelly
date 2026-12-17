@@ -28,7 +28,7 @@ use smithay::{
     desktop::{LayerSurface, PopupManager, Window, layer_map_for_output},
     input::{
         Seat, SeatState,
-        keyboard::{KeyboardHandle, Keycode, XkbConfig, repeat::KeyRepeat, xkb},
+        keyboard::{KeyboardHandle, KeyboardSource, Keycode, XkbConfig, repeat::KeyRepeat, xkb},
         pointer::{CursorImageStatus, PointerHandle},
     },
     output::{Output, Scale},
@@ -220,7 +220,12 @@ pub struct Jelly {
     pub opening: Option<Opening>,
     pub shell_starts: Vec<Instant>,
     /// Connections that want to hear about changes.
-    pub listeners: Vec<UnixStream>,
+    /// Who wants to hear of changes, and whether it is our shell.
+    pub listeners: Vec<(UnixStream, bool)>,
+    pub shell_pid: Option<u32>,
+    /// When the shell was asked for a panel that has not come yet, and the
+    /// command that does the same.
+    pub unanswered: Option<(Instant, Option<String>)>,
     pub state_changed: bool,
     pub told: Option<jelly_core::ipc::State>,
     pub keys_pane: Pane,
@@ -234,6 +239,8 @@ pub struct Jelly {
     pub menu_open: bool,
     /// The virtual keyboard whose keymap is in use.
     pub typed_by: Option<VirtualKeyboardDevice>,
+    /// What virtual keyboards hold down.
+    pub typed_keys: Vec<(KeyboardSource, Keycode)>,
     /// The screens are off because nobody is there.
     pub dark: bool,
     pub last_input: Instant,
@@ -396,6 +403,8 @@ impl Jelly {
             opening: None,
             shell_starts: Vec::new(),
             listeners: Vec::new(),
+            shell_pid: None,
+            unanswered: None,
             state_changed: false,
             told: None,
             keys_pane: Pane::new(),
@@ -407,6 +416,7 @@ impl Jelly {
             render_node: None,
             menu_open: false,
             typed_by: None,
+            typed_keys: Vec::new(),
             dark: false,
             last_input: Instant::now(),
             idle_timer: None,

@@ -676,6 +676,10 @@ impl VirtualKeyboardHandler for Jelly {
                 }
                 self.take_keymap_of(&device);
                 let source = device.source();
+                self.typed_keys.retain(|key| *key != (source, code));
+                if state == KeyState::Pressed {
+                    self.typed_keys.push((source, code));
+                }
                 let filter =
                     |_: &mut Jelly, _: &ModifiersState, _: KeysymHandle<'_>| FilterResult::Forward;
                 keyboard

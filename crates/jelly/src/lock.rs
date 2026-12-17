@@ -37,6 +37,8 @@ use crate::{
 
 /// Longer passwords are not taken.
 const LONGEST: usize = 512;
+/// The system has this long to say whether a password is right.
+const ANSWER: Duration = Duration::from_secs(30);
 
 /// What was typed. Its memory is never copied, and wiped at the end.
 struct Typed(Vec<u8>);
@@ -160,6 +162,7 @@ impl Jelly {
         self.drag_icon = None;
         self.picking = None;
         self.opening = None;
+        self.unanswered = None;
         self.lock = Some(Lock {
             typed: Typed::new(),
             checking: false,
@@ -180,11 +183,17 @@ impl Jelly {
         self.refresh();
     }
 
-    /// Keeps the clock right.
-    fn next_minute(&mut self) {
+    /// Keeps the clock right. Timers stand still during sleep, so this is
+    /// also for waking up.
+    pub fn next_minute(&mut self) {
+        let Some(lock) = &mut self.lock else { return };
+        lock.minute.take().inspect(|timer| self.handle.remove(*timer));
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let rest = Duration::from_secs(60 - now.as_secs() % 60);
         let timer = self.handle.insert_source(Timer::from_duration(rest), |_, _, jelly| {
+            if let Some(lock) = &mut jelly.lock {
+                lock.minute = None;
+            }
             jelly.queue_redraw();
             jelly.next_minute();
             TimeoutAction::Drop
@@ -219,9 +228,11 @@ impl Jelly {
         if let Some(action @ Action::Adjust(_)) = action {
             return self.act(&action);
         }
-        let Some(lock) = self.lock.as_mut().filter(|lock| !lock.checking) else { return };
+        // What comes during a check is for the next try.
+        let Some(lock) = self.lock.as_mut() else { return };
         let letter = key.modified_sym();
         match letter.raw() {
+            keysyms::KEY_Return | keysyms::KEY_KP_Enter if lock.checking => return,
             keysyms::KEY_Return | keysyms::KEY_KP_Enter => return self.check_password(),
             keysyms::KEY_Escape => lock.typed.wipe(),
             keysyms::KEY_BackSpace if modifiers.ctrl => lock.typed.wipe(),
@@ -231,7 +242,9 @@ impl Jelly {
             _ => match letter.key_char().filter(|letter| !letter.is_control()) {
                 Some(letter) => {
                     lock.typed.push(letter);
-                    lock.says.clear();
+                    if !lock.checking {
+                        lock.says.clear();
+                    }
                 }
                 None => return,
             },
@@ -279,6 +292,21 @@ impl Jelly {
             && let Some(lock) = &mut self.lock
         {
             (lock.checking, lock.says) = (false, format!("could not check it: {error}"));
+        }
+        let answer = if self.options.test { Duration::from_secs(1) } else { ANSWER };
+        let added = self.handle.insert_source(Timer::from_duration(answer), move |_, _, jelly| {
+            let lock = jelly.lock.as_mut().filter(|lock| lock.checks == check && lock.checking);
+            if let Some(lock) = lock {
+                warn!("the check of the password hangs");
+                // Its answer no longer counts.
+                lock.checks += 1;
+                (lock.checking, lock.says) = (false, "no answer, try again".into());
+                jelly.queue_redraw();
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(error) = added {
+            warn!("could not set a timer: {error}");
         }
         self.place_panes();
         self.queue_redraw();
@@ -328,8 +356,12 @@ impl Jelly {
         }
         if dark_after.is_some_and(|after| passed >= after) && !self.dark {
             info!("turning the screens off");
-            self.dark = true;
-            self.backend.go_dark();
+            // A picture that cannot be turned off must not stay as it is.
+            self.dark = self.backend.go_dark();
+            if !self.dark {
+                self.backend.light_up();
+                self.queue_redraw();
+            }
             // Nobody reports pictures that were on their way.
             for screen in &mut self.screens {
                 (screen.flip_since, screen.failing_since) = (None, None);

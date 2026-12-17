@@ -94,6 +94,8 @@ pub fn start(jelly: &mut Jelly) {
         }
         Event::Msg(Told::Awake) => {
             jelly.user_active();
+            jelly.next_minute();
+            jelly.queue_redraw();
         }
         Event::Msg(Told::Lock) => jelly.lock(),
         Event::Msg(Told::Unlock) => {

@@ -25,6 +25,7 @@ use smithay::{
     reexports::{
         calloop::channel::{self, Event},
         gbm,
+        rustix::fs::{OFlags, fcntl_setfl},
         wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
     },
     utils::{Logical, Point, Rectangle, Transform},
@@ -392,6 +393,8 @@ fn new_name() -> PathBuf {
 pub fn give(file: Arc<Vec<u8>>, to: std::os::fd::OwnedFd) {
     // The app may read slowly, or never.
     std::thread::spawn(move || {
+        // Some apps hand over a pipe that does not wait for them.
+        let _ = fcntl_setfl(&to, OFlags::empty());
         let _ = File::from(to).write_all(&file);
     });
 }

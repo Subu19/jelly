@@ -266,13 +266,14 @@ impl Tty {
             flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT;
         }
         let vrr = covered && self.display.vrr && monitor.vrr;
-        monitor.drm.with_compositor(|drm| {
-            if drm.vrr_enabled() != vrr
-                && let Err(error) = drm.use_vrr(vrr)
-            {
-                warn!("the refresh rate stays fixed: {error}");
-            }
+        let switched = monitor.drm.with_compositor(|drm| {
+            if drm.vrr_enabled() == vrr { Ok(()) } else { drm.use_vrr(vrr) }
         });
+        if let Err(error) = switched
+            && std::mem::take(&mut monitor.vrr)
+        {
+            warn!("the refresh rate stays fixed: {error}");
+        }
         let result = monitor
             .drm
             .render_frame(&mut self.renderer, scene, BACKGROUND, flags)
@@ -322,12 +323,15 @@ impl Tty {
         }
     }
 
-    pub fn go_dark(&mut self) {
+    pub fn go_dark(&mut self) -> bool {
+        let mut all = true;
         for monitor in self.cards.values().flat_map(|card| card.monitors.values()) {
             if let Err(error) = monitor.drm.with_compositor(|drm| drm.clear()) {
                 warn!("a monitor stays on: {error}");
+                all = false;
             }
         }
+        all
     }
 
     /// The next picture turns them on. It has to be a whole one.
@@ -577,6 +581,10 @@ impl Jelly {
         }
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
             card.monitors.insert(crtc, Monitor { id, drm, vrr, reset: false });
+        }
+        if self.dark {
+            // It joins the others, until someone is there.
+            self.backend.go_dark();
         }
         Ok(())
     }

@@ -67,6 +67,7 @@ pub struct Model {
     pills: HashMap<String, Option<WindowHandle<PillView>>>,
     panel: Option<WindowHandle<PanelView>>,
     drop: Option<WindowHandle<DropView>>,
+    panel_opens: bool,
     drop_opens: bool,
 }
 
@@ -224,6 +225,9 @@ impl Model {
         {
             return;
         }
+        if std::mem::replace(&mut self.panel_opens, true) {
+            return;
+        }
         let model = cx.entity();
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
@@ -240,7 +244,9 @@ impl Model {
             }
         };
         open(surface, cx, view, move |window, cx| {
-            model.update(cx, |model, _| model.panel = Some(window));
+            model.update(cx, |model, _| {
+                (model.panel, model.panel_opens) = (Some(window), false);
+            });
         });
     }
 
@@ -323,8 +329,11 @@ impl Model {
         let size = (pill::DROP_WIDTH, height);
         if let Some(window) = &self.drop {
             let to = Size::new(px(size.0), px(size.1));
-            let _ = window.update(cx, |_, window, _| window.resize(to));
-            return;
+            if window.update(cx, |_, window, _| window.resize(to)).is_ok() {
+                return;
+            }
+            // Its monitor is gone.
+            self.drop = None;
         }
         if std::mem::replace(&mut self.drop_opens, true) {
             return;
@@ -417,6 +426,7 @@ fn main() {
             panel: None,
             drop: None,
             drop_opens: false,
+            panel_opens: false,
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

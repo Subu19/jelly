@@ -84,7 +84,8 @@ fn serve(jelly: &mut Jelly, stream: UnixStream) -> Res<()> {
             let reply = match serde_json::from_slice(&line) {
                 Ok(Request::Subscribe) => {
                     let Ok(copy) = stream.try_clone() else { return Ok(PostAction::Remove) };
-                    jelly.listeners.push(copy);
+                    let shell = jelly.options.test || jelly.is_shell_process(&copy);
+                    jelly.listeners.push((copy, shell));
                     (jelly.told, jelly.state_changed) = (None, true);
                     continue;
                 }
@@ -168,7 +169,7 @@ impl Jelly {
                 let state = if pressed { KeyState::Pressed } else { KeyState::Released };
                 // xkb counts from 8.
                 let code = (code + 8).into();
-                if !self.wakes_by_key(code, state) {
+                if !self.wakes_by_key(state) {
                     self.on_key(code, state, InputTime::now());
                 }
                 Reply::Ok

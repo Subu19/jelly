@@ -123,7 +123,7 @@ fn overview_key(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
 impl Jelly {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         if let InputEvent::Keyboard { event } = &event {
-            if self.wakes_by_key(event.key_code(), event.state()) {
+            if self.wakes_by_key(event.state()) {
                 return;
             }
         } else if self.user_active() || self.lock.is_some() {
@@ -211,12 +211,9 @@ impl Jelly {
 
     /// Whether this key only turned the screens on. Nobody sees what else it
     /// would do.
-    pub fn wakes_by_key(&mut self, code: Keycode, state: KeyState) -> bool {
-        let wakes = self.user_active() && state == KeyState::Pressed;
-        if wakes {
-            self.held.push((code, None));
-        }
-        wakes
+    pub fn wakes_by_key(&mut self, state: KeyState) -> bool {
+        // The keyboard never hears of the press, so it ignores the release.
+        self.user_active() && state == KeyState::Pressed
     }
 
     pub fn on_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
@@ -381,6 +378,20 @@ impl Jelly {
             self.on_key(code, KeyState::Released, InputTime::now());
         }
         self.held.clear();
+        // Also those that programs hold down.
+        for (source, code) in std::mem::take(&mut self.typed_keys) {
+            let (serial, time) = (SERIAL_COUNTER.next_serial(), InputTime::now());
+            let state = KeyState::Released;
+            keyboard.input_from_source::<(), _>(
+                source,
+                self,
+                code,
+                state,
+                serial,
+                time,
+                |_, _, _| FilterResult::Forward,
+            );
+        }
         if self.drag.take().is_some() || self.fingers.is_some() {
             self.stage.hold(None);
             self.swipe_ended(true);
@@ -427,11 +438,7 @@ impl Jelly {
                     Action::Emoji => (Panel::Emoji, None),
                     _ => (Panel::Notices, None),
                 };
-                if !self.open_panel(panel)
-                    && let Some(command) = command
-                {
-                    self.spawn(&command);
-                }
+                self.open_panel(panel, command);
                 return;
             }
             Action::Adjust(what) => {

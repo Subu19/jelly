@@ -583,6 +583,18 @@ impl App {
         Some(File::from(OwnedFd::from(read)))
     }
 
+    /// The same with a pipe that does not wait.
+    pub fn paste_slowly(&mut self, kind: &str) -> Option<File> {
+        use smithay::reexports::rustix::fs::{OFlags, fcntl_setfl};
+        let offer = self.data.selection.clone()?;
+        let (read, write) = std::io::pipe().unwrap();
+        fcntl_setfl(&write, OFlags::NONBLOCK).unwrap();
+        smithay::reexports::rustix::pipe::fcntl_setpipe_size(&write, 4096).unwrap();
+        offer.receive(kind.into(), write.as_fd());
+        self.run();
+        Some(File::from(OwnedFd::from(read)))
+    }
+
     /// Gets a token to bring a window to the front, with or without pointing
     /// at something the user did.
     pub fn token(&mut self, with_input: bool) -> String {

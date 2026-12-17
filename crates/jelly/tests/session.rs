@@ -851,6 +851,42 @@ fn keys_typed_before_the_launcher_opens_are_kept() {
 }
 
 #[test]
+fn a_key_still_down_reaches_the_launcher() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    s.press("super+d");
+    s.press("f");
+    s.key(code("i"), true);
+    let mut launcher = App::connect(&s);
+    launcher.exclusive_panel();
+    idle(&mut [&mut launcher], Duration::from_millis(100));
+    s.key(code("i"), false);
+    s.press("i");
+    idle(&mut [&mut launcher], Duration::from_millis(50));
+    let (f, i) = (code("f"), code("i"));
+    let all = [(f, true), (f, false), (i, true), (i, false), (i, true), (i, false)];
+    assert_eq!(launcher.data.keys, all);
+}
+
+#[test]
+fn a_shell_that_hangs_is_replaced() {
+    let mut s = session!("launcher = 'touch $HOME/launcher'");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    let launched = s.dir.join("launcher");
+    s.press("super+d");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(!launched.exists(), "it has some time");
+    wait(&mut [], || launched.exists());
+    std::fs::remove_file(&launched).unwrap();
+    // It is not asked again.
+    s.press("super+d");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(launched.exists());
+}
+
+#[test]
 fn a_crashing_shell_is_given_up() {
     let dir = std::env::temp_dir().join(format!("jelly-fake-shell-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -946,7 +982,39 @@ fn nobody_there() {
     idle(&mut [&mut app], Duration::from_millis(50));
     assert!(s.outputs()[0].on, "a key turns it on");
     assert_eq!(app.data.keys.len(), heard, "and does nothing else");
+    // The key is not stuck after that.
+    s.press("a");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.keys[heard..], [(code("a"), true), (code("a"), false)]);
     wait(&mut [&mut app], || s.perf().locked && !s.outputs()[0].on);
+}
+
+#[test]
+fn the_lock_takes_letters_while_it_checks() {
+    let dir = std::env::temp_dir().join(format!("jelly-slow-checker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let checker = dir.join("check");
+    let text = "#!/bin/sh\nword=$(cat)\n[ \"$word\" = hang ] && exec sleep 60\n\
+        sleep 0.3\n[ \"$word\" = abc ]\n";
+    std::fs::write(&checker, text).unwrap();
+    std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("JELLY_TEST_CHECKER", checker.to_str().unwrap())];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    let mut typist = App::connect(&s);
+    let keyboard = typist.virtual_keyboard(None);
+    // A program holds a key when it locks.
+    keyboard.key(0, code("a"), 1);
+    idle(&mut [&mut typist], Duration::from_millis(50));
+    s.press("super+shift+o");
+    ["h", "a", "n", "g", "return"].iter().for_each(|key| s.press(key));
+    std::thread::sleep(Duration::from_millis(1500));
+    // The answer never came. Now a wrong one, and the next try during it.
+    ["x", "return", "a", "b", "c"].iter().for_each(|key| s.press(key));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(s.perf().locked);
+    s.press("return");
+    wait(&mut [], || !s.perf().locked);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 // Overview, pointer and fingers
@@ -1315,8 +1383,9 @@ fn x11_app_opens() {
     if !found("xwayland-satellite") || !found("alacritty") {
         return eprintln!("skipped: needs xwayland-satellite and alacritty");
     }
-    let Some(mut s) = Session::start_with("", &["--x11"], &[]) else { return };
-    s.act("spawn env -u WAYLAND_DISPLAY alacritty -T old-school");
+    // One that starts with the session does not come too early.
+    let config = "startup = ['env -u WAYLAND_DISPLAY alacritty -T old-school']";
+    let Some(mut s) = Session::start_with(config, &["--x11"], &[]) else { return };
     let started = Instant::now();
     while !s.windows().iter().any(|w| w.title == "old-school") {
         assert!(started.elapsed() < Duration::from_secs(20), "{}", s.log());
@@ -1420,10 +1489,22 @@ fn part_of_the_screen() {
     std::io::Read::read_exact(&mut pipe, &mut copied).unwrap();
     assert!(copied == file);
 
+    // Some apps read it without waiting, in small steps.
+    s.press("super+shift+s");
+    s.press("space");
+    wait(&mut [&mut app], || files().len() == 2);
+    let big = files().iter().map(|file| file.metadata().unwrap().len()).max().unwrap();
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let pipe = app.paste_slowly("image/png").expect("nothing on the clipboard");
+    idle(&mut [&mut app], Duration::from_millis(200));
+    let length = std::io::copy(&mut std::io::BufReader::new(pipe), &mut std::io::sink()).unwrap();
+    assert_eq!(length, big);
+    assert!(big > 8192, "else this proves nothing: {big}");
+
     // Enter takes the window.
     s.press("super+shift+s");
     s.press("return");
-    wait(&mut [&mut app], || files().len() == 2);
+    wait(&mut [&mut app], || files().len() == 3);
     std::fs::remove_dir_all(&home).unwrap();
 }
 

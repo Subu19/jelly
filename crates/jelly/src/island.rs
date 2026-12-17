@@ -23,14 +23,18 @@ use smithay::{
         renderer::element::Id,
     },
     desktop::{LayerSurface, layer_map_for_output},
-    input::keyboard::{FilterResult, KeyboardTarget, Keycode, ModifiersState},
+    input::keyboard::{KeyboardTarget, Keycode, ModifiersState},
     reexports::{
         calloop::{
             RegistrationToken,
             channel::{self, Event as ChannelEvent},
             timer::{TimeoutAction, Timer},
         },
-        rustix::io::{FdFlags, fcntl_setfd},
+        rustix::{
+            io::{FdFlags, fcntl_setfd},
+            net::sockopt::socket_peercred,
+            process::{Pid, Signal, kill_process},
+        },
         wayland_server::Resource,
     },
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
@@ -52,6 +56,8 @@ const PANEL_RADIUS: f32 = 26.0;
 const FUSE: f32 = 16.0;
 /// Keys typed before the launcher shows wait for it this long.
 const PATIENCE: Duration = Duration::from_millis(500);
+/// Without a panel for this long after asking, the shell counts as hung.
+const HUNG: Duration = Duration::from_secs(3);
 
 /// The glass of one monitor: the island, and the drops that split off it.
 pub struct Island {
@@ -142,6 +148,7 @@ impl Jelly {
             Ok(child) => child,
             Err(error) => return warn!("could not start {}: {error}", program.display()),
         };
+        self.shell_pid = Some(child.id());
         let (sender, ended) = channel::channel();
         std::thread::spawn(move || {
             let _ = sender.send(child.wait().map(|status| status.to_string()));
@@ -149,6 +156,7 @@ impl Jelly {
         let added = self.handle.insert_source(ended, |event, _, jelly| {
             if let ChannelEvent::Msg(how) = event {
                 warn!("{PROGRAM} ended: {}", how.unwrap_or_else(|error| error.to_string()));
+                jelly.shell_pid = None;
                 jelly.start_shell();
             }
         });
@@ -268,10 +276,23 @@ impl Jelly {
 
     // Messages
 
-    /// Whether the shell is there to open something.
-    pub fn open_panel(&mut self, panel: Panel) -> bool {
+    /// Lets the shell open something. Without it, the command does it.
+    pub fn open_panel(&mut self, panel: Panel, command: Option<String>) {
         if !self.tell(&Event::Open(panel)) {
-            return false;
+            command.inspect(|command| self.spawn(command));
+            return;
+        }
+        if self.unanswered.is_none() {
+            let asked = Instant::now();
+            self.unanswered = Some((asked, command));
+            let timer = Timer::from_duration(HUNG);
+            let added = self.handle.insert_source(timer, move |_, _, jelly| {
+                jelly.replace_hung_shell(asked);
+                TimeoutAction::Drop
+            });
+            if let Err(error) = added {
+                warn!("cannot tell if {PROGRAM} hangs: {error}");
+            }
         }
         let timer = self.handle.insert_source(Timer::from_duration(PATIENCE), |_, _, jelly| {
             if jelly.opening.take().is_some_and(|opening| !opening.keys.is_empty()) {
@@ -281,7 +302,31 @@ impl Jelly {
         });
         self.stop_opening();
         self.opening = Some(Opening { keys: Vec::new(), timer: timer.ok() });
-        true
+    }
+
+    /// It was asked for a panel, and nothing came.
+    fn replace_hung_shell(&mut self, asked: Instant) {
+        if self.unanswered.as_ref().is_none_or(|(when, _)| *when != asked) {
+            return;
+        }
+        warn!("{PROGRAM} hangs, starting it again");
+        let command = self.unanswered.take().and_then(|(_, command)| command);
+        self.listeners.retain(|(stream, shell)| {
+            if *shell {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            !shell
+        });
+        if let Some(pid) = self.shell_pid.and_then(|pid| Pid::from_raw(pid as i32)) {
+            let _ = kill_process(pid, Signal::KILL);
+        }
+        command.inspect(|command| self.spawn(command));
+    }
+
+    /// Whether the other end of a connection is the shell that we started.
+    pub fn is_shell_process(&self, stream: &UnixStream) -> bool {
+        let peer = socket_peercred(stream).ok();
+        peer.is_some_and(|peer| self.shell_pid == Some(peer.pid.as_raw_nonzero().get() as u32))
     }
 
     fn stop_opening(&mut self) -> Vec<(Keycode, ModifiersState)> {
@@ -297,7 +342,11 @@ impl Jelly {
 
     /// Hands over the kept keys once the launcher has the keyboard.
     pub fn replay_keys(&mut self) {
-        if self.opening.is_none() || self.exclusive_layer().is_none() {
+        if self.exclusive_layer().is_none() {
+            return;
+        }
+        self.unanswered = None;
+        if self.opening.is_none() {
             return;
         }
         let (keyboard, seat) = (self.keyboard.clone(), self.seat.clone());
@@ -306,33 +355,40 @@ impl Jelly {
         let tell = |jelly: &mut Jelly, modifiers| {
             KeyboardTarget::modifiers(&to, &seat, jelly, modifiers, SERIAL_COUNTER.next_serial());
         };
-        for (code, modifiers) in keys {
-            tell(self, modifiers);
-            for state in [KeyState::Pressed, KeyState::Released] {
+        let down = keyboard.pressed_keys();
+        for (at, (code, modifiers)) in keys.iter().enumerate() {
+            tell(self, *modifiers);
+            let mut send = |state| {
                 let (serial, time) = (SERIAL_COUNTER.next_serial(), InputTime::now());
-                keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| {
-                    FilterResult::Forward
-                });
+                keyboard.input_forward(self, *code, state, serial, time, false);
+            };
+            send(KeyState::Pressed);
+            let again = keys[at + 1..].iter().any(|(later, _)| later == code);
+            if again || !down.contains(code) {
+                send(KeyState::Released);
+            } else {
+                // The launcher also gets to hear when it goes up.
+                self.held.retain(|(held, _)| held != code);
             }
         }
         // What is down right now.
         tell(self, keyboard.modifier_state());
     }
 
-    /// Sends an event to whoever listens. Returns whether anyone does.
+    /// Sends an event to whoever listens. Returns whether the shell does.
     pub fn tell(&mut self, event: &Event) -> bool {
         use std::io::Write;
         let Ok(mut line) = serde_json::to_vec(event) else { return false };
         line.push(b'\n');
         // Whoever does not keep up is dropped, not waited for.
-        self.listeners.retain_mut(|stream| {
+        self.listeners.retain_mut(|(stream, _)| {
             let ok = stream.write_all(&line).is_ok();
             if !ok {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
             ok
         });
-        !self.listeners.is_empty()
+        self.listeners.iter().any(|(_, shell)| *shell)
     }
 
     /// Tells the shell what changed since the last time.

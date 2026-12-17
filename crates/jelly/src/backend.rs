@@ -84,11 +84,10 @@ impl Backend {
         }
     }
 
-    /// Turns the monitors off until [`Backend::light_up`].
-    pub fn go_dark(&mut self) {
-        if let Backend::Tty(tty) = self {
-            tty.go_dark();
-        }
+    /// Turns the monitors off until [`Backend::light_up`]. Returns whether
+    /// all of them are.
+    pub fn go_dark(&mut self) -> bool {
+        if let Backend::Tty(tty) = self { tty.go_dark() } else { true }
     }
 
     pub fn light_up(&mut self) {
