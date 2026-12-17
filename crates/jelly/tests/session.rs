@@ -193,14 +193,16 @@ fn hidden_windows_are_quiet() {
 }
 
 #[test]
-fn an_idle_session_draws_nothing() {
+fn an_idle_session_sleeps() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "still");
     idle(&mut [&mut app], Duration::from_millis(300));
-    let before = s.perf().frames;
-    assert!(before > 0);
+    let before = (s.perf().frames, s.wakeups());
+    assert!(before.0 > 0);
     idle(&mut [&mut app], Duration::from_secs(1));
-    assert_eq!(s.perf().frames, before);
+    let woken = s.wakeups() - before.1;
+    assert!(woken < 10, "woke up {woken} times");
+    assert_eq!(s.perf().frames, before.0);
 }
 
 #[test]
@@ -449,7 +451,107 @@ fn rebinding_applies_on_save() {
     assert_eq!(s.outputs()[0].workspace, 7);
 }
 
+#[test]
+fn super_esc_takes_the_shortcuts_back() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "vm");
+    app.inhibit(0);
+    let soon = Duration::from_millis(50);
+    idle(&mut [&mut app], soon);
+    assert!(app.data.inhibits);
+    s.press("super+5");
+    assert_eq!(s.outputs()[0].workspace, 1, "the app gets it");
+    s.press("super+escape");
+    idle(&mut [&mut app], soon);
+    assert!(!app.data.inhibits);
+    s.press("super+5");
+    assert_eq!(s.outputs()[0].workspace, 5);
+    s.press("super+1");
+    idle(&mut [&mut app], soon);
+    assert!(app.data.inhibits, "it gets another chance when used again");
+}
+
+#[test]
+fn only_the_app_in_use_holds_the_pointer() {
+    let mut s = session!("");
+    // The pointer starts in the middle, so the left one has to be wider.
+    let mut game = App::open(&mut s, "game");
+    let mut chat = App::open(&mut s, "chat");
+    s.act("focus left");
+    for _ in 0..5 {
+        s.act("resize right");
+    }
+    game.lock_pointer(0);
+    let soon = Duration::from_millis(50);
+    idle(&mut [&mut game, &mut chat], soon);
+    assert!(game.data.locked);
+    s.press("super+l");
+    idle(&mut [&mut game, &mut chat], soon);
+    assert_eq!(s.focused(), "chat");
+    assert!(!game.data.locked);
+    s.press("super+h");
+    idle(&mut [&mut game, &mut chat], soon);
+    assert!(game.data.locked, "back in the game");
+    s.press("super+escape");
+    idle(&mut [&mut game, &mut chat], soon);
+    assert!(!game.data.locked);
+}
+
 // Apps among each other
+
+#[test]
+fn a_vanished_monitor_kills_no_app() {
+    let mut s = session!("");
+    s.monitor("desk", Some((800, 600)));
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", None);
+    // It has not heard yet that the monitor is gone.
+    app.bind_last_output();
+    assert!(app.connected());
+}
+
+#[test]
+fn windows_know_their_monitor() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    app.bind_last_output();
+    app.window(&mut s, "one");
+    let soon = Duration::from_millis(50);
+    for (action, role, entered) in
+        [("focus left", "tile", 1), ("deck-move", "hidden", 0), ("deck", "card", 1)]
+    {
+        s.act(action);
+        idle(&mut [&mut app], soon);
+        assert_eq!((s.window("one").role.as_str(), app.data.entered), (role, entered));
+    }
+}
+
+#[test]
+fn a_launcher_shows_over_a_fullscreen_window() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "film");
+    s.act("fullscreen");
+    let panel = app.exclusive_panel();
+    app.set_color(panel, [30, 200, 30]);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(app.has_keyboard(panel));
+    assert_eq!(s.screenshot().at(800, 30), [30, 200, 30]);
+    app.close(panel);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(s.screenshot().at(800, 30), RED);
+}
+
+#[test]
+fn going_fullscreen_does_not_steal_focus() {
+    let mut s = session!("");
+    let mut thief = App::open(&mut s, "thief");
+    let mut work = App::open(&mut s, "work");
+    thief.toplevel(0).set_fullscreen(None);
+    wait(&mut [&mut thief, &mut work], || s.window("thief").urgent);
+    assert_eq!((s.focused().as_str(), s.window("thief").role.as_str()), ("work", "tile"));
+    work.toplevel(0).set_fullscreen(None);
+    wait(&mut [&mut thief, &mut work], || s.window("work").role == "fullscreen");
+}
 
 #[test]
 fn clipboard_survives_between_apps() {

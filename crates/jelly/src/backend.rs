@@ -40,6 +40,9 @@ pub enum Drawn {
     Shown,
     /// Nothing had changed.
     Same,
+    /// Not shown, and other monitors may have gone dark as well. Draw all
+    /// of them again.
+    StartOver,
     /// Another session has the display.
     Asleep,
 }

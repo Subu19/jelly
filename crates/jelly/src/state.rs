@@ -31,6 +31,7 @@ use smithay::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
             generic::Generic,
+            timer::{TimeoutAction, Timer},
         },
         wayland_server::{
             Client, Display, DisplayHandle,
@@ -170,6 +171,8 @@ pub struct Jelly {
     /// that surface was.
     pub under_pointer: Option<(WlSurface, Point<f64, Logical>)>,
     pub drag_icon: Option<WlSurface>,
+    /// The user took the shortcuts and the pointer back from this surface.
+    pub let_go: Option<WlSurface>,
     pub pointer_hint: Option<(WlSurface, Point<f64, Logical>)>,
 
     pub labels: Labels,
@@ -288,6 +291,7 @@ impl Jelly {
             cursors: Cursors::new(),
             under_pointer: None,
             drag_icon: None,
+            let_go: None,
             pointer_hint: None,
             labels: Labels::new(),
             perf: Perf::default(),
@@ -370,7 +374,18 @@ impl Jelly {
             layer.layer_surface().send_close();
         }
         screen.output.leave_all();
-        self.dh.remove_global::<Jelly>(screen.global);
+        self.layer_focus = None;
+        // Apps may not have heard yet and still ask for it, which would be a
+        // deadly mistake if it were gone.
+        self.dh.disable_global::<Jelly>(screen.global.clone());
+        let later = Timer::from_duration(Duration::from_secs(10));
+        let added = self.handle.insert_source(later, move |_, _, jelly| {
+            jelly.dh.remove_global::<Jelly>(screen.global.clone());
+            TimeoutAction::Drop
+        });
+        if let Err(error) = added {
+            warn!("could not set a timer: {error}");
+        }
         self.desktop.output_removed(id);
         self.arrange_screens();
     }

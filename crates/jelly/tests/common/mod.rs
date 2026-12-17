@@ -22,9 +22,15 @@ use wayland_client::{
     globals::{GlobalList, GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager,
-        wl_data_offer, wl_data_source, wl_keyboard, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_data_offer, wl_data_source, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
+        wl_shm, wl_shm_pool, wl_surface,
     },
+};
+use wayland_protocols::wp::{
+    keyboard_shortcuts_inhibit::zv1::client::{
+        zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
+    },
+    pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1},
 };
 use wayland_protocols::xdg::{
     activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
@@ -107,6 +113,14 @@ impl Session {
 
     pub fn running(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
+    }
+
+    /// How often the main loop has gone to sleep so far.
+    pub fn wakeups(&self) -> u64 {
+        let path = format!("/proc/{}/status", self.child.id());
+        let status = std::fs::read_to_string(path).unwrap();
+        let line = status.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"));
+        line.unwrap().trim().parse().unwrap()
     }
 
     pub fn log(&self) -> String {
@@ -270,6 +284,11 @@ pub struct Data {
     selection: Option<wl_data_offer::WlDataOffer>,
     copied: String,
     token: Option<String>,
+    /// Whether a shortcut inhibitor and a pointer lock are in effect.
+    pub inhibits: bool,
+    pub locked: bool,
+    /// Monitors that windows were told they are on.
+    pub entered: u32,
 }
 
 pub struct App {
@@ -305,6 +324,9 @@ impl App {
             selection: None,
             copied: String::new(),
             token: None,
+            inhibits: false,
+            locked: false,
+            entered: 0,
         };
         App {
             wm: globals.bind(&qh, 1..=6, ()).unwrap(),
@@ -469,6 +491,38 @@ impl App {
             self.globals.bind(&self.qh, 1..=1, ()).unwrap();
         activation.activate(token, &self.data.windows[index].surface);
         self.run();
+    }
+
+    /// Takes all shortcuts, like a virtual machine does.
+    pub fn inhibit(&mut self, index: usize) {
+        use zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+        let manager: ZwpKeyboardShortcutsInhibitManagerV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        manager.inhibit_shortcuts(&self.data.windows[index].surface, &self.seat, &self.qh, ());
+        self.run();
+    }
+
+    /// Holds the pointer in place, like a game does.
+    pub fn lock_pointer(&mut self, index: usize) {
+        use zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1};
+        let constraints: ZwpPointerConstraintsV1 = self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let (surface, pointer) =
+            (&self.data.windows[index].surface, self.seat.get_pointer(&self.qh, ()));
+        constraints.lock_pointer(surface, &pointer, None, Lifetime::Persistent, &self.qh, ());
+        self.run();
+    }
+
+    /// Asks for a monitor it was told about at the start.
+    pub fn bind_last_output(&self) {
+        let outputs = self.globals.contents().clone_list();
+        let output = outputs.iter().rfind(|global| global.interface == "wl_output").unwrap();
+        let registry = self.globals.registry();
+        registry.bind::<wl_output::WlOutput, _, _>(
+            output.name,
+            output.version.min(4),
+            &self.qh,
+            (),
+        );
     }
 
     pub fn connected(&mut self) -> bool {
@@ -707,7 +761,53 @@ delegate_noop!(Data: zwlr_layer_shell_v1::ZwlrLayerShellV1);
 delegate_noop!(Data: ignore wl_data_offer::WlDataOffer);
 delegate_noop!(Data: ignore wl_seat::WlSeat);
 delegate_noop!(Data: ignore wl_shm::WlShm);
-delegate_noop!(Data: ignore wl_surface::WlSurface);
+delegate_noop!(Data: ignore wl_output::WlOutput);
+delegate_noop!(Data: ignore wl_pointer::WlPointer);
+delegate_noop!(Data: zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Data: zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
+
+impl Dispatch<wl_surface::WlSurface, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_surface::Event::Enter { .. } => data.entered += 1,
+            wl_surface::Event::Leave { .. } => data.entered -= 1,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        data.inhibits = matches!(event, zwp_keyboard_shortcuts_inhibitor_v1::Event::Active);
+    }
+}
+
+impl Dispatch<zwp_locked_pointer_v1::ZwpLockedPointerV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        event: zwp_locked_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        data.locked = matches!(event, zwp_locked_pointer_v1::Event::Locked);
+    }
+}
 
 /// Reads all of a pipe without waiting forever.
 pub fn read_all(apps: &mut [&mut App], mut file: File) -> String {

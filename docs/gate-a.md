@@ -38,7 +38,7 @@ You should see a dark screen with a line of key hints in the middle.
 | Super+Shift+T | switch between floating windows and tiles |
 | Super+S | show the deck, then the next card |
 | Super+Shift+S | put the window in the deck, or make the card a tile |
-| Super+Esc | put the deck or a launcher away |
+| Super+Esc | put the deck or a launcher away, take the keys and mouse back from an app that holds them |
 | Super+Shift+] and [ | stack the window onto its neighbour, take it out |
 | Super+] and [ | next and previous window in a stack |
 | Super+P or Print | screenshot into `~/Pictures` |
@@ -66,7 +66,9 @@ terminal = "ghostty"
 - [ ] The touchpad: pointer speed, tapping, two-finger scrolling.
 - [ ] An X11 app, if `xwayland-satellite` is installed.
 - [ ] `Ctrl+Alt+F1` to i3 and back to Jelly, a few times.
-- [ ] Close the lid, wait, open it.
+- [ ] Close the lid, wait, open it. Your laptop is set to stay awake then, so
+      also try `systemctl suspend` once, and wake it up.
+- [ ] With an external monitor connected, go to i3 and back.
 - [ ] Plug in a monitor, put a window on it, unplug it, plug it in again.
 - [ ] Type `sleep 2; kill -STOP $(pgrep -f 'jelly --tty')`: within about 15
       seconds you are back at the text terminal.

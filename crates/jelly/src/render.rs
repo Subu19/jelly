@@ -157,6 +157,10 @@ impl Jelly {
                 }
                 self.wait_a_frame(at);
             }
+            Ok(Drawn::StartOver) => {
+                self.wait_a_frame(at);
+                return self.queue_redraw();
+            }
             // Resuming draws everything again.
             Ok(Drawn::Asleep) => {
                 screen.redraw = Redraw::Idle;
@@ -302,14 +306,14 @@ impl Jelly {
                 scene.extend(layer.into_iter().map(Scene::from));
             }
         };
-        let plain = |id: &Id, rect: IRect, color: [f32; 4]| {
+        let plain = |id: &Id, version: usize, rect: IRect, color: [f32; 4]| {
             let mut rect = area(rect);
             rect.loc -= corner;
             let rect = rect.to_physical_precise_round(scale);
             Scene::from(SolidColorRenderElement::new(
                 id.clone(),
                 rect,
-                CommitCounter::default(),
+                CommitCounter::from(version),
                 color,
                 Kind::Unspecified,
             ))
@@ -318,7 +322,7 @@ impl Jelly {
         let places: Vec<_> =
             self.placements.iter().rev().filter(|p| p.output == id).copied().collect();
         layers(renderer, &mut scene, Layer::Overlay);
-        if !places.iter().any(|p| p.role == Role::Fullscreen) {
+        if !self.hides_panels(id) {
             layers(renderer, &mut scene, Layer::Top);
         }
         for place in places.iter().filter(|p| p.drawn_in_full()) {
@@ -342,7 +346,7 @@ impl Jelly {
                     let at = Point::from((rect.x + 12, middle(size.h)));
                     self::picture(renderer, &picture, size, physical(at))
                 }));
-                scene.push(plain(&win.strip, rect, STRIP));
+                scene.push(plain(&win.strip, 0, rect, STRIP));
                 continue;
             }
             if place.role == Role::DeckCard {
@@ -377,7 +381,10 @@ impl Jelly {
                     IRect { x: x - r, y, w: r, h },
                     IRect { x: x + w, y, w: r, h },
                 ];
-                scene.extend(win.rim.iter().zip(sides).map(|(id, side)| plain(id, side, color)));
+                // A new version, or the colour of the last one would stay.
+                let version = win.urgent as usize;
+                let rim = win.rim.iter().zip(sides);
+                scene.extend(rim.map(|(id, side)| plain(id, version, side, color)));
             }
         }
         layers(renderer, &mut scene, Layer::Bottom);

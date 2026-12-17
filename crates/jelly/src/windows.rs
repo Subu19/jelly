@@ -1,14 +1,14 @@
 //! Carries out on real windows what the desktop decides.
 
 use jelly_core::{
-    desktop::{NewWindow, Placement, Role},
+    desktop::{NewWindow, OutputId, Placement, Role},
     dwindle::WindowId,
 };
 use smithay::{
     backend::{input::InputTime, renderer::element::Id},
     desktop::{
         LayerSurface, PopupManager, Window, WindowSurfaceType, layer_map_for_output,
-        utils::under_from_surface_tree,
+        utils::{output_update, under_from_surface_tree},
     },
     input::pointer::MotionEvent,
     reexports::{
@@ -18,6 +18,8 @@ use smithay::{
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Size},
     wayland::{
         compositor::with_states,
+        keyboard_shortcuts_inhibit::{KeyboardShortcutsInhibitor, KeyboardShortcutsInhibitorSeat},
+        pointer_constraints::with_pointer_constraint,
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer},
             xdg::{SurfaceCachedState, ToplevelSurface},
@@ -26,7 +28,7 @@ use smithay::{
 };
 
 use crate::{
-    handlers::has_picture,
+    handlers::{has_picture, root_of},
     state::{Jelly, Win, area, rect},
 };
 
@@ -174,8 +176,16 @@ impl Jelly {
             instruct(toplevel, place, self.desktop.picks_own_size(win.id), active);
             toplevel.send_pending_configure();
         }
+        for screen in &self.screens {
+            for win in &self.windows {
+                let here = |p: &&Placement| p.window == win.id && p.output == screen.id;
+                let place = self.placements.iter().find(here).filter(|p| p.drawn_in_full());
+                output_update(&screen.output, place.map(|_| win.window.bbox()), win.surface());
+            }
+        }
         self.update_focus();
         self.update_pointer();
+        self.update_constraint();
         self.queue_redraw();
     }
 
@@ -204,6 +214,10 @@ impl Jelly {
             return;
         }
         let old = std::mem::replace(&mut self.focus, wanted.clone());
+        self.let_go = None;
+        if let Some(inhibitor) = self.inhibitor() {
+            inhibitor.activate();
+        }
         let serial = SERIAL_COUNTER.next_serial();
         // Menus close when their app loses focus.
         if let Some(old) = old.filter(|old| old.alive()) {
@@ -217,6 +231,35 @@ impl Jelly {
             keyboard.unset_grab(self);
         }
         keyboard.set_focus(self, wanted, serial);
+    }
+
+    /// What keeps our shortcuts from working in the focused window.
+    pub fn inhibitor(&self) -> Option<KeyboardShortcutsInhibitor> {
+        self.seat.keyboard_shortcuts_inhibitor_for_surface(self.focus.as_ref()?)
+    }
+
+    /// Games can hold the pointer, but only while they are in use. Returns
+    /// whether one does.
+    pub fn update_constraint(&mut self) -> bool {
+        let Some((surface, origin)) = self.under_pointer.clone() else { return false };
+        let at = self.pointer.current_location() - origin;
+        let root = Some(root_of(&surface));
+        let in_use = root == self.focus && self.let_go != root;
+        with_pointer_constraint(&surface, &self.pointer, |constraint| {
+            let Some(constraint) = constraint else { return false };
+            if !in_use {
+                if constraint.is_active() {
+                    constraint.deactivate();
+                }
+                return false;
+            }
+            if !constraint.is_active()
+                && constraint.region().is_none_or(|r| r.contains(at.to_i32_floor()))
+            {
+                constraint.activate();
+            }
+            constraint.is_active()
+        })
     }
 
     /// Windows can move under a pointer that stays still.
@@ -247,9 +290,17 @@ impl Jelly {
         })
     }
 
+    /// Panels are covered by a fullscreen window, unless one has the keys.
+    pub fn hides_panels(&self, screen: OutputId) -> bool {
+        let full = |p: &Placement| p.output == screen && p.role == Role::Fullscreen;
+        self.placements.iter().any(full) && self.exclusive_layer().is_none()
+    }
+
     /// The same order as in drawing, front to back.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
         let Some(screen) = self.screen_at(at) else { return Under::default() };
+        // Asked first, because it needs the same map.
+        let full = self.hides_panels(screen.id);
         let map = layer_map_for_output(&screen.output);
         let corner = screen.output.current_location();
         let on_layers = |kind| {
@@ -262,7 +313,6 @@ impl Jelly {
             })
         };
         let places = || self.placements.iter().rev().filter(|p| p.output == screen.id);
-        let full = places().any(|p| p.role == Role::Fullscreen);
 
         on_layers(Layer::Overlay)
             .or_else(|| if full { None } else { on_layers(Layer::Top) })

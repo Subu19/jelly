@@ -450,19 +450,15 @@ impl KeyboardShortcutsInhibitHandler for Jelly {
     }
 
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
-        inhibitor.activate();
+        if self.let_go.as_ref() != Some(inhibitor.wl_surface()) {
+            inhibitor.activate();
+        }
     }
 }
 
 impl PointerConstraintsHandler for Jelly {
-    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        if pointer.current_focus().as_ref() == Some(surface) {
-            with_pointer_constraint(surface, pointer, |constraint| {
-                if let Some(constraint) = constraint {
-                    constraint.activate();
-                }
-            });
-        }
+    fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>) {
+        self.update_constraint();
     }
 
     fn remove_constraint(
@@ -570,8 +566,13 @@ impl OutputHandler for Jelly {}
 
 impl Jelly {
     fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
-        if let Some(win) = self.windows.iter().find(|win| win.surface() == surface.wl_surface()) {
-            self.desktop.set_fullscreen(win.id, on);
+        if let Some(win) = self.windows.iter_mut().find(|w| w.surface() == surface.wl_surface()) {
+            // Covering the screen takes focus, so only the window in use may.
+            if on && self.desktop.focused() != Some(win.id) {
+                win.urgent = true;
+            } else {
+                self.desktop.set_fullscreen(win.id, on);
+            }
             self.refresh();
             surface.send_configure();
         } else {

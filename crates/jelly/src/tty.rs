@@ -34,7 +34,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties},
     reexports::{
         calloop::{EventLoop, RegistrationToken},
-        drm::control::{ModeTypeFlags, connector, crtc},
+        drm::control::{ModeFlags, ModeTypeFlags, connector, crtc},
         input::{Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
@@ -73,6 +73,8 @@ struct Card {
 struct Monitor {
     id: OutputId,
     drm: DrmOutput<Allocator, Exporter, Frame, DrmDeviceFd>,
+    /// Its card was reset because of this monitor. Once has to be enough.
+    reset: bool,
 }
 
 pub struct Tty {
@@ -176,10 +178,16 @@ impl Tty {
             touchpad: jelly.config.touchpad.clone(),
             asleep: false,
         }));
-        jelly.announce_buffers(Some(main));
+        let render = main.node_with_type(NodeType::Render).and_then(Result::ok);
+        jelly.announce_buffers(render.or(Some(main)));
         jelly.add_card(main, opened)?;
         for (node, path) in devices.into_iter().filter(|(node, _)| *node != main) {
             jelly.open_card(node, &path);
+        }
+        let connected =
+            |tty: &mut Tty| tty.cards.values().any(|card| card.scanner.crtcs().next().is_some());
+        if jelly.screens.is_empty() && jelly.tty().is_some_and(connected) {
+            return Err("there are monitors, but none of them works".into());
         }
 
         let handle = event_loop.handle();
@@ -250,27 +258,37 @@ impl Tty {
                 }
                 result.states
             }
-            Err(error) => {
-                // After a switch back, someone else may have changed the
-                // display's settings. Start over from a known state.
-                self.reset();
-                return Err(error.into());
-            }
+            Err(error) => return Err(error.into()),
         };
         let monitor = self.monitor(screen.id).ok_or("no such monitor")?;
         match monitor.drm.queue_frame(Some(feedback(&states))) {
-            Ok(()) => Ok(Drawn::OnItsWay),
+            Ok(()) => {
+                monitor.reset = false;
+                Ok(Drawn::OnItsWay)
+            }
             Err(FrameError::EmptyFrame) => Ok(Drawn::Same),
             Err(FrameError::DrmError(DrmError::DeviceInactive)) => Ok(Drawn::Asleep),
-            Err(error) => Err(error.into()),
+            Err(error) => {
+                // The other session may have wired the monitors differently.
+                // Then nothing fits until all of the card starts over.
+                let refused = matches!(error, FrameError::DrmError(DrmError::TestFailed(_)));
+                if refused && !std::mem::replace(&mut monitor.reset, true) {
+                    self.reset_card_of(screen.id);
+                    return Ok(Drawn::StartOver);
+                }
+                Err(error.into())
+            }
         }
     }
 
-    fn reset(&mut self) {
-        for card in self.cards.values_mut() {
-            if let Err(error) = card.manager.device_mut().reset_state() {
-                warn!("could not reset a card: {error}");
-            }
+    fn reset_card_of(&mut self, id: OutputId) {
+        let has_it = |card: &&mut Card| card.monitors.values().any(|monitor| monitor.id == id);
+        let Some(card) = self.cards.values_mut().find(has_it) else { return };
+        info!("starting the monitors over");
+        let reset = card.manager.device_mut().reset_state();
+        // This also makes every monitor draw all of its next picture.
+        if let Err(error) = reset.and_then(|()| card.manager.lock().activate(false)) {
+            warn!("could not reset a card: {error}");
         }
     }
 
@@ -405,20 +423,31 @@ impl Jelly {
 
     /// Looks for monitors that came or went.
     fn scan_card(&mut self, node: DrmNode) {
-        let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) else { return };
+        // Nothing can be set up while away. Coming back looks again.
+        let Some(tty) = self.tty().filter(|tty| !tty.asleep) else { return };
+        let Some(card) = tty.cards.get_mut(&node) else { return };
         let events = match card.scanner.scan_connectors(card.manager.device()) {
             Ok(events) => events,
             Err(error) => return warn!("could not look for monitors: {error}"),
         };
         for event in events {
-            match event {
-                DrmScanEvent::Connected { connector, crtc: Some(crtc) } => {
-                    if let Err(error) = self.connect(node, &connector, crtc) {
-                        error!("could not use a monitor: {error}");
-                    }
-                }
-                DrmScanEvent::Disconnected { crtc: Some(crtc), .. } => self.disconnect(node, crtc),
-                _ => {}
+            if let DrmScanEvent::Disconnected { crtc: Some(crtc), .. }
+            | DrmScanEvent::Changed { crtc: Some(crtc), .. } = event
+            {
+                self.disconnect(node, crtc);
+            }
+        }
+        // Whatever is there and not in use yet, so failures get another try.
+        let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) else { return };
+        let new = card.scanner.crtcs().filter(|(_, crtc)| !card.monitors.contains_key(crtc));
+        let new: Vec<_> = new.map(|(info, crtc)| (info.clone(), crtc)).collect();
+        for (info, crtc) in new {
+            if let Err(error) = self.connect(node, &info, crtc) {
+                error!(
+                    "could not use {}-{}: {error}",
+                    info.interface().as_str(),
+                    info.interface_id()
+                );
             }
         }
     }
@@ -432,10 +461,13 @@ impl Jelly {
         };
         let modes = info.modes();
         let first = modes.iter().find(preferred).or(modes.first()).ok_or("it has no modes")?;
-        // The fastest mode at the preferred size.
-        let same_size = modes.iter().filter(|mode| mode.size() == first.size());
-        let drm_mode = *same_size.max_by_key(|mode| Mode::from(**mode).refresh).unwrap_or(first);
-        let mode = Mode::from(drm_mode);
+        // The fastest mode at the preferred size, else the preferred one.
+        let usable = modes.iter().filter(|mode| {
+            mode.size() == first.size() && !mode.flags().contains(ModeFlags::INTERLACE)
+        });
+        let refresh = |mode: &&_| Mode::from(**mode).refresh;
+        let fastest = usable.max_by_key(refresh).filter(|mode| refresh(mode) > refresh(&first));
+        let choices: Vec<_> = fastest.into_iter().chain([first]).copied().collect();
 
         let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
         let details = display_info::for_connector(card.manager.device(), info.handle());
@@ -449,14 +481,14 @@ impl Jelly {
             serial_number: detail(details.as_ref().and_then(|d| d.serial())),
         };
         let output = Output::new(name.clone(), properties);
-        output.set_preferred(mode);
-        output.change_current_state(Some(mode), None, None, None);
-        info!("{name}: {}x{} at {} Hz", mode.size.w, mode.size.h, mode.refresh as f32 / 1000.0);
-
-        let drm = card
-            .manager
-            .lock()
-            .initialize_output::<_, Scene>(
+        output.set_preferred(Mode::from(*first));
+        let mut attempt = Err("no mode was tried".to_string());
+        for drm_mode in choices {
+            let mode = Mode::from(drm_mode);
+            output.change_current_state(Some(mode), None, None, None);
+            let hertz = mode.refresh as f32 / 1000.0;
+            info!("{name}: {}x{} at {hertz} Hz", mode.size.w, mode.size.h);
+            let result = card.manager.lock().initialize_output::<_, Scene>(
                 crtc,
                 drm_mode,
                 &[info.handle()],
@@ -464,11 +496,17 @@ impl Jelly {
                 None,
                 &mut tty.renderer,
                 &DrmOutputRenderElements::default(),
-            )
-            .map_err(|error| error.to_string())?;
+            );
+            attempt = result.map_err(|error| error.to_string());
+            match &attempt {
+                Ok(_) => break,
+                Err(error) => warn!("{name} refuses this mode: {error}"),
+            }
+        }
+        let drm = attempt?;
         let id = self.add_screen(output);
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
-            card.monitors.insert(crtc, Monitor { id, drm });
+            card.monitors.insert(crtc, Monitor { id, drm, reset: false });
         }
         Ok(())
     }

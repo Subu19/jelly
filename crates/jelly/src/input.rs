@@ -22,10 +22,7 @@ use smithay::{
         wayland_server::{Resource, backend::DisconnectReason, protocol::wl_surface::WlSurface},
     },
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
-    wayland::{
-        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
-        pointer_constraints::{PointerConstraint, with_pointer_constraint},
-    },
+    wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
 };
 use tracing::{info, warn};
 
@@ -104,10 +101,7 @@ impl Jelly {
                 }
                 None => {
                     let action = jelly.config.action(chord(modifiers, key)).cloned();
-                    let inhibited = jelly.focus.as_ref().is_some_and(|focus| {
-                        let inhibitor = jelly.seat.keyboard_shortcuts_inhibitor_for_surface(focus);
-                        inhibitor.is_some_and(|inhibitor| inhibitor.is_active())
-                    });
+                    let inhibited = jelly.inhibitor().is_some_and(|i| i.is_active());
                     action.filter(|action| !inhibited || *action == Action::Dismiss)
                 }
             };
@@ -175,6 +169,14 @@ impl Jelly {
                 if let Some(layer) = self.exclusive_layer() {
                     return self.dismiss_layer(&layer);
                 }
+                // Super+Esc also takes back what an app holds on to.
+                let inhibitor = self.inhibitor().filter(|i| i.is_active());
+                if inhibitor.is_some() || self.update_constraint() {
+                    inhibitor.inspect(|i| i.inactivate());
+                    self.let_go = self.focus.clone();
+                    self.update_constraint();
+                    return;
+                }
             }
             _ => {}
         }
@@ -233,17 +235,9 @@ impl Jelly {
         let under = self.under(location).surface;
         self.under_pointer = under.clone();
         let (pointer, serial) = (self.pointer.clone(), SERIAL_COUNTER.next_serial());
-        pointer.motion(self, under.clone(), &MotionEvent { location, serial, time });
+        pointer.motion(self, under, &MotionEvent { location, serial, time });
         pointer.frame(self);
-        if let Some((surface, origin)) = under {
-            with_pointer_constraint(&surface, &pointer, |constraint| {
-                if let Some(constraint) = constraint.filter(|c| !c.is_active())
-                    && inside(constraint.region(), location - origin)
-                {
-                    constraint.activate();
-                }
-            });
-        }
+        self.update_constraint();
         self.queue_redraw();
     }
 
