@@ -183,17 +183,18 @@ fn back_through(view: Rect, area: Rect, rect: Rect) -> Rect {
 }
 
 /// Cells for `count` workspaces, as large as possible, in rows.
-pub fn grid(area: IRect, count: usize) -> Vec<IRect> {
-    let area = real(area);
+/// Each has the shape of `screen`.
+pub fn grid(area: IRect, screen: IRect, count: usize) -> Vec<IRect> {
+    let (area, shape) = (real(area), screen.h as f32 / screen.w.max(1) as f32);
     let count = count.max(1);
     let best = (1..=count).map(|columns| {
         let rows = count.div_ceil(columns);
         let across = (area.w - CELL_GAP * (columns as f32 + 1.0)) / columns as f32;
         let down = (area.h - CELL_GAP * (rows as f32 + 1.0)) / rows as f32;
-        (across.min(down * area.w / area.h).max(8.0), columns, rows)
+        (across.min(down / shape.max(0.01)).max(8.0), columns, rows)
     });
     let (w, columns, rows) = best.max_by(|a, b| a.0.total_cmp(&b.0)).expect("at least one");
-    let h = w * area.h / area.w;
+    let h = w * shape;
     let top = area.y + (area.h - rows as f32 * h - (rows as f32 - 1.0) * CELL_GAP) / 2.0;
     let cell = |at: usize| {
         let (column, row) = (at % columns, at / columns);
@@ -247,7 +248,7 @@ impl Stage {
     /// The workspaces in the overview of a monitor: those with windows, and
     /// an empty one to start fresh.
     pub fn cells(&self, desktop: &Desktop, output: OutputId) -> Vec<(u8, IRect)> {
-        let Some((_, usable)) = desktop.areas(output) else { return Vec::new() };
+        let Some((screen, usable)) = desktop.areas(output) else { return Vec::new() };
         let mut numbers = desktop.numbers(output);
         let empty = |n: &u8| desktop.placements_on(output, *n).is_empty();
         if !numbers.iter().any(empty)
@@ -257,7 +258,7 @@ impl Stage {
             numbers.sort_unstable();
         }
         let free = IRect { h: (usable.h - HINTS).max(1), ..usable };
-        let cells = grid(free, numbers.len());
+        let cells = grid(free, screen, numbers.len());
         numbers.into_iter().zip(cells).collect()
     }
 
@@ -823,7 +824,7 @@ mod tests {
     #[test]
     fn grid_cells_fit_and_never_overlap() {
         for count in 1..=20 {
-            let cells = grid(SCREEN, count);
+            let cells = grid(SCREEN, SCREEN, count);
             assert_eq!(cells.len(), count);
             for (i, a) in cells.iter().enumerate() {
                 assert!(a.x >= 0 && a.y >= 0 && a.right() <= SCREEN.w && a.bottom() <= SCREEN.h);
@@ -834,6 +835,19 @@ mod tests {
                         || b.y >= a.bottom();
                     assert!(apart, "{count}: {a:?} {b:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn cells_have_the_shape_of_the_screen() {
+        // What is left beside a bar and the hints has another shape.
+        let free = IRect { x: 0, y: 46, w: 2560, h: 1300 };
+        for count in 1..=20 {
+            for cell in grid(free, SCREEN, count) {
+                let high = cell.w * SCREEN.h / SCREEN.w;
+                assert!((cell.h - high).abs() <= 1, "{count}: {cell:?}");
+                assert!(cell.y >= free.y && cell.bottom() <= free.bottom(), "{count}: {cell:?}");
             }
         }
     }
