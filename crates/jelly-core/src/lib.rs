@@ -1,8 +1,10 @@
 //! Layout and motion logic for Jelly. No graphics, no Wayland, no I/O.
 
 pub mod blob;
+pub mod config;
 pub mod desktop;
 pub mod dwindle;
 pub mod geom;
+pub mod ipc;
 pub mod spring;
 pub mod stack;

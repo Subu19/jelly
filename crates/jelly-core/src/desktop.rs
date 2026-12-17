@@ -10,7 +10,9 @@ use crate::stack::Stack;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OutputId(pub u64);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Written as text in the config and in messages, for example `focus left`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Action {
     Focus(Direction),
     Move(Direction),
@@ -32,6 +34,7 @@ pub enum Action {
     StackOut,
     /// Puts away what is open over the tiles.
     Dismiss,
+    Terminal,
     Launcher,
     Screenshot,
     Lock,
@@ -657,6 +660,7 @@ impl Desktop {
                 }
             }
             Action::Close
+            | Action::Terminal
             | Action::Launcher
             | Action::Screenshot
             | Action::Lock
