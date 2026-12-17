@@ -30,6 +30,7 @@ The user wants the fastest, smoothest workspace they can log into on CachyOS: ti
 - Integrated graphics first. Must work fully on laptops with no discrete GPU. NVIDIA is an optional extra.
 - GPUI for shell UI. rust-glass is a reference.
 - i3 is not the template for looks, features, config or IPC.
+- **Not an iOS or macOS look-alike** (added 2026-12-17). Icons, controls, shapes and layouts are Jelly's own; no Apple icons or copies of them. rust-glass is a reference for how light bends, not for how the interface looks.
 
 **Goals:** input never waits for animation; no missed frames in normal use; idle desktop draws nothing; a crash returns to the login screen, not a frozen laptop.
 
