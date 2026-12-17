@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 env_logger = "0.11"
-gpui = "=0.3.0"
-gpui_platform = "=0.3.0"
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland"] }
+gpui_platform = { version = "=0.3.0", features = ["wayland"] }
 wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
