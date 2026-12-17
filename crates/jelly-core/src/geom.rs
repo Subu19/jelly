@@ -7,6 +7,16 @@ pub struct IRect {
     pub h: i32,
 }
 
+impl IRect {
+    pub fn right(&self) -> i32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.y + self.h
+    }
+}
+
 /// A rectangle in motion, in fractional pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
