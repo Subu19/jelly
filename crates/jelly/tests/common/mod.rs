@@ -1,0 +1,720 @@
+//! A Jelly session without a display, and a small app to use in it.
+
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Read, Write},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::{fs::DirBuilderExt, net::UnixStream},
+    },
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
+
+use jelly_core::{
+    desktop::Action,
+    ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo},
+};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop, event_created_child,
+    globals::{GlobalList, GlobalListContents, registry_queue_init},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager,
+        wl_data_offer, wl_data_source, wl_keyboard, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+        wl_surface,
+    },
+};
+use wayland_protocols::xdg::{
+    activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
+    shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+
+pub const SUPER: u32 = 125;
+pub const SHIFT: u32 = 42;
+pub const CTRL: u32 = 29;
+pub const ALT: u32 = 56;
+
+/// The number of a key on a US keyboard.
+pub fn code(key: &str) -> u32 {
+    let rows = [(2, "1234567890"), (16, "qwertyuiop[]"), (30, "asdfghjkl"), (44, "zxcvbnm")];
+    if let Some(code) = rows.iter().find_map(|(first, row)| Some(first + row.find(key)? as u32)) {
+        return code;
+    }
+    match key {
+        "escape" => 1,
+        "backspace" => 14,
+        "return" => 28,
+        "space" => 57,
+        "print" => 99,
+        _ => panic!("unknown key {key}"),
+    }
+}
+
+pub struct Session {
+    child: Child,
+    pub dir: PathBuf,
+    pub display: String,
+    ipc: BufReader<UnixStream>,
+}
+
+impl Session {
+    /// `None` on machines without a GPU.
+    pub fn start(config: &str) -> Option<Session> {
+        Session::start_with(config, &[], &[])
+    }
+
+    pub fn start_with(config: &str, args: &[&str], env: &[(&str, &str)]) -> Option<Session> {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("jelly-test-{}-{count}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jelly"));
+        command.args(["--headless", "1600x900", "--test", "--config"]);
+        command.arg(dir.join("config.toml")).args(args);
+        command.env("XDG_RUNTIME_DIR", &dir).env("HOME", &dir).env_remove("RUST_LOG");
+        for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_CONFIG_HOME"] {
+            command.env_remove(name);
+        }
+        command.envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null());
+        command.stderr(File::create(dir.join("log")).unwrap());
+        let mut child = command.spawn().unwrap();
+        let log = || std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        let started = Instant::now();
+        let display = loop {
+            if let Some((_, rest)) = log().split_once("ready on ")
+                && let Some((name, _)) = rest.split_once('\n')
+            {
+                break name.to_string();
+            }
+            if child.try_wait().unwrap().is_some() {
+                assert!(log().contains("found no GPU"), "{}", log());
+                eprintln!("skipped: no GPU here");
+                std::fs::remove_dir_all(&dir).unwrap();
+                return None;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{}", log());
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let ipc =
+            BufReader::new(UnixStream::connect(dir.join(format!("jelly-{display}.sock"))).unwrap());
+        ipc.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        Some(Session { child, dir, display, ipc })
+    }
+
+    pub fn running(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_none()
+    }
+
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("log")).unwrap_or_default()
+    }
+
+    pub fn ask(&mut self, request: &Request) -> Reply {
+        let line = serde_json::to_string(request).unwrap() + "\n";
+        self.ipc.get_mut().write_all(line.as_bytes()).unwrap();
+        let mut reply = String::new();
+        self.ipc.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    #[track_caller]
+    pub fn act(&mut self, action: &str) {
+        let action: Action = action.parse().unwrap();
+        assert_eq!(self.ask(&Request::Action(action)), Reply::Ok);
+    }
+
+    pub fn windows(&mut self) -> Vec<WindowInfo> {
+        let Reply::Windows(windows) = self.ask(&Request::Windows) else { panic!() };
+        windows
+    }
+
+    #[track_caller]
+    pub fn window(&mut self, title: &str) -> WindowInfo {
+        let windows = self.windows();
+        let found = windows.iter().find(|window| window.title == title);
+        found.unwrap_or_else(|| panic!("no window {title} in {windows:#?}")).clone()
+    }
+
+    pub fn focused(&mut self) -> String {
+        let focused = self.windows().into_iter().find(|window| window.focused);
+        focused.map(|window| window.title).unwrap_or_default()
+    }
+
+    pub fn outputs(&mut self) -> Vec<OutputInfo> {
+        let Reply::Outputs(outputs) = self.ask(&Request::Outputs) else { panic!() };
+        outputs
+    }
+
+    pub fn perf(&mut self) -> PerfInfo {
+        let Reply::Perf(perf) = self.ask(&Request::Perf) else { panic!() };
+        perf
+    }
+
+    pub fn key(&mut self, code: u32, pressed: bool) {
+        assert_eq!(self.ask(&Request::Key { code, pressed }), Reply::Ok);
+    }
+
+    /// Presses and releases keys like `super+shift+h`.
+    pub fn press(&mut self, chord: &str) {
+        let codes: Vec<u32> = chord
+            .split('+')
+            .map(|key| match key {
+                "super" => SUPER,
+                "shift" => SHIFT,
+                "ctrl" => CTRL,
+                "alt" => ALT,
+                key => code(key),
+            })
+            .collect();
+        codes.iter().for_each(|code| self.key(*code, true));
+        codes.iter().rev().for_each(|code| self.key(*code, false));
+    }
+
+    pub fn monitor(&mut self, name: &str, size: Option<(i32, i32)>) {
+        assert_eq!(self.ask(&Request::Monitor { name: name.into(), size }), Reply::Ok);
+    }
+
+    /// A picture of the screen: width, height and RGBA bytes.
+    pub fn screenshot(&mut self) -> Picture {
+        let path = self.dir.join("shot.png");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(self.ask(&Request::Screenshot(path.clone())), Reply::Ok);
+        wait(&mut [], || path.exists());
+        if let Some(dir) = std::env::var_os("JELLY_SHOTS") {
+            let name = std::thread::current().name().unwrap_or("shot").to_string();
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let count = COUNT.fetch_add(1, Ordering::Relaxed);
+            std::fs::copy(&path, PathBuf::from(dir).join(format!("{name}-{count}.png"))).unwrap();
+        }
+        let file = BufReader::new(File::open(path).unwrap());
+        let mut reader = png::Decoder::new(file).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        Picture { w: info.width as i32, pixels }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if std::thread::panicking() {
+            eprintln!("--- log of jelly ---\n{}", self.log());
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub struct Picture {
+    w: i32,
+    pixels: Vec<u8>,
+}
+
+impl Picture {
+    pub fn at(&self, x: i32, y: i32) -> [u8; 3] {
+        let at = ((y * self.w + x) * 4) as usize;
+        [self.pixels[at], self.pixels[at + 1], self.pixels[at + 2]]
+    }
+}
+
+/// Lets the apps run until something is true.
+#[track_caller]
+pub fn wait(apps: &mut [&mut App], mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    loop {
+        apps.iter_mut().for_each(|app| app.run());
+        if done() {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "waited for too long");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Lets the apps run for some time.
+pub fn idle(apps: &mut [&mut App], time: Duration) {
+    let started = Instant::now();
+    wait(apps, || started.elapsed() >= time);
+}
+
+pub struct TestWindow {
+    surface: wl_surface::WlSurface,
+    xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
+    layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    color: [u8; 3],
+    asked: (i32, i32),
+    /// What it draws when it may choose.
+    own_size: (i32, i32),
+    /// Draw again after every frame.
+    pub animate: bool,
+    pub frames: u32,
+    pub configures: u32,
+    pub close_asked: bool,
+}
+
+/// State of the app, filled by events.
+pub struct Data {
+    compositor: wl_compositor::WlCompositor,
+    shm: wl_shm::WlShm,
+    dir: PathBuf,
+    pub windows: Vec<TestWindow>,
+    /// Keys with their state, in order.
+    pub keys: Vec<(u32, bool)>,
+    pub keyboard_on: Option<wl_surface::WlSurface>,
+    pub serial: u32,
+    offers: Vec<wl_data_offer::WlDataOffer>,
+    selection: Option<wl_data_offer::WlDataOffer>,
+    copied: String,
+    token: Option<String>,
+}
+
+pub struct App {
+    conn: Connection,
+    queue: EventQueue<Data>,
+    qh: QueueHandle<Data>,
+    globals: GlobalList,
+    wm: xdg_wm_base::XdgWmBase,
+    seat: wl_seat::WlSeat,
+    device: wl_data_device::WlDataDevice,
+    pub data: Data,
+}
+
+impl App {
+    pub fn connect(session: &Session) -> App {
+        let stream = UnixStream::connect(session.dir.join(&session.display)).unwrap();
+        let conn = Connection::from_socket(stream).unwrap();
+        let (globals, queue) = registry_queue_init::<Data>(&conn).unwrap();
+        let qh = queue.handle();
+        let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
+        seat.get_keyboard(&qh, ());
+        let manager: wl_data_device_manager::WlDataDeviceManager =
+            globals.bind(&qh, 1..=3, ()).unwrap();
+        let data = Data {
+            compositor: globals.bind(&qh, 1..=5, ()).unwrap(),
+            shm: globals.bind(&qh, 1..=1, ()).unwrap(),
+            dir: session.dir.clone(),
+            windows: Vec::new(),
+            keys: Vec::new(),
+            keyboard_on: None,
+            serial: 0,
+            offers: Vec::new(),
+            selection: None,
+            copied: String::new(),
+            token: None,
+        };
+        App {
+            wm: globals.bind(&qh, 1..=6, ()).unwrap(),
+            device: manager.get_data_device(&seat, &qh, ()),
+            seat,
+            conn,
+            queue,
+            qh,
+            globals,
+            data,
+        }
+    }
+
+    /// An app with one window that is already on screen.
+    pub fn open(session: &mut Session, title: &str) -> App {
+        let mut app = App::connect(session);
+        app.window(session, title);
+        app
+    }
+
+    pub fn window(&mut self, session: &mut Session, title: &str) -> usize {
+        let index = self.prepare(title);
+        self.show(session, index, title);
+        index
+    }
+
+    /// A window that has not been shown yet.
+    pub fn prepare(&mut self, title: &str) -> usize {
+        let surface = self.data.compositor.create_surface(&self.qh, ());
+        let index = self.data.windows.len();
+        let xdg = self.wm.get_xdg_surface(&surface, &self.qh, index);
+        let toplevel = xdg.get_toplevel(&self.qh, index);
+        toplevel.set_title(title.into());
+        toplevel.set_app_id("test".into());
+        self.add(surface, Some((xdg, toplevel)), None);
+        index
+    }
+
+    fn add(
+        &mut self,
+        surface: wl_surface::WlSurface,
+        xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
+        layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    ) {
+        self.data.windows.push(TestWindow {
+            surface,
+            xdg,
+            layer,
+            color: [200, 60, 60],
+            asked: (0, 0),
+            own_size: (400, 300),
+            animate: false,
+            frames: 0,
+            configures: 0,
+            close_asked: false,
+        });
+    }
+
+    pub fn toplevel(&self, index: usize) -> &xdg_toplevel::XdgToplevel {
+        &self.data.windows[index].xdg.as_ref().unwrap().1
+    }
+
+    pub fn set_parent(&self, index: usize, parent: usize) {
+        self.toplevel(index).set_parent(Some(self.toplevel(parent)));
+    }
+
+    pub fn set_color(&mut self, index: usize, color: [u8; 3]) {
+        self.data.windows[index].color = color;
+    }
+
+    pub fn set_own_size(&mut self, index: usize, size: (i32, i32)) {
+        self.data.windows[index].own_size = size;
+    }
+
+    pub fn redraw(&mut self, index: usize) {
+        self.data.draw(index, &self.qh);
+        self.run();
+    }
+
+    pub fn show(&mut self, session: &mut Session, index: usize, title: &str) {
+        self.data.windows[index].surface.commit();
+        wait(&mut [self], || session.windows().iter().any(|window| window.title == title));
+    }
+
+    /// Takes the picture away, as apps do to hide a window.
+    pub fn unmap(&mut self, index: usize) {
+        self.data.windows[index].surface.attach(None, 0, 0);
+        self.data.windows[index].surface.commit();
+        self.run();
+    }
+
+    /// A panel that takes the keyboard, like a launcher.
+    pub fn exclusive_panel(&mut self) -> usize {
+        use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+        let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
+            self.globals.bind(&self.qh, 1..=4, ()).unwrap();
+        let surface = self.data.compositor.create_surface(&self.qh, ());
+        let index = self.data.windows.len();
+        let (kind, name) = (zwlr_layer_shell_v1::Layer::Top, "launcher".into());
+        let layer = shell.get_layer_surface(&surface, None, kind, name, &self.qh, index);
+        layer.set_size(500, 60);
+        layer.set_anchor(Anchor::Top);
+        layer.set_exclusive_zone(60);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        surface.commit();
+        self.add(surface, None, Some(layer));
+        index
+    }
+
+    pub fn has_keyboard(&self, index: usize) -> bool {
+        self.data.keyboard_on.as_ref() == Some(&self.data.windows[index].surface)
+    }
+
+    pub fn close(&mut self, index: usize) {
+        let window = &self.data.windows[index];
+        if let Some((xdg, toplevel)) = &window.xdg {
+            toplevel.destroy();
+            xdg.destroy();
+        }
+        if let Some(layer) = &window.layer {
+            layer.destroy();
+        }
+        window.surface.destroy();
+        self.run();
+    }
+
+    pub fn copy(&mut self, text: &str) {
+        let manager: wl_data_device_manager::WlDataDeviceManager =
+            self.globals.bind(&self.qh, 1..=3, ()).unwrap();
+        let source = manager.create_data_source(&self.qh, ());
+        source.offer("text/plain".into());
+        self.data.copied = text.into();
+        self.device.set_selection(Some(&source), self.data.serial);
+        self.run();
+    }
+
+    /// Asks for the clipboard. Read the result once the other app has run.
+    pub fn paste(&mut self) -> Option<File> {
+        let offer = self.data.selection.clone()?;
+        let (read, write) = std::io::pipe().unwrap();
+        offer.receive("text/plain".into(), write.as_fd());
+        self.run();
+        Some(File::from(OwnedFd::from(read)))
+    }
+
+    /// Gets a token to bring a window to the front, with or without pointing
+    /// at something the user did.
+    pub fn token(&mut self, with_input: bool) -> String {
+        let activation: xdg_activation_v1::XdgActivationV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let token = activation.get_activation_token(&self.qh, ());
+        if with_input {
+            token.set_serial(self.data.serial, &self.seat);
+        }
+        token.commit();
+        self.queue.roundtrip(&mut self.data).unwrap();
+        self.data.token.take().unwrap()
+    }
+
+    pub fn activate(&mut self, index: usize, token: String) {
+        let activation: xdg_activation_v1::XdgActivationV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        activation.activate(token, &self.data.windows[index].surface);
+        self.run();
+    }
+
+    pub fn connected(&mut self) -> bool {
+        self.queue.roundtrip(&mut self.data).is_ok()
+    }
+
+    pub fn run(&mut self) {
+        self.queue.dispatch_pending(&mut self.data).unwrap();
+        self.conn.flush().unwrap();
+        if let Some(guard) = self.conn.prepare_read() {
+            let _ = guard.read();
+        }
+        self.queue.dispatch_pending(&mut self.data).unwrap();
+        self.conn.flush().unwrap();
+    }
+}
+
+impl Data {
+    fn draw(&mut self, index: usize, qh: &QueueHandle<Data>) {
+        let window = &mut self.windows[index];
+        let pick = |asked, own| if asked > 0 { asked } else { own };
+        let (w, h) =
+            (pick(window.asked.0, window.own_size.0), pick(window.asked.1, window.own_size.1));
+        let [r, g, b] = window.color;
+        let path = self.dir.join("buffer");
+        let mut file =
+            File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        file.write_all(&[b, g, r, 255].repeat((w * h) as usize)).unwrap();
+        let pool = self.shm.create_pool(file.as_fd(), w * h * 4, qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
+        pool.destroy();
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, w, h);
+        window.surface.frame(qh, index);
+        window.surface.commit();
+    }
+}
+
+impl Dispatch<xdg_surface::XdgSurface, usize> for Data {
+    fn event(
+        data: &mut Self,
+        xdg: &xdg_surface::XdgSurface,
+        event: xdg_surface::Event,
+        index: &usize,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            xdg.ack_configure(serial);
+            data.windows[*index].configures += 1;
+            data.draw(*index, qh);
+        }
+    }
+}
+
+impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Data {
+    fn event(
+        data: &mut Self,
+        _: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                data.windows[*index].asked = (width, height);
+            }
+            xdg_toplevel::Event::Close => data.windows[*index].close_asked = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, usize> for Data {
+    fn event(
+        data: &mut Self,
+        layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        index: &usize,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
+                layer.ack_configure(serial);
+                data.windows[*index].asked = (width as i32, height as i32);
+                data.draw(*index, qh);
+            }
+            zwlr_layer_surface_v1::Event::Closed => data.windows[*index].close_asked = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, usize> for Data {
+    fn event(
+        data: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        index: &usize,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        data.windows[*index].frames += 1;
+        if data.windows[*index].animate {
+            data.draw(*index, qh);
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { serial, surface, .. } => {
+                data.keyboard_on = Some(surface);
+                data.serial = serial;
+            }
+            wl_keyboard::Event::Leave { .. } => data.keyboard_on = None,
+            wl_keyboard::Event::Key { serial, key, state, .. } => {
+                data.serial = serial;
+                let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                data.keys.push((key, pressed));
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Data {
+    fn event(
+        _: &mut Self,
+        wm: &xdg_wm_base::XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_device::Event::DataOffer { id } => data.offers.push(id),
+            wl_data_device::Event::Selection { id } => data.selection = id,
+            _ => {}
+        }
+    }
+
+    event_created_child!(Data, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &wl_data_source::WlDataSource,
+        event: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_source::Event::Send { fd, .. } = event {
+            File::from(fd).write_all(data.copied.as_bytes()).unwrap();
+        }
+    }
+}
+
+impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &xdg_activation_token_v1::XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            data.token = Some(token);
+        }
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for Data {
+    fn event(
+        _: &mut Self,
+        buffer: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            buffer.destroy();
+        }
+    }
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Data {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(Data: wl_compositor::WlCompositor);
+delegate_noop!(Data: wl_data_device_manager::WlDataDeviceManager);
+delegate_noop!(Data: wl_shm_pool::WlShmPool);
+delegate_noop!(Data: xdg_activation_v1::XdgActivationV1);
+delegate_noop!(Data: zwlr_layer_shell_v1::ZwlrLayerShellV1);
+delegate_noop!(Data: ignore wl_data_offer::WlDataOffer);
+delegate_noop!(Data: ignore wl_seat::WlSeat);
+delegate_noop!(Data: ignore wl_shm::WlShm);
+delegate_noop!(Data: ignore wl_surface::WlSurface);
+
+/// Reads all of a pipe without waiting forever.
+pub fn read_all(apps: &mut [&mut App], mut file: File) -> String {
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        file.read_to_string(&mut text).map(|_| text)
+    });
+    wait(apps, || reader.is_finished());
+    reader.join().unwrap().unwrap()
+}

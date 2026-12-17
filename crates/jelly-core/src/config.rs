@@ -64,7 +64,6 @@ pub struct Config {
     pub jelly: f32,
     pub terminal: String,
     pub launcher: String,
-    pub screenshot: String,
     /// The display device to use instead of the panel's, like
     /// `/dev/dri/card1`.
     pub gpu: Option<PathBuf>,
@@ -89,7 +88,6 @@ struct File {
     jelly: f32,
     terminal: String,
     launcher: String,
-    screenshot: String,
     gpu: Option<PathBuf>,
     keyboard: Keyboard,
     touchpad: Touchpad,
@@ -104,7 +102,6 @@ impl Default for File {
             jelly: 1.0,
             terminal: "alacritty".into(),
             launcher: "rofi -show drun".into(),
-            screenshot: "grim".into(),
             gpu: None,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
@@ -253,7 +250,6 @@ impl Config {
             jelly: if file.jelly.is_nan() { 1.0 } else { file.jelly.clamp(0.0, 1.0) },
             terminal: file.terminal,
             launcher: file.launcher,
-            screenshot: file.screenshot,
             gpu: file.gpu,
             keyboard: Keyboard {
                 repeat_rate: repeat_rate.clamp(1, 200),

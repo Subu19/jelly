@@ -1,0 +1,597 @@
+//! Whole sessions, without a display: real windows, real keys, real sockets.
+
+mod common;
+
+use std::{
+    io::Write,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use common::{App, SUPER, Session, code, idle, read_all, wait};
+use jelly_core::ipc::{Reply, Request};
+
+const RED: [u8; 3] = [200, 60, 60];
+
+macro_rules! session {
+    ($($args:expr),*) => {
+        match Session::start($($args),*) {
+            Some(session) => session,
+            None => return,
+        }
+    };
+}
+
+// Windows
+
+#[test]
+fn tiles_fill_the_output() {
+    let mut s = session!("gap = 10");
+    let mut app = App::connect(&s);
+    for title in ["one", "two", "three"] {
+        app.window(&mut s, title);
+    }
+    // The first window was asked to make room after it had opened.
+    wait(&mut [&mut app], || {
+        s.windows().iter().all(|w| w.rect.is_some_and(|rect| rect[2..] == w.size))
+    });
+    let windows = s.windows();
+    assert!(windows.iter().all(|w| w.role == "tile"), "{windows:?}");
+    let covered: i32 = windows.iter().map(|w| w.size[0] * w.size[1]).sum();
+    // Everything but the gaps, inside and around.
+    let (w, h) = (1600 - 20, 900 - 20);
+    assert_eq!(covered, w * h - 10 * h - 10 * (w - 10) / 2);
+    assert_eq!(s.focused(), "three");
+    let shot = s.screenshot();
+    for window in windows {
+        let [x, y, w, h] = window.rect.unwrap();
+        for (x, y) in [(x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1)] {
+            assert_eq!(shot.at(x, y), RED, "{} at {x},{y}", window.title);
+        }
+    }
+}
+
+#[test]
+fn a_window_opens_at_its_final_size() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    app.window(&mut s, "one");
+    let second = app.window(&mut s, "two");
+    let window = s.window("two");
+    assert_eq!(window.rect.unwrap()[2..], window.size);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert_eq!(app.data.windows[second].configures, 1, "no second try at the size");
+}
+
+#[test]
+fn dialogs_float_at_their_own_size() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "main");
+    let dialog = app.prepare("dialog");
+    app.set_parent(dialog, 0);
+    app.show(&mut s, dialog, "dialog");
+    let window = s.window("dialog");
+    assert_eq!((window.role.as_str(), window.size), ("float", [400, 300]));
+    assert_eq!(window.rect, Some([600, 300, 400, 300]), "in the middle");
+    app.set_own_size(dialog, (500, 200));
+    app.redraw(dialog);
+    wait(&mut [&mut app], || s.window("dialog").rect == Some([550, 350, 500, 200]));
+}
+
+#[test]
+fn a_window_can_hide_and_come_back() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    app.unmap(1);
+    wait(&mut [&mut app], || s.windows().len() == 1);
+    assert_eq!(s.focused(), "one");
+    // Hiding makes a window forget its title, so it has to say it again.
+    app.toplevel(1).set_title("two".into());
+    app.show(&mut s, 1, "two");
+    assert_eq!(s.focused(), "two");
+}
+
+#[test]
+fn a_dead_app_leaves_nothing_behind() {
+    let mut s = session!("");
+    let mut one = App::open(&mut s, "one");
+    let two = App::open(&mut s, "two");
+    drop(two);
+    wait(&mut [&mut one], || s.windows().len() == 1);
+    assert_eq!(s.focused(), "one");
+}
+
+#[test]
+fn deck_shows_and_goes() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    for (index, title) in ["tile", "notes", "music"].into_iter().enumerate() {
+        app.prepare(title);
+        app.set_color(index, [[30, 30, 200], [200, 200, 30], [30, 200, 30]][index]);
+        app.show(&mut s, index, title);
+        if title != "tile" {
+            s.act("deck-move");
+        }
+    }
+    let role = |s: &mut Session, title: &str| s.window(title).role;
+    s.act("dismiss");
+    assert_eq!(role(&mut s, "music"), "hidden");
+    assert_eq!(s.focused(), "tile");
+    s.act("deck");
+    let top = s.focused();
+    assert_eq!(role(&mut s, &top), "card");
+    let card = s.window(&top).rect.unwrap();
+    wait(&mut [&mut app], || s.window(&top).size == card[2..]);
+    let middle = (card[0] + card[2] / 2, card[1] + card[3] / 2);
+    let color = s.screenshot().at(middle.0, middle.1);
+    assert_eq!(color, if top == "notes" { [200, 200, 30] } else { [30, 200, 30] });
+    s.act("deck");
+    let next = s.focused();
+    assert_ne!(next, top, "the next card comes up");
+    assert_eq!(role(&mut s, &top), "edge");
+    wait(&mut [&mut app], || s.window(&next).size == card[2..]);
+    assert_ne!(s.screenshot().at(middle.0, middle.1), color);
+    s.act("dismiss");
+    assert_eq!(s.focused(), "tile");
+    assert_eq!(s.screenshot().at(middle.0, middle.1), [30, 30, 200]);
+}
+
+#[test]
+fn stuck_app_blocks_nothing() {
+    let mut s = session!("");
+    let mut good = App::open(&mut s, "good");
+    // Never answers again from here on.
+    let _stuck = App::open(&mut s, "stuck");
+    let started = Instant::now();
+    good.window(&mut s, "new");
+    s.act("focus left");
+    assert_eq!(s.focused(), "good");
+    s.act("close");
+    idle(&mut [&mut good], Duration::from_millis(50));
+    assert!(good.data.windows[0].close_asked);
+    good.close(0);
+    wait(&mut [&mut good], || s.windows().len() == 2);
+    s.act("fullscreen");
+    s.act("fullscreen");
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    // It stays in its place, whatever size it still has.
+    let stuck = s.window("stuck");
+    assert_ne!(stuck.rect.unwrap()[2..], stuck.size);
+}
+
+#[test]
+fn close_only_asks() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "unsaved work");
+    s.act("close");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.windows[0].close_asked);
+    assert_eq!(s.windows().len(), 1);
+    app.close(0);
+    wait(&mut [&mut app], || s.windows().is_empty());
+}
+
+#[test]
+fn hidden_windows_are_quiet() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "busy");
+    app.data.windows[0].animate = true;
+    app.redraw(0);
+    idle(&mut [&mut app], Duration::from_millis(300));
+    assert!(app.data.windows[0].frames > 10, "it runs while visible");
+    s.act("deck-move");
+    s.act("dismiss");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let (heard, drawn) = (app.data.windows[0].frames, s.perf().frames);
+    idle(&mut [&mut app], Duration::from_secs(1));
+    assert_eq!(app.data.windows[0].frames, heard);
+    assert_eq!(s.perf().frames, drawn, "and the screen rests");
+    s.act("deck");
+    wait(&mut [&mut app], || s.window("busy").frames > u64::from(heard) + 5);
+}
+
+#[test]
+fn an_idle_session_draws_nothing() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "still");
+    idle(&mut [&mut app], Duration::from_millis(300));
+    let before = s.perf().frames;
+    assert!(before > 0);
+    idle(&mut [&mut app], Duration::from_secs(1));
+    assert_eq!(s.perf().frames, before);
+}
+
+#[test]
+fn windows_survive_without_any_monitor() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    let before = s.window("one").rect;
+    s.monitor("test-1", None);
+    assert!(s.outputs().is_empty());
+    s.act("focus left");
+    app.window(&mut s, "born in the dark");
+    app.close(2);
+    s.monitor("test-1", Some((1600, 900)));
+    wait(&mut [&mut app], || s.windows().len() == 2);
+    assert_eq!(s.window("one").rect, before);
+    assert_ne!(s.focused(), "");
+}
+
+#[test]
+fn a_second_monitor_gets_its_windows_back() {
+    let mut s = session!("");
+    s.monitor("desk", Some((2560, 1440)));
+    let mut app = App::open(&mut s, "here");
+    let here = s.window("here").rect.unwrap();
+    s.monitor("desk", None);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.monitor("desk", Some((2560, 1440)));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(s.window("here").rect, Some(here));
+    assert_eq!(s.outputs()[1].rect, [1600, 0, 2560, 1440]);
+}
+
+#[test]
+fn a_launcher_takes_the_keys_and_gives_them_back() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let panel = app.exclusive_panel();
+    let mut panel_has_it = false;
+    for _ in 0..2000 {
+        app.run();
+        panel_has_it = app.has_keyboard(panel);
+        if panel_has_it {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(panel_has_it);
+    assert!(s.window("below").rect.unwrap()[1] >= 60, "the tile made room");
+    s.press("super+escape");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.windows[panel].close_asked);
+    app.close(panel);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.has_keyboard(0));
+}
+
+#[test]
+fn a_launcher_that_ignores_us_goes_anyway() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let mut rude = App::connect(&s);
+    let panel = rude.exclusive_panel();
+    idle(&mut [&mut app, &mut rude], Duration::from_millis(100));
+    assert!(rude.has_keyboard(panel));
+    s.press("super+escape");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(app.has_keyboard(0), "the keys are back at once");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!rude.connected(), "and it does not linger unseen");
+    app.window(&mut s, "fine");
+}
+
+#[test]
+fn apps_are_told_about_this_session_only() {
+    let env = [("QT_QPA_PLATFORM", "xcb"), ("GDK_BACKEND", "x11"), ("DISPLAY", ":77")];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    s.act("spawn env > $HOME/part; mv $HOME/part $HOME/env");
+    let path = s.dir.join("env");
+    wait(&mut [], || path.exists());
+    let env = std::fs::read_to_string(path).unwrap();
+    for wrong in ["xcb", "x11", ":77"] {
+        assert!(!env.contains(wrong), "{wrong} in {env}");
+    }
+    assert!(env.contains(&format!("WAYLAND_DISPLAY={}\n", s.display)), "{env}");
+}
+
+// Keys
+
+#[test]
+fn every_default_key_acts() {
+    let mut s = session!("terminal = 'touch $HOME/terminal'\nlauncher = 'touch $HOME/launcher'");
+    s.press("super+return");
+    s.press("super+space");
+    let dir = s.dir.clone();
+    wait(&mut [], || dir.join("terminal").exists() && dir.join("launcher").exists());
+
+    let mut app = App::open(&mut s, "left");
+    app.window(&mut s, "right");
+    let place = |s: &mut Session, title: &str| s.window(title).rect.unwrap_or_default();
+    s.press("super+h");
+    assert_eq!(s.focused(), "left");
+    s.press("super+l");
+    assert_eq!(s.focused(), "right");
+    s.press("super+shift+h");
+    assert!(place(&mut s, "right")[0] < place(&mut s, "left")[0]);
+    s.press("super+shift+l");
+    assert!(place(&mut s, "right")[0] > place(&mut s, "left")[0]);
+    let before = place(&mut s, "right")[2];
+    s.press("super+ctrl+h");
+    assert_ne!(place(&mut s, "right")[2], before);
+    s.press("super+ctrl+l");
+    assert_eq!(place(&mut s, "right")[2], before);
+
+    s.press("super+f");
+    assert_eq!(place(&mut s, "right"), [0, 0, 1600, 900]);
+    s.press("super+f");
+    s.press("super+t");
+    assert_eq!(s.window("right").role, "float");
+    s.press("super+shift+t");
+    assert_eq!(s.focused(), "left");
+    s.press("super+shift+t");
+    s.press("super+t");
+    assert_eq!(s.window("right").role, "tile");
+
+    s.press("super+shift+3");
+    assert_eq!((s.window("right").role.as_str(), s.focused().as_str()), ("hidden", "left"));
+    s.press("super+3");
+    assert_eq!((s.outputs()[0].workspace, s.focused().as_str()), (3, "right"));
+    s.press("super+shift+1");
+    s.press("super+1");
+    assert_eq!(s.outputs()[0].workspace, 1);
+
+    s.press("super+s");
+    s.press("super+escape");
+    s.press("super+h");
+    s.press("super+shift+]");
+    assert!(s.windows().iter().any(|w| w.role == "edge"), "{:?}", s.windows());
+    let top = s.focused();
+    s.press("super+]");
+    assert_ne!(s.focused(), top);
+    s.press("super+[");
+    assert_eq!(s.focused(), top);
+    s.press("super+shift+[");
+    assert!(s.windows().iter().all(|w| w.role == "tile"));
+
+    let top = s.focused();
+    s.press("super+shift+s");
+    s.press("super+escape");
+    assert_eq!(s.window(&top).role, "hidden");
+    s.press("super+s");
+    assert_eq!(s.window(&top).role, "card");
+
+    s.press("super+p");
+    let saved = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().ends_with(".png");
+    wait(&mut [], || std::fs::read_dir(&dir).unwrap().flatten().any(saved));
+
+    s.press("super+q");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.windows.iter().filter(|w| w.close_asked).count(), 1);
+    s.key(common::CTRL, true);
+    s.key(common::ALT, true);
+    s.key(code("backspace"), true);
+    let started = Instant::now();
+    while s.running() {
+        assert!(started.elapsed() < Duration::from_secs(5), "it quits");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn app_never_sees_a_used_chord() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.key(SUPER, true);
+    s.key(code("h"), true);
+    // The other way round than most people would.
+    s.key(SUPER, false);
+    s.key(code("h"), false);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let keys: Vec<u32> = app.data.keys.iter().map(|(key, _)| *key).collect();
+    assert!(!keys.contains(&code("h")), "{keys:?}");
+}
+
+#[test]
+fn plain_typing_reaches_the_app() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.press("h");
+    s.press("shift+q");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let (h, q, shift) = (code("h"), code("q"), common::SHIFT);
+    let expected = [(h, true), (h, false), (shift, true), (q, true), (q, false), (shift, false)];
+    assert_eq!(app.data.keys, expected);
+}
+
+#[test]
+fn typed_keys_repeat_and_stop() {
+    let mut s = session!("[keyboard]\nrepeat_delay = 100\nrepeat_rate = 50");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    s.key(SUPER, true);
+    s.key(common::CTRL, true);
+    let before = s.window("two").rect.unwrap()[2];
+    s.key(code("h"), true);
+    idle(&mut [&mut app], Duration::from_millis(400));
+    s.key(code("h"), false);
+    let step = s.window("two").rect.unwrap()[2];
+    assert!(step.abs_diff(before) > 200, "held resize goes on: {before} to {step}");
+    idle(&mut [&mut app], Duration::from_millis(200));
+    assert_eq!(s.window("two").rect.unwrap()[2], step, "and stops");
+}
+
+#[test]
+fn bad_config_keeps_the_old_one() {
+    let mut s = session!("[keys]\n'Super+X' = 'workspace 5'");
+    std::fs::write(s.dir.join("config.toml"), "gap = 8\n[keys]\n'Super+X' = 'fly'").unwrap();
+    let path = s.dir.join("log");
+    let log = || std::fs::read_to_string(&path).unwrap();
+    wait(&mut [], || log().contains("keeping the old config"));
+    assert!(log().contains("line 3"), "{}", log());
+    s.press("super+x");
+    assert_eq!(s.outputs()[0].workspace, 5);
+}
+
+#[test]
+fn a_broken_config_at_the_start_means_defaults() {
+    let mut s = session!("gap = [");
+    assert!(s.log().contains("using the default config"));
+    s.press("super+4");
+    assert_eq!(s.outputs()[0].workspace, 4);
+}
+
+#[test]
+fn rebinding_applies_on_save() {
+    let mut s = session!("");
+    // Editors write a new file and move it over the old one.
+    let new = s.dir.join("new");
+    std::fs::write(&new, "[keys]\n'Super+X' = 'workspace 7'\n'Super+2' = 'none'").unwrap();
+    std::fs::rename(new, s.dir.join("config.toml")).unwrap();
+    let path = s.dir.join("log");
+    wait(&mut [], || std::fs::read_to_string(&path).unwrap().contains("config reloaded"));
+    s.press("super+x");
+    assert_eq!(s.outputs()[0].workspace, 7);
+    s.press("super+2");
+    assert_eq!(s.outputs()[0].workspace, 7);
+}
+
+// Apps among each other
+
+#[test]
+fn clipboard_survives_between_apps() {
+    let mut s = session!("");
+    let mut one = App::open(&mut s, "one");
+    s.press("h");
+    idle(&mut [&mut one], Duration::from_millis(50));
+    one.copy("hällo");
+    let mut two = App::open(&mut s, "two");
+    let mut pipe = None;
+    let started = Instant::now();
+    while pipe.is_none() {
+        assert!(started.elapsed() < Duration::from_secs(5), "nothing on the clipboard");
+        idle(&mut [&mut one, &mut two], Duration::from_millis(5));
+        pipe = two.paste();
+    }
+    assert_eq!(read_all(&mut [&mut one, &mut two], pipe.unwrap()), "hällo");
+}
+
+#[test]
+fn no_focus_stealing() {
+    let mut s = session!("");
+    let mut thief = App::open(&mut s, "thief");
+    let mut work = App::open(&mut s, "work");
+    s.press("h");
+    idle(&mut [&mut thief, &mut work], Duration::from_millis(50));
+    for with_input in [false, true] {
+        let token = thief.token(with_input);
+        thief.activate(0, token);
+        wait(&mut [&mut thief, &mut work], || s.window("thief").urgent);
+        assert_eq!(s.focused(), "work");
+    }
+    // The app in use may hand over, like a launcher does.
+    let token = work.token(true);
+    thief.activate(0, token);
+    wait(&mut [&mut thief, &mut work], || s.focused() == "thief");
+    assert!(!s.window("thief").urgent, "looked at");
+}
+
+// Messages
+
+#[test]
+fn msg_socket_is_private() {
+    let mut s = session!("");
+    let path = s.dir.join(format!("jelly-{}.sock", s.display));
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let msg = |words: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_jelly"));
+        command.arg("msg").args(words);
+        command.env("XDG_RUNTIME_DIR", &s.dir).env("WAYLAND_DISPLAY", &s.display);
+        command.output().unwrap()
+    };
+    assert!(msg(&["workspace", "6"]).status.success());
+    let wrong = msg(&["fly"]);
+    assert!(!wrong.status.success() && !wrong.stderr.is_empty());
+    let outputs = String::from_utf8(msg(&["outputs"]).stdout).unwrap();
+    assert!(outputs.contains("\"workspace\": 6"), "{outputs}");
+    assert_eq!(s.ask(&Request::Version), Reply::Version("0.1.0".into()));
+}
+
+#[test]
+fn slow_reader_does_not_block() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    let mut slow = UnixStream::connect(s.dir.join(format!("jelly-{}.sock", s.display))).unwrap();
+    slow.set_nonblocking(true).unwrap();
+    // Asks a lot, reads nothing.
+    let started = Instant::now();
+    let mut dropped = false;
+    while !dropped && started.elapsed() < Duration::from_secs(5) {
+        match slow.write(b"\"Windows\"\n\"Windows\"\n\"Windows\"\n") {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            result => dropped = result.is_err(),
+        }
+        let asked = Instant::now();
+        s.windows();
+        assert!(asked.elapsed() < Duration::from_millis(200));
+    }
+    assert!(dropped, "it was cut off");
+    app.window(&mut s, "two");
+    // Endless lines are cut off as well.
+    let mut endless = UnixStream::connect(s.dir.join(format!("jelly-{}.sock", s.display))).unwrap();
+    let result = (0..1000).try_for_each(|_| endless.write_all(&[b'x'; 4096]));
+    assert!(result.is_err());
+    assert_eq!(s.windows().len(), 2);
+}
+
+// X11
+
+fn fake_satellite(script: &str) -> (tempdir::Dir, String) {
+    let dir = tempdir::Dir::new();
+    let program = dir.0.join("xwayland-satellite");
+    std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", dir.0.display(), std::env::var("PATH").unwrap());
+    (dir, path)
+}
+
+mod tempdir {
+    pub struct Dir(pub std::path::PathBuf);
+    impl Dir {
+        pub fn new() -> Dir {
+            let name =
+                format!("jelly-bin-{}-{:?}", std::process::id(), std::thread::current().id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::create_dir(&path).unwrap();
+            Dir(path)
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+#[test]
+fn a_crashing_x11_helper_is_given_up() {
+    let (_dir, path) = fake_satellite("echo \"$1\" >> \"$HOME/starts\"; exit 1");
+    let Some(mut s) = Session::start_with("", &["--x11"], &[("PATH", &path)]) else { return };
+    let log = s.dir.join("log");
+    wait(&mut [], || std::fs::read_to_string(&log).unwrap().contains("keeps crashing"));
+    let starts = std::fs::read_to_string(s.dir.join("starts")).unwrap();
+    assert_eq!(starts.lines().count(), 3);
+    assert!(starts.starts_with(':'));
+    App::open(&mut s, "the session goes on");
+}
+
+#[test]
+fn x11_app_opens() {
+    let found = |name: &str| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path).any(|dir| dir.join(name).is_file())
+    };
+    if !found("xwayland-satellite") || !found("alacritty") {
+        return eprintln!("skipped: needs xwayland-satellite and alacritty");
+    }
+    let Some(mut s) = Session::start_with("", &["--x11"], &[]) else { return };
+    s.act("spawn env -u WAYLAND_DISPLAY alacritty -T old-school");
+    let started = Instant::now();
+    while !s.windows().iter().any(|w| w.title == "old-school") {
+        assert!(started.elapsed() < Duration::from_secs(20), "{}", s.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

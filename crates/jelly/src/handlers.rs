@@ -1,0 +1,588 @@
+//! What happens when apps ask for something.
+
+use std::sync::Arc;
+
+use smithay::{
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
+    },
+    delegate_dispatch2,
+    desktop::{
+        LayerSurface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab,
+        PopupUngrabStrategy, Window, WindowSurfaceType, find_popup_root_surface,
+        get_popup_toplevel_coords, layer_map_for_output,
+    },
+    input::{
+        Seat, SeatHandler, SeatState,
+        dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
+        keyboard::LedState,
+        pointer::{CursorImageStatus, Focus, PointerHandle},
+    },
+    output::Output,
+    reexports::{
+        calloop::Interest,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as Decoration,
+            shell::server::xdg_toplevel,
+        },
+        wayland_server::{
+            Client, Resource,
+            protocol::{
+                wl_buffer::WlBuffer, wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface,
+            },
+        },
+    },
+    utils::{Logical, Point, Serial},
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SurfaceAttributes, add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface,
+            with_states,
+        },
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf},
+        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
+            KeyboardShortcutsInhibitor,
+        },
+        output::OutputHandler,
+        pointer_constraints::{
+            ConstraintRemove, PointerConstraint, PointerConstraintsHandler, with_pointer_constraint,
+        },
+        security_context::{
+            SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
+        },
+        selection::{
+            SelectionHandler,
+            data_device::{
+                DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
+            },
+            primary_selection::{
+                PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
+            },
+            wlr_data_control::{DataControlHandler, DataControlState},
+        },
+        shell::{
+            wlr_layer::{
+                Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
+                WlrLayerShellState,
+            },
+            xdg::{
+                PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+                decoration::XdgDecorationHandler,
+            },
+        },
+        shm::{ShmHandler, ShmState},
+        xdg_activation::{
+            XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+        },
+        xdg_foreign::{XdgForeignHandler, XdgForeignState},
+    },
+};
+use tracing::warn;
+
+use crate::state::{ClientState, Jelly};
+
+delegate_dispatch2!(Jelly);
+
+pub fn has_picture(surface: &WlSurface) -> bool {
+    with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+}
+
+pub fn root_of(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    root
+}
+
+impl CompositorHandler for Jelly {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor_state
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().expect("every client gets this data").compositor
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        // A frame the GPU has not finished must not hold up the screen: the
+        // commit waits, and the last picture stays.
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            let dmabuf = with_states(surface, |states| {
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                match attributes.pending().buffer.as_ref() {
+                    Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
+                    _ => None,
+                }
+            });
+            if let Some(client) = surface.client()
+                && let Some(Ok((blocker, source))) =
+                    dmabuf.map(|dmabuf| dmabuf.generate_blocker(Interest::READ))
+            {
+                let added = state.handle.insert_source(source, move |_, _, state| {
+                    let dh = state.dh.clone();
+                    state.client_compositor_state(&client).blocker_cleared(state, &dh);
+                    Ok(())
+                });
+                if added.is_ok() {
+                    add_blocker(surface, blocker);
+                }
+            }
+        });
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        self.popups.commit(surface);
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
+            && !popup.is_initial_configure_sent()
+            && let Err(error) = popup.send_configure()
+        {
+            warn!("could not place a popup: {error}");
+        }
+        if is_sync_subsurface(surface) {
+            return;
+        }
+        let root = root_of(surface);
+        self.window_committed(&root);
+        self.layer_committed(&root);
+        if self.is_visible(&root) {
+            self.queue_redraw();
+        }
+    }
+}
+
+impl Jelly {
+    fn layer_committed(&mut self, surface: &WlSurface) {
+        let of = |output: &Output| {
+            let map = layer_map_for_output(output);
+            map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL).cloned()
+        };
+        let found = self.screens.iter().find_map(|s| Some((s.output.clone(), of(&s.output)?)));
+        let Some((output, layer)) = found else { return };
+        layer_map_for_output(&output).arrange();
+        let greeted = with_states(surface, |states| {
+            let data = states.data_map.get::<LayerSurfaceData>();
+            data.is_some_and(|data| data.lock().unwrap().initial_configure_sent)
+        });
+        if !greeted {
+            layer.layer_surface().send_configure();
+        }
+        self.refresh();
+    }
+
+    /// Whether a change of this window, panel, popup or cursor shows.
+    fn is_visible(&self, root: &WlSurface) -> bool {
+        if self.waiting.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == root)) {
+            return false;
+        }
+        match self.windows.iter().find(|win| win.surface() == root) {
+            Some(win) => self.placements.iter().any(|p| p.window == win.id && p.drawn_in_full()),
+            None => true,
+        }
+    }
+
+    /// Keeps a popup on the screen its parent is on.
+    fn place_popup(&self, popup: &PopupSurface) {
+        let kind = PopupKind::Xdg(popup.clone());
+        let Ok(root) = find_popup_root_surface(&kind) else { return };
+        let Some(origin) = self.origin_of(&root) else { return };
+        let Some(screen) = self.screen_at(origin.to_f64()).or(self.screens.first()) else { return };
+        let mut target = screen.area();
+        target.loc -= origin + get_popup_toplevel_coords(&kind);
+        popup.with_pending_state(|state| {
+            state.geometry = state.positioner.get_unconstrained_geometry(target);
+        });
+    }
+}
+
+impl BufferHandler for Jelly {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+}
+
+impl ShmHandler for Jelly {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm_state
+    }
+}
+
+impl DmabufHandler for Jelly {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf_state
+    }
+
+    fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        if self.import(&dmabuf) {
+            let _ = notifier.successful::<Jelly>();
+        } else {
+            notifier.failed();
+        }
+    }
+}
+
+impl XdgShellHandler for Jelly {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg_shell_state
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.waiting.push(Window::new_wayland_window(surface));
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.waiting.retain(|w| w.toplevel() != Some(&surface));
+        self.window_gone(surface.wl_surface());
+    }
+
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        // Title strips show it.
+        self.queue_redraw();
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        self.set_fullscreen(&surface, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.set_fullscreen(&surface, false);
+    }
+
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        // A tile already fills its place, but the app has to get an answer.
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        self.place_popup(&surface);
+        if let Err(error) = self.popups.track_popup(PopupKind::Xdg(surface)) {
+            warn!("could not add a popup: {error}");
+        }
+    }
+
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.queue_redraw();
+    }
+
+    fn reposition_request(&mut self, popup: PopupSurface, positioner: PositionerState, token: u32) {
+        popup.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        self.place_popup(&popup);
+        popup.send_repositioned(token);
+    }
+
+    fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
+        let kind = PopupKind::Xdg(surface);
+        let Ok(root) = find_popup_root_surface(&kind) else { return };
+        // Only the app in use may hold the keyboard.
+        if self.focus.as_ref() != Some(&root) {
+            let _ = PopupManager::dismiss_popup(&root, &kind);
+            return;
+        }
+        let Ok(mut grab) = self.popups.grab_popup(root, kind, &self.seat, serial) else { return };
+        let previous = grab.previous_serial().unwrap_or(serial);
+        let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
+        let taken = keyboard.is_grabbed()
+            && !(keyboard.has_grab(serial) || keyboard.has_grab(previous))
+            || pointer.is_grabbed() && !(pointer.has_grab(serial) || pointer.has_grab(previous));
+        if taken {
+            grab.ungrab(PopupUngrabStrategy::All);
+            return;
+        }
+        keyboard.set_focus(self, grab.current_grab(), serial);
+        keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+    }
+}
+
+impl XdgDecorationHandler for Jelly {
+    // Windows have no title bars here, so nobody should draw one.
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| state.decoration_mode = Some(Decoration::ServerSide));
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: Decoration) {
+        self.new_decoration(toplevel.clone());
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.request_mode(toplevel, Decoration::ServerSide);
+    }
+
+    fn decoration_destroyed(&mut self, _toplevel: ToplevelSurface) {}
+}
+
+impl WlrLayerShellHandler for Jelly {
+    fn shell_state(&mut self) -> &mut WlrLayerShellState {
+        &mut self.layer_shell_state
+    }
+
+    fn new_layer_surface(
+        &mut self,
+        surface: WlrLayerSurface,
+        output: Option<WlOutput>,
+        _layer: Layer,
+        namespace: String,
+    ) {
+        let focused = self.screens.iter().find(|s| Some(s.id) == self.desktop.current_output());
+        let wanted = output.as_ref().and_then(Output::from_resource);
+        let Some(output) = wanted.or(focused.map(|s| s.output.clone())) else {
+            return surface.send_close();
+        };
+        let layer = LayerSurface::new(surface, namespace);
+        if let Err(error) = layer_map_for_output(&output).map_layer(&layer) {
+            warn!("could not add a panel: {error}");
+        }
+    }
+
+    fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
+        self.place_popup(&popup);
+    }
+
+    fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
+        for screen in &self.screens {
+            let mut map = layer_map_for_output(&screen.output);
+            let layer = map.layers().find(|l| *l.layer_surface() == surface).cloned();
+            if let Some(layer) = layer {
+                map.unmap_layer(&layer);
+            }
+        }
+        self.layer_focus = self.layer_focus.take().filter(|l| *l.layer_surface() != surface);
+        self.refresh();
+    }
+}
+
+impl SeatHandler for Jelly {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Jelly> {
+        &mut self.seat_state
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let client = focused.and_then(|surface| self.dh.get_client(surface.id()).ok());
+        set_data_device_focus(&self.dh, seat, client.clone());
+        set_primary_focus(&self.dh, seat, client);
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor = image;
+        self.queue_redraw();
+    }
+
+    fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
+        self.backend.set_leds(leds);
+    }
+}
+
+// Needed by the cursor shape protocol.
+impl smithay::input::tablet::TabletSeatHandler for Jelly {
+    type ToolFocus = WlSurface;
+}
+
+impl SelectionHandler for Jelly {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for Jelly {
+    fn data_device_state(&mut self) -> &mut DataDeviceState {
+        &mut self.data_device_state
+    }
+}
+
+impl PrimarySelectionHandler for Jelly {
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.primary_selection_state
+    }
+}
+
+impl DataControlHandler for Jelly {
+    fn data_control_state(&mut self) -> &mut DataControlState {
+        &mut self.data_control_state
+    }
+}
+
+impl WaylandDndGrabHandler for Jelly {
+    fn dnd_requested<S: Source>(
+        &mut self,
+        source: S,
+        icon: Option<WlSurface>,
+        seat: Seat<Self>,
+        serial: Serial,
+        kind: GrabType,
+    ) {
+        let pointer = self.pointer.clone();
+        let (GrabType::Pointer, Some(start)) = (kind, pointer.grab_start_data()) else { return };
+        self.drag_icon = icon;
+        let grab = DnDGrab::new_pointer(&self.dh, start, source, seat);
+        pointer.set_grab(self, grab, serial, Focus::Keep);
+    }
+}
+
+impl DndGrabHandler for Jelly {
+    fn dropped(
+        &mut self,
+        _target: Option<DndTarget<'_, Self>>,
+        _validated: bool,
+        _seat: Seat<Self>,
+        _location: Point<f64, Logical>,
+    ) {
+        self.drag_icon = None;
+        self.queue_redraw();
+    }
+}
+
+impl KeyboardShortcutsInhibitHandler for Jelly {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.inhibit_state
+    }
+
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        inhibitor.activate();
+    }
+}
+
+impl PointerConstraintsHandler for Jelly {
+    fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+        if pointer.current_focus().as_ref() == Some(surface) {
+            with_pointer_constraint(surface, pointer, |constraint| {
+                if let Some(constraint) = constraint {
+                    constraint.activate();
+                }
+            });
+        }
+    }
+
+    fn remove_constraint(
+        &mut self,
+        _surface: &WlSurface,
+        pointer: &PointerHandle<Self>,
+        removed: ConstraintRemove,
+    ) {
+        // A game that lets go of the pointer says where it should appear.
+        if let Some((surface, at)) = self.pointer_hint.take()
+            && matches!(removed, ConstraintRemove::Destroyed(PointerConstraint::Locked(_)))
+            && let Some(origin) = self.origin_of(&root_of(&surface))
+        {
+            pointer.set_location(self.clamp_to_screens(origin.to_f64() + at));
+        }
+    }
+
+    fn cursor_position_hint(
+        &mut self,
+        surface: &WlSurface,
+        pointer: &PointerHandle<Self>,
+        location: Point<f64, Logical>,
+    ) {
+        if with_pointer_constraint(surface, pointer, |c| c.is_some_and(|c| c.is_active())) {
+            self.pointer_hint = Some((surface.clone(), location));
+        }
+    }
+}
+
+impl XdgActivationHandler for Jelly {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.activation_state
+    }
+
+    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        // Only apps the user is dealing with can pass focus on. Others still
+        // get a token, which only marks the window.
+        let in_use = self.focus.as_ref().and_then(|surface| surface.client());
+        let same_app = in_use.is_some_and(|app| data.client_id == Some(app.id()));
+        let current = same_app
+            && data.serial.is_some_and(|(serial, _)| {
+                let last = self.keyboard.last_enter().into_iter().chain(self.pointer.last_enter());
+                last.into_iter().any(|last| serial.is_no_older_than(&last))
+            });
+        data.user_data.insert_if_missing_threadsafe(|| FromUser(current));
+        true
+    }
+
+    fn request_activation(
+        &mut self,
+        token: XdgActivationToken,
+        data: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        let from_user = data.user_data.get::<FromUser>().is_some_and(|from| from.0);
+        let fresh = data.timestamp.elapsed().as_secs() < 10;
+        self.activation_state.remove_token(&token);
+        let Some(win) = self.windows.iter_mut().find(|win| *win.surface() == surface) else {
+            return;
+        };
+        if from_user && fresh {
+            let id = win.id;
+            self.desktop.focus_window(id);
+        } else {
+            win.urgent = true;
+        }
+        self.refresh();
+    }
+}
+
+struct FromUser(bool);
+
+impl FractionalScaleHandler for Jelly {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        if let Some(screen) = self.screens.first() {
+            let scale = screen.output.current_scale().fractional_scale();
+            with_states(&surface, |states| {
+                with_fractional_scale(states, |s| s.set_preferred_scale(scale));
+            });
+        }
+    }
+}
+
+impl SecurityContextHandler for Jelly {
+    fn context_created(&mut self, source: SecurityContextListenerSource, sandbox: SecurityContext) {
+        let added = self.handle.insert_source(source, move |stream, _, state| {
+            let data = ClientState { sandbox: Some(sandbox.clone()), ..ClientState::default() };
+            if let Err(error) = state.dh.insert_client(stream, Arc::new(data)) {
+                warn!("could not add a sandboxed client: {error}");
+            }
+        });
+        if let Err(error) = added {
+            warn!("could not listen for a sandbox: {error}");
+        }
+    }
+}
+
+impl XdgForeignHandler for Jelly {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.foreign_state
+    }
+}
+
+impl OutputHandler for Jelly {}
+
+impl Jelly {
+    fn set_fullscreen(&mut self, surface: &ToplevelSurface, on: bool) {
+        if let Some(win) = self.windows.iter().find(|win| win.surface() == surface.wl_surface()) {
+            self.desktop.set_fullscreen(win.id, on);
+            self.refresh();
+            surface.send_configure();
+        } else {
+            // Not on screen yet. Remembered until it is.
+            surface.with_pending_state(|state| {
+                if on {
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                } else {
+                    state.states.unset(xdg_toplevel::State::Fullscreen);
+                }
+            });
+        }
+    }
+}

@@ -1,6 +1,8 @@
 //! What `jelly msg` and the compositor say to each other: one JSON value per
 //! line, one reply per request.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::Action;
@@ -12,6 +14,14 @@ pub enum Request {
     Outputs,
     Perf,
     Version,
+    /// Saves a picture of the focused monitor. The file appears when done.
+    Screenshot(PathBuf),
+    /// Connects (`Some`, with its size) or disconnects a pretend monitor.
+    /// Only works in test runs.
+    Monitor {
+        name: String,
+        size: Option<(i32, i32)>,
+    },
     /// Presses a key as if on the keyboard. Only works in test runs.
     Key {
         code: u32,

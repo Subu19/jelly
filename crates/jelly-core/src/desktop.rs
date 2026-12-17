@@ -66,6 +66,13 @@ pub struct Placement {
     pub role: Role,
 }
 
+impl Placement {
+    /// Not just a title strip.
+    pub fn drawn_in_full(&self) -> bool {
+        !matches!(self.role, Role::StackEdge { .. } | Role::DeckEdge { .. })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct NewWindow {
     pub id: WindowId,
@@ -470,6 +477,32 @@ impl Desktop {
         }
     }
 
+    /// The size a window has drawn itself at. It counts while the window
+    /// floats and the user has not moved or resized it.
+    pub fn set_size_hint(&mut self, id: WindowId, size: (i32, i32)) {
+        if size.0 > 0
+            && size.1 > 0
+            && let Some(window) = self.windows.get_mut(&id)
+        {
+            window.size_hint = Some(size);
+        }
+    }
+
+    /// Whether the app may choose the size, instead of being told its place's.
+    pub fn picks_own_size(&self, id: WindowId) -> bool {
+        let Some(window) = self.windows.get(&id) else { return false };
+        let usable = match self.workspace_of(id) {
+            Some(at) if self.workspaces[at].floats.contains(&id) => self.usable(at),
+            None if !self.deck.contains(id) => {
+                let output = self.current.and_then(|o| self.output(o));
+                output.map_or(NO_SCREEN, |o| o.usable)
+            }
+            _ => return false,
+        };
+        let fits = |(w, h)| w <= usable.w && h <= usable.h;
+        window.rect.is_none() && window.size_hint.is_none_or(fits)
+    }
+
     /// The window that gets the keys.
     pub fn focused(&self) -> Option<WindowId> {
         self.current?;
@@ -479,6 +512,16 @@ impl Desktop {
         }
         let at = self.active()?;
         self.workspaces[at].history.iter().rev().copied().find(|id| self.in_front(at, *id))
+    }
+
+    /// The monitor with focus.
+    pub fn current_output(&self) -> Option<OutputId> {
+        self.current
+    }
+
+    /// The number of the workspace a monitor shows.
+    pub fn active_workspace(&self, output: OutputId) -> Option<u8> {
+        self.output(output).map(|o| o.active)
     }
 
     pub fn deck(&self) -> &Stack {
@@ -1308,6 +1351,29 @@ mod tests {
         assert_eq!(d.focused(), Some(w(2)));
         assert!(d.apply(&Action::Float));
         assert_eq!(place(&d, 2).unwrap().role, Role::Tile);
+    }
+
+    #[test]
+    fn dialogs_follow_the_size_the_app_picks() {
+        let mut d = desktop(1);
+        d.open(NewWindow {
+            parent: Some(w(1)),
+            size_hint: Some((400, 300)),
+            dialog: true,
+            ..new(2)
+        });
+        assert!(d.picks_own_size(w(2)));
+        d.set_size_hint(w(2), (500, 200));
+        let rect = place(&d, 2).unwrap().rect;
+        assert_eq!((rect.w, rect.h, rect.x), (500, 200, 1030));
+        d.set_size_hint(w(2), (500, 9000));
+        assert!(!d.picks_own_size(w(2)), "too big for the screen, so it has to be told");
+        d.set_size_hint(w(2), (500, 200));
+        d.apply(&Action::Resize(Direction::Right));
+        assert!(!d.picks_own_size(w(2)), "the user picked");
+        d.set_size_hint(w(2), (100, 100));
+        assert_eq!(place(&d, 2).unwrap().rect.w, 540);
+        assert!(!d.picks_own_size(w(1)), "tiles never pick");
     }
 
     #[test]

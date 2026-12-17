@@ -1,0 +1,519 @@
+//! The real display: GPU, monitors, keyboard and mouse without any other
+//! desktop. Follows Smithay's Anvil, see NOTICE.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use jelly_core::{config::Touchpad, desktop::OutputId};
+use smithay::{
+    backend::{
+        allocator::{
+            Fourcc, Modifier,
+            format::FormatSet,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{
+            DrmDevice, DrmDeviceFd, DrmError, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode,
+            NodeType,
+            compositor::{FrameError, FrameFlags},
+            exporter::gbm::{GbmFramebufferExporter, NodeFilter},
+            output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
+        },
+        egl::{EGLContext, EGLDisplay, context::ContextPriority},
+        input::InputEvent,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::gles::GlesRenderer,
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
+    },
+    desktop::utils::OutputPresentationFeedback,
+    input::keyboard::LedState,
+    output::{Mode, Output, PhysicalProperties},
+    reexports::{
+        calloop::{EventLoop, RegistrationToken},
+        drm::control::{ModeTypeFlags, connector, crtc},
+        input::{Device as InputDevice, DeviceCapability, Libinput},
+        rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    },
+    utils::DeviceFd,
+    wayland::presentation::Refresh,
+};
+use smithay_drm_extras::{
+    display_info,
+    drm_scanner::{DrmScanEvent, DrmScanner},
+};
+use tracing::{error, info, warn};
+
+use crate::{
+    backend::{Backend, Drawn, Feedback},
+    render::{BACKGROUND, Redraw, Scene, refresh_time},
+    state::{Jelly, Screen},
+};
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+type Allocator = GbmAllocator<DrmDeviceFd>;
+type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+type Frame = Option<OutputPresentationFeedback>;
+
+const FORMATS: [Fourcc; 4] =
+    [Fourcc::Abgr2101010, Fourcc::Argb2101010, Fourcc::Abgr8888, Fourcc::Argb8888];
+
+/// A graphics card with monitors on it.
+struct Card {
+    manager: DrmOutputManager<Allocator, Exporter, Frame, DrmDeviceFd>,
+    scanner: DrmScanner,
+    monitors: HashMap<crtc::Handle, Monitor>,
+    events: RegistrationToken,
+}
+
+struct Monitor {
+    id: OutputId,
+    drm: DrmOutput<Allocator, Exporter, Frame, DrmDeviceFd>,
+}
+
+pub struct Tty {
+    pub session: LibSeatSession,
+    pub renderer: GlesRenderer,
+    /// Belongs to the card that draws.
+    allocator: Allocator,
+    main: DrmNode,
+    cards: HashMap<DrmNode, Card>,
+    inputs: Vec<InputDevice>,
+    touchpad: Touchpad,
+    asleep: bool,
+}
+
+/// The card to draw with: from the config, else the panel's, else the one
+/// the machine started with, else any.
+fn candidates(wanted: Option<&Path>, seat: &str) -> Vec<DrmNode> {
+    let panel = jelly_glass::panel_render_node("/sys".as_ref());
+    let first = primary_gpu(seat).ok().flatten();
+    let paths = wanted.map(PathBuf::from).into_iter().chain(panel).chain(first);
+    let paths = paths.chain(all_gpus(seat).unwrap_or_default());
+    let mut nodes = Vec::new();
+    for path in paths {
+        let node = DrmNode::from_path(&path).ok();
+        match node.and_then(|node| node.node_with_type(NodeType::Primary)?.ok()) {
+            Some(node) if !nodes.contains(&node) => nodes.push(node),
+            Some(_) => {}
+            None => warn!("{} is not a usable card", path.display()),
+        }
+    }
+    nodes
+}
+
+struct Opened {
+    drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+    events: smithay::backend::drm::DrmDeviceNotifier,
+}
+
+fn open(session: &mut LibSeatSession, path: &Path) -> Res<Opened> {
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let fd = DrmDeviceFd::new(DeviceFd::from(session.open(path, flags)?));
+    let (drm, events) = DrmDevice::new(fd.clone(), true)?;
+    Ok(Opened { drm, gbm: GbmDevice::new(fd)?, events })
+}
+
+fn renderer(gbm: &GbmDevice<DrmDeviceFd>) -> Res<GlesRenderer> {
+    // SAFETY: the display keeps the device alive, and only this renderer
+    // uses the context.
+    unsafe {
+        let display = EGLDisplay::new(gbm.clone())?;
+        let context = EGLContext::new_with_priority(&display, ContextPriority::High)?;
+        Ok(GlesRenderer::new(context)?)
+    }
+}
+
+pub fn session() -> Res<(LibSeatSession, smithay::backend::session::libseat::LibSeatSessionNotifier)>
+{
+    LibSeatSession::new().map_err(|error| {
+        format!("could not take over the display, is this a text terminal? {error}").into()
+    })
+}
+
+impl Tty {
+    pub fn start(
+        event_loop: &EventLoop<'static, Jelly>,
+        jelly: &mut Jelly,
+        mut session: LibSeatSession,
+        session_events: smithay::backend::session::libseat::LibSeatSessionNotifier,
+    ) -> Res<()> {
+        let seat = session.seat();
+        let udev = UdevBackend::new(&seat)?;
+        let devices: Vec<(DrmNode, PathBuf)> = udev
+            .device_list()
+            .filter_map(|(id, path)| Some((DrmNode::from_dev_id(id).ok()?, path.to_owned())))
+            .collect();
+
+        let mut main = None;
+        for node in candidates(jelly.config.gpu.as_deref(), &seat) {
+            let Some((_, path)) = devices.iter().find(|(id, _)| *id == node) else { continue };
+            let opened = open(&mut session, path).and_then(|o| Ok((renderer(&o.gbm)?, o)));
+            match opened {
+                Ok((renderer, opened)) => {
+                    info!("drawing with {}", path.display());
+                    main = Some((node, renderer, opened));
+                    break;
+                }
+                Err(error) => error!("cannot draw with {}: {error}", path.display()),
+            }
+        }
+        let (main, renderer, opened) = main.ok_or("found no working graphics card")?;
+        let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+        let allocator = GbmAllocator::new(opened.gbm.clone(), flags);
+        jelly.backend = Backend::Tty(Box::new(Tty {
+            session: session.clone(),
+            renderer,
+            allocator,
+            main,
+            cards: HashMap::new(),
+            inputs: Vec::new(),
+            touchpad: jelly.config.touchpad.clone(),
+            asleep: false,
+        }));
+        jelly.announce_buffers(Some(main));
+        jelly.add_card(main, opened)?;
+        for (node, path) in devices.into_iter().filter(|(node, _)| *node != main) {
+            jelly.open_card(node, &path);
+        }
+
+        let handle = event_loop.handle();
+        let interface = LibinputSessionInterface::from(session);
+        let mut libinput = Libinput::new_with_udev(interface);
+        libinput.udev_assign_seat(&seat).map_err(|()| "could not open the input devices")?;
+        let inputs = LibinputInputBackend::new(libinput.clone());
+        handle.insert_source(inputs, |event, _, jelly| jelly.on_device_input(event))?;
+        handle.insert_source(session_events, move |event, _, jelly| match event {
+            SessionEvent::PauseSession => {
+                info!("another session took the display");
+                libinput.suspend();
+                jelly.fall_asleep();
+            }
+            SessionEvent::ActivateSession => {
+                info!("back on the display");
+                if libinput.resume().is_err() {
+                    error!("could not resume the input devices");
+                }
+                jelly.wake_up();
+            }
+        })?;
+        handle.insert_source(udev, |event, _, jelly| match event {
+            UdevEvent::Added { device_id, path } => {
+                if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                    jelly.open_card(node, &path);
+                }
+            }
+            UdevEvent::Changed { device_id } => {
+                if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                    jelly.scan_card(node);
+                }
+            }
+            UdevEvent::Removed { device_id } => {
+                if let Ok(node) = DrmNode::from_dev_id(device_id) {
+                    jelly.remove_card(node);
+                }
+            }
+        })?;
+        Ok(())
+    }
+
+    fn monitor(&mut self, id: OutputId) -> Option<&mut Monitor> {
+        self.cards.values_mut().flat_map(|c| c.monitors.values_mut()).find(|m| m.id == id)
+    }
+
+    pub fn draw(&mut self, screen: &Screen, scene: &[Scene], feedback: Feedback) -> Res<Drawn> {
+        if self.asleep {
+            return Ok(Drawn::Asleep);
+        }
+        let found = self.cards.values_mut().flat_map(|c| c.monitors.values_mut());
+        let monitor = found.into_iter().find(|m| m.id == screen.id).ok_or("no such monitor")?;
+        // Only the pointer gets its own plane. Showing windows directly
+        // comes with the motion work, where it can be measured.
+        let flags = FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let result = monitor
+            .drm
+            .render_frame(&mut self.renderer, scene, BACKGROUND, flags)
+            .map_err(|error| error.to_string());
+        let states = match result {
+            Ok(result) if result.is_empty => return Ok(Drawn::Same),
+            Ok(result) => {
+                if result.needs_sync()
+                    && let smithay::backend::drm::compositor::PrimaryPlaneElement::Swapchain(e) =
+                        &result.primary_element
+                {
+                    e.sync.wait()?;
+                }
+                result.states
+            }
+            Err(error) => {
+                // After a switch back, someone else may have changed the
+                // display's settings. Start over from a known state.
+                self.reset();
+                return Err(error.into());
+            }
+        };
+        let monitor = self.monitor(screen.id).ok_or("no such monitor")?;
+        match monitor.drm.queue_frame(Some(feedback(&states))) {
+            Ok(()) => Ok(Drawn::OnItsWay),
+            Err(FrameError::EmptyFrame) => Ok(Drawn::Same),
+            Err(FrameError::DrmError(DrmError::DeviceInactive)) => Ok(Drawn::Asleep),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn reset(&mut self) {
+        for card in self.cards.values_mut() {
+            if let Err(error) = card.manager.device_mut().reset_state() {
+                warn!("could not reset a card: {error}");
+            }
+        }
+    }
+
+    pub fn set_leds(&mut self, leds: LedState) {
+        self.inputs.iter_mut().for_each(|device| device.led_update(leds.into()));
+    }
+
+    pub fn set_touchpad(&mut self, touchpad: &Touchpad) {
+        self.touchpad = touchpad.clone();
+        self.inputs.iter_mut().for_each(|device| set_up(device, touchpad));
+    }
+}
+
+/// Touchpads are the devices that can tap.
+fn set_up(device: &mut InputDevice, touchpad: &Touchpad) {
+    if device.config_tap_finger_count() > 0 {
+        let _ = device.config_tap_set_enabled(touchpad.tap);
+        let _ = device.config_scroll_set_natural_scroll_enabled(touchpad.natural_scroll);
+    }
+}
+
+impl Jelly {
+    fn tty(&mut self) -> Option<&mut Tty> {
+        match &mut self.backend {
+            Backend::Tty(tty) => Some(tty),
+            _ => None,
+        }
+    }
+
+    fn on_device_input(&mut self, event: InputEvent<LibinputInputBackend>) {
+        let leds = self.keyboard.led_state();
+        let Some(tty) = self.tty() else { return };
+        match event {
+            InputEvent::DeviceAdded { mut device } => {
+                set_up(&mut device, &tty.touchpad);
+                if device.has_capability(DeviceCapability::Keyboard) {
+                    device.led_update(leds.into());
+                }
+                tty.inputs.push(device);
+            }
+            InputEvent::DeviceRemoved { device } => tty.inputs.retain(|known| *known != device),
+            event => self.on_input(event),
+        }
+    }
+
+    fn fall_asleep(&mut self) {
+        if let Some(tty) = self.tty() {
+            tty.asleep = true;
+            tty.cards.values_mut().for_each(|card| card.manager.pause());
+        }
+        // Nobody reports pictures while we are away, so stop waiting for them.
+        for screen in &mut self.screens {
+            screen.flip_since = None;
+            screen.failing_since = None;
+        }
+        self.release_keys();
+    }
+
+    fn wake_up(&mut self) {
+        let Some(tty) = self.tty() else { return };
+        tty.asleep = false;
+        let nodes: Vec<DrmNode> = tty.cards.keys().copied().collect();
+        for card in tty.cards.values_mut() {
+            if let Err(error) = card.manager.lock().activate(false) {
+                error!("could not get a card back: {error}");
+            }
+            for monitor in card.monitors.values() {
+                // A picture that was on its way when we left may never be
+                // reported, and the next one would wait for it forever.
+                let _ = monitor.drm.frame_submitted();
+                monitor.drm.reset_buffers();
+            }
+        }
+        // Monitors may have come and gone meanwhile.
+        nodes.into_iter().for_each(|node| self.scan_card(node));
+        for screen in &mut self.screens {
+            if screen.timer.is_none() {
+                screen.redraw = Redraw::Idle;
+            }
+        }
+        self.refresh();
+    }
+
+    /// Another card than the main one. If it does not work, we go without.
+    fn open_card(&mut self, node: DrmNode, path: &Path) {
+        let Some(tty) = self.tty() else { return };
+        if tty.cards.contains_key(&node) {
+            return;
+        }
+        let opened = open(&mut tty.session, path);
+        if let Err(error) = opened.and_then(|opened| self.add_card(node, opened)) {
+            error!("going without {}: {error}", path.display());
+        }
+    }
+
+    fn add_card(&mut self, node: DrmNode, opened: Opened) -> Res<()> {
+        let handle = self.handle.clone();
+        let events =
+            handle.insert_source(opened.events, move |event, metadata, jelly| match event {
+                DrmEvent::VBlank(crtc) => jelly.on_vblank(node, crtc, metadata.take()),
+                DrmEvent::Error(error) => error!("display error: {error}"),
+            });
+        let events = events.map_err(|error| error.error)?;
+        let Some(tty) = self.tty() else { return Err("not on a display".into()) };
+        // Another card has to be able to read what the main card draws.
+        let main = node == tty.main;
+        let formats = tty.renderer.egl_context().dmabuf_render_formats().iter().copied();
+        let formats: FormatSet =
+            formats.filter(|format| main || format.modifier == Modifier::Linear).collect();
+        let exporter = GbmFramebufferExporter::new(opened.gbm.clone(), NodeFilter::None);
+        let manager = DrmOutputManager::new(
+            opened.drm,
+            tty.allocator.clone(),
+            exporter,
+            Some(opened.gbm),
+            FORMATS,
+            formats,
+        );
+        let card = Card { manager, scanner: DrmScanner::new(), monitors: HashMap::new(), events };
+        tty.cards.insert(node, card);
+        self.scan_card(node);
+        Ok(())
+    }
+
+    fn remove_card(&mut self, node: DrmNode) {
+        let Some(card) = self.tty().and_then(|tty| tty.cards.remove(&node)) else { return };
+        for monitor in card.monitors.values() {
+            self.remove_screen(monitor.id);
+        }
+        self.handle.remove(card.events);
+    }
+
+    /// Looks for monitors that came or went.
+    fn scan_card(&mut self, node: DrmNode) {
+        let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) else { return };
+        let events = match card.scanner.scan_connectors(card.manager.device()) {
+            Ok(events) => events,
+            Err(error) => return warn!("could not look for monitors: {error}"),
+        };
+        for event in events {
+            match event {
+                DrmScanEvent::Connected { connector, crtc: Some(crtc) } => {
+                    if let Err(error) = self.connect(node, &connector, crtc) {
+                        error!("could not use a monitor: {error}");
+                    }
+                }
+                DrmScanEvent::Disconnected { crtc: Some(crtc), .. } => self.disconnect(node, crtc),
+                _ => {}
+            }
+        }
+    }
+
+    fn connect(&mut self, node: DrmNode, info: &connector::Info, crtc: crtc::Handle) -> Res<()> {
+        let tty = self.tty().ok_or("not on a display")?;
+        let card = tty.cards.get_mut(&node).ok_or("the card is gone")?;
+        let preferred = |mode: &&_| {
+            let mode: &smithay::reexports::drm::control::Mode = mode;
+            mode.mode_type().contains(ModeTypeFlags::PREFERRED)
+        };
+        let modes = info.modes();
+        let first = modes.iter().find(preferred).or(modes.first()).ok_or("it has no modes")?;
+        // The fastest mode at the preferred size.
+        let same_size = modes.iter().filter(|mode| mode.size() == first.size());
+        let drm_mode = *same_size.max_by_key(|mode| Mode::from(**mode).refresh).unwrap_or(first);
+        let mode = Mode::from(drm_mode);
+
+        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        let details = display_info::for_connector(card.manager.device(), info.handle());
+        let detail = |text: Option<String>| text.unwrap_or_else(|| "Unknown".into());
+        let (w, h) = info.size().unwrap_or((0, 0));
+        let properties = PhysicalProperties {
+            size: (w as i32, h as i32).into(),
+            subpixel: info.subpixel().into(),
+            make: detail(details.as_ref().and_then(|d| d.make())),
+            model: detail(details.as_ref().and_then(|d| d.model())),
+            serial_number: detail(details.as_ref().and_then(|d| d.serial())),
+        };
+        let output = Output::new(name.clone(), properties);
+        output.set_preferred(mode);
+        output.change_current_state(Some(mode), None, None, None);
+        info!("{name}: {}x{} at {} Hz", mode.size.w, mode.size.h, mode.refresh as f32 / 1000.0);
+
+        let drm = card
+            .manager
+            .lock()
+            .initialize_output::<_, Scene>(
+                crtc,
+                drm_mode,
+                &[info.handle()],
+                &output,
+                None,
+                &mut tty.renderer,
+                &DrmOutputRenderElements::default(),
+            )
+            .map_err(|error| error.to_string())?;
+        let id = self.add_screen(output);
+        if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
+            card.monitors.insert(crtc, Monitor { id, drm });
+        }
+        Ok(())
+    }
+
+    fn disconnect(&mut self, node: DrmNode, crtc: crtc::Handle) {
+        let Some(tty) = self.tty() else { return };
+        let Some(card) = tty.cards.get_mut(&node) else { return };
+        let Some(monitor) = card.monitors.remove(&crtc) else { return };
+        let id = monitor.id;
+        drop(monitor);
+        let restored = card.manager.lock().try_to_restore_modifiers::<_, Scene>(
+            &mut tty.renderer,
+            &DrmOutputRenderElements::default(),
+        );
+        if let Err(error) = restored {
+            warn!("could not tidy up after a monitor: {error}");
+        }
+        self.remove_screen(id);
+    }
+
+    fn on_vblank(&mut self, node: DrmNode, crtc: crtc::Handle, when: Option<DrmEventMetadata>) {
+        let now = self.clock.now();
+        let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) else { return };
+        let Some(monitor) = card.monitors.get_mut(&crtc) else { return };
+        let id = monitor.id;
+        let submitted = monitor.drm.frame_submitted();
+        let screen = self.screens.iter().find(|screen| screen.id == id);
+        match submitted {
+            Ok(Some(Some(mut feedback))) => {
+                let time = when.as_ref().and_then(|when| match when.time {
+                    DrmEventTime::Monotonic(time) if time > Duration::ZERO => Some(time.into()),
+                    _ => None,
+                });
+                let flags = match time {
+                    Some(_) => Kind::Vsync | Kind::HwClock | Kind::HwCompletion,
+                    None => Kind::Vsync,
+                };
+                let refresh = screen.map(|screen| refresh_time(&screen.output));
+                let refresh = refresh.map_or(Refresh::Unknown, Refresh::fixed);
+                let sequence = when.map_or(0, |when| when.sequence.into());
+                feedback.presented(time.unwrap_or(now), refresh, sequence, flags);
+            }
+            Ok(_) => {}
+            Err(error) => warn!("a picture did not make it: {error}"),
+        }
+        self.frame_done(id);
+    }
+}

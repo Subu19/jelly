@@ -1,0 +1,239 @@
+//! The socket behind `jelly msg`.
+
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
+    path::PathBuf,
+    time::Duration,
+};
+
+use jelly_core::{
+    desktop::{Action, Role},
+    ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo},
+};
+use smithay::{
+    backend::input::{InputTime, KeyState},
+    desktop::Window,
+    reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+use tracing::warn;
+
+use crate::{
+    backend::{Backend, Headless},
+    state::{Jelly, rect},
+};
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// No request is longer than this.
+const MAX_LINE: usize = 64 * 1024;
+
+fn socket_path(display: &std::ffi::OsStr) -> Res<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+    Ok(PathBuf::from(dir).join(format!("jelly-{}.sock", display.to_string_lossy())))
+}
+
+/// Removes the socket at the end.
+pub struct Socket(PathBuf);
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub fn listen(jelly: &mut Jelly) -> Res<Socket> {
+    let path = socket_path(&jelly.socket)?;
+    // The Wayland socket of this name is locked by us, so this one is stale.
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path)?;
+    let socket = Socket(path);
+    std::fs::set_permissions(&socket.0, std::fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    let source = Generic::new(listener, Interest::READ, Mode::Level);
+    jelly.handle.insert_source(source, |_, listener, jelly| {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if let Err(error) = serve(jelly, stream) {
+                    warn!("could not answer a message: {error}");
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => warn!("could not accept a message: {error}"),
+        }
+        Ok(PostAction::Continue)
+    })?;
+    Ok(socket)
+}
+
+fn serve(jelly: &mut Jelly, stream: UnixStream) -> Res<()> {
+    stream.set_nonblocking(true)?;
+    let mut input = Vec::new();
+    let source = Generic::new(stream, Interest::READ, Mode::Level);
+    let added = jelly.handle.insert_source(source, move |_, stream, jelly| {
+        let mut stream: &UnixStream = stream;
+        let mut part = [0; 4096];
+        match stream.read(&mut part) {
+            Ok(0) => return Ok(PostAction::Remove),
+            Ok(n) => input.extend_from_slice(&part[..n]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(_) => return Ok(PostAction::Remove),
+        }
+        while let Some(end) = input.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = input.drain(..=end).collect();
+            let reply = match serde_json::from_slice(&line) {
+                Ok(request) => jelly.answer(request),
+                Err(error) => Reply::Error(error.to_string()),
+            };
+            let Ok(mut reply) = serde_json::to_vec(&reply) else {
+                return Ok(PostAction::Remove);
+            };
+            reply.push(b'\n');
+            // Whoever does not read its replies is dropped, not waited for.
+            if stream.write_all(&reply).is_err() {
+                return Ok(PostAction::Remove);
+            }
+        }
+        Ok(if input.len() > MAX_LINE { PostAction::Remove } else { PostAction::Continue })
+    });
+    added.map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// App id and title.
+pub fn names(window: &Window) -> (String, String) {
+    let Some(toplevel) = window.toplevel() else { return Default::default() };
+    with_states(toplevel.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>();
+        let names = data.map(|data| {
+            let data = data.lock().unwrap();
+            (data.app_id.clone().unwrap_or_default(), data.title.clone().unwrap_or_default())
+        });
+        names.unwrap_or_default()
+    })
+}
+
+impl Jelly {
+    fn answer(&mut self, request: Request) -> Reply {
+        let testing = self.options.test;
+        match request {
+            Request::Action(action) => {
+                self.act(&action);
+                Reply::Ok
+            }
+            Request::Windows => Reply::Windows(self.window_infos()),
+            Request::Outputs => Reply::Outputs(self.output_infos()),
+            Request::Perf => Reply::Perf(PerfInfo {
+                frames: self.perf.frames,
+                missed: self.perf.missed,
+                cpu_ms_p50: self.perf.cpu(0.5),
+                cpu_ms_p95: self.perf.cpu(0.95),
+            }),
+            Request::Version => Reply::Version(env!("CARGO_PKG_VERSION").into()),
+            Request::Screenshot(path) => {
+                self.save_screenshot(Some(path));
+                Reply::Ok
+            }
+            Request::Key { code, pressed } if testing => {
+                let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+                // xkb counts from 8.
+                self.on_key((code + 8).into(), state, InputTime::now());
+                Reply::Ok
+            }
+            Request::Monitor { name, size } if testing => {
+                match (size, self.screens.iter().find(|s| s.output.name() == name)) {
+                    (Some(size), None) if matches!(self.backend, Backend::Headless(_)) => {
+                        Headless::plug(self, &name, size);
+                    }
+                    (None, Some(screen)) => self.remove_screen(screen.id),
+                    _ => return Reply::Error("no such change is possible".into()),
+                }
+                Reply::Ok
+            }
+            Request::Key { .. } | Request::Monitor { .. } => {
+                Reply::Error("only works in test runs".into())
+            }
+        }
+    }
+
+    fn window_infos(&self) -> Vec<WindowInfo> {
+        let focused = self.desktop.focused();
+        let info = |win: &crate::state::Win| {
+            let place = self.placements.iter().find(|p| p.window == win.id);
+            let (app_id, title) = names(&win.window);
+            let role = match place.map(|p| p.role) {
+                Some(Role::Tile) => "tile",
+                Some(Role::Float) => "float",
+                Some(Role::DeckCard) => "card",
+                Some(Role::StackEdge { .. } | Role::DeckEdge { .. }) => "edge",
+                Some(Role::Fullscreen) => "fullscreen",
+                None => "hidden",
+            };
+            let size = win.window.geometry().size;
+            WindowInfo {
+                id: win.id.0,
+                app_id,
+                title,
+                focused: focused == Some(win.id),
+                urgent: win.urgent,
+                role: role.into(),
+                rect: place.map(|p| [p.rect.x, p.rect.y, p.rect.w, p.rect.h]),
+                size: [size.w, size.h],
+                frames: win.frames,
+            }
+        };
+        self.windows.iter().map(info).collect()
+    }
+
+    fn output_infos(&self) -> Vec<OutputInfo> {
+        let info = |screen: &crate::state::Screen| {
+            let area = rect(screen.area());
+            OutputInfo {
+                name: screen.output.name(),
+                focused: self.desktop.current_output() == Some(screen.id),
+                workspace: self.desktop.active_workspace(screen.id).unwrap_or(0),
+                rect: [area.x, area.y, area.w, area.h],
+                refresh: screen.output.current_mode().map_or(0, |mode| mode.refresh),
+            }
+        };
+        self.screens.iter().map(info).collect()
+    }
+}
+
+/// `jelly msg ...`: sends one request and prints the reply.
+pub fn send(words: &[String]) -> Res<()> {
+    let request = match words.first().map(String::as_str) {
+        None => return Err("say what: windows, outputs, perf, version, screenshot FILE, or an action like `focus left`".into()),
+        Some("windows") => Request::Windows,
+        Some("outputs") => Request::Outputs,
+        Some("perf") => Request::Perf,
+        Some("version") => Request::Version,
+        Some("screenshot") if words.len() == 2 => {
+            Request::Screenshot(std::path::absolute(&words[1])?)
+        }
+        _ => Request::Action(words.join(" ").parse::<Action>()?),
+    };
+    let display = std::env::var_os("WAYLAND_DISPLAY").ok_or("not inside a Wayland session")?;
+    let path = socket_path(&display)?;
+    let mut stream = UnixStream::connect(&path)
+        .map_err(|error| format!("this session is not Jelly ({}: {error})", path.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut line = serde_json::to_vec(&request)?;
+    line.push(b'\n');
+    stream.write_all(&line)?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    match serde_json::from_str(&reply)? {
+        Reply::Ok => {}
+        Reply::Error(error) => return Err(error.into()),
+        Reply::Windows(windows) => println!("{}", serde_json::to_string_pretty(&windows)?),
+        Reply::Outputs(outputs) => println!("{}", serde_json::to_string_pretty(&outputs)?),
+        Reply::Perf(perf) => println!("{}", serde_json::to_string_pretty(&perf)?),
+        Reply::Version(version) => println!("{version}"),
+    }
+    Ok(())
+}

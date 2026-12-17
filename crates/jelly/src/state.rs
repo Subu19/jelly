@@ -1,0 +1,495 @@
+//! Everything the compositor knows, and how it starts.
+
+use std::{
+    ffi::OsString,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use jelly_core::{
+    config::Config,
+    desktop::{Action, Desktop, OutputId, Placement},
+    dwindle::WindowId,
+    geom::IRect,
+};
+use smithay::{
+    backend::{
+        allocator::{Format, dmabuf::Dmabuf},
+        drm::DrmNode,
+        renderer::{ImportDma, ImportMemWl, element::Id},
+    },
+    desktop::{LayerSurface, PopupManager, Window, layer_map_for_output},
+    input::{
+        Seat, SeatState,
+        keyboard::{KeyboardHandle, Keycode, XkbConfig, repeat::KeyRepeat, xkb},
+        pointer::{CursorImageStatus, PointerHandle},
+    },
+    output::Output,
+    reexports::{
+        calloop::{
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
+            generic::Generic,
+        },
+        wayland_server::{
+            Client, Display, DisplayHandle,
+            backend::{ClientData, GlobalId},
+            protocol::wl_surface::WlSurface,
+        },
+    },
+    utils::{Clock, Logical, Monotonic, Point, Rectangle},
+    wayland::{
+        compositor::{CompositorClientState, CompositorState},
+        cursor_shape::CursorShapeManagerState,
+        dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufState},
+        fixes::FixesState,
+        fractional_scale::FractionalScaleManagerState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
+        output::OutputManagerState,
+        pointer_constraints::PointerConstraintsState,
+        presentation::PresentationState,
+        relative_pointer::RelativePointerManagerState,
+        security_context::{SecurityContext, SecurityContextState},
+        selection::{
+            data_device::DataDeviceState, primary_selection::PrimarySelectionState,
+            wlr_data_control::DataControlState,
+        },
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{XdgShellState, decoration::XdgDecorationState},
+        },
+        shm::ShmState,
+        single_pixel_buffer::SinglePixelBufferState,
+        socket::ListeningSocketSource,
+        viewporter::ViewporterState,
+        xdg_activation::XdgActivationState,
+        xdg_foreign::XdgForeignState,
+    },
+};
+use tracing::{error, info, warn};
+
+use crate::{
+    Options,
+    backend::Backend,
+    cursor::Cursors,
+    label::Labels,
+    render::{Perf, Redraw},
+};
+
+/// A window that has drawn itself at least once.
+pub struct Win {
+    pub id: WindowId,
+    pub window: Window,
+    pub urgent: bool,
+    /// How often it was told to draw.
+    pub frames: u64,
+    /// Identifies its title strip to the damage tracker.
+    pub strip: Id,
+    pub rim: [Id; 4],
+}
+
+impl Win {
+    pub fn surface(&self) -> &WlSurface {
+        self.window.toplevel().expect("only Wayland windows are added").wl_surface()
+    }
+}
+
+/// A monitor.
+pub struct Screen {
+    pub id: OutputId,
+    pub output: Output,
+    pub global: GlobalId,
+    pub redraw: Redraw,
+    pub timer: Option<RegistrationToken>,
+    /// When the picture now on its way to the screen was handed over.
+    pub flip_since: Option<Instant>,
+    /// When drawing started to fail, if it does.
+    pub failing_since: Option<Instant>,
+}
+
+impl Screen {
+    /// Nothing has reached this monitor for a while, though it should have.
+    pub fn is_stuck(&self) -> bool {
+        let since = self.flip_since.or(self.failing_since);
+        since.is_some_and(|since| since.elapsed() > Duration::from_secs(5))
+    }
+
+    pub fn area(&self) -> Rectangle<i32, Logical> {
+        let size = self.output.current_mode().map(|mode| mode.size).unwrap_or_default();
+        let size = self.output.current_transform().transform_size(size);
+        let scale = self.output.current_scale().fractional_scale();
+        let size = size.to_f64().to_logical(scale).to_i32_round();
+        Rectangle::new(self.output.current_location(), size)
+    }
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor: CompositorClientState,
+    /// Set for sandboxed apps.
+    pub sandbox: Option<SecurityContext>,
+}
+
+impl ClientData for ClientState {}
+
+pub struct Jelly {
+    pub handle: LoopHandle<'static, Jelly>,
+    pub signal: LoopSignal,
+    pub dh: DisplayHandle,
+    pub socket: OsString,
+    pub options: Options,
+    pub clock: Clock<Monotonic>,
+    pub backend: Backend,
+    /// The X11 display apps should use, once there is one.
+    pub x11_display: Option<String>,
+
+    pub config: Config,
+    pub desktop: Desktop,
+    /// Where everything is, from the last refresh. Bottom to top.
+    pub placements: Vec<Placement>,
+    pub windows: Vec<Win>,
+    /// Windows that have not drawn anything yet.
+    pub waiting: Vec<Window>,
+    pub next_id: u64,
+    pub screens: Vec<Screen>,
+    pub popups: PopupManager,
+    /// A panel that took focus by a click.
+    pub layer_focus: Option<LayerSurface>,
+    pub focus: Option<WlSurface>,
+
+    pub seat: Seat<Jelly>,
+    pub keyboard: KeyboardHandle<Jelly>,
+    pub pointer: PointerHandle<Jelly>,
+    pub key_repeat: KeyRepeat<Jelly>,
+    /// Keys that triggered an action and are still down.
+    pub held: Vec<(Keycode, Option<Action>)>,
+    pub cursor: CursorImageStatus,
+    pub cursors: Cursors,
+    /// What apps last heard about the pointer: the surface under it and where
+    /// that surface was.
+    pub under_pointer: Option<(WlSurface, Point<f64, Logical>)>,
+    pub drag_icon: Option<WlSurface>,
+    pub pointer_hint: Option<(WlSurface, Point<f64, Logical>)>,
+
+    pub labels: Labels,
+    pub perf: Perf,
+
+    pub activation_state: XdgActivationState,
+    pub compositor_state: CompositorState,
+    pub data_control_state: DataControlState,
+    pub data_device_state: DataDeviceState,
+    pub dmabuf_state: DmabufState,
+    pub dmabuf_global: Option<DmabufGlobal>,
+    pub foreign_state: XdgForeignState,
+    pub inhibit_state: KeyboardShortcutsInhibitState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub primary_selection_state: PrimarySelectionState,
+    pub seat_state: SeatState<Jelly>,
+    pub shm_state: ShmState,
+    pub xdg_shell_state: XdgShellState,
+}
+
+/// Turns an xkb key name into its number.
+pub fn key_number(name: &str) -> Option<u32> {
+    let key = xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE).raw();
+    (key != 0).then_some(key)
+}
+
+/// Not from inside a sandbox.
+fn trusted(client: &Client) -> bool {
+    client.get_data::<ClientState>().is_none_or(|state| state.sandbox.is_none())
+}
+
+pub fn rect(area: Rectangle<i32, Logical>) -> IRect {
+    IRect { x: area.loc.x, y: area.loc.y, w: area.size.w, h: area.size.h }
+}
+
+pub fn area(rect: IRect) -> Rectangle<i32, Logical> {
+    Rectangle::new((rect.x, rect.y).into(), (rect.w, rect.h).into())
+}
+
+impl Jelly {
+    pub fn new(
+        event_loop: &EventLoop<'static, Jelly>,
+        options: Options,
+        config: Config,
+        seat_name: &str,
+    ) -> Result<Jelly, Box<dyn std::error::Error>> {
+        let handle = event_loop.handle();
+        let display = Display::<Jelly>::new()?;
+        let dh = display.handle();
+
+        let source = ListeningSocketSource::new_auto()?;
+        let socket = source.socket_name().to_owned();
+        handle.insert_source(source, |stream, _, state| {
+            if let Err(error) = state.dh.insert_client(stream, Arc::new(ClientState::default())) {
+                warn!("could not add a client: {error}");
+            }
+        })?;
+        let source = Generic::new(display, Interest::READ, Mode::Level);
+        handle.insert_source(source, |_, display, state| {
+            // SAFETY: the display is never dropped or replaced.
+            unsafe { display.get_mut() }.dispatch_clients(state)?;
+            Ok(PostAction::Continue)
+        })?;
+
+        let clock = Clock::new();
+        let primary_selection_state = PrimarySelectionState::new::<Jelly>(&dh);
+        let data_control_state =
+            DataControlState::new::<Jelly, _>(&dh, Some(&primary_selection_state), trusted);
+        CursorShapeManagerState::new::<Jelly>(&dh);
+        FixesState::new::<Jelly>(&dh);
+        FractionalScaleManagerState::new::<Jelly>(&dh);
+        OutputManagerState::new_with_xdg_output::<Jelly>(&dh);
+        PointerConstraintsState::new::<Jelly>(&dh);
+        PresentationState::new::<Jelly>(&dh, clock.id() as u32);
+        RelativePointerManagerState::new::<Jelly>(&dh);
+        SecurityContextState::new::<Jelly, _>(&dh, trusted);
+        SinglePixelBufferState::new::<Jelly>(&dh);
+        ViewporterState::new::<Jelly>(&dh);
+        XdgDecorationState::new::<Jelly>(&dh);
+
+        let mut seat_state = SeatState::new();
+        let mut seat = seat_state.new_wl_seat(&dh, seat_name);
+        let pointer = seat.add_pointer();
+        let keys = &config.keyboard;
+        let keyboard = seat
+            .add_keyboard(xkb_config(&config), keys.repeat_delay, keys.repeat_rate)
+            .or_else(|error| {
+                error!("the keyboard settings do not work, using the defaults: {error}");
+                seat.add_keyboard(XkbConfig::default(), keys.repeat_delay, keys.repeat_rate)
+            })?;
+        keyboard.set_compositor_side_repeat(true);
+
+        Ok(Jelly {
+            signal: event_loop.get_signal(),
+            socket,
+            options,
+            clock,
+            backend: Backend::None,
+            x11_display: None,
+            desktop: Desktop::new(config.gap),
+            config,
+            placements: Vec::new(),
+            windows: Vec::new(),
+            waiting: Vec::new(),
+            next_id: 0,
+            screens: Vec::new(),
+            popups: PopupManager::default(),
+            layer_focus: None,
+            focus: None,
+            seat,
+            keyboard,
+            pointer,
+            key_repeat: KeyRepeat::new(handle.clone()),
+            held: Vec::new(),
+            cursor: CursorImageStatus::default_named(),
+            cursors: Cursors::new(),
+            under_pointer: None,
+            drag_icon: None,
+            pointer_hint: None,
+            labels: Labels::new(),
+            perf: Perf::default(),
+            activation_state: XdgActivationState::new::<Jelly>(&dh),
+            compositor_state: CompositorState::new::<Jelly>(&dh),
+            data_control_state,
+            data_device_state: DataDeviceState::new::<Jelly>(&dh),
+            dmabuf_state: DmabufState::new(),
+            dmabuf_global: None,
+            foreign_state: XdgForeignState::new::<Jelly>(&dh),
+            inhibit_state: KeyboardShortcutsInhibitState::new::<Jelly>(&dh),
+            layer_shell_state: WlrLayerShellState::new_with_filter::<Jelly, _>(&dh, trusted),
+            primary_selection_state,
+            seat_state,
+            shm_state: ShmState::new::<Jelly>(&dh, vec![]),
+            xdg_shell_state: XdgShellState::new::<Jelly>(&dh),
+            handle,
+            dh,
+        })
+    }
+
+    /// Tells apps which kinds of buffers the GPU takes. Needs the backend.
+    pub fn announce_buffers(&mut self, node: Option<DrmNode>) {
+        let Some(renderer) = self.backend.renderer() else { return };
+        self.shm_state.update_formats(renderer.shm_formats());
+        let formats: Vec<Format> = renderer.dmabuf_formats().into_iter().collect();
+        let feedback = node.and_then(|node| {
+            DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()
+        });
+        self.dmabuf_global = Some(match feedback {
+            Some(feedback) => {
+                self.dmabuf_state.create_global_with_default_feedback::<Jelly>(&self.dh, &feedback)
+            }
+            None => self.dmabuf_state.create_global::<Jelly>(&self.dh, formats),
+        });
+    }
+
+    pub fn import(&mut self, dmabuf: &Dmabuf) -> bool {
+        self.backend.renderer().is_some_and(|r| r.import_dmabuf(dmabuf, None).is_ok())
+    }
+
+    // Monitors
+
+    pub fn add_screen(&mut self, output: Output) -> OutputId {
+        self.next_id += 1;
+        let id = OutputId(self.next_id);
+        let global = output.create_global::<Jelly>(&self.dh);
+        let x = self.screens.iter().map(|s| s.area()).map(|a| a.loc.x + a.size.w).max();
+        output.change_current_state(None, None, None, Some((x.unwrap_or(0), 0).into()));
+        let name = output.name();
+        info!("monitor {name} connected");
+        let redraw = Redraw::Idle;
+        self.screens.push(Screen {
+            id,
+            output,
+            global,
+            redraw,
+            timer: None,
+            flip_since: None,
+            failing_since: None,
+        });
+        let area = rect(self.screens.last().expect("just added").area());
+        self.desktop.output_added(id, &name, area);
+        if self.screens.len() == 1 {
+            let middle = (area.x + area.w / 2, area.y + area.h / 2);
+            self.pointer.set_location(Point::from(middle).to_f64());
+        }
+        self.refresh();
+        id
+    }
+
+    pub fn remove_screen(&mut self, id: OutputId) {
+        let Some(at) = self.screens.iter().position(|s| s.id == id) else { return };
+        let screen = self.screens.remove(at);
+        info!("monitor {} disconnected", screen.output.name());
+        if let Some(timer) = screen.timer {
+            self.handle.remove(timer);
+        }
+        for layer in layer_map_for_output(&screen.output).layers() {
+            layer.layer_surface().send_close();
+        }
+        screen.output.leave_all();
+        self.dh.remove_global::<Jelly>(screen.global);
+        self.desktop.output_removed(id);
+        self.arrange_screens();
+    }
+
+    /// Puts the monitors side by side and tells the desktop.
+    pub fn arrange_screens(&mut self) {
+        let mut x = 0;
+        for screen in &self.screens {
+            screen.output.change_current_state(None, None, None, Some((x, 0).into()));
+            layer_map_for_output(&screen.output).arrange();
+            x += screen.area().size.w;
+            self.desktop.output_changed(screen.id, rect(screen.area()));
+        }
+        let location = self.clamp_to_screens(self.pointer.current_location());
+        self.pointer.set_location(location);
+        self.refresh();
+    }
+
+    pub fn clamp_to_screens(&self, to: Point<f64, Logical>) -> Point<f64, Logical> {
+        let clamp = |area: Rectangle<i32, Logical>| {
+            let (from, size) = (area.loc.to_f64(), area.size.to_f64());
+            let x = to.x.clamp(from.x, from.x + (size.w - 1.0).max(0.0));
+            let y = to.y.clamp(from.y, from.y + (size.h - 1.0).max(0.0));
+            Point::<f64, Logical>::from((x, y))
+        };
+        let distance = |at: &Point<f64, Logical>| (at.x - to.x).powi(2) + (at.y - to.y).powi(2);
+        let points = self.screens.iter().map(|screen| clamp(screen.area()));
+        points.min_by(|a, b| distance(a).total_cmp(&distance(b))).unwrap_or(to)
+    }
+
+    pub fn screen_at(&self, at: Point<f64, Logical>) -> Option<&Screen> {
+        self.screens.iter().find(|screen| screen.area().to_f64().contains(at))
+    }
+
+    // Config
+
+    pub fn reload_config(&mut self) {
+        let Some(path) = self.options.config.clone() else { return };
+        let config = match read_config(&path) {
+            Ok(config) => config,
+            Err(error) => return error!("keeping the old config, {}: {error}", path.display()),
+        };
+        info!("config reloaded");
+        let old = std::mem::replace(&mut self.config, config);
+        if old.keyboard != self.config.keyboard {
+            let keyboard = self.keyboard.clone();
+            if let Err(error) = keyboard.set_xkb_config(self, xkb_config(&self.config.clone())) {
+                error!("the keyboard settings do not work, keeping the old layout: {error}");
+            }
+            let keys = &self.config.keyboard;
+            keyboard.change_repeat_info(keys.repeat_rate, keys.repeat_delay);
+        }
+        self.backend.set_touchpad(&self.config.touchpad);
+        self.desktop.set_gap(self.config.gap);
+        self.refresh();
+    }
+
+    // Programs
+
+    /// Runs a shell command as an app of this session.
+    pub fn spawn(&self, command: &str) {
+        info!("starting {command}");
+        let mut process = Command::new("sh");
+        process.args(["-c", command]);
+        self.give_env(&mut process);
+        match process.spawn() {
+            Ok(mut child) => {
+                // Someone has to wait for it, or it stays as a zombie.
+                std::thread::spawn(move || child.wait());
+            }
+            Err(error) => error!("could not start {command}: {error}"),
+        }
+    }
+
+    pub fn give_env(&self, process: &mut Command) {
+        // What belongs to another session, and what makes apps insist on X11.
+        let other = ["DISPLAY", "XAUTHORITY", "WAYLAND_SOCKET"];
+        let x11 = ["QT_QPA_PLATFORM", "GDK_BACKEND", "SDL_VIDEODRIVER", "SDL_VIDEO_DRIVER"];
+        for name in other.into_iter().chain(x11) {
+            process.env_remove(name);
+        }
+        process.env("WAYLAND_DISPLAY", &self.socket);
+        process.env("XDG_CURRENT_DESKTOP", "jelly").env("XDG_SESSION_TYPE", "wayland");
+        if let Some(display) = &self.x11_display {
+            process.env("DISPLAY", display);
+        }
+        if !nvidia_works() && std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none() {
+            // A dead NVIDIA card makes every Vulkan app wait for seconds.
+            process.env("VK_LOADER_DRIVERS_DISABLE", "nvidia*");
+        }
+        // The supervisor listens on our stdout.
+        process.stdin(Stdio::null()).stdout(Stdio::null());
+    }
+}
+
+fn nvidia_works() -> bool {
+    let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
+    let mut vendors =
+        cards.filter_map(|card| std::fs::read_to_string(card.path().join("device/vendor")).ok());
+    vendors.any(|vendor| vendor.trim() == "0x10de")
+}
+
+pub fn xkb_config(config: &Config) -> XkbConfig<'_> {
+    let keys = &config.keyboard;
+    XkbConfig {
+        layout: &keys.layout,
+        variant: &keys.variant,
+        options: (!keys.options.is_empty()).then(|| keys.options.clone()),
+        ..XkbConfig::default()
+    }
+}
+
+/// A missing file is an empty one.
+pub fn read_config(path: &PathBuf) -> Result<Config, Box<dyn std::error::Error>> {
+    let text = match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    Ok(Config::parse(&text, key_number)?)
+}
+
+pub const REFRESH_FALLBACK: Duration = Duration::from_micros(16_667);
