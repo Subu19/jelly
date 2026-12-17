@@ -153,11 +153,12 @@ impl Jelly {
         info!("locking");
         self.release_keys();
         let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
-        if keyboard.is_grabbed() || pointer.is_grabbed() {
-            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
+        pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
+        if std::mem::take(&mut self.menu_open) && !self.typing_help() {
             keyboard.unset_grab(self);
         }
         self.drag_icon = None;
+        self.picking = None;
         self.opening = None;
         self.lock = Some(Lock {
             typed: Typed::new(),

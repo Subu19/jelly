@@ -220,6 +220,7 @@ impl Jelly {
     }
 
     pub fn on_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
+        self.take_own_keymap();
         if self.lock.is_some() {
             return self.lock_key(code, state, time);
         }
@@ -250,6 +251,16 @@ impl Jelly {
                 // It only closes the list, which is gone by now.
                 None if list == KeyList::Open && closes_list(modifiers, key, jelly) => {
                     jelly.held.push((code, None));
+                    return FilterResult::Intercept(());
+                }
+                None if jelly.picking.is_some() => {
+                    let action = match key.raw() {
+                        keysyms::KEY_Return => Some(Action::ScreenshotWindow),
+                        keysyms::KEY_space => Some(Action::Screenshot),
+                        keysyms::KEY_Escape => Some(Action::ScreenshotArea),
+                        _ => None,
+                    };
+                    jelly.held.push((code, action));
                     return FilterResult::Intercept(());
                 }
                 // Typed faster than the launcher opens.
@@ -440,7 +451,9 @@ impl Jelly {
                 return self.show_key_list(if open { KeyList::Hidden } else { KeyList::Open });
             }
             Action::Spawn(command) => return self.spawn(command),
-            Action::Screenshot => return self.save_screenshot(None),
+            Action::Screenshot => return self.screenshot_of_all(),
+            Action::ScreenshotArea => return self.start_picking(),
+            Action::ScreenshotWindow => return self.screenshot_of_window(),
             Action::Lock => return self.lock(),
             Action::Close => {
                 let focused = self.desktop.focused().and_then(|id| self.win(id));
@@ -547,6 +560,9 @@ impl Jelly {
             self.show_key_list(KeyList::Hidden);
         }
         self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
+        if self.picking.is_some() {
+            return self.pick(state == ButtonState::Pressed);
+        }
         if !pointer.is_grabbed() && self.press(button, state) {
             return;
         }

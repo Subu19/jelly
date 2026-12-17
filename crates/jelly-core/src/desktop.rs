@@ -50,6 +50,10 @@ pub enum Action {
     /// Shows the list of keys.
     Keys,
     Screenshot,
+    /// Lets the user choose a part.
+    ScreenshotArea,
+    /// Of the window in use.
+    ScreenshotWindow,
     Lock,
     /// What was copied before.
     Clipboard,
@@ -822,6 +826,8 @@ impl Desktop {
             | Action::Overview
             | Action::Keys
             | Action::Screenshot
+            | Action::ScreenshotArea
+            | Action::ScreenshotWindow
             | Action::Lock
             | Action::Clipboard
             | Action::Emoji

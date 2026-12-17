@@ -2,21 +2,12 @@
 
 use std::{
     collections::VecDeque,
-    path::PathBuf,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use jelly_core::config::Look;
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            Bind, ExportMem, Offscreen,
-            damage::OutputDamageTracker,
-            element::RenderElementStates,
-            gles::{GlesRenderer, GlesTexture},
-        },
-    },
+    backend::renderer::element::RenderElementStates,
     desktop::{
         layer_map_for_output,
         utils::{
@@ -30,17 +21,17 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{IsAlive, Rectangle, Transform},
+    utils::IsAlive,
 };
-use tracing::{info, warn};
+use tracing::warn;
 
 use crate::{
     backend::{Backend, Drawn},
-    paint::Scene,
-    state::{Jelly, REFRESH_FALLBACK, Screen},
+    state::{Jelly, REFRESH_FALLBACK},
 };
 
 pub const BACKGROUND: [f32; 4] = [0.055, 0.06, 0.085, 1.0];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redraw {
     /// Nothing to do, nothing on its way.
@@ -128,6 +119,8 @@ impl Jelly {
                 self.draw(at);
             }
         }
+        self.serve_captures();
+        self.menu_open &= self.pointer.is_grabbed();
         self.tell_state();
         self.popups.cleanup();
         if let Err(error) = self.dh.flush_clients() {
@@ -165,6 +158,9 @@ impl Jelly {
         }
         self.backend = backend;
 
+        if matches!(drawn, Ok(Drawn::OnItsWay | Drawn::Shown)) {
+            self.mark_captures(&output);
+        }
         let screen = &mut self.screens[at];
         screen.redraw = Redraw::Waiting { again: self.moving };
         match drawn {
@@ -329,70 +325,4 @@ impl Jelly {
             send_frames_surface_tree(surface, output, time, None, on);
         }
     }
-
-    /// Saves the focused monitor as a PNG, by default among the pictures.
-    pub fn save_screenshot(&mut self, path: Option<PathBuf>) {
-        let current = self.desktop.current_output();
-        let Some(at) = self.screens.iter().position(|s| Some(s.id) == current) else { return };
-        let path = path.unwrap_or_else(|| {
-            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-            let name = format!("jelly-{}.png", now.unwrap_or_default().as_millis());
-            let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-            let pictures = home.join("Pictures");
-            if pictures.is_dir() { pictures.join(name) } else { home.join(name) }
-        });
-        let mut backend = std::mem::replace(&mut self.backend, Backend::None);
-        let picture = backend.renderer().map(|renderer| {
-            let scene = self.scene(renderer, at, false);
-            capture(renderer, &self.screens[at], &scene)
-        });
-        self.backend = backend;
-        match picture {
-            Some(Ok((pixels, size))) => {
-                // Packing the picture takes too long for the main loop.
-                std::thread::spawn(move || match write_png(&path, &pixels, size) {
-                    Ok(()) => info!("screenshot saved as {}", path.display()),
-                    Err(error) => warn!("could not save {}: {error}", path.display()),
-                });
-            }
-            Some(Err(error)) => warn!("could not take a screenshot: {error}"),
-            None => {}
-        }
-    }
-}
-
-type Res<T> = Result<T, Box<dyn std::error::Error>>;
-
-fn capture(
-    renderer: &mut GlesRenderer,
-    screen: &Screen,
-    scene: &[Scene],
-) -> Res<(Vec<u8>, (i32, i32))> {
-    let mode = screen.output.current_mode().ok_or("the monitor has no mode")?;
-    let scale = screen.output.current_scale().fractional_scale();
-    let size = mode.size;
-    let mut texture: GlesTexture =
-        renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
-    let mut target = renderer.bind(&mut texture)?;
-    OutputDamageTracker::new(size, scale, Transform::Normal).render_output(
-        renderer,
-        &mut target,
-        0,
-        scene,
-        BACKGROUND,
-    )?;
-    let whole = Rectangle::from_size((size.w, size.h).into());
-    let map = renderer.copy_framebuffer(&target, whole, Fourcc::Abgr8888)?;
-    Ok((renderer.map_texture(&map)?.to_vec(), (size.w, size.h)))
-}
-
-/// The file appears at once, never half written.
-fn write_png(path: &PathBuf, pixels: &[u8], (w, h): (i32, i32)) -> Res<()> {
-    let part = path.with_extension("png.part");
-    let mut encoder = png::Encoder::new(std::fs::File::create(&part)?, w as u32, h as u32);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    encoder.write_header()?.write_image_data(pixels)?;
-    Ok(std::fs::rename(part, path)?)
 }

@@ -17,6 +17,10 @@ use jelly_core::{
     desktop::Action,
     ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo},
 };
+use smithay::{
+    backend::allocator::{Fourcc, Modifier},
+    reexports::gbm::{BufferObject, BufferObjectFlags},
+};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop, event_created_child,
     globals::{GlobalList, GlobalListContents, registry_queue_init},
@@ -26,16 +30,32 @@ use wayland_client::{
         wl_shm, wl_shm_pool, wl_surface,
     },
 };
+use wayland_protocols::ext::{
+    image_capture_source::v1::client::{
+        ext_image_capture_source_v1, ext_output_image_capture_source_manager_v1,
+    },
+    image_copy_capture::v1::client::{
+        ext_image_copy_capture_frame_v1, ext_image_copy_capture_manager_v1,
+        ext_image_copy_capture_session_v1,
+    },
+};
 use wayland_protocols::wp::{
     idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1},
     keyboard_shortcuts_inhibit::zv1::client::{
         zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
     },
+    linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1},
     pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1},
 };
 use wayland_protocols::xdg::{
     activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
     shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+};
+use wayland_protocols_misc::{
+    zwp_input_method_v2::client::{
+        zwp_input_method_keyboard_grab_v2, zwp_input_method_manager_v2, zwp_input_method_v2,
+    },
+    zwp_virtual_keyboard_v1::client::{zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
@@ -282,8 +302,8 @@ impl Drop for Session {
 }
 
 pub struct Picture {
-    w: i32,
-    pixels: Vec<u8>,
+    pub w: i32,
+    pub pixels: Vec<u8>,
 }
 
 impl Picture {
@@ -355,6 +375,21 @@ pub struct Data {
     pub locked: bool,
     /// Monitors that windows were told they are on.
     pub entered: u32,
+    /// How often it was told what keys mean.
+    pub keymaps: u32,
+    /// Keys that it read as an input method.
+    pub helped: Vec<(u32, bool)>,
+    /// What a picture of the screen has to be like, and how the last one went.
+    pub shot_size: (u32, u32),
+    pub shot: Option<bool>,
+    /// The GPU for it, and the layouts of Xrgb8888 it may have.
+    pub shot_gpu: (u64, Vec<u64>),
+}
+
+/// Watches the screen, like a video call does.
+pub struct Watcher {
+    session: ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
+    file: File,
 }
 
 pub struct App {
@@ -394,6 +429,11 @@ impl App {
             inhibits: false,
             locked: false,
             entered: 0,
+            keymaps: 0,
+            helped: Vec::new(),
+            shot_size: (0, 0),
+            shot: None,
+            shot_gpu: (0, Vec::new()),
         };
         App {
             wm: globals.bind(&qh, 1..=6, ()).unwrap(),
@@ -532,9 +572,13 @@ impl App {
 
     /// Asks for the clipboard. Read the result once the other app has run.
     pub fn paste(&mut self) -> Option<File> {
+        self.paste_as("text/plain")
+    }
+
+    pub fn paste_as(&mut self, kind: &str) -> Option<File> {
         let offer = self.data.selection.clone()?;
         let (read, write) = std::io::pipe().unwrap();
-        offer.receive("text/plain".into(), write.as_fd());
+        offer.receive(kind.into(), write.as_fd());
         self.run();
         Some(File::from(OwnedFd::from(read)))
     }
@@ -586,6 +630,103 @@ impl App {
             (&self.data.windows[index].surface, self.seat.get_pointer(&self.qh, ()));
         constraints.lock_pointer(surface, &pointer, None, Lifetime::Persistent, &self.qh, ());
         self.run();
+    }
+
+    pub fn watch_screen(&mut self) -> Watcher {
+        use ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options};
+        use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
+        let output: wl_output::WlOutput = self.globals.bind(&self.qh, 1..=4, ()).unwrap();
+        let sources: ExtOutputImageCaptureSourceManagerV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let manager: ExtImageCopyCaptureManagerV1 = self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let source = sources.create_source(&output, &self.qh, ());
+        let session = manager.create_session(&source, Options::empty(), &self.qh, ());
+        self.queue.roundtrip(&mut self.data).unwrap();
+        let path = self.data.dir.join("watched");
+        let file =
+            File::options().read(true).write(true).create(true).truncate(true).open(path).unwrap();
+        Watcher { session, file }
+    }
+
+    /// Asks for the next picture. It comes once the screen has changed.
+    pub fn want_picture(&mut self, watcher: &Watcher) {
+        let (w, h) = (self.data.shot_size.0 as i32, self.data.shot_size.1 as i32);
+        watcher.file.set_len((w * h * 4) as u64).unwrap();
+        let pool = self.data.shm.create_pool(watcher.file.as_fd(), w * h * 4, &self.qh, ());
+        let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Xbgr8888, &self.qh, ());
+        pool.destroy();
+        self.want_picture_in(watcher, &buffer);
+    }
+
+    /// The same without a copy through the processor, like real programs do.
+    pub fn want_gpu_picture(&mut self, watcher: &Watcher) -> BufferObject<()> {
+        let (w, h) = self.data.shot_size;
+        let (device, modifiers) = &self.data.shot_gpu;
+        let path = format!("/dev/dri/renderD{}", smithay::reexports::rustix::fs::minor(*device));
+        let gpu = File::options().read(true).write(true).open(path).unwrap();
+        let gpu = smithay::reexports::gbm::Device::new(gpu).unwrap();
+        let modifiers = modifiers.iter().map(|modifier| Modifier::from(*modifier));
+        let (format, flags) = (Fourcc::Xrgb8888, BufferObjectFlags::RENDERING);
+        let made =
+            gpu.create_buffer_object_with_modifiers2::<()>(w, h, format, modifiers, flags).unwrap();
+        let dmabuf: zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1 =
+            self.globals.bind(&self.qh, 3..=3, ()).unwrap();
+        let params = dmabuf.create_params(&self.qh, ());
+        let modifier = u64::from(made.modifier());
+        let (high, low) = ((modifier >> 32) as u32, modifier as u32);
+        for plane in 0..made.plane_count() as i32 {
+            let fd = made.fd_for_plane(plane).unwrap();
+            let (offset, stride) = (made.offset(plane), made.stride_for_plane(plane));
+            params.add(fd.as_fd(), plane as u32, offset, stride, high, low);
+        }
+        let none = zwp_linux_buffer_params_v1::Flags::empty();
+        let buffer = params.create_immed(w as i32, h as i32, format as u32, none, &self.qh, ());
+        self.want_picture_in(watcher, &buffer);
+        made
+    }
+
+    fn want_picture_in(&mut self, watcher: &Watcher, buffer: &wl_buffer::WlBuffer) {
+        let (w, h) = (self.data.shot_size.0 as i32, self.data.shot_size.1 as i32);
+        self.data.shot = None;
+        let frame = watcher.session.create_frame(&self.qh, ());
+        frame.attach_buffer(buffer);
+        frame.damage_buffer(0, 0, w, h);
+        frame.capture();
+        self.run();
+    }
+
+    pub fn picture(&self, watcher: &Watcher) -> Picture {
+        let mut file = &watcher.file;
+        std::io::Seek::rewind(&mut file).unwrap();
+        let mut pixels = Vec::new();
+        file.read_to_end(&mut pixels).unwrap();
+        Picture { w: self.data.shot_size.0 as i32, pixels }
+    }
+
+    /// A keyboard for a program. Without a keymap it uses that of the user.
+    pub fn virtual_keyboard(
+        &mut self,
+        keymap: Option<&str>,
+    ) -> zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1 {
+        let manager: zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let keyboard = manager.create_virtual_keyboard(&self.seat, &self.qh, ());
+        let path = self.data.dir.join("keymap");
+        let text = format!("{}\0", keymap.unwrap_or_default());
+        std::fs::write(&path, &text).unwrap();
+        let file = File::open(path).unwrap();
+        keyboard.keymap(u32::from(keymap.is_some()), file.as_fd(), text.len() as u32);
+        self.run();
+        keyboard
+    }
+
+    /// Reads all keys first, like an input method does.
+    pub fn read_keys(&mut self) {
+        let manager: zwp_input_method_manager_v2::ZwpInputMethodManagerV2 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let method = manager.get_input_method(&self.seat, &self.qh, ());
+        method.grab_keyboard(&self.qh, ());
+        self.queue.roundtrip(&mut self.data).unwrap();
     }
 
     /// Asks for a monitor it was told about at the start.
@@ -725,6 +866,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Data {
                 data.keyboard_on = Some(surface);
                 data.serial = serial;
             }
+            wl_keyboard::Event::Keymap { .. } => data.keymaps += 1,
             wl_keyboard::Event::Leave { .. } => data.keyboard_on = None,
             wl_keyboard::Event::Key { serial, key, state, .. } => {
                 data.serial = serial;
@@ -736,6 +878,64 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Data {
             }
             _ => {}
         }
+    }
+}
+
+impl Dispatch<zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+        event: zwp_input_method_keyboard_grab_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_input_method_keyboard_grab_v2::Event::Key { key, state, .. } = event {
+            data.helped.push((key, state == WEnum::Value(wl_keyboard::KeyState::Pressed)));
+        }
+    }
+}
+
+impl Dispatch<ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
+        event: ext_image_copy_capture_session_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use ext_image_copy_capture_session_v1::Event;
+        let numbers = |bytes: Vec<u8>| {
+            let (parts, _) = bytes.as_chunks();
+            parts.iter().map(|part| u64::from_ne_bytes(*part)).collect::<Vec<_>>()
+        };
+        match event {
+            Event::BufferSize { width, height } => data.shot_size = (width, height),
+            Event::DmabufDevice { device } => data.shot_gpu.0 = numbers(device)[0],
+            Event::DmabufFormat { format, modifiers } if format == Fourcc::Xrgb8888 as u32 => {
+                data.shot_gpu.1 = numbers(modifiers);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        frame: &ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
+        event: ext_image_copy_capture_frame_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_image_copy_capture_frame_v1::Event::Ready => data.shot = Some(true),
+            ext_image_copy_capture_frame_v1::Event::Failed { .. } => data.shot = Some(false),
+            _ => return,
+        }
+        frame.destroy();
     }
 }
 
@@ -832,6 +1032,15 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Data {
     }
 }
 
+delegate_noop!(Data: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
+delegate_noop!(Data: ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1);
+delegate_noop!(Data: ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1);
+delegate_noop!(Data: ignore zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1);
+delegate_noop!(Data: ignore zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1);
+delegate_noop!(Data: zwp_input_method_manager_v2::ZwpInputMethodManagerV2);
+delegate_noop!(Data: ignore zwp_input_method_v2::ZwpInputMethodV2);
+delegate_noop!(Data: zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1);
+delegate_noop!(Data: zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1);
 delegate_noop!(Data: wl_compositor::WlCompositor);
 delegate_noop!(Data: wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(Data: wl_shm_pool::WlShmPool);

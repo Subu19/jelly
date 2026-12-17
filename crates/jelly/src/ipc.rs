@@ -161,7 +161,7 @@ impl Jelly {
             }),
             Request::Version => Reply::Version(env!("CARGO_PKG_VERSION").into()),
             Request::Screenshot(path) => {
-                self.save_screenshot(Some(path));
+                self.save_screenshot(path);
                 Reply::Ok
             }
             Request::Key { code, pressed } if testing => {

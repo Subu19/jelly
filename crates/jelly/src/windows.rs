@@ -273,9 +273,12 @@ impl Jelly {
             }
         }
         let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
-        if keyboard.is_grabbed() {
+        // An input method also grabs the keyboard, and may keep it.
+        if std::mem::take(&mut self.menu_open) {
             pointer.unset_grab(self, serial, InputTime::now());
-            keyboard.unset_grab(self);
+            if !self.typing_help() {
+                keyboard.unset_grab(self);
+            }
         }
         keyboard.set_focus(self, wanted, serial);
     }
@@ -345,8 +348,9 @@ impl Jelly {
 
     /// The same order as in drawing, front to back.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
-        let Some(screen) =
-            self.screen_at(at).filter(|_| self.drag.is_none() && self.lock.is_none())
+        let Some(screen) = self
+            .screen_at(at)
+            .filter(|_| self.drag.is_none() && self.lock.is_none() && self.picking.is_none())
         else {
             return Under::default();
         };

@@ -6,6 +6,7 @@ use jelly_core::{config::Touchpad, desktop::OutputId};
 use smithay::{
     backend::{
         allocator::Fourcc,
+        drm::DrmNode,
         renderer::{
             Bind, Offscreen,
             damage::OutputDamageTracker,
@@ -136,7 +137,7 @@ impl Headless {
         let renderer = jelly_glass::headless_renderer(&node)?;
         let headless = Headless { renderer, targets: HashMap::new() };
         jelly.backend = Backend::Headless(Box::new(headless));
-        jelly.announce_buffers(None);
+        jelly.announce_buffers(DrmNode::from_path(&node).ok());
         jelly.prepare_drawing()?;
         Headless::plug(jelly, "test-1", size);
         Ok(())

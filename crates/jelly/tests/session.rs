@@ -399,6 +399,7 @@ fn every_default_key_acts() {
     assert_eq!(s.window(&top).role, "card");
 
     s.press("super+shift+s");
+    s.press("space");
     let saved = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().ends_with(".png");
     wait(&mut [], || std::fs::read_dir(&dir).unwrap().flatten().any(saved));
 
@@ -1321,4 +1322,165 @@ fn x11_app_opens() {
         assert!(started.elapsed() < Duration::from_secs(20), "{}", s.log());
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+// Pictures and typing by programs
+
+#[test]
+fn screen_is_shared() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "app");
+    idle(&mut [&mut app], Duration::from_millis(400));
+    let [x, y, w, h] = s.window("app").rect.unwrap();
+    // Not the middle, where the lock screen has text.
+    let (x, y) = (x + w / 5, y + h / 2);
+    let mut call = App::connect(&s);
+    let watcher = call.watch_screen();
+    call.want_picture(&watcher);
+    idle(&mut [&mut app, &mut call], Duration::from_millis(200));
+    assert_eq!(call.data.shot, Some(true), "the first one comes at once");
+    assert_eq!(call.picture(&watcher).at(x, y), RED);
+
+    // The next one waits until something changes.
+    call.want_picture(&watcher);
+    idle(&mut [&mut app, &mut call], Duration::from_millis(200));
+    assert_eq!(call.data.shot, None);
+    app.set_color(0, [30, 30, 200]);
+    app.redraw(0);
+    idle(&mut [&mut app, &mut call], Duration::from_millis(200));
+    assert_eq!(call.data.shot, Some(true));
+    assert_eq!(call.picture(&watcher).at(x, y), [30, 30, 200]);
+
+    let made = call.want_gpu_picture(&watcher);
+    app.set_color(0, RED);
+    app.redraw(0);
+    idle(&mut [&mut app, &mut call], Duration::from_millis(200));
+    assert_eq!(call.data.shot, Some(true));
+    let pixel = made.map(x as u32, y as u32, 1, 1, |map| map.buffer()[..3].to_vec()).unwrap();
+    assert_eq!(pixel, [RED[2], RED[1], RED[0]]);
+
+    // A locked screen is also locked for them.
+    s.act("lock");
+    idle(&mut [&mut app, &mut call], Duration::from_millis(600));
+    call.want_picture(&watcher);
+    idle(&mut [&mut app, &mut call], Duration::from_millis(200));
+    assert_eq!(call.data.shot, Some(true));
+    assert_ne!(call.picture(&watcher).at(x, y), RED);
+
+    // Without the monitor there is nothing more to see.
+    s.monitor("test-1", None);
+    call.want_picture(&watcher);
+    idle(&mut [&mut app, &mut call], Duration::from_millis(200));
+    assert_eq!(call.data.shot, Some(false));
+    assert!(s.running());
+}
+
+#[test]
+fn part_of_the_screen() {
+    let home = std::env::temp_dir().join(format!("jelly-home-{}", std::process::id()));
+    std::fs::create_dir_all(home.join("Pictures")).unwrap();
+    let env = [("HOME", home.to_str().unwrap())];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    let mut app = App::open(&mut s, "app");
+    let heard = app.data.keys.len();
+    let files = || {
+        let list = std::fs::read_dir(home.join("Pictures")).unwrap();
+        let png = |path: &std::path::PathBuf| path.extension().is_some_and(|e| e == "png");
+        list.map(|file| file.unwrap().path()).filter(png).collect::<Vec<_>>()
+    };
+
+    // Escape gives up, and the app hears nothing of it.
+    s.press("super+shift+s");
+    s.press("a");
+    s.press("escape");
+    s.pointer(300, 300);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(files().is_empty());
+    let letters = [code("a"), code("escape")];
+    assert!(!app.data.keys[heard..].iter().any(|(key, _)| letters.contains(key)));
+
+    s.press("super+shift+s");
+    s.pointer(300, 300);
+    s.button(0x110, true);
+    s.pointer(420, 390);
+    let start = s.screenshot();
+    s.pointer(500, 400);
+    assert!(s.screenshot().changed(&start) > 500, "the chosen part can be seen");
+    s.pointer(420, 390);
+    s.button(0x110, false);
+    wait(&mut [&mut app], || files().len() == 1);
+    let file = std::fs::read(&files()[0]).unwrap();
+    let size = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
+    assert_eq!((size(16), size(20)), (120, 90), "width and height");
+
+    // The same picture is in the clipboard.
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let mut pipe = app.paste_as("image/png").expect("nothing on the clipboard");
+    let mut copied = vec![0; file.len()];
+    std::io::Read::read_exact(&mut pipe, &mut copied).unwrap();
+    assert!(copied == file);
+
+    // Enter takes the window.
+    s.press("super+shift+s");
+    s.press("return");
+    wait(&mut [&mut app], || files().len() == 2);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// Like the one that `wtype` makes: key 1 is "ä".
+const OWN_KEYMAP: &str = r#"xkb_keymap {
+    xkb_keycodes "(unnamed)" { minimum = 8; maximum = 255; <K1> = 9; };
+    xkb_types "(unnamed)" { include "complete" };
+    xkb_compatibility "(unnamed)" { include "complete" };
+    xkb_symbols "(unnamed)" { key <K1> { [ adiaeresis ] }; };
+};"#;
+
+#[test]
+fn programs_can_type() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "app");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let mut typist = App::connect(&s);
+    let (heard, keymaps) = (app.data.keys.len(), app.data.keymaps);
+    let keyboard = typist.virtual_keyboard(Some(OWN_KEYMAP));
+    keyboard.key(0, 1, 1);
+    keyboard.key(1, 1, 0);
+    idle(&mut [&mut typist, &mut app], Duration::from_millis(50));
+    assert_eq!(app.data.keys[heard..], [(1, true), (1, false)]);
+    assert_eq!(app.data.keymaps, keymaps + 1);
+    s.press("h");
+    idle(&mut [&mut typist, &mut app], Duration::from_millis(50));
+    assert_eq!(app.data.keymaps, keymaps + 2, "the user has their own keys back");
+
+    // Programs do not use our shortcuts.
+    let keyboard = typist.virtual_keyboard(None);
+    let close = [SUPER, 42, code("q")];
+    close.iter().for_each(|key| keyboard.key(0, *key, 1));
+    close.iter().rev().for_each(|key| keyboard.key(1, *key, 0));
+    idle(&mut [&mut typist, &mut app], Duration::from_millis(50));
+    assert!(!app.data.windows[0].close_asked);
+    assert!(s.running());
+}
+
+#[test]
+fn input_method_gives_keys_back() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "app");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let mut method = App::connect(&s);
+    method.read_keys();
+    let keyboard = method.virtual_keyboard(None);
+    let (heard, h) = (app.data.keys.len(), code("h"));
+    s.press("h");
+    idle(&mut [&mut method, &mut app], Duration::from_millis(50));
+    assert_eq!(method.data.helped, [(h, true), (h, false)]);
+    assert_eq!(app.data.keys.len(), heard);
+    keyboard.key(0, h, 1);
+    keyboard.key(1, h, 0);
+    idle(&mut [&mut method, &mut app], Duration::from_millis(50));
+    assert_eq!(method.data.helped.len(), 2, "it does not get its own keys");
+    assert_eq!(app.data.keys[heard..], [(h, true), (h, false)]);
+    // Shortcuts still come first.
+    s.press("super+2");
+    assert_eq!(s.workspace(), 2);
 }

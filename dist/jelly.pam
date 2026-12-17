@@ -1,0 +1,2 @@
+# Checks the password on the lock screen of Jelly.
+auth include system-local-login

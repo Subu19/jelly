@@ -96,6 +96,8 @@ pub enum Event {
     State(State),
     Open(Panel),
     Adjust(Adjust),
+    /// A screenshot is in the pictures and the clipboard.
+    PictureSaved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

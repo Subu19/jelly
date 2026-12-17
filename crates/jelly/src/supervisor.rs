@@ -11,6 +11,8 @@ use std::{
 use smithay::reexports::rustix::process::{Pid, Signal, kill_process};
 use tracing::{error, info};
 
+use crate::environment::Before;
+
 /// Without a sign of life for this long, the compositor counts as hung.
 const LIMIT: Duration = Duration::from_secs(10);
 /// How long it may take to clean up after being told to end.
@@ -45,8 +47,13 @@ pub fn run(args: &[String]) -> ExitCode {
             .stdout(Stdio::piped())
             .spawn()
     };
+    let before = Before::remember();
     match start() {
-        Ok(child) => watch(child, LIMIT),
+        Ok(child) => {
+            let how = watch(child, LIMIT);
+            before.restore();
+            how
+        }
         Err(error) => {
             error!("could not start: {error}");
             ExitCode::FAILURE

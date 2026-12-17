@@ -1,0 +1,148 @@
+# Jelly
+
+A tiling session for Linux laptops. Windows tile by themselves, glass bends
+what is behind it, and everything moves like jelly. The keyboard comes first.
+
+It is its own Wayland compositor, written in Rust on
+[Smithay](https://github.com/Smithay/smithay), with a bar, launcher, notices
+and lock screen of its own.
+
+## Start
+
+**To try it** next to the session you use now:
+
+1. `./install.sh build`
+2. Press `Ctrl+Alt+F3` and log in with your name and password.
+3. `~/Projects/jelly/target/release/jelly session 2> ~/jelly.log`
+
+**To keep it**, run `./install.sh`. Jelly is then on the login screen.
+`./install.sh remove` takes it out again.
+
+Some packages make it complete:
+
+| Package | For |
+|---|---|
+| `xwayland-satellite` | apps that only know X11 |
+| `xdg-desktop-portal-wlr`, `xdg-desktop-portal-gtk` | sharing the screen, file dialogs |
+| `polkit-kde-agent` | asking for your password when a program needs more rights |
+| `brightnessctl`, `wireplumber` | the brightness and volume keys |
+
+## Ways out
+
+- `Super+Esc` with nothing open shows the power menu, with "log out" in it.
+- `Ctrl+Alt+Backspace` ends Jelly at once. Not while the screen is locked.
+- `Ctrl+Alt+F1` to `F12` switch to another session. Jelly keeps running.
+- If Jelly hangs, it is ended after about 10 seconds by itself. A frozen
+  graphics driver is beyond its reach. Then hold the power button.
+- **Locked out?** Press `Ctrl+Alt+F4`, log in there, and run
+  `loginctl unlock-sessions`.
+
+## Keys
+
+**Hold Super** to see all keys on screen. `Super+/` keeps the list open.
+
+| Keys | What they do |
+|---|---|
+| Super+D or Super+Space | the launcher: apps, sums like `6*7`, `>` runs a command |
+| Super+Enter, Super+B | terminal, browser |
+| Super+W or Super+Shift+Q | close the window |
+| Super+H J K L or arrows | focus. Add Shift to move the window |
+| Super+Ctrl+H J K L, or Super+R | resize |
+| Super+E | turn the split: side by side, or one above the other |
+| Super+O | all workspaces at once. Arrows or the mouse choose one |
+| Super+1 to 0, add Shift | go to a workspace, send the window there |
+| Super+Tab, Alt+Tab | next workspace, next window |
+| Super+F, Super+T | fullscreen, float or tile |
+| Super+Shift+T | between floating windows and tiles |
+| Super+S | show the deck, then the next card |
+| Super+Shift+- | put the window in the deck, or make the card a tile |
+| Super+Shift+] and [ | stack the window onto its neighbour, take it out |
+| Super+] and [ | next and previous window in a stack |
+| Super+V, Super+. | what you copied before, emoji |
+| Super+N | notices you missed |
+| Super+Shift+S | a picture of a part, or of the window with Enter |
+| Print, Alt+Print | a picture of the screen, of the window |
+| Super+Shift+O | lock |
+| Super+Esc | put away what is open. With nothing open: the power menu |
+
+With the mouse: Super and the left button move a window, the right button
+resizes it. On the touchpad, three fingers sideways change the workspace, and
+three fingers up show all of them.
+
+Pictures go to `~/Pictures` and the clipboard.
+
+## Settings
+
+`~/.config/jelly/config.toml`. Changes apply when you save. A mistake keeps
+the old settings, and the log says what is wrong. These are the defaults:
+
+```toml
+look = "liquid"        # glass. "solid": no glass. "minimal": no glass, nothing moves
+gap = 8
+jelly = 1.0            # how much things wobble, 0 is calm
+corners = 14.0
+# wallpaper = "/home/you/Pictures/sea.jpg"
+accent = "#ffb570"
+terminal = "alacritty"
+shell = true           # our bar, launcher and notices. Else `launcher` is used
+launcher = "rofi -show drun"
+startup = []           # commands that run when the session starts
+# gpu = "/dev/dri/card1"
+
+[idle]                 # minutes, 0 is never
+screen_off_after = 10
+lock_after = 15
+lock_before_sleep = true
+
+[keyboard]
+layout = ""            # like "us,np"
+variant = ""
+options = ""           # like "grp:alt_shift_toggle"
+repeat_rate = 30
+repeat_delay = 300
+
+[touchpad]
+tap = true
+natural_scroll = true
+
+[scale]                # by the name of the monitor, see `jelly msg outputs`
+# "eDP-1" = 1.5
+
+[display]              # turn one off if the graphics driver acts up
+direct = true
+vrr = true
+explicit_sync = true
+
+[keys]
+# "Super+G" = "spawn firefox"
+# "Super+2" = "none"
+```
+
+`look = "solid"` takes less than half of the graphics time of `"liquid"`.
+Jelly lowers the quality of the glass by itself when the GPU is late.
+
+## When something is wrong
+
+- `jelly msg perf` shows the time per frame and how many came late.
+- The log is where you sent it above, or where the login screen puts it.
+- If the bar crashes, it comes back. Windows and keys do not depend on it.
+
+## What is missing
+
+- Wi-Fi and Bluetooth panels, a tray, night light.
+- Sharing a single window. Only whole monitors can be shared.
+- Other lock screens. Jelly has its own.
+- Touchscreens, drawing tablets and pinch gestures.
+- The NVIDIA card is ignored while its driver does not work.
+
+## For developers
+
+- `crates/jelly-core`: layout, motion and settings, without any graphics.
+- `crates/jelly-glass`: the lens.
+- `crates/jelly`: the compositor. `crates/jelly/tests` runs whole sessions
+  in memory, with `cargo test`.
+- `shell`: the bar, launcher and notices, a program of its own on GPUI. It
+  needs Rust 1.100.1.
+- `docs`: the design, the plans and the measurements.
+
+Licence: MIT or Apache-2.0, as you like. See `NOTICE` for what is borrowed.

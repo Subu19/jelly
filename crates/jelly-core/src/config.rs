@@ -124,6 +124,8 @@ pub struct Config {
     pub power_menu: String,
     /// Our own bar, launcher and notifications.
     pub shell: bool,
+    /// Commands that run when the session starts.
+    pub startup: Vec<String>,
     /// The display device to use instead of the panel's, like
     /// `/dev/dri/card1`.
     pub gpu: Option<PathBuf>,
@@ -156,6 +158,7 @@ struct File {
     launcher: String,
     power_menu: String,
     shell: bool,
+    startup: Vec<String>,
     gpu: Option<PathBuf>,
     keyboard: Keyboard,
     touchpad: Touchpad,
@@ -179,6 +182,7 @@ impl Default for File {
             launcher: "rofi -show drun".into(),
             power_menu: POWER_MENU.into(),
             shell: true,
+            startup: Vec::new(),
             gpu: None,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
@@ -324,8 +328,9 @@ Super+Shift+O = lock
 Super+/ = keys
 Print = screenshot
 Super+Print = screenshot
-Shift+Print = screenshot
-Super+Shift+S = screenshot
+Shift+Print = screenshot area
+Alt+Print = screenshot window
+Super+Shift+S = screenshot area
 Super+V = clipboard
 Super+. = emoji
 Super+N = notices
@@ -379,6 +384,7 @@ impl Config {
             launcher: file.launcher,
             power_menu: file.power_menu,
             shell: file.shell,
+            startup: file.startup,
             gpu: file.gpu,
             keyboard: Keyboard {
                 repeat_rate: repeat_rate.clamp(1, 200),
@@ -426,7 +432,7 @@ impl Config {
     pub fn key_list(&self) -> Vec<(String, &'static str)> {
         use Action::*;
         use Direction::{Down, Left, Right, Up};
-        let rows: [(&[Action], &str); 28] = [
+        let rows: [(&[Action], &str); 29] = [
             (&[Terminal], "terminal"),
             (&[Launcher], "apps"),
             (&[Close], "close the window"),
@@ -452,6 +458,7 @@ impl Config {
             (&[Emoji], "emoji"),
             (&[Notices], "earlier notifications"),
             (&[Screenshot], "screenshot"),
+            (&[ScreenshotArea], "screenshot of a part, or a window"),
             (&[Power], "power menu"),
             (&[Keys], "keep this list open"),
             (&[Quit], "quit Jelly"),
@@ -529,6 +536,8 @@ fn word(action: &Action) -> &'static str {
         Action::Terminal => "terminal",
         Action::Launcher => "launcher",
         Action::Screenshot => "screenshot",
+        Action::ScreenshotArea => "screenshot of a part",
+        Action::ScreenshotWindow => "screenshot of the window",
         Action::Lock => "lock",
         Action::Clipboard => "copied before",
         Action::Emoji => "emoji",
@@ -547,7 +556,7 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 35] = [
+const PLAIN: [(&str, Action); 37] = [
     ("clipboard", Action::Clipboard),
     ("emoji", Action::Emoji),
     ("notices", Action::Notices),
@@ -581,6 +590,8 @@ const PLAIN: [(&str, Action); 35] = [
     ("terminal", Action::Terminal),
     ("launcher", Action::Launcher),
     ("screenshot", Action::Screenshot),
+    ("screenshot area", Action::ScreenshotArea),
+    ("screenshot window", Action::ScreenshotWindow),
     ("lock", Action::Lock),
     ("quit", Action::Quit),
 ];
@@ -786,6 +797,8 @@ mod tests {
             Action::Terminal,
             Action::Launcher,
             Action::Screenshot,
+            Action::ScreenshotArea,
+            Action::ScreenshotWindow,
             Action::Lock,
         ];
         for dir in dirs {

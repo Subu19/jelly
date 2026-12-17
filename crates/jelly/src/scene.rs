@@ -214,6 +214,18 @@ impl Jelly {
         if cursor {
             self.add_cursor(&mut p);
         }
+        if let (Some(picking), Some(part)) = (&self.picking, self.picked()) {
+            let look = FrameLook {
+                fill: [1.0, 1.0, 1.0, 0.07],
+                edge: paint(self.config.accent, 1.0),
+                edge_width: 1.5,
+                alpha: 1.0,
+                ..FrameLook::default()
+            };
+            let (x, y) = (part.x as f32, part.y as f32);
+            let part = Rect { x, y, w: part.w.max(1) as f32, h: part.h.max(1) as f32 };
+            p.frame(&picking.id.clone(), part, 2.0, look);
+        }
         let current = self.desktop.current_output() == Some(id);
         if current {
             self.add_panes(&mut p);
@@ -534,6 +546,11 @@ impl Jelly {
 
     /// What the keys do right now, for when that is not plain.
     fn hint_text(&self) -> Option<String> {
+        if self.picking.is_some() {
+            return Some(
+                "drag  a part      Enter  this window      Space  everything      Esc  back".into(),
+            );
+        }
         if self.resizing {
             return Some("Resizing:   arrows or J K L ;      Enter  done".into());
         }

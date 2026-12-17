@@ -1,0 +1,460 @@
+//! Pictures of the screen: for other programs, as files, and of a chosen
+//! part.
+
+use std::{
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
+
+use jelly_core::{geom::IRect, ipc::Event as Told};
+use smithay::{
+    backend::{
+        allocator::{Format, Fourcc, Modifier},
+        renderer::{
+            Bind, ExportMem, Offscreen,
+            damage::OutputDamageTracker,
+            element::Id,
+            gles::{GlesRenderer, GlesTexture},
+        },
+    },
+    input::pointer::{CursorIcon, CursorImageStatus},
+    output::{Output, WeakOutput},
+    reexports::{
+        calloop::channel::{self, Event},
+        gbm,
+        wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
+    },
+    utils::{Logical, Point, Rectangle, Transform},
+    wayland::{
+        dmabuf::get_dmabuf,
+        image_capture_source::{
+            ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler,
+            OutputCaptureSourceState,
+        },
+        image_copy_capture::{
+            BufferConstraints, CaptureFailureReason, DmabufConstraints, Frame,
+            ImageCopyCaptureHandler, ImageCopyCaptureState, Session, SessionRef,
+        },
+        selection::data_device::set_data_device_selection,
+        shm::{shm_format_to_fourcc, with_buffer_contents, with_buffer_contents_mut},
+    },
+};
+use tracing::{info, warn};
+
+use crate::{
+    backend::Backend,
+    paint::Scene,
+    render::BACKGROUND,
+    state::{Jelly, Screen},
+};
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+const FORMATS: [Fourcc; 4] =
+    [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888, Fourcc::Abgr8888];
+
+/// Someone who watches a monitor, like a video call.
+pub struct Capture {
+    session: Session,
+    output: WeakOutput,
+    /// The picture they wait for.
+    wanted: Option<Frame>,
+    /// The monitor changed since their last one.
+    fresh: bool,
+}
+
+impl Capture {
+    pub fn shows(&self, output: &Output) -> bool {
+        self.output == *output
+    }
+}
+
+/// The user chooses a part of the screen.
+pub struct Picking {
+    pub id: Id,
+    from: Option<Point<f64, Logical>>,
+}
+
+/// The pixels of a monitor, row by row.
+fn capture(
+    renderer: &mut GlesRenderer,
+    screen: &Screen,
+    scene: &[Scene],
+    format: Fourcc,
+) -> Res<(Vec<u8>, (i32, i32))> {
+    let mode = screen.output.current_mode().ok_or("the monitor has no mode")?;
+    let scale = screen.output.current_scale().fractional_scale();
+    let size = mode.size;
+    let mut texture: GlesTexture =
+        renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+    let mut target = renderer.bind(&mut texture)?;
+    OutputDamageTracker::new(size, scale, Transform::Normal).render_output(
+        renderer,
+        &mut target,
+        0,
+        scene,
+        BACKGROUND,
+    )?;
+    let whole = Rectangle::from_size((size.w, size.h).into());
+    let map = renderer.copy_framebuffer(&target, whole, format)?;
+    Ok((renderer.map_texture(&map)?.to_vec(), (size.w, size.h)))
+}
+
+/// Draws into a buffer of another program.
+fn fill(
+    renderer: &mut GlesRenderer,
+    screen: &Screen,
+    scene: &[Scene],
+    buffer: &WlBuffer,
+) -> Res<()> {
+    if let Ok(dmabuf) = get_dmabuf(buffer) {
+        let mut dmabuf = dmabuf.clone();
+        let mode = screen.output.current_mode().ok_or("the monitor has no mode")?;
+        let scale = screen.output.current_scale().fractional_scale();
+        let mut target = renderer.bind(&mut dmabuf)?;
+        let mut tracker = OutputDamageTracker::new(mode.size, scale, Transform::Normal);
+        let drawn = tracker.render_output(renderer, &mut target, 0, scene, BACKGROUND)?;
+        // ponytail: waits for the GPU, a millisecond or two. Only while
+        // someone watches. A fence in the main loop would save it.
+        drawn.sync.wait()?;
+        return Ok(());
+    }
+    let format = with_buffer_contents(buffer, |_, _, data| shm_format_to_fourcc(data.format))?;
+    let (pixels, (w, h)) = capture(renderer, screen, scene, format.ok_or("unknown format")?)?;
+    with_buffer_contents_mut(buffer, |to, length, data| {
+        let (stride, offset) = (data.stride as usize, data.offset as usize);
+        let (row, rows) = (w as usize * 4, h as usize);
+        let fits = (data.width, data.height) == (w, h)
+            && data.offset >= 0
+            && data.stride >= 0
+            && stride >= row
+            && offset + stride * (rows - 1) + row <= length
+            && pixels.len() >= row * rows;
+        if !fits {
+            return Err("the buffer does not fit");
+        }
+        for (at, line) in pixels.chunks_exact(row).take(rows).enumerate() {
+            // SAFETY: checked above that every row is inside the buffer.
+            unsafe { to.add(offset + stride * at).copy_from_nonoverlapping(line.as_ptr(), row) };
+        }
+        Ok(())
+    })??;
+    Ok(())
+}
+
+fn encode(pixels: &[u8], (w, h): (i32, i32)) -> Res<Vec<u8>> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, w as u32, h as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.write_header()?.write_image_data(pixels)?;
+    Ok(file)
+}
+
+/// The file appears at once, never half written.
+fn save(path: &Path, file: &[u8]) -> Res<()> {
+    let part = path.with_extension("png.part");
+    std::fs::write(&part, file)?;
+    Ok(std::fs::rename(part, path)?)
+}
+
+/// Keeps only a part of a picture. `part` is inside of it.
+fn crop(pixels: &[u8], (w, _): (i32, i32), part: IRect) -> Vec<u8> {
+    let rows = pixels.chunks_exact(w as usize * 4);
+    let (from, to) = (part.x as usize * 4, part.right() as usize * 4);
+    let rows = rows.skip(part.y as usize).take(part.h as usize);
+    rows.flat_map(|row| &row[from..to]).copied().collect()
+}
+
+impl Jelly {
+    /// Saves the focused monitor as a PNG.
+    pub fn save_screenshot(&mut self, path: PathBuf) {
+        self.take_picture(Some(path), None);
+    }
+
+    /// The whole screen, or a part in layout pixels. Without a path it goes
+    /// to the pictures and the clipboard.
+    fn take_picture(&mut self, path: Option<PathBuf>, part: Option<IRect>) {
+        let current = self.desktop.current_output();
+        let Some(at) = self.screens.iter().position(|s| Some(s.id) == current) else { return };
+        let mut backend = std::mem::replace(&mut self.backend, Backend::None);
+        let picture = backend.renderer().map(|renderer| {
+            let scene = self.scene(renderer, at, false);
+            capture(renderer, &self.screens[at], &scene, Fourcc::Abgr8888)
+        });
+        self.backend = backend;
+        let (pixels, size) = match picture {
+            Some(Ok(picture)) => picture,
+            Some(Err(error)) => return warn!("could not take a screenshot: {error}"),
+            None => return,
+        };
+        let screen = &self.screens[at];
+        let (corner, scale) = (screen.area().loc, screen.output.current_scale().fractional_scale());
+        let part = part.map(|part| {
+            let pixel = |v: i32, most: i32| ((f64::from(v) * scale).round() as i32).clamp(0, most);
+            let (x, y) = (part.x - corner.x, part.y - corner.y);
+            let (left, top) = (pixel(x, size.0), pixel(y, size.1));
+            let (right, bottom) = (pixel(x + part.w, size.0), pixel(y + part.h, size.1));
+            IRect { x: left, y: top, w: right - left, h: bottom - top }
+        });
+        if part.is_some_and(|part| part.w < 1 || part.h < 1) {
+            return;
+        }
+        let (tell, done) = channel::channel::<Arc<Vec<u8>>>();
+        // Packing the picture takes too long for the main loop.
+        std::thread::spawn(move || {
+            let own = path.is_none();
+            let path = path.unwrap_or_else(new_name);
+            let file = match part {
+                Some(part) => encode(&crop(&pixels, size, part), (part.w, part.h)),
+                None => encode(&pixels, size),
+            };
+            match file.and_then(|file| save(&path, &file).map(|()| file)) {
+                Ok(file) => {
+                    info!("screenshot saved as {}", path.display());
+                    if own {
+                        let _ = tell.send(Arc::new(file));
+                    }
+                }
+                Err(error) => warn!("could not save {}: {error}", path.display()),
+            }
+        });
+        let added = self.handle.insert_source(done, |event, _, jelly| {
+            if let Event::Msg(file) = event {
+                let kinds = vec!["image/png".into()];
+                set_data_device_selection(&jelly.dh, &jelly.seat, kinds, file);
+                jelly.tell(&Told::PictureSaved);
+            }
+        });
+        if let Err(error) = added {
+            warn!("the screenshot will not be in the clipboard: {error}");
+        }
+    }
+
+    pub fn screenshot_of_all(&mut self) {
+        self.stop_picking();
+        self.take_picture(None, None);
+    }
+
+    pub fn screenshot_of_window(&mut self) {
+        self.stop_picking();
+        let focused = self.desktop.focused();
+        let place = self.placements.iter().find(|place| Some(place.window) == focused);
+        if let Some(rect) = place.map(|place| place.rect) {
+            self.take_picture(None, Some(rect));
+        }
+    }
+
+    // Choosing a part
+
+    pub fn start_picking(&mut self) {
+        if self.picking.is_some() {
+            return self.stop_picking();
+        }
+        self.picking = Some(Picking { id: Id::new(), from: None });
+        self.refresh();
+        self.cursor = CursorImageStatus::Named(CursorIcon::Crosshair);
+    }
+
+    fn stop_picking(&mut self) {
+        if self.picking.take().is_some() {
+            self.cursor = CursorImageStatus::default_named();
+            self.refresh();
+            // The picture must not have our own hint in it.
+            self.hint_pane.settle();
+        }
+    }
+
+    /// The chosen part so far.
+    pub fn picked(&self) -> Option<IRect> {
+        let from = self.picking.as_ref()?.from?;
+        let to = self.pointer.current_location();
+        let (x, y) = (from.x.min(to.x).round() as i32, from.y.min(to.y).round() as i32);
+        let (w, h) = ((from.x - to.x).abs().round() as i32, (from.y - to.y).abs().round() as i32);
+        Some(IRect { x, y, w, h })
+    }
+
+    /// The button went down or up while choosing.
+    pub fn pick(&mut self, pressed: bool) {
+        let at = self.pointer.current_location();
+        match (&mut self.picking, pressed) {
+            (Some(picking), true) => {
+                picking.from = Some(at);
+                if let Some(screen) = self.screen_at(at).map(|screen| screen.id) {
+                    self.desktop.focus_output(screen);
+                }
+            }
+            (Some(Picking { from: Some(_), .. }), false) => {
+                let part = self.picked();
+                self.stop_picking();
+                self.take_picture(None, part);
+            }
+            _ => {}
+        }
+        self.queue_redraw();
+    }
+
+    // Other programs
+
+    /// A monitor shows something new.
+    pub fn mark_captures(&mut self, output: &Output) {
+        self.captures.iter_mut().filter(|c| c.shows(output)).for_each(|c| c.fresh = true);
+    }
+
+    /// Gives a new picture to everyone who waits for one.
+    pub fn serve_captures(&mut self) {
+        for at in (0..self.captures.len()).rev() {
+            let one = &mut self.captures[at];
+            if !one.fresh || one.wanted.is_none() {
+                continue;
+            }
+            let Some(frame) = one.wanted.take() else { continue };
+            one.fresh = false;
+            let (session, output) = (one.session.as_ref(), one.output.clone());
+            let screen = self.screens.iter().position(|screen| output == screen.output);
+            let Some(screen) = screen else { continue };
+            let size = self.screens[screen].output.current_mode().map(|mode| mode.size);
+            let known = session.current_constraints().map(|known| known.size);
+            if known.map(|size| (size.w, size.h)) != size.map(|size| (size.w, size.h)) {
+                // The monitor has another size now.
+                if let Some(new) = self.constraints(&output) {
+                    session.update_constraints(new);
+                }
+                frame.fail(CaptureFailureReason::BufferConstraints);
+                self.captures[at].fresh = true;
+                continue;
+            }
+            let mut backend = std::mem::replace(&mut self.backend, Backend::None);
+            let filled = backend.renderer().map(|renderer| {
+                let scene = self.scene(renderer, screen, session.draw_cursor());
+                fill(renderer, &self.screens[screen], &scene, &frame.buffer())
+            });
+            self.backend = backend;
+            match filled {
+                Some(Ok(())) => frame.success(Transform::Normal, None, self.clock.now()),
+                failed => {
+                    if let Some(Err(error)) = failed {
+                        warn!("could not share the screen: {error}");
+                    }
+                    frame.fail(CaptureFailureReason::Unknown);
+                }
+            }
+        }
+    }
+
+    /// What a buffer for pictures of this monitor has to be like.
+    fn constraints(&mut self, output: &WeakOutput) -> Option<BufferConstraints> {
+        let mode = output.upgrade()?.current_mode()?;
+        let shm = vec![
+            wl_shm::Format::Xrgb8888,
+            wl_shm::Format::Argb8888,
+            wl_shm::Format::Xbgr8888,
+            wl_shm::Format::Abgr8888,
+        ];
+        let node = self.render_node;
+        let renderer = self.backend.renderer()?;
+        let known = renderer.egl_context().dmabuf_render_formats();
+        // Compressed layouts come in several parts, and not every program
+        // reads them right: they would show a black screen.
+        let gpu = node.and_then(|node| File::open(node.dev_path()?).ok());
+        let gpu = gpu.and_then(|file| gbm::Device::new(file).ok());
+        let plain = |format: &&Format| {
+            let parts = |gpu: &gbm::Device<File>| {
+                gpu.format_modifier_plane_count(format.code, format.modifier)
+            };
+            format.modifier != Modifier::Invalid && gpu.as_ref().and_then(parts) == Some(1)
+        };
+        let modifiers = |code: Fourcc| {
+            let of_it = known.iter().filter(|format| format.code == code).filter(plain);
+            (code, of_it.map(|format| format.modifier).collect::<Vec<_>>())
+        };
+        let formats: Vec<_> =
+            FORMATS.into_iter().map(modifiers).filter(|(_, list)| !list.is_empty()).collect();
+        let dma = node.filter(|_| !formats.is_empty());
+        let dma = dma.map(|node| DmabufConstraints { node, formats });
+        Some(BufferConstraints { size: (mode.size.w, mode.size.h).into(), shm, dma })
+    }
+}
+
+fn new_name() -> PathBuf {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let name = format!("jelly-{}.png", now.unwrap_or_default().as_millis());
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let pictures = home.join("Pictures");
+    if pictures.is_dir() { pictures.join(name) } else { home.join(name) }
+}
+
+/// Hands a picture from the clipboard to an app.
+pub fn give(file: Arc<Vec<u8>>, to: std::os::fd::OwnedFd) {
+    // The app may read slowly, or never.
+    std::thread::spawn(move || {
+        let _ = File::from(to).write_all(&file);
+    });
+}
+
+impl ImageCaptureSourceHandler for Jelly {}
+
+impl OutputCaptureSourceHandler for Jelly {
+    fn output_capture_source_state(&mut self) -> &mut OutputCaptureSourceState {
+        &mut self.capture_source_state
+    }
+
+    fn output_source_created(&mut self, source: ImageCaptureSource, output: &Output) {
+        source.user_data().insert_if_missing_threadsafe(|| output.downgrade());
+    }
+}
+
+impl ImageCopyCaptureHandler for Jelly {
+    fn image_copy_capture_state(&mut self) -> &mut ImageCopyCaptureState {
+        &mut self.capture_state
+    }
+
+    fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
+        let output = source.user_data().get::<WeakOutput>()?.clone();
+        self.constraints(&output)
+    }
+
+    fn new_session(&mut self, session: Session) {
+        let Some(output) = session.source().user_data().get::<WeakOutput>().cloned() else {
+            return session.stop();
+        };
+        self.captures.push(Capture { session, output, wanted: None, fresh: true });
+    }
+
+    fn frame(&mut self, session: &SessionRef, frame: Frame) {
+        match self.captures.iter_mut().find(|capture| capture.session == *session) {
+            Some(capture) => capture.wanted = Some(frame),
+            None => frame.fail(CaptureFailureReason::Stopped),
+        }
+    }
+
+    fn frame_aborted(&mut self, frame: smithay::wayland::image_copy_capture::FrameRef) {
+        for capture in &mut self.captures {
+            if capture.wanted.as_ref().is_some_and(|wanted| **wanted == frame) {
+                capture.wanted = None;
+            }
+        }
+    }
+
+    fn session_destroyed(&mut self, session: SessionRef) {
+        self.captures.retain(|capture| capture.session != session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_is_cut_out() {
+        // 3 by 2, every pixel has its number.
+        let pixels: Vec<u8> = (0..6).flat_map(|n| [n; 4]).collect();
+        let part = IRect { x: 1, y: 0, w: 2, h: 2 };
+        let cut = crop(&pixels, (3, 2), part);
+        assert_eq!(cut.iter().step_by(4).copied().collect::<Vec<_>>(), [1, 2, 4, 5]);
+    }
+}

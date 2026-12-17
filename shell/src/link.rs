@@ -65,6 +65,11 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                 Ok(Ok(Event::State(state))) => News::State(state),
                 Ok(Ok(Event::Open(panel))) => News::Open(panel),
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
+                Ok(Ok(Event::PictureSaved)) => News::Flash(Flash {
+                    icon: crate::theme::icons::PICTURE,
+                    level: None,
+                    text: "saved and copied".into(),
+                }),
                 Ok(Err(error)) => {
                     log::warn!("did not understand the compositor: {error}");
                     continue;

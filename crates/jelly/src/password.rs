@@ -177,8 +177,8 @@ mod tests {
         let folder = CString::new(dir.to_str().unwrap()).unwrap();
         let ask = |password: &CStr| check(&folder, c"test", c"nobody", password).unwrap();
         assert!(ask(c"träum süß").0);
-        assert_eq!(ask(c"träum").0, false);
-        assert_eq!(ask(c"").0, false);
+        assert!(!ask(c"träum").0);
+        assert!(!ask(c"").0);
         assert_eq!(ask(c"x").1, ["hello"]);
         assert!(!matches!(check(&folder, c"missing", c"nobody", c"x"), Ok((true, _))));
         std::fs::remove_dir_all(dir).unwrap();

@@ -1,11 +1,12 @@
 //! What happens when apps ask for something.
 
-use std::sync::Arc;
+use std::{os::fd::OwnedFd, sync::Arc};
 
 use jelly_core::ipc::PILL;
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
+        input::{Event, InputEvent, KeyState, KeyboardKeyEvent},
         renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     },
     delegate_dispatch2,
@@ -17,7 +18,7 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
-        keyboard::LedState,
+        keyboard::{FilterResult, KeysymHandle, LedState, ModifiersState},
         pointer::{CursorImageStatus, Focus, PointerHandle},
     },
     output::Output,
@@ -34,7 +35,7 @@ use smithay::{
             },
         },
     },
-    utils::{Logical, Point, Serial},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -46,6 +47,7 @@ use smithay::{
         drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        input_method::{InputMethodHandler, InputMethodSeat, PopupSurface as ImePopup},
         keyboard_shortcuts_inhibit::{
             KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState,
             KeyboardShortcutsInhibitor,
@@ -58,7 +60,7 @@ use smithay::{
             SecurityContext, SecurityContextHandler, SecurityContextListenerSource,
         },
         selection::{
-            SelectionHandler,
+            SelectionHandler, SelectionTarget,
             data_device::{
                 DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
             },
@@ -78,6 +80,11 @@ use smithay::{
             },
         },
         shm::{ShmHandler, ShmState},
+        text_input::TextInputActivation,
+        virtual_keyboard::{
+            VirtualKeyboardBackend, VirtualKeyboardDevice, VirtualKeyboardHandler,
+            VirtualKeyboardSpecialEvent,
+        },
         xdg_activation::{
             XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
         },
@@ -314,15 +321,22 @@ impl XdgShellHandler for Jelly {
         let Ok(mut grab) = self.popups.grab_popup(root, kind, &self.seat, serial) else { return };
         let previous = grab.previous_serial().unwrap_or(serial);
         let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
+        // An input method keeps the keyboard. Menus do without it.
+        // ponytail: keys in menus go through the app then, popup focus if an app needs it.
+        let typing_help = self.typing_help();
         let taken = keyboard.is_grabbed()
+            && !typing_help
             && !(keyboard.has_grab(serial) || keyboard.has_grab(previous))
             || pointer.is_grabbed() && !(pointer.has_grab(serial) || pointer.has_grab(previous));
         if taken {
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        keyboard.set_focus(self, grab.current_grab(), serial);
-        keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        if !typing_help {
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+        self.menu_open = true;
         pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
     }
 }
@@ -430,7 +444,19 @@ impl smithay::input::tablet::TabletSeatHandler for Jelly {
 }
 
 impl SelectionHandler for Jelly {
-    type SelectionUserData = ();
+    /// A picture of ours, as a PNG file.
+    type SelectionUserData = Arc<Vec<u8>>;
+
+    fn send_selection(
+        &mut self,
+        _: SelectionTarget,
+        _: String,
+        to: OwnedFd,
+        _: Seat<Self>,
+        file: &Arc<Vec<u8>>,
+    ) {
+        crate::capture::give(file.clone(), to);
+    }
 }
 
 impl DataDeviceHandler for Jelly {
@@ -600,6 +626,113 @@ impl XdgForeignHandler for Jelly {
 }
 
 impl OutputHandler for Jelly {}
+
+impl InputMethodHandler for Jelly {
+    fn new_popup(&mut self, surface: ImePopup) {
+        if let Err(error) = self.popups.track_popup(surface.into()) {
+            warn!("could not add a popup: {error}");
+        }
+    }
+
+    fn dismiss_popup(&mut self, surface: ImePopup) {
+        if let Some(parent) = surface.get_parent().map(|parent| parent.surface.clone()) {
+            let _ = PopupManager::dismiss_popup(&parent, &surface.into());
+        }
+        self.queue_redraw();
+    }
+
+    fn popup_repositioned(&mut self, _: ImePopup) {
+        self.queue_redraw();
+    }
+
+    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
+        let win = self.windows.iter().find(|win| win.surface() == parent);
+        win.map(|win| win.window.geometry()).unwrap_or_default()
+    }
+}
+
+impl TextInputActivation for Jelly {}
+
+impl VirtualKeyboardHandler for Jelly {
+    /// Typed by a program. It goes to apps and never works our shortcuts.
+    fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
+        let keyboard = self.keyboard.clone();
+        let helper = self.seat.input_method().keyboard_grab_client();
+        let is_helper = |device: &VirtualKeyboardDevice| {
+            helper.is_some() && device.client().map(|c| c.id()) == helper.as_ref().map(|c| c.id())
+        };
+        match event {
+            InputEvent::Keyboard { event } => {
+                let (device, code, state) = (event.device(), event.key_code(), event.state());
+                // Nobody but the user unlocks the screen.
+                if self.lock.is_some() && state == KeyState::Pressed {
+                    return;
+                }
+                let (serial, time) = (SERIAL_COUNTER.next_serial(), Event::time(&event));
+                if is_helper(&device) {
+                    // It gives back a key that it did not need.
+                    return keyboard
+                        .input_forward_bypassing_grab(self, code, state, serial, time, true);
+                }
+                self.take_keymap_of(&device);
+                let source = device.source();
+                let filter =
+                    |_: &mut Jelly, _: &ModifiersState, _: KeysymHandle<'_>| FilterResult::Forward;
+                keyboard
+                    .input_from_source::<(), _>(source, self, code, state, serial, time, filter);
+            }
+            InputEvent::Special(VirtualKeyboardSpecialEvent::KeymapChanged { device })
+                if self.typed_by.as_ref() == Some(&device) =>
+            {
+                self.typed_by = None;
+                self.take_keymap_of(&device);
+            }
+            InputEvent::Special(VirtualKeyboardSpecialEvent::Modifiers {
+                device,
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+            }) if self.lock.is_none() && !is_helper(&device) => {
+                self.take_keymap_of(&device);
+                keyboard.with_xkb_state(self, |mut state| {
+                    state.set_modifier_mask(mods_depressed, mods_latched, mods_locked, group);
+                });
+            }
+            InputEvent::DeviceRemoved { device } if self.typed_by.as_ref() == Some(&device) => {
+                self.take_own_keymap();
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Jelly {
+    /// An input method reads the keys first.
+    pub fn typing_help(&self) -> bool {
+        self.seat.input_method().keyboard_grab_client().is_some()
+    }
+
+    /// Its key codes only mean something in its own keymap.
+    fn take_keymap_of(&mut self, device: &VirtualKeyboardDevice) {
+        if self.typed_by.as_ref() == Some(device) {
+            return;
+        }
+        let Some(keymap) = device.keymap() else { return self.take_own_keymap() };
+        let keyboard = self.keyboard.clone();
+        match keyboard.set_keymap_from_keymap_file(self, keymap) {
+            Ok(()) => self.typed_by = Some(device.clone()),
+            Err(error) => warn!("a virtual keyboard has a broken keymap: {error}"),
+        }
+    }
+
+    /// Back to the keymap of the user, if a program used another one.
+    pub fn take_own_keymap(&mut self) {
+        if self.typed_by.take().is_some() {
+            self.set_own_keymap();
+        }
+    }
+}
 
 impl IdleNotifierHandler for Jelly {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Jelly> {

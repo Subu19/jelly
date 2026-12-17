@@ -1,0 +1,57 @@
+#!/bin/sh
+# Builds Jelly and installs it as a session to pick on the login screen.
+# Run it as yourself: it asks for your password when it copies the files.
+#
+#   ./install.sh            build and install
+#   ./install.sh build      only build, into target/release
+#   ./install.sh remove     take it out again. Your settings stay.
+set -eu
+cd "$(dirname "$0")"
+
+session=/usr/share/wayland-sessions/jelly.desktop
+pam=/etc/pam.d/jelly
+target=/usr/lib/systemd/user/jelly-session.target
+portals=/usr/share/xdg-desktop-portal/jelly-portals.conf
+
+[ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; exit 1; }
+
+build() {
+    cargo build --release -p jelly
+    # The shell needs Rust 1.100.1 or later. A private one may be in target/.
+    own=$PWD/target/toolchain/bin
+    if [ -x "$own/cargo" ]; then
+        (cd shell && RUSTC=$own/rustc PATH=$own:$PATH "$own/cargo" build --release)
+    else
+        (cd shell && cargo build --release)
+    fi
+    # Not over a program that is running.
+    cp shell/target/release/jelly-shell target/release/jelly-shell.new
+    mv target/release/jelly-shell.new target/release/jelly-shell
+}
+
+case "${1:-install}" in
+build)
+    build
+    ;;
+install)
+    build
+    sudo sh -eu -c '
+        install -Dm755 -t /usr/local/bin target/release/jelly target/release/jelly-shell
+        install -Dm644 dist/jelly.desktop "$1"
+        install -Dm644 dist/jelly.pam "$2"
+        install -Dm644 dist/jelly-session.target "$3"
+        install -Dm644 dist/jelly-portals.conf "$4"
+    ' sh "$session" "$pam" "$target" "$portals"
+    systemctl --user daemon-reload || true
+    echo "Done. Log out and pick Jelly on the login screen."
+    ;;
+remove)
+    sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell \
+        "$session" "$pam" "$target" "$portals"
+    systemctl --user daemon-reload || true
+    ;;
+*)
+    sed -n '2,7p' "$0"
+    exit 1
+    ;;
+esac

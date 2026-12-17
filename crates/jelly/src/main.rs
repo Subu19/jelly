@@ -1,7 +1,9 @@
 //! Jelly, a tiling Wayland session.
 
 mod backend;
+mod capture;
 mod cursor;
+mod environment;
 mod handlers;
 mod input;
 mod ipc;
@@ -178,6 +180,12 @@ fn run(options: Options) -> Res<()> {
     }
     info!("ready on {}", jelly.socket.display());
     jelly.start_shell();
+    if options.tty {
+        environment::publish(&jelly);
+    }
+    if options.tty || options.test {
+        jelly.config.startup.iter().for_each(|command| jelly.spawn(command));
+    }
     // The first picture must not wait until something happens.
     jelly.finish_turn();
     event_loop.run(None, &mut jelly, Jelly::finish_turn)?;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Jelly
+Comment=A fluid tiling session
+Exec=/usr/local/bin/jelly session
+TryExec=/usr/local/bin/jelly
+Type=Application
+DesktopNames=jelly

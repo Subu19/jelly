@@ -54,6 +54,9 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
+        image_capture_source::OutputCaptureSourceState,
+        image_copy_capture::ImageCopyCaptureState,
+        input_method::InputMethodManagerState,
         keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
@@ -72,7 +75,9 @@ use smithay::{
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
         socket::ListeningSocketSource,
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::{VirtualKeyboardDevice, VirtualKeyboardManagerState},
         xdg_activation::XdgActivationState,
         xdg_foreign::XdgForeignState,
     },
@@ -82,6 +87,7 @@ use tracing::{error, info, warn};
 use crate::{
     Options,
     backend::Backend,
+    capture::{Capture, Picking},
     cursor::Cursors,
     island::{Island, Opening},
     label::Labels,
@@ -221,6 +227,13 @@ pub struct Jelly {
     pub hint_pane: Pane,
     pub hint: String,
     pub lock: Option<Lock>,
+    pub picking: Option<Picking>,
+    pub captures: Vec<Capture>,
+    pub render_node: Option<DrmNode>,
+    /// A menu has the keyboard and the pointer.
+    pub menu_open: bool,
+    /// The virtual keyboard whose keymap is in use.
+    pub typed_by: Option<VirtualKeyboardDevice>,
     /// The screens are off because nobody is there.
     pub dark: bool,
     pub last_input: Instant,
@@ -269,6 +282,8 @@ pub struct Jelly {
     pub perf: Perf,
 
     pub activation_state: XdgActivationState,
+    pub capture_source_state: OutputCaptureSourceState,
+    pub capture_state: ImageCopyCaptureState,
     pub compositor_state: CompositorState,
     pub data_control_state: DataControlState,
     pub data_device_state: DataDeviceState,
@@ -338,6 +353,9 @@ impl Jelly {
         FixesState::new::<Jelly>(&dh);
         FractionalScaleManagerState::new::<Jelly>(&dh);
         IdleInhibitManagerState::new::<Jelly>(&dh);
+        InputMethodManagerState::new::<Jelly, _>(&dh, trusted);
+        TextInputManagerState::new::<Jelly>(&dh);
+        VirtualKeyboardManagerState::new::<Jelly, _>(&dh, trusted);
         OutputManagerState::new_with_xdg_output::<Jelly>(&dh);
         PointerConstraintsState::new::<Jelly>(&dh);
         PointerGesturesState::new::<Jelly>(&dh);
@@ -384,6 +402,11 @@ impl Jelly {
             hint_pane: Pane::new(),
             hint: String::new(),
             lock: None,
+            picking: None,
+            captures: Vec::new(),
+            render_node: None,
+            menu_open: false,
+            typed_by: None,
             dark: false,
             last_input: Instant::now(),
             idle_timer: None,
@@ -421,6 +444,10 @@ impl Jelly {
             labels: Labels::new(),
             perf: Perf::default(),
             activation_state: XdgActivationState::new::<Jelly>(&dh),
+            capture_source_state: OutputCaptureSourceState::new_with_filter::<Jelly, _>(
+                &dh, trusted,
+            ),
+            capture_state: ImageCopyCaptureState::new_with_filter::<Jelly, _>(&dh, trusted),
             compositor_state: CompositorState::new::<Jelly>(&dh),
             data_control_state,
             data_device_state: DataDeviceState::new::<Jelly>(&dh),
@@ -443,6 +470,7 @@ impl Jelly {
 
     /// Tells apps which kinds of buffers the GPU takes. Needs the backend.
     pub fn announce_buffers(&mut self, node: Option<DrmNode>) {
+        self.render_node = node;
         let Some(renderer) = self.backend.renderer() else { return };
         self.shm_state.update_formats(renderer.shm_formats());
         let formats: Vec<Format> = renderer.dmabuf_formats().into_iter().collect();
@@ -519,6 +547,7 @@ impl Jelly {
             layer.layer_surface().send_close();
         }
         screen.output.leave_all();
+        self.captures.retain(|capture| !capture.shows(&screen.output));
         self.layer_focus = None;
         // Apps may not have heard yet and still ask for it, which would be a
         // deadly mistake if it were gone.
@@ -571,6 +600,13 @@ impl Jelly {
 
     // Config
 
+    pub fn set_own_keymap(&mut self) {
+        let (keyboard, config) = (self.keyboard.clone(), self.config.clone());
+        if let Err(error) = keyboard.set_xkb_config(self, xkb_config(&config)) {
+            error!("the keyboard settings do not work, keeping the old layout: {error}");
+        }
+    }
+
     pub fn reload_config(&mut self) {
         let Some(path) = self.options.config.clone() else { return };
         let config = match read_config(&path) {
@@ -580,12 +616,10 @@ impl Jelly {
         info!("config reloaded");
         let old = std::mem::replace(&mut self.config, config);
         if old.keyboard != self.config.keyboard {
-            let keyboard = self.keyboard.clone();
-            if let Err(error) = keyboard.set_xkb_config(self, xkb_config(&self.config.clone())) {
-                error!("the keyboard settings do not work, keeping the old layout: {error}");
-            }
+            self.typed_by = None;
+            self.set_own_keymap();
             let keys = &self.config.keyboard;
-            keyboard.change_repeat_info(keys.repeat_rate, keys.repeat_delay);
+            self.keyboard.change_repeat_info(keys.repeat_rate, keys.repeat_delay);
         }
         self.backend.set_touchpad(&self.config.touchpad);
         if self.idle_timer.is_some() || self.options.test || matches!(self.backend, Backend::Tty(_))
