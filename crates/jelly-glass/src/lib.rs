@@ -15,7 +15,7 @@ pub use element::GlassElement;
 pub use gpu::{headless_renderer, panel_render_node};
 pub use programs::GlassPrograms;
 
-/// How much work the lens does per pixel. Every rung bends.
+/// How much work a panel takes per pixel. Every rung of glass bends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rung {
     /// Smooth blur, color fringes from 8 samples, light from the surroundings.
@@ -24,6 +24,9 @@ pub enum Rung {
     Reduced,
     /// One bent sample, no color fringes.
     SingleSample,
+    /// Not glass: a panel in one color that moves the same way. Never looks at
+    /// what is behind it. For the `solid` theme.
+    Solid,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +105,21 @@ impl GlassStyle {
             darkness: 1.0,
             tint: [0.0; 4],
             opacity: 1.0,
+        }
+    }
+
+    /// The plain theme, for [`Rung::Solid`].
+    pub fn solid() -> Self {
+        GlassStyle {
+            tint: [0.09, 0.09, 0.12, 1.0],
+            rim: 0.35,
+            rim_width: 1.0,
+            rim_base: 0.6,
+            shadow: 0.24,
+            shadow_radius: 20.0,
+            shadow_y: 8.0,
+            darkness: 1.0,
+            ..GlassStyle::blur(0.0)
         }
     }
 

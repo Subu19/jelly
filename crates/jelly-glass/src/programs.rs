@@ -30,7 +30,7 @@ pub(crate) struct LensProgram {
 /// ponytail: the GL objects are not deleted on drop, which has no context.
 /// They are made once and live as long as the renderer.
 pub struct GlassPrograms {
-    lens: [LensProgram; 3],
+    lens: [LensProgram; 4],
     pub(crate) downsample: GLuint,
     pub(crate) filled: GLint,
     /// Draws need no vertex data, but Smithay's attributes must stay out.
@@ -62,7 +62,7 @@ impl GlassPrograms {
                     origin: at(c"u_origin"),
                 })
             };
-            let lens = [lens(0)?, lens(1)?, lens(2)?];
+            let lens = [lens(0)?, lens(1)?, lens(2)?, lens(3)?];
             let downsample =
                 link(gl, include_str!("downsample.vert"), include_str!("downsample.frag"), "")?;
             let filled = gl.GetUniformLocation(downsample, c"u_filled".as_ptr());

@@ -17,7 +17,7 @@ use smithay::{
             Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
             element::{
-                Id, Kind,
+                Element, Id, Kind,
                 solid::SolidColorRenderElement,
                 texture::{TextureBuffer, TextureRenderElement},
             },
@@ -384,6 +384,23 @@ fn bounds_hold_everything_drawn() {
     for (x, y) in border {
         assert!(image.at(x, y)[0] >= 250, "cut off at {x}, {y}: {:?}", image.at(x, y));
     }
+}
+
+#[test]
+fn solid_moves_like_glass_without_looking_behind() {
+    let Some((mut r, p)) = rig() else { return };
+    let scene = backdrop(&mut r, |x, _| if x % 16 < 8 { [255; 3] } else { [0; 3] });
+    let shape = GlassShape { stretch: [0.12, 0.0], ..panel() };
+    let style = GlassStyle { rim: 0.0, shadow: 0.0, ..GlassStyle::solid() };
+    let el = glass(&p, &[shape], 0.0, style, Rung::Solid);
+    assert!(!el.is_framebuffer_effect(), "solid must not capture");
+    let image = render(&mut r, &[el.into(), place(&scene)]);
+    let color = image.at(400, 300);
+    // Flat over the stripes, and as wide as the stretch makes it.
+    for x in [60, 200, 333, 740] {
+        assert_eq!(image.at(x, 300), color, "at {x}");
+    }
+    assert_eq!(image.at(400, 100), [255, 255, 255].map(|v| if 400 % 16 < 8 { v } else { 0 }));
 }
 
 #[test]

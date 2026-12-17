@@ -56,7 +56,11 @@ impl GlassElement {
         let shadow =
             if style.shadow > 0.0 { style.shadow_radius * 2.0 + style.shadow_y.abs() } else { 0.0 };
         // Light spills in from `depth * 0.8 + 6` away, looked up softly.
-        let spill = if style.light_spill > 0.0 { style.depth * 0.8 + 6.0 + 14.0 } else { 0.0 };
+        let spill = if style.light_spill > 0.0 && rung != Rung::Solid {
+            style.depth * 0.8 + 6.0 + 14.0
+        } else {
+            0.0
+        };
         let reach = spill.max(style.outer_refraction * (1.0 + style.dispersion) + style.blur * 2.0);
         GlassElement {
             programs,
@@ -245,7 +249,7 @@ impl Element for GlassElement {
     }
 
     fn is_framebuffer_effect(&self) -> bool {
-        true
+        self.rung != Rung::Solid
     }
 }
 
@@ -362,7 +366,10 @@ impl RenderElement<GlesRenderer> for GlassElement {
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
         let cache = cache.and_then(|cache| cache.get::<Cache>()).map(|cache| cache.borrow());
-        let Some(backdrop) = cache.as_ref().and_then(|cache| cache.as_ref()) else { return Ok(()) };
+        let backdrop = cache.as_ref().and_then(|cache| cache.as_ref());
+        if backdrop.is_none() && self.is_framebuffer_effect() {
+            return Ok(());
+        }
         if self.style.opacity <= 0.001 {
             return Ok(());
         }
@@ -392,11 +399,13 @@ impl RenderElement<GlesRenderer> for GlassElement {
             gl.UseProgram(program.id);
             gl.BindVertexArray(vao);
             gl.ActiveTexture(ffi::TEXTURE0);
-            gl.BindTexture(ffi::TEXTURE_2D, backdrop.texture.tex_id());
+            if let Some(backdrop) = backdrop {
+                gl.BindTexture(ffi::TEXTURE_2D, backdrop.texture.tex_id());
+                gl.UniformMatrix3fv(program.to_tex, 1, ffi::FALSE, backdrop.to_tex.as_ptr());
+                gl.Uniform2f(program.region, backdrop.region.w as f32, backdrop.region.h as f32);
+                gl.Uniform2f(program.tex_size, backdrop.size.w as f32, backdrop.size.h as f32);
+            }
             gl.UniformMatrix3fv(program.projection, 1, ffi::FALSE, projection.as_ptr());
-            gl.UniformMatrix3fv(program.to_tex, 1, ffi::FALSE, backdrop.to_tex.as_ptr());
-            gl.Uniform2f(program.region, backdrop.region.w as f32, backdrop.region.h as f32);
-            gl.Uniform2f(program.tex_size, backdrop.size.w as f32, backdrop.size.h as f32);
             gl.Uniform1i(program.count, count);
             gl.Uniform4fv(program.shape_box, count, boxes.as_ptr().cast());
             gl.Uniform4fv(program.corner, count, corners.as_ptr().cast());

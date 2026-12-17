@@ -1,6 +1,6 @@
 //! Times the glass on the panel's GPU at 2560x1440, without a window.
 //!
-//! cargo run --release -p jelly-glass --bin glass-bench -- [--png DIR] [--frames N]
+//! cargo run --release -p jelly-glass --bin glass-bench -- [--png DIR] [--frames N] [--only launcher,drop]
 //!
 //! Every case runs flat out and paced at 165 Hz. Paced is what a desktop
 //! does, and it lets the GPU clock down between frames.
@@ -95,7 +95,7 @@ impl Element for TimedGlass {
         self.0.geometry(scale)
     }
     fn is_framebuffer_effect(&self) -> bool {
-        true
+        self.0.is_framebuffer_effect()
     }
 }
 
@@ -120,6 +120,9 @@ impl RenderElement<GlesRenderer> for TimedGlass {
         opaque: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
+        if !self.is_framebuffer_effect() {
+            frame.with_context(|gl| self.1.mark(gl))?;
+        }
         self.0.draw(frame, src, dst, damage, opaque, cache)?;
         frame.with_context(|gl| self.1.mark(gl))
     }
@@ -210,7 +213,11 @@ enum Case {
     Pill,
     Launcher,
     Drop,
+    /// A notification splitting off the pill.
+    Toast,
     Overview,
+    /// The same windows and no panel: what the rest of the frame costs.
+    Nothing,
 }
 
 struct Bench {
@@ -262,7 +269,11 @@ fn movers(case: Case) -> Vec<Mover> {
             Mover::new(at(960.0, 500.0, 640.0, 420.0), at(960.0, 520.0, 640.0, 420.0), 36.0),
             Mover::new(at(1300.0, 560.0, 380.0, 90.0), at(1616.0, 560.0, 380.0, 90.0), 30.0),
         ],
-        Case::Overview => vec![],
+        Case::Toast => vec![
+            Mover::new(at(1100.0, 10.0, 360.0, 44.0), at(1090.0, 10.0, 360.0, 44.0), 22.0),
+            Mover::new(at(1100.0, 12.0, 340.0, 60.0), at(1480.0, 10.0, 380.0, 90.0), 30.0),
+        ],
+        Case::Overview | Case::Nothing => vec![],
     }
 }
 
@@ -304,12 +315,15 @@ impl Bench {
                 scene.push(self.picture(window, frame, window, rect, true));
             }
         } else {
-            let shapes = movers.iter_mut().map(|m| m.shape(frame)).collect();
-            let (id, commit) = (self.ids[0].clone(), CommitCounter::from(frame));
-            let style = GlassStyle::liquid();
-            let glass =
-                GlassElement::new(self.programs.clone(), id, commit, shapes, 40.0, style, rung);
-            scene.push(TimedGlass(glass, self.clock.clone()).into());
+            if case != Case::Nothing {
+                let shapes = movers.iter_mut().map(|m| m.shape(frame)).collect();
+                let (id, commit) = (self.ids[0].clone(), CommitCounter::from(frame));
+                let style =
+                    if rung == Rung::Solid { GlassStyle::solid() } else { GlassStyle::liquid() };
+                let glass =
+                    GlassElement::new(self.programs.clone(), id, commit, shapes, 40.0, style, rung);
+                scene.push(TimedGlass(glass, self.clock.clone()).into());
+            }
             for window in 0..2 {
                 let x = 8.0 + window as f32 * 1276.0 + 30.0 * (t * 1.5).sin();
                 let rect = [x, 60.0, WINDOW.0 as f32, WINDOW.1 as f32];
@@ -452,6 +466,10 @@ fn main() -> Res<()> {
     }
     let frames = value("--frames").map_or(Ok(2000), |n| n.parse::<usize>())?.max(100);
 
+    let only = value("--only");
+    let wanted =
+        |case: &str| only.as_ref().is_none_or(|list| list.split(',').any(|name| name == case));
+
     let node = panel_render_node(Path::new("/sys")).ok_or("no GPU found")?;
     let mut renderer = headless_renderer(&node)?;
     let (name, timer) = renderer.with_context(|gl| unsafe {
@@ -479,18 +497,33 @@ fn main() -> Res<()> {
     let mut bench =
         Bench { renderer, programs, rounded, wallpaper, windows, ids, clock, frames, png };
 
-    let rungs = [("full", Rung::Full), ("reduced", Rung::Reduced), ("single", Rung::SingleSample)];
-    for (case_name, case) in
-        [("pill", Case::Pill), ("launcher", Case::Launcher), ("drop", Case::Drop)]
-    {
+    let rungs = [
+        ("full", Rung::Full),
+        ("reduced", Rung::Reduced),
+        ("single", Rung::SingleSample),
+        ("solid", Rung::Solid),
+    ];
+    for (case_name, case) in [
+        ("pill", Case::Pill),
+        ("launcher", Case::Launcher),
+        ("drop", Case::Drop),
+        ("toast", Case::Toast),
+    ] {
         for (rung_name, rung) in rungs {
+            if !wanted(case_name) {
+                continue;
+            }
             for paced in [false, true] {
                 bench.run(&format!("{case_name} {rung_name}"), case, rung, paced)?;
             }
         }
     }
-    for paced in [false, true] {
-        bench.run("overview", Case::Overview, Rung::Full, paced)?;
+    for (name, case) in [("overview", Case::Overview), ("nothing", Case::Nothing)] {
+        for paced in [false, true] {
+            if wanted(name) {
+                bench.run(name, case, Rung::Full, paced)?;
+            }
+        }
     }
     Ok(())
 }

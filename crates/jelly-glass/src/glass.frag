@@ -7,8 +7,8 @@
 // show the backdrop from further inside: compressed, and mirrored at the rim.
 // Red bends more than blue.
 //
-// RUNG is defined by the loader: 0 full, 1 reduced, 2 single sample. Every
-// rung bends.
+// RUNG is defined by the loader: 0 full, 1 reduced, 2 single sample, 3 solid.
+// Every rung but solid bends; solid never reads the backdrop.
 
 precision highp float;
 precision highp int;
@@ -214,6 +214,12 @@ vec4 shade(vec2 p) {
     }
 
     float depth = max(-d, 0.0);
+#if RUNG == 3
+    float lit = RIM * (RIM_BASE + (1.0 - RIM_BASE) * abs(dot(n, LIGHT)));
+    float edge = gauss((depth - RIM_WIDTH * 0.55) / (RIM_WIDTH * 0.68));
+    float opaque = cov * u_tint.a * OPACITY;
+    return vec4(mix(u_tint.rgb, vec3(1.0), lit * edge) * opaque, opaque) + under * (1.0 - opaque);
+#else
     float facing = dot(n, LIGHT);
     float near = max(facing, 0.0);
     float far = max(-facing, 0.0);
@@ -313,6 +319,7 @@ vec4 shade(vec2 p) {
 
     float a = cov * smoothstep(0.0, 0.25, OPACITY);
     return vec4(clamp(c, 0.0, 1.0) * a, a) + under * (1.0 - a);
+#endif
 }
 
 void main() {
