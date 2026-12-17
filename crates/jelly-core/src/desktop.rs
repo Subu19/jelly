@@ -19,11 +19,17 @@ pub enum Action {
     Resize(Direction),
     /// Switches between tiles and floating windows.
     FocusLayer,
+    /// The next window of the workspace, one after the other.
+    FocusNext,
     Close,
     Workspace(u8),
+    /// The next workspace with windows.
+    WorkspaceNext,
     SendToWorkspace(u8),
     Fullscreen,
     Float,
+    /// Turns the split the focused tile is in.
+    TurnSplit,
     /// Shows the deck, or brings up its next card.
     Deck,
     /// Puts the focused window into the deck, or takes the top card out.
@@ -36,6 +42,11 @@ pub enum Action {
     Dismiss,
     Terminal,
     Launcher,
+    Power,
+    /// Plain keys resize until Enter.
+    ResizeMode,
+    /// Shows the list of keys.
+    Keys,
     Screenshot,
     Lock,
     Spawn(String),
@@ -664,6 +675,10 @@ impl Desktop {
                 let left_deck = std::mem::take(&mut self.deck_open);
                 self.show(output, *number) || left_deck
             }
+            Action::WorkspaceNext => {
+                let left_deck = std::mem::take(&mut self.deck_open);
+                self.show(output, self.next_workspace(output)) || left_deck
+            }
             Action::SendToWorkspace(number) => {
                 let active = self.output(output).map(|o| o.active);
                 if *number == 0 || active == Some(*number) && !self.deck_open {
@@ -678,12 +693,17 @@ impl Desktop {
                 let left_deck = std::mem::take(&mut self.deck_open);
                 self.focus_towards(*dir) || left_deck
             }
+            Action::FocusNext => {
+                let left_deck = std::mem::take(&mut self.deck_open);
+                self.focus_next() || left_deck
+            }
             Action::Move(dir) => self.move_focused(*dir),
             Action::Resize(dir) => self.resize_focused(*dir),
             Action::StackNext | Action::StackPrev => self.flip(*action == Action::StackNext),
             Action::FocusLayer
             | Action::Fullscreen
             | Action::Float
+            | Action::TurnSplit
             | Action::StackInto
             | Action::StackOut => {
                 let (false, Some(at), Some(id)) = (self.deck_open, self.active(), self.focused())
@@ -698,6 +718,11 @@ impl Desktop {
                         true
                     }
                     Action::Float => self.toggle_float(at, id),
+                    Action::TurnSplit => {
+                        let ws = &mut self.workspaces[at];
+                        let key = ws.tile_of(id).filter(|_| ws.fullscreen.is_none());
+                        key.is_some_and(|key| ws.layout.turn(key))
+                    }
                     Action::StackInto => self.stack_into(at, id),
                     _ => self.stack_out(at, id),
                 }
@@ -705,6 +730,9 @@ impl Desktop {
             Action::Close
             | Action::Terminal
             | Action::Launcher
+            | Action::Power
+            | Action::ResizeMode
+            | Action::Keys
             | Action::Screenshot
             | Action::Lock
             | Action::Spawn(_)
@@ -719,6 +747,16 @@ impl Desktop {
         };
         output.active = number;
         true
+    }
+
+    /// The next higher one with windows, or else the lowest.
+    fn next_workspace(&self, output: OutputId) -> u8 {
+        let active = self.active_workspace(output).unwrap_or(1);
+        let here = self.workspaces.iter().filter_map(|ws| ws.at);
+        let mut numbers: Vec<u8> = here.filter(|(o, _)| *o == output).map(|(_, n)| n).collect();
+        numbers.sort_unstable();
+        let higher = numbers.iter().find(|n| **n > active);
+        higher.or(numbers.first()).copied().unwrap_or(active)
     }
 
     fn deck_move(&mut self) -> bool {
@@ -746,6 +784,23 @@ impl Desktop {
         let next = self.output_towards(dir);
         self.current = next.or(self.current);
         next.is_some()
+    }
+
+    /// Goes through the tiles in their order, then the floating windows by age.
+    fn focus_next(&mut self) -> bool {
+        let (Some(at), Some(id)) = (self.active(), self.focused()) else { return false };
+        let ws = &self.workspaces[at];
+        let tiles = ws.layout.layout(inset(self.usable(at), self.gap), self.gap);
+        let mut order: Vec<WindowId> =
+            tiles.iter().filter_map(|(key, _)| ws.tiles[key].top()).collect();
+        let mut floats = ws.floats.clone();
+        floats.sort_unstable();
+        order.extend(floats);
+        order.retain(|w| self.in_front(at, *w));
+        let here = order.iter().position(|w| *w == id).unwrap_or(0);
+        let next = order[(here + 1) % order.len()];
+        self.focus_in(at, next);
+        next != id
     }
 
     fn neighbor(&self, at: usize, id: WindowId, dir: Direction) -> Option<WindowId> {
@@ -1395,6 +1450,41 @@ mod tests {
     }
 
     #[test]
+    fn focus_next_reaches_every_window() {
+        let mut d = desktop(5);
+        d.focus_window(w(4));
+        d.apply(&Action::Float);
+        d.focus_window(w(5));
+        d.apply(&Action::Float);
+        d.focus_window(w(2));
+        d.apply(&Action::StackInto);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            assert!(d.apply(&Action::FocusNext));
+            seen.insert(d.focused().unwrap().0);
+        }
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(!Desktop::new(0).apply(&Action::FocusNext));
+        assert!(!desktop(0).apply(&Action::FocusNext));
+        assert!(!desktop(1).apply(&Action::FocusNext));
+    }
+
+    #[test]
+    fn workspace_next_skips_empty_ones() {
+        let mut d = desktop(3);
+        d.apply(&Action::SendToWorkspace(4));
+        d.apply(&Action::SendToWorkspace(9));
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert!(d.apply(&Action::WorkspaceNext));
+            seen.push(d.active_workspace(d.current_output().unwrap()).unwrap());
+        }
+        assert_eq!(seen, [4, 9, 1, 4]);
+        assert!(!desktop(1).apply(&Action::WorkspaceNext));
+        assert!(!desktop(0).apply(&Action::WorkspaceNext));
+    }
+
+    #[test]
     fn move_swaps_tiles() {
         let mut d = desktop(2);
         let (one, two) = (place(&d, 1).unwrap().rect, place(&d, 2).unwrap().rect);
@@ -1450,7 +1540,7 @@ mod tests {
         let dir =
             |n| [Direction::Left, Direction::Right, Direction::Up, Direction::Down][n as usize];
         for round in 0..20_000 {
-            match next(30) {
+            match next(33) {
                 0..=4 if alive.len() < 25 => {
                     last += 1;
                     let parent = (next(4) == 0 && !alive.is_empty())
@@ -1499,6 +1589,9 @@ mod tests {
                 26 => _ = d.apply(&Action::StackOut),
                 27 => _ = d.apply(&Action::Dismiss),
                 28 => _ = d.apply(&Action::FocusLayer),
+                29 => _ = d.apply(&Action::FocusNext),
+                30 => _ = d.apply(&Action::WorkspaceNext),
+                31 => _ = d.apply(&Action::TurnSplit),
                 _ => _ = d.apply(&Action::StackPrev),
             }
             let placed = d.placements();

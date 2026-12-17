@@ -114,6 +114,12 @@ impl Dwindle {
             && self.root.as_mut().is_some_and(|r| r.resize(id, dir, delta) == Some(true))
     }
 
+    /// Turns the split that holds `id`: side by side becomes one above the
+    /// other, and back.
+    pub fn turn(&mut self, id: WindowId) -> bool {
+        self.root.as_mut().is_some_and(|root| root.turn(id))
+    }
+
     /// Places every window. `gap` goes between tiles only.
     pub fn layout(&self, area: IRect, gap: i32) -> Vec<(WindowId, IRect)> {
         let mut out = Vec::new();
@@ -187,6 +193,15 @@ impl Node {
             }
         }
         children.iter_mut().find_map(|c| c.remove(id))
+    }
+
+    fn turn(&mut self, id: WindowId) -> bool {
+        let Node::Split { axis, children, .. } = self else { return false };
+        if children.iter().any(|c| matches!(c, Node::Leaf(w) if *w == id)) {
+            *axis = if *axis == Axis::X { Axis::Y } else { Axis::X };
+            return true;
+        }
+        children.iter_mut().any(|c| c.turn(id))
     }
 
     /// `None`: not in this subtree. `Some(false)`: found, but the split that
@@ -298,6 +313,16 @@ mod tests {
                 (WindowId(3), r(500, 300, 500, 300)),
             ]
         );
+    }
+
+    #[test]
+    fn turning_changes_only_the_own_split() {
+        let mut d = tree(3, AREA, 0);
+        assert!(d.turn(WindowId(3)));
+        assert_eq!(rect_of(&d, 1, AREA, 0), r(0, 0, 500, 600));
+        assert_eq!(rect_of(&d, 3, AREA, 0), r(750, 0, 250, 600));
+        assert!(!d.turn(WindowId(9)));
+        assert!(!tree(1, AREA, 0).turn(WindowId(1)));
     }
 
     #[test]

@@ -158,7 +158,7 @@ Every moving thing is a spring: interruptible, and keeps its velocity when retar
 - **Overview:** three-finger swipe up tracks the fingers and shrinks every workspace into a live grid. Click to enter, drag windows between workspaces. Three-finger sideways swipe switches workspace, also finger-tracked.
 - **Themes:** `liquid` (default), `solid` (same jelly motion, plain panels, about a third of the GPU cost while moving) and `minimal` (`solid` with no animation). One setting, `look`, switches at once. The automatic quality ladder lowers glass detail but never changes the look the user picked. Palette from the config file.
 - **Config:** one `~/.config/jelly/config.toml`, reloaded on save. A bad edit keeps the old config and logs the error.
-- **Default keys:** Super+Return terminal, Super+Space launcher, Super+Q close, Super+H/J/K/L focus, add Shift to move or Ctrl to resize, Super+1..9 workspace, add Shift to send the window there, Super+F fullscreen, Super+T float, Super+Tab overview, Super+S deck, Super+Shift+S into or out of the deck, Super+[ and Super+] flip a stacked tile, Super+Shift+] stack onto the neighbour, Super+Shift+[ take out, Super+Escape dismiss, Super+Shift+Escape lock, Print or Super+P screenshot.
+- **Default keys** (changed 2026-12-17 by the user): those of the user's i3 config wherever Jelly has the feature, listed in `docs/gate-a.md`. Super+Tab is the next workspace, so the overview needs another key in plan 3. Super+R resizes with plain keys until Enter. Super+/ keeps the list of keys open.
 
 ## Safety
 

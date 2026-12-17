@@ -55,6 +55,14 @@ pub fn code(key: &str) -> u32 {
         "return" => 28,
         "space" => 57,
         "print" => 99,
+        "-" => 12,
+        "tab" => 15,
+        ";" => 39,
+        "/" => 53,
+        "up" => 103,
+        "left" => 105,
+        "right" => 106,
+        "down" => 108,
         _ => panic!("unknown key {key}"),
     }
 }
@@ -229,6 +237,12 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// How many pixels differ.
+    pub fn changed(&self, other: &Picture) -> usize {
+        let pixels = self.pixels.chunks(4).zip(other.pixels.chunks(4));
+        pixels.filter(|(a, b)| a != b).count()
+    }
+
     pub fn at(&self, x: i32, y: i32) -> [u8; 3] {
         let at = ((y * self.w + x) * 4) as usize;
         [self.pixels[at], self.pixels[at + 1], self.pixels[at + 2]]

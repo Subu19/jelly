@@ -260,6 +260,25 @@ fn a_launcher_takes_the_keys_and_gives_them_back() {
     assert!(app.has_keyboard(0));
 }
 
+/// Rofi asks for all shortcuts while it is open.
+#[test]
+fn the_launcher_key_also_closes_it() {
+    let mut s = session!("launcher = 'touch $HOME/second'");
+    let mut app = App::open(&mut s, "below");
+    for keys in ["super+d", "super+shift+p"] {
+        let panel = app.exclusive_panel();
+        app.inhibit(panel);
+        idle(&mut [&mut app], Duration::from_millis(50));
+        assert!(app.has_keyboard(panel));
+        s.press(keys);
+        idle(&mut [&mut app], Duration::from_millis(50));
+        assert!(app.data.windows[panel].close_asked, "{keys}");
+        app.close(panel);
+        idle(&mut [&mut app], Duration::from_millis(50));
+    }
+    assert!(!s.dir.join("second").exists());
+}
+
 #[test]
 fn a_launcher_that_ignores_us_goes_anyway() {
     let mut s = session!("");
@@ -274,6 +293,24 @@ fn a_launcher_that_ignores_us_goes_anyway() {
     std::thread::sleep(Duration::from_secs(1));
     assert!(!rude.connected(), "and it does not linger unseen");
     app.window(&mut s, "fine");
+}
+
+/// Rofi does this.
+#[test]
+fn a_launcher_that_opens_again_at_once_goes_too() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let mut rude = App::connect(&s);
+    let panel = rude.exclusive_panel();
+    idle(&mut [&mut app, &mut rude], Duration::from_millis(100));
+    s.press("super+escape");
+    idle(&mut [&mut app, &mut rude], Duration::from_millis(20));
+    rude.close(panel);
+    rude.exclusive_panel();
+    let _ = rude.connected();
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(!rude.connected());
+    assert!(app.has_keyboard(0));
 }
 
 #[test]
@@ -352,17 +389,17 @@ fn every_default_key_acts() {
     assert!(s.windows().iter().all(|w| w.role == "tile"));
 
     let top = s.focused();
-    s.press("super+shift+s");
+    s.press("super+shift+-");
     s.press("super+escape");
     assert_eq!(s.window(&top).role, "hidden");
     s.press("super+s");
     assert_eq!(s.window(&top).role, "card");
 
-    s.press("super+p");
+    s.press("super+shift+s");
     let saved = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().ends_with(".png");
     wait(&mut [], || std::fs::read_dir(&dir).unwrap().flatten().any(saved));
 
-    s.press("super+q");
+    s.press("super+w");
     idle(&mut [&mut app], Duration::from_millis(50));
     assert_eq!(app.data.windows.iter().filter(|w| w.close_asked).count(), 1);
     s.key(common::CTRL, true);
@@ -518,6 +555,112 @@ fn super_esc_puts_away_first_and_then_shows_the_power_menu() {
     s.act("dismiss");
     idle(&mut [&mut app], Duration::from_millis(100));
     assert_eq!(shown(), 1, "a message only puts away");
+}
+
+#[test]
+fn the_i3_keys_work() {
+    let mut s = session!("launcher = 'true'\npower_menu = 'touch $HOME/power'");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    app.window(&mut s, "three");
+    let soon = Duration::from_millis(50);
+
+    s.press("super+left");
+    assert_eq!(s.focused(), "one");
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        s.press("alt+tab");
+        seen.push(s.focused());
+    }
+    assert_eq!(seen, ["two", "three", "one"]);
+
+    s.press("super+0");
+    assert_eq!(s.outputs()[0].workspace, 10);
+    s.press("super+tab");
+    assert_eq!(s.outputs()[0].workspace, 1);
+
+    let before = s.window("one").rect.unwrap();
+    s.press("super+e");
+    let turned = s.window("one").rect.unwrap();
+    assert!(turned[2] > before[2] && turned[3] < before[3], "{before:?} {turned:?}");
+    s.press("super+e");
+    assert_eq!(s.window("one").rect.unwrap(), before);
+
+    s.press("ctrl+alt+s");
+    assert_eq!(s.window("one").role, "hidden");
+    s.press("super+-");
+    assert_eq!(s.window("one").role, "card");
+    s.press("super+-");
+    assert_eq!(s.window("one").role, "hidden");
+
+    s.press("super+shift+p");
+    let power = s.dir.join("power");
+    wait(&mut [&mut app], || power.exists());
+    s.press("super+shift+q");
+    idle(&mut [&mut app], soon);
+    assert_eq!(app.data.windows.iter().filter(|w| w.close_asked).count(), 1);
+}
+
+#[test]
+fn resize_mode_takes_plain_keys_until_enter() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "left");
+    app.window(&mut s, "right");
+    let soon = Duration::from_millis(50);
+    let width = |s: &mut Session| s.window("right").rect.unwrap()[2];
+    let start = width(&mut s);
+    s.press("super+r");
+    s.press("left");
+    assert!(width(&mut s) > start);
+    s.press(";");
+    assert_eq!(width(&mut s), start);
+    s.press("return");
+    idle(&mut [&mut app], soon);
+    let typed = |app: &App| {
+        let plain = [code("left"), code(";"), code("return")];
+        app.data.keys.iter().filter(|(code, _)| plain.contains(code)).count()
+    };
+    assert_eq!(typed(&app), 0, "the app sees none of it");
+    s.press("left");
+    idle(&mut [&mut app], soon);
+    assert_eq!(width(&mut s), start);
+    assert_eq!(typed(&app), 2, "typing works again");
+}
+
+#[test]
+fn holding_super_shows_the_keys() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "tile");
+    let mut look = |s: &mut Session| {
+        idle(&mut [&mut app], Duration::from_millis(50));
+        s.screenshot()
+    };
+    let plain = look(&mut s);
+    s.key(common::SUPER, true);
+    assert_eq!(look(&mut s).changed(&plain), 0, "not at once");
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(look(&mut s).changed(&plain) > 50_000);
+    s.key(common::SUPER, false);
+    assert_eq!(look(&mut s).changed(&plain), 0);
+
+    // A shortcut is not held up by it, and brings up no list later.
+    s.key(common::SUPER, true);
+    s.key(code("2"), true);
+    assert_eq!(s.outputs()[0].workspace, 2);
+    s.key(code("2"), false);
+    s.press("1");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(look(&mut s).changed(&plain), 0);
+    s.key(common::SUPER, false);
+
+    // Super+/ keeps it open. Esc closes it and goes no further.
+    s.press("super+/");
+    assert!(look(&mut s).changed(&plain) > 50_000);
+    s.press("super+/");
+    assert_eq!(look(&mut s).changed(&plain), 0);
+    s.press("super+/");
+    s.press("escape");
+    assert_eq!(look(&mut s).changed(&plain), 0);
 }
 
 // Apps among each other
@@ -701,6 +844,27 @@ fn a_crashing_x11_helper_is_given_up() {
     assert_eq!(starts.lines().count(), 3);
     assert!(starts.starts_with(':'));
     App::open(&mut s, "the session goes on");
+}
+
+/// An X server can hold a display without a file to show for it.
+#[test]
+fn x11_takes_a_display_nobody_uses() {
+    use std::os::linux::net::SocketAddrExt;
+    let free = |n: &u32| {
+        let path = |p: String| !std::path::Path::new(&p).exists();
+        path(format!("/tmp/.X11-unix/X{n}")) && path(format!("/tmp/.X{n}-lock"))
+    };
+    let number = (0..100).find(free).unwrap();
+    let name = format!("/tmp/.X11-unix/X{number}");
+    let name = std::os::unix::net::SocketAddr::from_abstract_name(name).unwrap();
+    // Fails if it really is in use, which does as well.
+    let _held = std::os::unix::net::UnixListener::bind_addr(&name);
+    let (_dir, path) =
+        fake_satellite("echo \"$1\" > \"$HOME/part\"; mv \"$HOME/part\" \"$HOME/x\"; sleep 9");
+    let Some(s) = Session::start_with("", &["--x11"], &[("PATH", &path)]) else { return };
+    let chosen = s.dir.join("x");
+    wait(&mut [], || chosen.exists());
+    assert_ne!(std::fs::read_to_string(chosen).unwrap().trim(), format!(":{number}"));
 }
 
 #[test]

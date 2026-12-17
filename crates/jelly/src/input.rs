@@ -1,8 +1,8 @@
 //! Keys, pointer and what they do.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use jelly_core::{config::Chord, desktop::Action};
+use jelly_core::{config::Chord, desktop::Action, dwindle::Direction};
 use smithay::{
     backend::{
         input::{
@@ -12,21 +12,26 @@ use smithay::{
         },
         session::Session,
     },
-    desktop::{LayerSurface, Window, layer_map_for_output},
+    desktop::{LayerSurface, layer_map_for_output},
     input::{
         keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState, keysyms},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
-        wayland_server::{Resource, backend::DisconnectReason, protocol::wl_surface::WlSurface},
+        wayland_server::{
+            Client, Resource, backend::DisconnectReason, protocol::wl_surface::WlSurface,
+        },
     },
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
     wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint},
 };
 use tracing::{info, warn};
 
-use crate::{backend::Backend, state::Jelly};
+use crate::{
+    backend::Backend,
+    state::{Jelly, KeyList},
+};
 
 enum Emergency {
     Quit,
@@ -57,6 +62,35 @@ fn chord(modifiers: &ModifiersState, key: Keysym) -> Chord {
     }
 }
 
+/// Whether a key does nothing but close the open list of keys.
+fn closes_list(modifiers: &ModifiersState, key: Keysym, jelly: &Jelly) -> bool {
+    let chord = chord(modifiers, key);
+    let action = jelly.config.action(chord);
+    matches!(action, Some(Action::Keys | Action::Dismiss))
+        || chord == Chord { key: keysyms::KEY_Escape, ..Chord::default() }
+}
+
+/// How long a panel has to close when asked to.
+const GRACE: Duration = Duration::from_millis(500);
+
+/// How long Super is held alone until the list of keys shows.
+const SUPER_HOLD: Duration = Duration::from_millis(400);
+
+/// What a key does while resizing. `Some(None)`: it ends that.
+fn resize_key(modifiers: &ModifiersState, key: Keysym) -> Option<Option<Direction>> {
+    if modifiers.logo || modifiers.ctrl || modifiers.alt || modifiers.shift {
+        return None;
+    }
+    Some(match key.raw() {
+        keysyms::KEY_Left | keysyms::KEY_j => Some(Direction::Left),
+        keysyms::KEY_Down | keysyms::KEY_k => Some(Direction::Down),
+        keysyms::KEY_Up | keysyms::KEY_l => Some(Direction::Up),
+        keysyms::KEY_Right | keysyms::KEY_semicolon => Some(Direction::Right),
+        keysyms::KEY_Return | keysyms::KEY_Escape => None,
+        _ => return None,
+    })
+}
+
 impl Jelly {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
@@ -83,15 +117,18 @@ impl Jelly {
         self.key_repeat.key_event(&keyboard, code, state, time, Self::on_repeat);
         let serial = SERIAL_COUNTER.next_serial();
         let filter = |jelly: &mut Jelly, modifiers: &ModifiersState, key: KeysymHandle<'_>| {
+            let key = key.raw_latin_sym_or_raw_current_sym();
+            let modifier = key.is_some_and(Keysym::is_modifier_key);
+            let list = jelly.key_list_on_key(key, state);
             if state == KeyState::Released {
                 // Apps never saw the key go down.
                 let used = jelly.held.iter().any(|(held, _)| *held == code);
                 jelly.held.retain(|(held, _)| *held != code);
                 return if used { FilterResult::Intercept(()) } else { FilterResult::Forward };
             }
-            let Some(key) = key.raw_latin_sym_or_raw_current_sym() else {
-                return FilterResult::Forward;
-            };
+            let Some(key) = key.filter(|_| !modifier) else { return FilterResult::Forward };
+            let resize = resize_key(modifiers, key)
+                .filter(|_| jelly.resizing && jelly.exclusive_layer().is_none());
             let action = match emergency(modifiers, key) {
                 Some(Emergency::Quit) => Some(Action::Quit),
                 Some(Emergency::Terminal(number)) => {
@@ -99,10 +136,23 @@ impl Jelly {
                     jelly.switch_terminal(number);
                     return FilterResult::Intercept(());
                 }
+                // It only closes the list, which is gone by now.
+                None if list == KeyList::Open && closes_list(modifiers, key, jelly) => {
+                    jelly.held.push((code, None));
+                    return FilterResult::Intercept(());
+                }
+                None if resize == Some(None) => Some(Action::ResizeMode),
+                None if resize.is_some() => resize.flatten().map(Action::Resize),
                 None => {
                     let action = jelly.config.action(chord(modifiers, key)).cloned();
                     let inhibited = jelly.inhibitor().is_some_and(|i| i.is_active());
-                    action.filter(|action| !inhibited || *action == Action::Dismiss)
+                    // Apps may take the shortcuts, but never the way to close them.
+                    let closes = match action {
+                        Some(Action::Dismiss) => true,
+                        Some(Action::Launcher | Action::Power) => jelly.exclusive_layer().is_some(),
+                        _ => false,
+                    };
+                    action.filter(|_| !inhibited || closes)
                 }
             };
             let Some(action) = action else { return FilterResult::Forward };
@@ -113,11 +163,50 @@ impl Jelly {
         if used && state == KeyState::Pressed {
             let action = self.held.last().and_then(|(_, action)| action.clone());
             match action {
-                Some(Action::Dismiss) if !self.dismiss() => self.spawn(&self.config.power_menu),
-                Some(Action::Dismiss) | None => {}
+                Some(Action::Dismiss) => {
+                    if !self.dismiss() {
+                        self.act(&Action::Power);
+                    }
+                }
+                None => {}
                 Some(action) => self.act(&action),
             }
         }
+    }
+
+    /// Shows or hides the list of keys. Returns what was shown before.
+    fn key_list_on_key(&mut self, key: Option<Keysym>, state: KeyState) -> KeyList {
+        let before = self.key_list;
+        let is_super =
+            key.is_some_and(|key| matches!(key.raw(), keysyms::KEY_Super_L | keysyms::KEY_Super_R));
+        let pressed = state == KeyState::Pressed;
+        if pressed || is_super {
+            self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
+        }
+        let hides = match before {
+            KeyList::Hidden => false,
+            KeyList::WhileHeld => pressed || is_super,
+            KeyList::Open => pressed && !key.is_some_and(Keysym::is_modifier_key),
+        };
+        if hides {
+            self.show_key_list(KeyList::Hidden);
+        }
+        let inhibited = self.inhibitor().is_some_and(|i| i.is_active());
+        if is_super && pressed && before == KeyList::Hidden && !inhibited {
+            let hold = Timer::from_duration(SUPER_HOLD);
+            let added = self.handle.insert_source(hold, |_, _, jelly| {
+                jelly.super_timer = None;
+                jelly.show_key_list(KeyList::WhileHeld);
+                TimeoutAction::Drop
+            });
+            self.super_timer = added.ok();
+        }
+        before
+    }
+
+    fn show_key_list(&mut self, list: KeyList) {
+        self.key_list = list;
+        self.queue_redraw();
     }
 
     fn on_repeat(&mut self, code: Keycode, time: InputTime) {
@@ -139,6 +228,8 @@ impl Jelly {
             self.on_key(code, KeyState::Released, InputTime::now());
         }
         self.held.clear();
+        self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
+        self.show_key_list(KeyList::Hidden);
     }
 
     fn switch_terminal(&mut self, number: i32) {
@@ -156,7 +247,23 @@ impl Jelly {
                 return self.signal.stop();
             }
             Action::Terminal => return self.spawn(&self.config.terminal),
-            Action::Launcher => return self.spawn(&self.config.launcher),
+            // The same key closes them again.
+            Action::Launcher | Action::Power => {
+                if let Some(layer) = self.exclusive_layer() {
+                    return self.dismiss_layer(&layer);
+                }
+                let power = *action == Action::Power;
+                let menu = if power { &self.config.power_menu } else { &self.config.launcher };
+                return self.spawn(menu);
+            }
+            Action::ResizeMode => {
+                self.resizing = !self.resizing;
+                return self.queue_redraw();
+            }
+            Action::Keys => {
+                let open = self.key_list == KeyList::Open;
+                return self.show_key_list(if open { KeyList::Hidden } else { KeyList::Open });
+            }
             Action::Spawn(command) => return self.spawn(command),
             Action::Screenshot => return self.save_screenshot(None),
             Action::Lock => return warn!("locking is not built yet"),
@@ -203,32 +310,53 @@ impl Jelly {
     }
 
     /// Takes a panel off the screen at once. Some, like rofi, ignore being
-    /// told to close and would linger unseen, so they get disconnected.
+    /// told to close or open again right away, so they get disconnected.
     fn dismiss_layer(&mut self, layer: &LayerSurface) {
         layer.layer_surface().send_close();
         for screen in &self.screens {
             layer_map_for_output(&screen.output).unmap_layer(layer);
         }
+        self.dismissed = layer.wl_surface().client().map(|app| (app, Instant::now()));
         self.refresh();
         let layer = layer.clone();
-        let grace = Timer::from_duration(Duration::from_millis(500));
-        let added = self.handle.insert_source(grace, move |_, _, jelly| {
-            let app = layer.wl_surface().client().filter(|_| layer.alive());
-            let is_its = |w: &Window| w.toplevel().and_then(|t| t.wl_surface().client()) == app;
-            let mut windows = jelly.windows.iter().map(|win| &win.window).chain(&jelly.waiting);
-            // Never take someone's work along with a panel.
-            if let Some(app) = &app
-                && !windows.any(is_its)
+        let added = self.handle.insert_source(Timer::from_duration(GRACE), move |_, _, jelly| {
+            if let Some(app) = layer.wl_surface().client()
+                && layer.alive()
+                && jelly.shows_nothing(&app)
             {
-                info!("a panel ignored being closed, disconnecting it");
-                let reason = DisconnectReason::ConnectionClosed;
-                jelly.dh.backend_handle().kill_client(app.id(), reason);
+                jelly.disconnect_app(&app);
             }
             TimeoutAction::Drop
         });
         if let Err(error) = added {
             warn!("could not set a timer: {error}");
         }
+    }
+
+    /// Whether the user closed a panel of this app a moment ago.
+    pub fn just_dismissed(&self, app: &Client) -> bool {
+        self.dismissed.as_ref().is_some_and(|(which, at)| which == app && at.elapsed() < GRACE)
+    }
+
+    /// Whether an app has neither windows nor panels that are in use. Nobody's
+    /// work may go along with a launcher.
+    pub fn shows_nothing(&self, app: &Client) -> bool {
+        let is_its = |surface: &WlSurface| surface.client().as_ref() == Some(app);
+        let mut windows = self.windows.iter().map(|win| &win.window).chain(&self.waiting);
+        let has_window =
+            windows.any(|w| w.toplevel().is_some_and(|toplevel| is_its(toplevel.wl_surface())));
+        let has_panel = self.screens.iter().any(|screen| {
+            layer_map_for_output(&screen.output).layers().any(|l| is_its(l.wl_surface()))
+        });
+        !has_window && !has_panel
+    }
+
+    // ponytail: outside of a request, the library finishes this only when the
+    // next message from any app arrives. The panel is off the screen already.
+    pub fn disconnect_app(&mut self, app: &Client) {
+        info!("a panel did not want to close, disconnecting it");
+        let reason = DisconnectReason::ConnectionClosed;
+        self.dh.backend_handle().kill_client(app.id(), reason);
     }
 
     fn on_button(&mut self, button: u32, state: ButtonState, time: InputTime) {

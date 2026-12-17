@@ -339,6 +339,13 @@ impl WlrLayerShellHandler for Jelly {
         let Some(output) = wanted.or(focused.map(|s| s.output.clone())) else {
             return surface.send_close();
         };
+        if let Some(app) = surface.wl_surface().client()
+            && self.just_dismissed(&app)
+            && self.shows_nothing(&app)
+        {
+            self.disconnect_app(&app);
+            return;
+        }
         let layer = LayerSurface::new(surface, namespace);
         if let Err(error) = layer_map_for_output(&output).map_layer(&layer) {
             warn!("could not add a panel: {error}");

@@ -8,7 +8,7 @@ use smithay::{
     utils::{Logical, Size, Transform},
 };
 
-const MAX_CACHED: usize = 64;
+const MAX_CACHED: usize = 128;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {

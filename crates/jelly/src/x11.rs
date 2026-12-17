@@ -2,6 +2,10 @@
 //! crashes, the session goes on.
 
 use std::{
+    os::{
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr, UnixStream},
+    },
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -22,9 +26,15 @@ pub fn start(jelly: &mut Jelly) {
     if !std::env::split_paths(&path).any(|dir| dir.join(PROGRAM).is_file()) {
         return warn!("X11 apps will not work: {PROGRAM} is not installed");
     }
+    // Some X servers have lost their file, but still listen on the name.
+    let listens = |n: &u32| {
+        let name = SocketAddr::from_abstract_name(format!("/tmp/.X11-unix/X{n}"));
+        name.and_then(|name| UnixStream::connect_addr(&name)).is_ok()
+    };
     let free = |n: &u32| {
         !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
             && !Path::new(&format!("/tmp/.X{n}-lock")).exists()
+            && !listens(n)
     };
     let Some(number) = (0..100).find(free) else { return warn!("no X11 display is free") };
     let display = format!(":{number}");

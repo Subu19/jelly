@@ -41,14 +41,15 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{IsAlive, Logical, Physical, Point, Rectangle, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::{compositor::with_states, shell::wlr_layer::Layer},
 };
 use tracing::{info, warn};
 
 use crate::{
     backend::{Backend, Drawn},
-    state::{Jelly, REFRESH_FALLBACK, Screen, area},
+    label::Labels,
+    state::{Jelly, KeyList, REFRESH_FALLBACK, Screen, area},
 };
 
 render_elements! {
@@ -66,6 +67,9 @@ const RIM_URGENT: [f32; 4] = [0.95, 0.65, 0.2, 1.0];
 const TEXT: [u8; 3] = [215, 220, 232];
 const QUIET: [u8; 3] = [150, 157, 175];
 const RIM_WIDTH: i32 = 2;
+/// The list of keys: size of the text and height of a row.
+const KEY_TEXT: f32 = 15.0;
+const KEY_ROW: i32 = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redraw {
@@ -321,6 +325,33 @@ impl Jelly {
 
         let places: Vec<_> =
             self.placements.iter().rev().filter(|p| p.output == id).copied().collect();
+        let current = self.desktop.current_output() == Some(id);
+        let mut line =
+            |labels: &mut Labels, scene: &mut Vec<Scene>, text: &str, color, at| {
+                let label = labels.get(text, KEY_TEXT, color, screen_area.size.w, scale);
+                scene.extend(label.and_then(|(picture, size)| {
+                    self::picture(renderer, &picture, size, physical(at))
+                }));
+            };
+        if current && self.key_list != KeyList::Hidden {
+            let list = self.config.key_list();
+            let size: Size<i32, Logical> = (620, list.len() as i32 * KEY_ROW + 40).into();
+            let from = corner + (screen_area.size - size).downscale(2).to_point();
+            for (row, (keys, what)) in list.iter().enumerate() {
+                let y = from.y + 20 + row as i32 * KEY_ROW;
+                line(&mut self.labels, &mut scene, keys, TEXT, (from.x + 28, y).into());
+                line(&mut self.labels, &mut scene, what, QUIET, (from.x + 240, y).into());
+            }
+            let back = IRect { x: from.x, y: from.y, w: size.w, h: size.h };
+            scene.push(plain(&self.key_list_id, 0, back, STRIP));
+        } else if current && self.resizing {
+            let size: Size<i32, Logical> = (420, KEY_ROW + 16).into();
+            let x = corner.x + (screen_area.size.w - size.w) / 2;
+            let y = corner.y + screen_area.size.h - size.h - 24;
+            let text = "Resizing:  arrows or J K L ;      Enter  done";
+            line(&mut self.labels, &mut scene, text, TEXT, (x + 28, y + 8).into());
+            scene.push(plain(&self.key_list_id, 0, IRect { x, y, w: size.w, h: size.h }, STRIP));
+        }
         layers(renderer, &mut scene, Layer::Overlay);
         if !self.hides_panels(id) {
             layers(renderer, &mut scene, Layer::Top);
@@ -394,6 +425,7 @@ impl Jelly {
                 (Action::Launcher, "apps"),
                 (Action::Deck, "deck"),
                 (Action::Dismiss, "power"),
+                (Action::Keys, "all keys"),
             ]);
             let label = self.labels.get(&hint, 15.0, QUIET, screen_area.size.w, scale);
             scene.extend(label.and_then(|(picture, size)| {

@@ -180,20 +180,35 @@ esac"#;
 
 pub const DEFAULT_KEYS: &str = "\
 Super+Return = terminal
+Super+D = launcher
 Super+Space = launcher
-Super+Q = close
+Super+B = spawn xdg-open http://
+Super+W = close
+Super+Shift+Q = close
 Super+H = focus left
+Super+Left = focus left
 Super+J = focus down
+Super+Down = focus down
 Super+K = focus up
+Super+Up = focus up
 Super+L = focus right
+Super+Right = focus right
 Super+Shift+H = move left
+Super+Shift+Left = move left
 Super+Shift+J = move down
+Super+Shift+Down = move down
 Super+Shift+K = move up
+Super+Shift+Up = move up
 Super+Shift+L = move right
+Super+Shift+Right = move right
 Super+Ctrl+H = resize left
 Super+Ctrl+J = resize down
 Super+Ctrl+K = resize up
 Super+Ctrl+L = resize right
+Super+R = resize-mode
+Super+E = turn-split
+Alt+Tab = focus-next
+Super+Tab = workspace-next
 Super+1 = workspace 1
 Super+2 = workspace 2
 Super+3 = workspace 3
@@ -203,6 +218,7 @@ Super+6 = workspace 6
 Super+7 = workspace 7
 Super+8 = workspace 8
 Super+9 = workspace 9
+Super+0 = workspace 10
 Super+Shift+1 = send 1
 Super+Shift+2 = send 2
 Super+Shift+3 = send 3
@@ -212,22 +228,31 @@ Super+Shift+6 = send 6
 Super+Shift+7 = send 7
 Super+Shift+8 = send 8
 Super+Shift+9 = send 9
+Super+Shift+0 = send 10
 Super+F = fullscreen
 Super+T = float
 Super+Shift+T = focus-layer
 Super+S = deck
-Super+Shift+S = deck-move
+Super+- = deck
+Super+Shift+- = deck-move
+Ctrl+Alt+S = deck-move
 Super+] = stack-next
 Super+[ = stack-prev
 Super+Shift+] = stack-into
 Super+Shift+[ = stack-out
 Super+Escape = dismiss
-Super+Shift+Escape = lock
-Super+P = screenshot
+Super+Shift+P = power
+Super+Shift+E = power
+Super+Shift+O = lock
+Super+/ = keys
 Print = screenshot
-XF86AudioRaiseVolume = spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+
-XF86AudioLowerVolume = spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+Super+Print = screenshot
+Shift+Print = screenshot
+Super+Shift+S = screenshot
+XF86AudioRaiseVolume = spawn wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 10%+
+XF86AudioLowerVolume = spawn wpctl set-volume @DEFAULT_AUDIO_SINK@ 10%-
 XF86AudioMute = spawn wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+XF86AudioMicMute = spawn wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
 XF86MonBrightnessUp = spawn brightnessctl set 5%+
 XF86MonBrightnessDown = spawn brightnessctl set 5%-";
 
@@ -282,9 +307,66 @@ impl Config {
     /// The keys for some actions with a short word for each, to show on
     /// screen. Actions without a key are left out.
     pub fn hints(&self, actions: &[Action]) -> Vec<(String, &'static str)> {
-        let binding = |action: &Action| self.keys.values().find(|b| b.action == *action);
-        let hint = |action: &Action| binding(action).map(|b| (b.label.clone(), word(action)));
+        let hint = |action: &Action| Some((self.label_of(action)?.to_string(), word(action)));
         actions.iter().filter_map(hint).collect()
+    }
+
+    /// The easiest keys for an action: few modifiers, and rather a letter.
+    fn label_of(&self, action: &Action) -> Option<&str> {
+        let letter = |key: u32| char::from_u32(key).is_some_and(|c| c.is_ascii_lowercase());
+        let effort = |chord: &Chord| {
+            let modifiers = [chord.logo, chord.ctrl, chord.alt, chord.shift];
+            (modifiers.iter().filter(|on| **on).count(), !letter(chord.key))
+        };
+        let found = self.keys.iter().filter(|(_, b)| b.action == *action);
+        found.min_by_key(|(chord, _)| effort(chord)).map(|(_, b)| b.label.as_str())
+    }
+
+    /// Every key worth knowing with what it does, for the list on screen.
+    pub fn key_list(&self) -> Vec<(String, &'static str)> {
+        use Action::*;
+        use Direction::{Down, Left, Right, Up};
+        let rows: [(&[Action], &str); 24] = [
+            (&[Terminal], "terminal"),
+            (&[Launcher], "apps"),
+            (&[Close], "close the window"),
+            (&[Dismiss], "put away what is open, or power menu"),
+            (&[Focus(Left), Focus(Down), Focus(Up), Focus(Right)], "focus"),
+            (&[FocusNext], "next window"),
+            (&[Move(Left), Move(Down), Move(Up), Move(Right)], "move the window"),
+            (&[ResizeMode], "resize"),
+            (&[TurnSplit], "side by side, or one above the other"),
+            (&[Fullscreen], "fullscreen"),
+            (&[Float], "floating window, or tile"),
+            (&[FocusLayer], "between floating windows and tiles"),
+            (&[Workspace(1), Workspace(2), Workspace(3)], "... go to a workspace"),
+            (&[SendToWorkspace(1), SendToWorkspace(2), SendToWorkspace(3)], "... send there"),
+            (&[WorkspaceNext], "next workspace"),
+            (&[Deck], "deck, then its next card"),
+            (&[DeckMove], "into the deck, or out of it"),
+            (&[StackInto], "stack onto the neighbour"),
+            (&[StackOut], "take out of the stack"),
+            (&[StackPrev, StackNext], "flip through the stack"),
+            (&[Screenshot], "screenshot"),
+            (&[Power], "power menu"),
+            (&[Keys], "keep this list open"),
+            (&[Quit], "quit Jelly"),
+        ];
+        let row = |(actions, what): &(&[Action], &'static str)| {
+            let labels: Vec<_> = actions.iter().filter_map(|a| self.label_of(a)).collect();
+            let (first, rest) = labels.split_first()?;
+            let start = &first[..first.rfind('+').map_or(0, |at| at + 1)];
+            let mut keys = first.to_string();
+            for label in rest {
+                keys += " ";
+                keys += label.strip_prefix(start).unwrap_or(label);
+            }
+            Some((keys, *what))
+        };
+        let mut list: Vec<_> = rows.iter().filter_map(row).collect();
+        list.push(("Ctrl+Alt+Backspace".into(), "quit Jelly at once"));
+        list.push(("Ctrl+Alt+F1".into(), "back to another session"));
+        list
     }
 }
 
@@ -307,6 +389,12 @@ fn word(action: &Action) -> &'static str {
         Action::Move(_) => "move",
         Action::Resize(_) => "resize",
         Action::FocusLayer => "tiles or floating",
+        Action::FocusNext => "next window",
+        Action::WorkspaceNext => "next workspace",
+        Action::TurnSplit => "turn the split",
+        Action::Power => "power",
+        Action::ResizeMode => "resize",
+        Action::Keys => "keys",
         Action::Close => "close",
         Action::Workspace(_) => "workspace",
         Action::SendToWorkspace(_) => "send to workspace",
@@ -336,8 +424,14 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 16] = [
+const PLAIN: [(&str, Action); 22] = [
     ("focus-layer", Action::FocusLayer),
+    ("focus-next", Action::FocusNext),
+    ("workspace-next", Action::WorkspaceNext),
+    ("turn-split", Action::TurnSplit),
+    ("power", Action::Power),
+    ("resize-mode", Action::ResizeMode),
+    ("keys", Action::Keys),
     ("close", Action::Close),
     ("fullscreen", Action::Fullscreen),
     ("float", Action::Float),
@@ -440,7 +534,8 @@ mod tests {
         assert_eq!(action(&config, "Super+H"), Some(Action::Focus(Direction::Left)));
         assert_eq!(action(&config, "Super+Shift+3"), Some(Action::SendToWorkspace(3)));
         assert_eq!(action(&config, "Super+Escape"), Some(Action::Dismiss));
-        assert_eq!(action(&config, "Super+Print"), None);
+        assert_eq!(action(&config, "Super+0"), Some(Action::Workspace(10)));
+        assert_eq!(action(&config, "Super+Q"), None);
     }
 
     #[test]
@@ -498,11 +593,33 @@ mod tests {
     }
 
     #[test]
+    fn the_list_names_the_easiest_keys() {
+        let find = |config: &str, what: &str| {
+            let list = parse(config).unwrap().key_list();
+            list.into_iter().find(|(_, w)| *w == what).map(|(keys, _)| keys)
+        };
+        assert_eq!(find("", "close the window").unwrap(), "Super+W");
+        assert_eq!(find("", "apps").unwrap(), "Super+D");
+        assert_eq!(find("", "focus").unwrap(), "Super+H J K L");
+        assert_eq!(find("", "screenshot").unwrap(), "Print");
+        assert_eq!(find("[keys]\n\"Super+Tab\" = \"none\"", "next workspace"), None);
+        let moved =
+            "[keys]\n\"Super+H\" = \"none\"\n\"Super+Left\" = \"none\"\n\"Alt+A\" = \"focus left\"";
+        assert_eq!(find(moved, "focus").unwrap(), "Alt+A Super+J Super+K Super+L");
+    }
+
+    #[test]
     fn every_action_has_a_default_key() {
         let config = parse("").unwrap();
         let dirs = [Direction::Left, Direction::Right, Direction::Up, Direction::Down];
         let mut wanted = vec![
             Action::FocusLayer,
+            Action::FocusNext,
+            Action::WorkspaceNext,
+            Action::TurnSplit,
+            Action::Power,
+            Action::ResizeMode,
+            Action::Keys,
             Action::Close,
             Action::Fullscreen,
             Action::Float,
@@ -521,7 +638,7 @@ mod tests {
         for dir in dirs {
             wanted.extend([Action::Focus(dir), Action::Move(dir), Action::Resize(dir)]);
         }
-        for n in 1..=9 {
+        for n in 1..=10 {
             wanted.extend([Action::Workspace(n), Action::SendToWorkspace(n)]);
         }
         for action in wanted {

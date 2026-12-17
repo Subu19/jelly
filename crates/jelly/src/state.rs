@@ -134,6 +134,16 @@ pub struct ClientState {
 
 impl ClientData for ClientState {}
 
+/// The list of keys on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyList {
+    Hidden,
+    /// For as long as Super is down.
+    WhileHeld,
+    /// Until the next key.
+    Open,
+}
+
 pub struct Jelly {
     pub handle: LoopHandle<'static, Jelly>,
     pub signal: LoopSignal,
@@ -165,6 +175,12 @@ pub struct Jelly {
     pub key_repeat: KeyRepeat<Jelly>,
     /// Keys that triggered an action and are still down.
     pub held: Vec<(Keycode, Option<Action>)>,
+    /// Plain keys resize the focused window.
+    pub resizing: bool,
+    pub key_list: KeyList,
+    /// Runs while Super is held alone, before the list of keys shows.
+    pub super_timer: Option<RegistrationToken>,
+    pub key_list_id: Id,
     pub cursor: CursorImageStatus,
     pub cursors: Cursors,
     /// What apps last heard about the pointer: the surface under it and where
@@ -173,6 +189,8 @@ pub struct Jelly {
     pub drag_icon: Option<WlSurface>,
     /// The user took the shortcuts and the pointer back from this surface.
     pub let_go: Option<WlSurface>,
+    /// The app whose panel the user closed last, and when.
+    pub dismissed: Option<(Client, Instant)>,
     pub pointer_hint: Option<(WlSurface, Point<f64, Logical>)>,
 
     pub labels: Labels,
@@ -287,11 +305,16 @@ impl Jelly {
             pointer,
             key_repeat: KeyRepeat::new(handle.clone()),
             held: Vec::new(),
+            resizing: false,
+            key_list: KeyList::Hidden,
+            super_timer: None,
+            key_list_id: Id::new(),
             cursor: CursorImageStatus::default_named(),
             cursors: Cursors::new(),
             under_pointer: None,
             drag_icon: None,
             let_go: None,
+            dismissed: None,
             pointer_hint: None,
             labels: Labels::new(),
             perf: Perf::default(),
