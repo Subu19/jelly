@@ -143,6 +143,23 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
     ),
 ];
 
+/// The group of the setting at `index` in [`all`].
+pub fn group_of(index: usize) -> usize {
+    let mut seen = 0;
+    for (group, (_, settings)) in GROUPS.iter().enumerate() {
+        seen += settings.len();
+        if index < seen {
+            return group;
+        }
+    }
+    GROUPS.len() - 1
+}
+
+/// Where a group starts in [`all`].
+pub fn first_of(group: usize) -> usize {
+    GROUPS.iter().take(group).map(|(_, settings)| settings.len()).sum()
+}
+
 /// Every setting in order, as the list shows them.
 pub fn all() -> impl Iterator<Item = &'static Setting> {
     GROUPS.iter().flat_map(|(_, settings)| settings.iter())
@@ -252,6 +269,20 @@ mod tests {
 
     fn find(label: &str) -> &'static Setting {
         all().find(|s| s.label == label).unwrap()
+    }
+
+    #[test]
+    fn every_setting_has_its_group() {
+        let count = all().count();
+        assert_eq!(group_of(0), 0);
+        assert_eq!(group_of(count - 1), GROUPS.len() - 1);
+        for group in 0..GROUPS.len() {
+            assert_eq!(group_of(first_of(group)), group);
+        }
+        let second = GROUPS[0].1.len();
+        assert_eq!(first_of(1), second);
+        assert_eq!(group_of(second - 1), 0);
+        assert_eq!(group_of(count + 5), GROUPS.len() - 1, "past the end stays in the last");
     }
 
     #[test]

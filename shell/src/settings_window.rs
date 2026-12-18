@@ -9,11 +9,13 @@ use gpui::{
 
 use crate::{
     settings::{self, Doc, GROUPS, Kind},
-    theme::{color, ink, quiet},
+    theme::{color, faint, icon, icons, ink, quiet},
 };
 
-const WIDTH: f32 = 520.0;
-const HEIGHT: f32 = 740.0;
+const WIDTH: f32 = 800.0;
+const HEIGHT: f32 = 560.0;
+/// The column of groups.
+const COLUMN: f32 = 240.0;
 
 /// Where Jelly reads its config: the folder Jelly says, else the usual one.
 fn config_path() -> Option<PathBuf> {
@@ -55,7 +57,11 @@ impl SettingsView {
         let count = settings::all().count();
         match event.keystroke.key.as_str() {
             "escape" | "q" => cx.quit(),
-            "down" | "j" | "tab" => self.chosen = (self.chosen + 1) % count,
+            "tab" => {
+                let next = (settings::group_of(self.chosen) + 1) % GROUPS.len();
+                self.chosen = settings::first_of(next);
+            }
+            "down" | "j" => self.chosen = (self.chosen + 1) % count,
             "up" | "k" => self.chosen = (self.chosen + count - 1) % count,
             "right" | "l" | "enter" | "space" => return self.change(1, cx),
             "left" | "h" => return self.change(-1, cx),
@@ -65,82 +71,134 @@ impl SettingsView {
     }
 }
 
+/// A picture for each group, in the order of [`GROUPS`].
+const SIGNS: &[&[u8]] = &[icons::PICTURE, icons::DECK, icons::SLEEP];
+
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = match &self.doc {
             Ok(doc) => color(doc.accent()),
             Err(_) => color([0xff, 0xb5, 0x70]),
         };
-        let mut list = div().flex().flex_col().flex_1().gap(px(2.0));
-        let mut at = 0;
-        for (heading, group) in GROUPS {
-            list = list.child(
+        let card_bg = gpui::white().opacity(0.07);
+        let open = settings::group_of(self.chosen);
+        // The column of groups. The open one is the colour of the card and
+        // touches it: a bridge from the name to what it holds.
+        let mut column =
+            div().w(px(COLUMN)).flex_none().flex().flex_col().gap(px(4.0)).pt(px(52.0));
+        for (group, (heading, _)) in GROUPS.iter().enumerate() {
+            let here = group == open;
+            let sign = SIGNS.get(group).copied().unwrap_or(icons::SETTINGS);
+            let tab = div()
+                .id(("group", group))
+                .h(px(44.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .pl(px(14.0))
+                .rounded_l(px(16.0))
+                .child(icon(sign, 18.0, if here { accent } else { quiet() }))
+                .child(div().truncate().child(*heading))
+                .text_color(if here { ink() } else { quiet() })
+                .when(here, |tab| tab.bg(card_bg))
+                .when(!here, |tab| {
+                    tab.rounded_r(px(16.0)).mr(px(10.0)).hover(|tab| tab.bg(faint()))
+                })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.chosen = settings::first_of(group);
+                    cx.notify();
+                }));
+            column = column.child(tab);
+        }
+        let first = settings::first_of(open);
+        let mut card = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(12.0))
+            .rounded(px(22.0))
+            .when(open == 0, |card| card.rounded_tl(px(0.0)))
+            .bg(card_bg)
+            .child(
                 div()
-                    .pt(px(14.0))
-                    .pb(px(4.0))
-                    .px(px(14.0))
-                    .text_size(px(12.5))
-                    .text_color(quiet())
-                    .child(*heading),
+                    .px(px(10.0))
+                    .pt(px(4.0))
+                    .pb(px(8.0))
+                    .text_size(px(20.0))
+                    .child(GROUPS[open].0),
             );
-            for setting in group.iter() {
-                let index = at;
-                at += 1;
-                let chosen = index == self.chosen;
-                let shown = match &self.doc {
-                    Ok(doc) => doc.shown(setting),
-                    Err(_) => String::new(),
-                };
-                let swatch = matches!(setting.kind, Kind::Color(_)).then(|| {
-                    let rgb = u32::from_str_radix(shown.trim_start_matches('#'), 16).unwrap_or(0);
-                    let rgb = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
-                    div().size(px(14.0)).rounded(px(7.0)).bg(color(rgb))
-                });
-                let arrows = if chosen { quiet() } else { quiet().opacity(0.0) };
-                let value = div()
+        for (n, setting) in GROUPS[open].1.iter().enumerate() {
+            let index = first + n;
+            let chosen = index == self.chosen;
+            let shown = match &self.doc {
+                Ok(doc) => doc.shown(setting),
+                Err(_) => String::new(),
+            };
+            let swatch = matches!(setting.kind, Kind::Color(_)).then(|| {
+                let rgb = u32::from_str_radix(shown.trim_start_matches('#'), 16).unwrap_or(0);
+                let rgb = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+                div().size(px(14.0)).rounded(px(7.0)).bg(color(rgb))
+            });
+            let arrows = if chosen { quiet() } else { quiet().opacity(0.0) };
+            let value = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().text_color(arrows).child("‹"))
+                .children(swatch)
+                .child(SharedString::from(shown))
+                .child(div().text_color(arrows).child("›"));
+            card = card.child(
+                div()
+                    .id(("setting", index))
+                    .h(px(42.0))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(div().text_color(arrows).child("‹"))
-                    .children(swatch)
-                    .child(SharedString::from(shown))
-                    .child(div().text_color(arrows).child("›"));
-                list = list.child(
-                    div()
-                        .id(("setting", index))
-                        .h(px(40.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(14.0))
-                        .rounded(px(14.0))
-                        .when(chosen, |row| row.bg(accent.opacity(0.2)))
-                        .child(setting.label)
-                        .child(value)
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                    .justify_between()
+                    .px(px(12.0))
+                    .rounded(px(14.0))
+                    .when(chosen, |row| row.bg(accent.opacity(0.2)))
+                    .when(!chosen, |row| row.hover(|row| row.bg(faint())))
+                    .child(setting.label)
+                    .child(value)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.chosen = index;
+                        view.change(1, cx);
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |view, _, _, cx| {
                             view.chosen = index;
-                            view.change(1, cx);
-                        })),
-                );
-            }
+                            view.change(-1, cx);
+                        }),
+                    ),
+            );
         }
         let hint = match (&self.doc, &self.note) {
             (Err(error), _) => format!("the config has a mistake, fix it first: {error}"),
             (_, Some(note)) => note.clone(),
-            _ => "↑ ↓ choose      ← → change      Esc close".into(),
+            _ => "↑ ↓ choose      ← → change      Tab next group      Esc close".into(),
         };
+        let title = div().px(px(14.0)).pt(px(2.0)).text_size(px(22.0)).child("Settings");
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
             .flex()
             .flex_col()
+            .gap(px(10.0))
             .p(px(14.0))
             .bg(gpui::black().opacity(0.35))
             .text_size(px(15.0))
             .text_color(ink())
-            .child(div().px(px(14.0)).pt(px(4.0)).text_size(px(22.0)).child("Settings"))
-            .child(list)
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .child(column.child(title.absolute().top(px(0.0))).relative())
+                    .child(card),
+            )
             .child(
                 div()
                     .px(px(14.0))
