@@ -2,7 +2,13 @@
 //! comes from `pages.rs`; this draws it and makes it work with the keys,
 //! the mouse and the touchpad.
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent, MouseButton,
@@ -124,7 +130,8 @@ pub struct ControlView {
     /// The button under a press: its glass swells.
     pressing: Option<(usize, usize)>,
     /// A slider's level as moved, before the system says it again.
-    held: HashMap<usize, f32>,
+    /// Levels the user set, kept over what the system says until it agrees.
+    held: HashMap<usize, (f32, Instant)>,
     requests: crate::link::Requests,
     knobs: Knobs,
     /// What the compositor was told last.
@@ -147,7 +154,7 @@ impl ControlView {
         let seen = cx.observe(&model, |view, _, cx| {
             // The system says how things are now.
             if view.dragging.is_none() {
-                view.held.clear();
+                view.prune(cx);
             }
             cx.notify();
         });
@@ -236,7 +243,7 @@ impl ControlView {
             let ask = Line::Ask { ssid: ssid.clone(), typed: self.typed.chars().count() };
             lines.insert(at.map_or(lines.len(), |at| at + 1), ask);
         }
-        for (at, level) in &self.held {
+        for (at, (level, _)) in &self.held {
             if let Some(Line::Slider { level: shown, .. }) = lines.get_mut(*at) {
                 *shown = *level;
             }
@@ -326,7 +333,7 @@ impl ControlView {
     // them if a slow tool ever shows up here.
     fn slide(&mut self, at: usize, to: &Slide, level: f32, cx: &mut Context<Self>) {
         let level = level.clamp(0.0, 1.0);
-        let before = self.held.insert(at, level);
+        let before = self.held.insert(at, (level, Instant::now())).map(|(b, _)| b);
         if before.is_some_and(|b| (b * 100.0).round() == (level * 100.0).round()) {
             return;
         }
@@ -432,7 +439,34 @@ impl ControlView {
 
     fn let_go(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         (self.dragging, self.pressing) = (None, None);
+        // If the system never reports back, the level is let go anyway.
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(HOLD).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.dragging.is_none() {
+                    view.prune(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    /// Forgets the levels the system now agrees with, or that waited long.
+    fn prune(&mut self, cx: &mut Context<Self>) {
+        let held = std::mem::take(&mut self.held);
+        let lines = self.lines(cx);
+        self.held = held
+            .into_iter()
+            .filter(|(at, (level, when))| {
+                let system = match lines.get(*at) {
+                    Some(Line::Slider { level, .. }) => Some(*level),
+                    _ => None,
+                };
+                still_held(*level, system, when.elapsed())
+            })
+            .collect();
     }
 
     fn page_to(&mut self, page: usize, cx: &mut Context<Self>) {
@@ -919,13 +953,6 @@ impl ControlView {
                 .child(SharedString::from(*name))
                 .text_color(if here { ink() } else { quiet() })
                 .on_click(cx.listener(move |view, _, _, cx| view.page_to(i, cx)));
-            // The chosen page sits under clear glass that springs to it.
-            let row = row.when(here, |row| {
-                row.child(spot(&self.knobs, |b| {
-                    let (x, y, w, h) = edges(b);
-                    [x, y, w, h, CLEAR]
-                }))
-            });
             nav = nav.child(row);
         }
         nav
@@ -1092,5 +1119,28 @@ mod tests {
         assert_eq!(clip([10.0, 400.0, 40.0, 20.0], seen), None);
         assert_eq!(clip([10.0, 290.0, 40.0, 20.0], seen), Some([10.0, 290.0, 40.0, 10.0]));
         assert_eq!(clip([10.0, 296.0, 40.0, 20.0], seen), None);
+    }
+}
+
+/// How long a level the user let go of waits for the system to agree.
+const HOLD: Duration = Duration::from_millis(1500);
+
+/// A slider shows what the user set, not an older level the system still
+/// reports, until the system agrees or it has waited long enough.
+fn still_held(level: f32, system: Option<f32>, age: Duration) -> bool {
+    age < HOLD && system.is_none_or(|system| (system - level).abs() > 0.015)
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn a_let_go_slider_waits_for_the_system_to_agree() {
+        let young = Duration::from_millis(200);
+        assert!(still_held(0.85, Some(0.40), young), "an old level must not pull it back");
+        assert!(!still_held(0.85, Some(0.852), young), "the system agrees: let it go");
+        assert!(!still_held(0.85, Some(0.40), HOLD), "it never waits forever");
+        assert!(still_held(0.85, None, young));
     }
 }
