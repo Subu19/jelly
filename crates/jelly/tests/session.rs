@@ -1795,6 +1795,20 @@ fn the_real_shell_opens_files_as_a_window() {
     let _ = std::fs::remove_dir_all(xdg);
 }
 
+const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
 /// Pictures of the shell for a person to look at, not a check: Settings,
 /// panels, Files, the launcher and a notice, over a light, a dark and a busy
 /// wallpaper, saved to `/tmp/jelly-ui/`. Needs a built `jelly-shell` in
@@ -1826,9 +1840,13 @@ fn pictures_of_the_shell() {
         let wall = std::env::temp_dir().join(format!("jelly-ui-{name}-{}.png", std::process::id()));
         image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb(paint(x, y))).save(&wall).unwrap();
         // A bus of its own, so a notice can be sent and the live session
-        // never hears of it.
+        // never hears of it; with no services to start, so nothing of the
+        // user's (the portal, say) is woken on it.
+        let conf = std::env::temp_dir().join(format!("jelly-ui-bus-{}.conf", std::process::id()));
+        std::fs::write(&conf, BUS).unwrap();
         let mut bus = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
+            .arg(format!("--config-file={}", conf.display()))
+            .args(["--nofork", "--print-address=1"])
             .stdout(std::process::Stdio::piped())
             .spawn()
             .ok();
