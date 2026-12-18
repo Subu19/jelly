@@ -69,7 +69,7 @@ nothing else depends on it.
 |---|---|
 | Super+D or Super+Space | the launcher: apps, sums like `6*7`, `>` runs a command |
 | Super+Enter, Super+B | terminal, browser |
-| Super+Y, Super+Shift+Y | the files sheet, files in yazi |
+| Super+Y, Super+Shift+Y | the Files window, files in yazi |
 | Super+Ctrl+W, Super+Ctrl+B | Wi-Fi, Bluetooth |
 | Super+, | settings |
 | Super+W or Super+Shift+Q | close the window |
@@ -210,7 +210,15 @@ right there. They use NetworkManager and BlueZ.
 Settings (Super+,) changes the look, accent, keyboard, touchpad and idle
 times in `config.toml`, keeping your comments, and Jelly applies them at once.
 
-yazi is not installed by Jelly (`sudo pacman -S yazi`); the files sheet needs nothing.
+Files (Super+Y) is a window on the same glass: it floats, tiles and closes
+like any other, and Super+Y again brings it forward. Arrows or H J K L move,
+Enter or L opens, Backspace or H goes up, `~` or Home goes home. Typing jumps
+to the first name that starts with it (capitals too, since plain H J K L
+move); `/` filters, Escape clears. Ctrl+H shows hidden files, Ctrl+S sorts by
+name, size or date, Ctrl+C copies the path, Ctrl+T opens a terminal there,
+Delete moves to the trash. Click the path bar to go back up.
+
+yazi is not installed by Jelly (`sudo pacman -S yazi`); the Files window needs nothing.
 
 ## Settings
 

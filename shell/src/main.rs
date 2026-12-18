@@ -31,7 +31,7 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Render, SharedString, Size, Window,
+    App, AppContext, Bounds, Context, Entity, Render, SharedString, Size, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     point, px,
@@ -39,7 +39,8 @@ use gpui::{
 use jelly_core::{
     desktop::Adjust,
     ipc::{
-        BUBBLE, CENTRE, DROP, MonitorState, PILL, Panel, SHOT, STATUS, State, TOOLS, WORKSPACES,
+        BUBBLE, CENTRE, DROP, MonitorState, PILL, Panel, Request, SHOT, STATUS, State, TOOLS,
+        WORKSPACES,
     },
 };
 
@@ -50,7 +51,7 @@ use crate::{
     device::{Battery, Flash},
     link::{News, Requests},
     media::Track,
-    notices::{Closed, Notice},
+    notices::{Closed, Notice, Told, Urgency},
     panel::PanelView,
     pill::{DropView, PillView},
     theme::{PILL_HEIGHT, TOP},
@@ -60,9 +61,6 @@ use crate::{
 const PEEK: Duration = Duration::from_secs(6);
 /// How long sound and light stay in the pill.
 const FLASH: Duration = Duration::from_millis(1400);
-const PAST: usize = 50;
-/// Notices on screen at once.
-pub const NOTICES: usize = 3;
 
 /// Everything the shell knows.
 pub struct Model {
@@ -76,16 +74,16 @@ pub struct Model {
     /// Counts them, so an old timer does not end a new one.
     flashes: u64,
     pub track: Option<Track>,
-    /// On screen, the newest first.
-    pub notices: Vec<Notice>,
-    pub past: Vec<Notice>,
+    /// Notices on screen and in the list.
+    pub shelf: notices::Shelf,
     pub copies: Vec<(copies::Copy, std::time::SystemTime)>,
     /// Puts a copy back on the clipboard.
     pub keeper: copies::Keeper,
     pub apps: Vec<AppEntry>,
     pub radios: radio::Radios,
     pub system: system::System,
-    /// Do not disturb: new notices wait in the list unless urgent.
+    /// Do not disturb: new notices wait in the list unless critical.
+    /// Kept across restarts: see `set_quiet`.
     pub quiet: bool,
     /// Some app records from the microphone.
     pub listening: bool,
@@ -116,6 +114,9 @@ pub struct Model {
     bubble_opens: bool,
     /// The screenshot tool, while it is up.
     shot: Option<Entity<shot::Shot>>,
+    /// The Files window, and whether it is on its way.
+    files: Option<WindowHandle<files::FilesView>>,
+    files_opens: bool,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -123,7 +124,6 @@ pub struct Model {
 enum Open {
     List(WindowHandle<PanelView>),
     Controls(WindowHandle<ControlView>),
-    Files(WindowHandle<files::FilesView>),
 }
 
 impl Open {
@@ -131,7 +131,6 @@ impl Open {
         match self {
             Open::List(open) => open.update(cx, |_, _, _| ()).is_ok(),
             Open::Controls(open) => open.update(cx, |_, _, _| ()).is_ok(),
-            Open::Files(open) => open.update(cx, |_, _, _| ()).is_ok(),
         }
     }
 }
@@ -215,6 +214,7 @@ impl Model {
                 self.keep_pills(cx);
             }
             News::Open(panel) => return self.open_panel(panel, cx),
+            News::Files => return self.open_files(cx),
             News::Adjust(what) => return self.adjust(what),
             News::Clock(clock) => self.clock = clock.into(),
             News::Battery(battery) => {
@@ -226,9 +226,8 @@ impl Model {
                             app: "Battery".into(),
                             title: "Battery is almost empty".into(),
                             body: format!("{:.0} percent left", battery.level * 100.0),
-                            actions: Vec::new(),
-                            urgent: true,
-                            stays: None,
+                            urgency: Urgency::Critical,
+                            ..Notice::default()
                         },
                         cx,
                     );
@@ -280,7 +279,10 @@ impl Model {
             }
             News::Frozen(path) => return self.start_shot(path, cx),
             News::Notice(notice) => self.add_notice(notice, cx),
-            News::CloseNotice(id) => self.close_notice(id, None, Closed::Asked, cx),
+            News::CloseNotice(id) => {
+                let told = self.shelf.close(id, Closed::Asked);
+                self.tell_apps(told, cx);
+            }
             News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
@@ -543,7 +545,7 @@ impl Model {
                 Anchor::TOP | Anchor::RIGHT
             }
             // The settings sheet floats in the middle of the screen.
-            Panel::Settings | Panel::Files => Anchor::empty(),
+            Panel::Settings => Anchor::empty(),
             // On an empty workspace the master is in the middle, and the
             // launcher grows out of it there.
             _ if self.state.monitors.iter().any(|m| m.focused && m.bare) => Anchor::empty(),
@@ -561,9 +563,6 @@ impl Model {
                     let page = std::mem::take(&mut self.settings_page);
                     open.update(cx, |view, window, cx| view.show(panel, page, window, cx)).is_ok()
                 }
-                Open::Files(open) if panel == Panel::Files => {
-                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
-                }
                 _ => false,
             };
             if shown {
@@ -573,7 +572,6 @@ impl Model {
             let _ = match open {
                 Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
                 Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
-                Open::Files(open) => open.update(cx, |_, window, _| window.remove_window()),
             };
         }
         if std::mem::replace(&mut self.panel_opens, true) {
@@ -584,7 +582,6 @@ impl Model {
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
             size: match panel {
-                Panel::Files => files::SIZE,
                 _ if controls(panel) => controls::size(panel, &[]),
                 _ => panel::size(panel),
             },
@@ -595,19 +592,6 @@ impl Model {
             anchor,
             side: if anchor == Anchor::TOP { 0.0 } else { 12.0 },
         };
-        if panel == Panel::Files {
-            let view = {
-                let model = model.clone();
-                move |window: &mut Window, cx: &mut Context<files::FilesView>| {
-                    files::FilesView::new(model, window, cx)
-                }
-            };
-            return open(surface, cx, view, move |window, cx| {
-                model.update(cx, |model, _| {
-                    (model.panel, model.panel_opens) = (Some(Open::Files(window)), false);
-                });
-            });
-        }
         if controls(panel) {
             let view = {
                 let model = model.clone();
@@ -634,6 +618,60 @@ impl Model {
         });
     }
 
+    /// Files is a window like any other: it floats, tiles and closes like
+    /// one. There is one: asked again, it comes to the front.
+    fn open_files(&mut self, cx: &mut Context<Self>) {
+        if self.files_opens {
+            return;
+        }
+        if let Some(window) = self.files
+            && window.update(cx, |_, _, _| ()).is_ok()
+        {
+            let shown = self.state.windows.iter().find(|w| w.app_id == files::APP_ID);
+            if let Some(shown) = shown {
+                self.requests.send(Request::FocusWindow(shown.id));
+            }
+            return;
+        }
+        self.files_opens = true;
+        let (requests, keeper, (w, h)) = (self.requests.clone(), self.keeper.clone(), files::SIZE);
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Files".into()),
+                    ..TitlebarOptions::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: Size::new(px(w), px(h)),
+                })),
+                kind: WindowKind::Normal,
+                app_id: Some(files::APP_ID.into()),
+                // See-through, with Jelly's glass behind.
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..WindowOptions::default()
+            },
+            move |window, cx| cx.new(|cx| files::FilesView::new(requests, keeper, window, cx)),
+        );
+        cx.spawn(async move |model, cx| {
+            let opened = opened.await;
+            let _ = model.update(cx, |model, cx| {
+                model.files_opens = false;
+                match opened {
+                    Ok(window) => model.files = Some(window),
+                    // Unlike a bar, not worth losing the shell over.
+                    Err(error) => {
+                        log::error!("could not open Files: {error}");
+                        let icon = crate::theme::icons::FOLDER;
+                        let flash = Flash { icon, level: None, text: "Files did not open".into() };
+                        model.hear(News::Flash(flash), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn adjust(&mut self, what: Adjust) {
         let (tell, track) = (self.tell.clone(), self.track.clone());
         std::thread::spawn(move || match what {
@@ -647,55 +685,43 @@ impl Model {
         });
     }
 
-    fn add_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
+    fn add_notice(&mut self, mut notice: Notice, cx: &mut Context<Self>) {
         let id = notice.id;
-        self.past.retain(|known| known.id != id);
-        self.past.insert(0, notice.clone());
-        self.past.truncate(PAST);
-        self.notices.retain(|known| known.id != id);
-        if self.quiet && !notice.urgent {
-            return;
-        }
-        if let Some(stays) = notice.stays {
-            let same = notice.clone();
+        notices::find_icon(&mut notice, &self.apps);
+        let added = self.shelf.add(notice, self.quiet);
+        if let Some((stays, turn)) = added.timer {
             cx.spawn(async move |model, cx| {
                 cx.background_executor().timer(stays).await;
                 let _ = model.update(cx, |model, cx| {
-                    // A newer one with the same number has its own timer.
-                    if model.notices.contains(&same) {
-                        model.close_notice(id, None, Closed::TimedOut, cx);
+                    let told = model.shelf.expire(id, turn);
+                    model.tell_apps(told, cx);
+                });
+            })
+            .detach();
+        }
+        if added.peek {
+            // The pill grows to show it, then shrinks back into a bell.
+            // A notice replaced by a newer one keeps its number: only the
+            // newest peek's timer may end it.
+            self.peek = Some(id);
+            self.peeks += 1;
+            let count = self.peeks;
+            cx.spawn(async move |model, cx| {
+                cx.background_executor().timer(PEEK).await;
+                let _ = model.update(cx, |model, cx| {
+                    if model.peeks == count {
+                        model.peek = None;
+                        model.keep_bubble(cx);
+                        cx.notify();
                     }
                 });
             })
             .detach();
         }
-        self.notices.insert(0, notice);
-        // The pill grows to show it, then shrinks back into a bell.
-        // A notice replaced by a newer one keeps its number: only the
-        // newest peek's timer may end it.
-        self.peek = Some(id);
-        self.peeks += 1;
-        let count = self.peeks;
-        cx.spawn(async move |model, cx| {
-            cx.background_executor().timer(PEEK).await;
-            let _ = model.update(cx, |model, cx| {
-                if model.peeks == count {
-                    model.peek = None;
-                    model.keep_bubble(cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        while self.notices.len() > NOTICES {
-            // Urgent ones give way last.
-            let at = self.notices.iter().rposition(|n| !n.urgent).unwrap_or(NOTICES);
-            let old = self.notices[at].id;
-            self.close_notice(old, None, Closed::TimedOut, cx);
-        }
-        self.keep_drop(cx);
+        self.tell_apps(added.told, cx);
     }
 
+    /// The user chose one of its actions, or put it away.
     pub fn close_notice(
         &mut self,
         id: u32,
@@ -703,20 +729,47 @@ impl Model {
         closed: Closed,
         cx: &mut Context<Self>,
     ) {
-        let before = self.notices.len();
-        self.notices.retain(|notice| notice.id != id);
-        if self.peek == Some(id) {
+        let told = match action {
+            Some(key) => self.shelf.act(id, &key),
+            None => self.shelf.close(id, closed),
+        };
+        self.tell_apps(told, cx);
+    }
+
+    /// Answers the apps, and fits the pill and the drop to what is left.
+    pub fn tell_apps(&mut self, told: impl IntoIterator<Item = Told>, cx: &mut Context<Self>) {
+        for told in told {
+            // 0 is the shell's own.
+            if let Some(bus) = self.bus.clone().filter(|_| told.id != 0) {
+                std::thread::spawn(move || notices::report(&bus, &told));
+            }
+        }
+        if self.peek.is_some_and(|id| !self.shelf.shown.iter().any(|n| n.id == id)) {
             self.peek = None;
             self.keep_bubble(cx);
         }
-        if before == self.notices.len() && action.is_none() {
-            return;
-        }
-        if let Some(bus) = self.bus.clone().filter(|_| id != 0) {
-            std::thread::spawn(move || notices::report(&bus, id, action.as_deref(), closed));
-        }
         self.keep_drop(cx);
         cx.notify();
+    }
+
+    /// Do not disturb, remembered for the next start.
+    pub fn set_quiet(&mut self, on: bool) {
+        self.quiet = on;
+        let Some(path) = state_path("quiet") else { return };
+        let written = if on {
+            path.parent()
+                .map(std::fs::create_dir_all)
+                .unwrap_or(Ok(()))
+                .and_then(|()| std::fs::write(&path, ""))
+        } else {
+            std::fs::remove_file(&path).or_else(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(error),
+            })
+        };
+        if let Err(error) = written {
+            log::warn!("could not remember do not disturb: {error}");
+        }
     }
 
     /// The pill is covered by a fullscreen window.
@@ -776,7 +829,7 @@ impl Model {
 
     pub fn count_use(&mut self, app: &str) {
         *self.used.entry(app.into()).or_default() += 1;
-        if let Some(path) = used_path()
+        if let Some(path) = state_path("apps.json")
             && let Ok(text) = serde_json::to_string(&self.used)
         {
             let folder = path.parent().map(std::fs::create_dir_all);
@@ -787,10 +840,10 @@ impl Model {
     }
 }
 
-fn used_path() -> Option<PathBuf> {
+fn state_path(name: &str) -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state"));
-    Some(state.or_else(home)?.join("jelly/apps.json"))
+    Some(state.or_else(home)?.join("jelly").join(name))
 }
 
 fn main() {
@@ -829,7 +882,8 @@ fn main() {
             tell.unbounded_send(News::Apps(apps::load()))
         }
     });
-    let used = used_path().and_then(|path| std::fs::read_to_string(path).ok());
+    let quiet = state_path("quiet").is_some_and(|path| path.exists());
+    let used = state_path("apps.json").and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     gpui_platform::application().run(move |cx: &mut App| {
         let model: Entity<Model> = cx.new(|cx| Model {
@@ -843,14 +897,13 @@ fn main() {
             peeks: 0,
             flashes: 0,
             track: None,
-            notices: Vec::new(),
-            past: Vec::new(),
+            shelf: notices::Shelf::default(),
             copies: Vec::new(),
             keeper: keeper.clone(),
             apps: Vec::new(),
             radios: radio::Radios::default(),
             system: system::System::default(),
-            quiet: false,
+            quiet,
             listening: false,
             used,
             requests,
@@ -867,6 +920,8 @@ fn main() {
             bubble: None,
             bubble_opens: false,
             shot: None,
+            files: None,
+            files_opens: false,
             showing: None,
             panel_opens: false,
             settings_page: 0,

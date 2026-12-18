@@ -25,6 +25,8 @@ pub enum News {
     Listening(bool),
     State(State),
     Open(Panel),
+    /// Open the Files window, or bring it forward.
+    Files,
     Adjust(Adjust),
     Clock(String),
     Battery(Battery),
@@ -80,6 +82,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                 Ok(Ok(Event::State(state))) => News::State(state),
                 Ok(Ok(Event::Frozen(path))) => News::Frozen(path),
                 Ok(Ok(Event::Open(panel))) => News::Open(panel),
+                Ok(Ok(Event::Files)) => News::Files,
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
                 Ok(Ok(Event::PictureSaved)) => News::Picture(None),
                 Ok(Ok(Event::PictureFailed(why))) => News::Picture(Some(why)),
