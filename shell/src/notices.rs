@@ -580,6 +580,7 @@ mod tests {
             about: String::new(),
             keywords: String::new(),
             command: String::new(),
+            class: String::new(),
             terminal: false,
             icon: Some("/icons/firefox.svg".into()),
         };

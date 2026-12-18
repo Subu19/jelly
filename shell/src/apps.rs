@@ -13,8 +13,37 @@ pub struct AppEntry {
     pub about: String,
     pub keywords: String,
     pub command: String,
+    /// StartupWMClass, which names its windows when the file id does not.
+    pub class: String,
     pub terminal: bool,
     pub icon: Option<PathBuf>,
+}
+
+/// How well `app_id` of a window names this app: lower is better, `None` is not at all.
+pub fn owns(app: &AppEntry, app_id: &str) -> Option<u8> {
+    let window = app_id.to_lowercase();
+    if window.is_empty() {
+        return None;
+    }
+    let id = app.id.to_lowercase();
+    let id = id.strip_suffix(".desktop").unwrap_or(&id);
+    let last = |name: &str| name.rsplit('.').next().unwrap_or_default().to_string();
+    let exec = app.command.split_whitespace().next().unwrap_or_default();
+    let exec = exec.rsplit('/').next().unwrap_or_default().to_lowercase();
+    if window == id {
+        Some(0)
+    } else if last(&window) == last(id) {
+        Some(1)
+    } else if !app.class.is_empty() && app.class.to_lowercase() == window {
+        Some(2)
+    } else if !exec.is_empty() && exec == window {
+        Some(3)
+    } else if id.len() >= 3 && window.starts_with(&format!("{id}-")) {
+        // `zen-browser` for zen, `code-url-handler` for code.
+        Some(4)
+    } else {
+        None
+    }
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -82,8 +111,14 @@ fn parse(id: &str, text: &str, find_icon: impl Fn(&str) -> Option<PathBuf>) -> O
         id: id.into(),
         name: get("Name").into(),
         about: about.into(),
-        keywords: format!("{} {}", get("Keywords").replace(';', " "), get("GenericName")),
+        keywords: format!(
+            "{} {} {}",
+            get("Keywords").replace(';', " "),
+            get("GenericName"),
+            get("Categories").replace(';', " ")
+        ),
         command: command(get("Exec")),
+        class: get("StartupWMClass").into(),
         terminal: off("Terminal"),
         icon: find_icon(get("Icon")),
     })
@@ -118,29 +153,59 @@ fn icons(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
     found.into_iter().map(|(name, (_, path))| (name, path)).collect()
 }
 
-/// Reads them all. Takes a moment, so not for the main thread.
-pub fn load() -> Vec<AppEntry> {
-    let dirs = data_dirs();
-    let icons = icons(&dirs);
-    let find_icon = |name: &str| {
-        let path = Path::new(name);
-        if path.is_absolute() { Some(path.into()) } else { icons.get(name).cloned() }
-    };
+/// Desktop files below `folder`; a file in a subfolder gets the folder's name in its id
+/// (`kde/app.desktop` is `kde-app.desktop`), as the spec says.
+fn files(folder: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let (path, name) = (file.path(), file.file_name().to_string_lossy().into_owned());
+        if path.is_dir() {
+            files(&path, &format!("{prefix}{name}-"), out);
+        } else if name.ends_with(".desktop") {
+            out.push((format!("{prefix}{name}"), path));
+        }
+    }
+}
+
+/// Whether `TryExec` names something that can run.
+fn installed(program: &str) -> bool {
+    let path = Path::new(program);
+    if path.is_absolute() {
+        return path.exists();
+    }
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&paths).any(|dir| dir.join(program).exists())
+}
+
+/// Reads every desktop file in `dirs`' `applications` folders, earlier folders first.
+fn scan(dirs: &[PathBuf], find_icon: impl Fn(&str) -> Option<PathBuf>) -> Vec<AppEntry> {
     let mut apps: HashMap<String, Option<AppEntry>> = HashMap::new();
     for dir in dirs {
-        let files = std::fs::read_dir(dir.join("applications")).into_iter().flatten().flatten();
-        for file in files {
-            let id = file.file_name().to_string_lossy().into_owned();
-            // The user's own version of a file counts.
-            if id.ends_with(".desktop") && !apps.contains_key(&id) {
-                let text = std::fs::read_to_string(file.path()).unwrap_or_default();
-                apps.insert(id.clone(), parse(&id, &text, find_icon));
+        let mut found = Vec::new();
+        files(&dir.join("applications"), "", &mut found);
+        for (id, path) in found {
+            // The first folder with an id wins, hidden or not.
+            if !apps.contains_key(&id) {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                let try_exec = text.lines().find_map(|line| line.strip_prefix("TryExec="));
+                let gone = try_exec.is_some_and(|program| !installed(program.trim()));
+                apps.insert(id.clone(), parse(&id, &text, &find_icon).filter(|_| !gone));
             }
         }
     }
     let mut apps: Vec<AppEntry> = apps.into_values().flatten().collect();
     apps.sort_by_key(|app| app.name.to_lowercase());
     apps
+}
+
+/// Reads them all. Takes a moment, so not for the main thread. Called again each time the
+/// launcher opens, so an app installed meanwhile shows up.
+pub fn load() -> Vec<AppEntry> {
+    let dirs = data_dirs();
+    let icons = icons(&dirs);
+    scan(&dirs, |name| {
+        let path = Path::new(name);
+        if path.is_absolute() { Some(path.into()) } else { icons.get(name).cloned() }
+    })
 }
 
 #[cfg(test)]
@@ -160,6 +225,74 @@ mod tests {
             assert_eq!(parse("x", &text, |_| None), None, "{hidden}");
         }
         assert!(parse("x", "", |_| None).is_none());
+    }
+
+    fn entry(id: &str, command: &str, class: &str) -> AppEntry {
+        AppEntry {
+            id: id.into(),
+            name: id.into(),
+            about: String::new(),
+            keywords: String::new(),
+            command: command.into(),
+            class: class.into(),
+            terminal: false,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn windows_are_matched_to_their_app() {
+        let zen = entry("zen.desktop", "zen-browser %u", "");
+        let code = entry("code.desktop", "/usr/bin/code --unity-launch", "");
+        let kitty = entry("Alacritty.desktop", "alacritty", "");
+        let flat = entry("org.mozilla.firefox.desktop", "firefox", "");
+        let odd = entry("viewer.desktop", "sh -c view", "Gwenview");
+        for id in ["zen", "Zen", "zen-browser"] {
+            assert!(owns(&zen, id).is_some(), "{id}");
+        }
+        for id in ["code", "Code", "code-url-handler"] {
+            assert!(owns(&code, id).is_some(), "{id}");
+        }
+        assert_eq!(owns(&kitty, "alacritty"), Some(0));
+        assert!(owns(&flat, "firefox").is_some(), "last part of a reverse-DNS id");
+        assert_eq!(owns(&odd, "gwenview"), Some(2), "StartupWMClass");
+        assert_eq!(owns(&code, "zen"), None);
+        assert_eq!(owns(&code, ""), None);
+        assert_eq!(owns(&zen, "z"), None);
+    }
+
+    #[test]
+    fn scanning_finds_new_files_subfolders_and_obeys_overrides_and_hiding() {
+        let root = std::env::temp_dir().join(format!("jelly-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (first, second) = (root.join("a"), root.join("b"));
+        let write = |dir: &Path, name: &str, text: &str| {
+            let path = dir.join("applications").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let app = |name: &str, extra: &str| {
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=x\n{extra}\n")
+        };
+        let names = |dirs: &[PathBuf]| -> Vec<String> {
+            scan(dirs, |_| None).into_iter().map(|app| app.name).collect()
+        };
+        let dirs = [first.clone(), second.clone()];
+        write(&second, "files.desktop", &app("Old Files", ""));
+        assert_eq!(names(&dirs), ["Old Files"]);
+        // Installed after the first scan.
+        write(&first, "discord.desktop", &app("Discord", ""));
+        write(&first, "files.desktop", &app("Files", ""));
+        write(&first, "kde/tool.desktop", &app("Tool", ""));
+        write(&first, "no.desktop", &app("No", "NoDisplay=true"));
+        write(&first, "off.desktop", &app("Off", "Hidden=true"));
+        write(&first, "kde.desktop", &app("Kde", "OnlyShowIn=KDE;"));
+        write(&first, "gone.desktop", &app("Gone", "TryExec=/no/such/program"));
+        write(&second, "no.desktop", &app("Shown Later", ""));
+        assert_eq!(names(&dirs), ["Discord", "Files", "Tool"]);
+        let all = scan(&dirs, |_| None);
+        assert!(all.iter().any(|app| app.id == "kde-tool.desktop"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
