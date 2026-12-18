@@ -345,6 +345,46 @@ fn a_launcher_takes_the_keys_and_gives_them_back() {
     assert!(app.has_keyboard(0));
 }
 
+/// A bar draws a new picture every frame. That must not redo the layout, but
+/// a change of what it reserves still must.
+#[test]
+fn a_panel_that_only_draws_does_not_redo_the_layout() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let panel = app.on_demand_panel();
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let y = s.window("below").rect.unwrap()[1];
+    assert!(y >= 60, "the tile made room");
+    let before = s.perf().refreshes;
+    for _ in 0..5 {
+        app.redraw(panel);
+    }
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(s.perf().refreshes, before, "a new picture is not a new layout");
+    app.set_exclusive_zone(panel, 120);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(s.perf().refreshes > before);
+    assert!(s.window("below").rect.unwrap()[1] >= y + 50, "the tile made more room");
+}
+
+/// The shell answers a request for another panel by drawing the panel it
+/// already has. That answer must still count, or Jelly kills a healthy shell.
+#[test]
+fn a_panel_drawn_again_answers_the_request_for_another() {
+    use std::{io::Write, os::unix::net::UnixStream};
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let mut shell = UnixStream::connect(s.dir.join(format!("jelly-{}.sock", s.display))).unwrap();
+    shell.write_all(b"\"Subscribe\"\n").unwrap();
+    idle(&mut [&mut app], Duration::from_millis(100));
+    s.act("wifi");
+    app.redraw(panel);
+    idle(&mut [&mut app], Duration::from_millis(3500));
+    assert!(!s.log().contains("hangs"), "{}", s.log());
+}
+
 /// Rofi asks for all shortcuts while it is open.
 #[test]
 fn the_launcher_key_also_closes_it() {
@@ -836,6 +876,47 @@ fn all_looks_rest_when_nothing_happens() {
         assert!(woken < 10, "{look}: woke up {woken} times");
         assert_eq!(s.perf().frames, before.0, "{look}");
     }
+}
+
+#[test]
+fn motion_on_one_monitor_leaves_the_other_alone() {
+    // Time stands still, so what moves keeps moving.
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    s.monitor("desk", Some((1600, 900)));
+    let mut app = App::open(&mut s, "game");
+    s.act("fullscreen");
+    s.act("focus right");
+    s.step(2000);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    app.window(&mut s, "there");
+    assert!(s.window("there").rect.unwrap()[0] >= 1600, "it opens on the desk");
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(16);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(s.perf().moving);
+    assert!(s.outputs()[0].covered, "the game may still go straight to the display");
+    let (game, there) = (s.window("game").frames, s.window("there").frames);
+    idle(&mut [&mut app], Duration::from_millis(300));
+    assert!(s.window("there").frames > there + 5, "the desk draws its motion");
+    assert_eq!(s.window("game").frames, game, "the game's monitor rests");
+}
+
+#[test]
+fn input_leaves_a_fullscreen_window_on_the_display() {
+    // Every input wakes the master in the middle, but it is not drawn here.
+    let mut s = session!("centre = true\nlook = 'liquid'");
+    let mut app = App::open(&mut s, "game");
+    s.act("fullscreen");
+    s.rest(&mut [&mut app]);
+    assert!(s.outputs()[0].covered);
+    for x in [300, 600, 900] {
+        s.pointer(x, 400);
+        idle(&mut [&mut app], Duration::from_millis(30));
+    }
+    assert!(!s.perf().moving);
+    assert!(s.outputs()[0].covered);
 }
 
 #[test]
@@ -1962,6 +2043,73 @@ fn part_of_the_screen() {
     s.press("return");
     wait(&mut [&mut app], || files().len() == 3);
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// The screenshots in the session's home, which has no pictures folder.
+fn pictures(s: &Session) -> Vec<std::path::PathBuf> {
+    let list = std::fs::read_dir(&s.dir).unwrap().map(|file| file.unwrap().path());
+    let name = |path: &std::path::PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+    list.filter(|path| name(path).starts_with("jelly-") && name(path).ends_with(".png")).collect()
+}
+
+#[test]
+fn a_part_comes_from_the_monitor_it_names() {
+    let mut s = session!("");
+    s.monitor("desk", Some((1600, 900)));
+    let mut app = App::open(&mut s, "here");
+    s.act("focus right");
+    let there = app.window(&mut s, "there");
+    app.set_color(there, [30, 30, 200]);
+    app.redraw(there);
+    idle(&mut [&mut app], Duration::from_millis(200));
+    assert!(s.window("there").rect.unwrap()[0] >= 1600, "on the desk");
+    let focused = s.outputs().into_iter().find(|o| o.focused).unwrap();
+    assert_eq!(focused.name, "desk");
+
+    // The tool was opened on the first monitor, then the focus moved.
+    let mut shell = subscribe(&s);
+    let take = |s: &mut Session, monitor: &str, part| {
+        assert_eq!(s.ask(&Request::ScreenshotPart { monitor: monitor.into(), part }), Reply::Ok);
+    };
+    take(&mut s, "test-1", [400, 300, 100, 100]);
+    wait(&mut [&mut app], || pictures(&s).len() == 1);
+    // Red, dimmed as it has no focus; the focused desk's window is blue.
+    let [red, green, blue] = common::Picture::read(&pictures(&s)[0]).at(50, 50);
+    assert!(red > 150 && red > 2 * green.max(blue), "{:?}", [red, green, blue]);
+
+    // A monitor that is gone, or no part at all: the shell hears, no file.
+    take(&mut s, "gone", [400, 300, 100, 100]);
+    assert_eq!(failed(&mut shell), "not taken: gone is gone");
+    take(&mut s, "desk", [400, 300, 0, 100]);
+    assert_eq!(failed(&mut shell), "not taken: the part is empty");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert_eq!(pictures(&s).len(), 1);
+}
+
+/// The next screenshot that did not work out, and why.
+fn failed(from: &mut BufReader<UnixStream>) -> String {
+    loop {
+        if let Event::PictureFailed(why) = event(from) {
+            return why;
+        }
+    }
+}
+
+#[test]
+fn a_picture_that_cannot_be_saved_is_still_copied() {
+    let home = format!("/nonexistent/jelly-{}", std::process::id());
+    let Some(mut s) = Session::start_with("", &[], &[("HOME", &home)]) else { return };
+    let mut app = App::open(&mut s, "app");
+    let mut shell = subscribe(&s);
+    let part = Request::ScreenshotPart { monitor: "test-1".into(), part: [400, 300, 100, 100] };
+    assert_eq!(s.ask(&part), Reply::Ok);
+    let why = failed(&mut shell);
+    assert!(why.starts_with("copied, but not saved: "), "{why}");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let mut pipe = app.paste_as("image/png").expect("nothing on the clipboard");
+    let mut start = [0; 8];
+    std::io::Read::read_exact(&mut pipe, &mut start).unwrap();
+    assert_eq!(&start[1..4], b"PNG");
 }
 
 /// Like the one that `wtype` makes: key 1 is "ä".

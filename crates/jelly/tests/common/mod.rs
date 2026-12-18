@@ -297,11 +297,7 @@ impl Session {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
             std::fs::copy(&path, PathBuf::from(dir).join(format!("{name}-{count}.png"))).unwrap();
         }
-        let file = BufReader::new(File::open(path).unwrap());
-        let mut reader = png::Decoder::new(file).read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut pixels).unwrap();
-        Picture { w: info.width as i32, pixels }
+        Picture::read(&path)
     }
 }
 
@@ -322,6 +318,14 @@ pub struct Picture {
 }
 
 impl Picture {
+    pub fn read(path: &std::path::Path) -> Picture {
+        let file = BufReader::new(File::open(path).unwrap());
+        let mut reader = png::Decoder::new(file).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        Picture { w: info.width as i32, pixels }
+    }
+
     /// How many pixels differ.
     pub fn changed(&self, other: &Picture) -> usize {
         let pixels = self.pixels.chunks(4).zip(other.pixels.chunks(4));
@@ -589,6 +593,14 @@ impl App {
         surface.commit();
         self.add(surface, None, Some(layer));
         index
+    }
+
+    /// Changes how much edge a panel reserves, and commits.
+    pub fn set_exclusive_zone(&mut self, index: usize, zone: i32) {
+        let window = &self.data.windows[index];
+        window.layer.as_ref().unwrap().set_exclusive_zone(zone);
+        window.surface.commit();
+        self.run();
     }
 
     pub fn has_keyboard(&self, index: usize) -> bool {

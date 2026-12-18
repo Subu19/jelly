@@ -137,6 +137,10 @@ pub struct Stage {
     over: Fade,
     style: Style,
     moving: bool,
+    /// The monitors something moves on, as of the last step.
+    moving_on: HashSet<OutputId>,
+    /// Something moves on all of them, like the overview opening.
+    moving_everywhere: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -268,12 +272,15 @@ impl Stage {
             over: Fade::new(0.0, 0.0),
             style,
             moving: false,
+            moving_on: HashSet::new(),
+            moving_everywhere: false,
         }
     }
 
     pub fn set_style(&mut self, style: Style) {
         self.style = style;
         self.moving = true;
+        self.moving_everywhere = true;
         if style.still {
             self.settle();
         }
@@ -430,7 +437,9 @@ impl Stage {
         if let Some(Swipe::Zoom(rate)) = self.fling.take() {
             self.over.fling(rate);
         }
+        // Anything may move until the next step says where.
         self.moving = true;
+        self.moving_everywhere = true;
         if self.style.still {
             self.settle();
         }
@@ -443,6 +452,11 @@ impl Stage {
 
     pub fn moving(&self) -> bool {
         self.moving
+    }
+
+    /// Something on this monitor moves, so it has to be drawn again.
+    pub fn moving_on(&self, output: OutputId) -> bool {
+        self.moving && (self.moving_everywhere || self.moving_on.contains(&output))
     }
 
     fn sync_views(&mut self, desktop: &Desktop, outputs: &[OutputId]) {
@@ -622,13 +636,17 @@ impl Stage {
         if !self.moving {
             return false;
         }
-        let mut moving = self.over.step(dt);
+        self.moving_on.clear();
+        self.moving_everywhere = self.over.step(dt);
+        let mut moving = self.moving_everywhere;
         let rest = self.style.radius;
         let (center, size) =
             (CENTER.with_jelly(self.style.jelly), SIZE.with_jelly(self.style.jelly));
-        for view in self.views.values_mut() {
+        for ((output, _), view) in &mut self.views {
             let tuning = VIEW.with_jelly(self.style.jelly);
-            moving |= view.rect.step(view.target, tuning, tuning, dt);
+            if view.rect.step(view.target, tuning, tuning, dt) {
+                self.moving_on.insert(*output);
+            }
         }
         for actor in &mut self.actors {
             let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
@@ -645,12 +663,16 @@ impl Stage {
                 None => actor.target,
             };
             let moves = actor.rect.step(goal, center, size, dt) || actor.via.is_some();
-            moving |= moves
+            if moves
                 | actor.radius.step(radius, FADE, dt)
                 | actor.alpha.step(dt)
                 | actor.content.step(dt)
-                | actor.focus.step(dt);
+                | actor.focus.step(dt)
+            {
+                self.moving_on.insert(actor.output);
+            }
         }
+        moving |= !self.moving_on.is_empty();
         self.drop_faded();
         self.moving = moving;
         moving
@@ -714,7 +736,7 @@ impl Stage {
                     alpha,
                     content: actor.content.get(),
                     focus: actor.focus.get(),
-                    at_rest: !self.moving,
+                    at_rest: !self.moving_on(output),
                 })
             })
             .collect();
@@ -844,6 +866,23 @@ mod tests {
             most = most.max(target.x - now.x);
         }
         assert!(most <= 30.0, "passed its place by {most} px");
+    }
+
+    #[test]
+    fn motion_stays_on_its_monitor() {
+        let mut play = Play::new(1);
+        play.desktop.output_added(B, "two", IRect { x: SCREEN.w, ..SCREEN });
+        play.outputs.push(B);
+        play.desktop.focus_output(B);
+        play.sync();
+        play.rest();
+        play.open(2);
+        assert!(play.stage.step(DT));
+        assert!(play.stage.moving_on(B), "the new window comes in");
+        assert!(!play.stage.moving_on(A), "nothing moves here");
+        assert!(play.shown().iter().all(|s| s.at_rest));
+        play.rest();
+        assert!(!play.stage.moving_on(B));
     }
 
     #[test]

@@ -69,7 +69,7 @@ use smithay::{
             wlr_data_control::DataControlState,
         },
         shell::{
-            wlr_layer::WlrLayerShellState,
+            wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
             xdg::{XdgShellState, decoration::XdgDecorationState},
         },
         shm::ShmState,
@@ -151,6 +151,8 @@ pub struct Screen {
     pub failing_since: Option<Instant>,
     /// By one fullscreen window that rests.
     pub covered: bool,
+    /// Something drawn on it moves, as of the last step.
+    pub moving: bool,
     /// What apps should draw to so this monitor can show it directly.
     pub near: Option<DmabufFeedback>,
 }
@@ -189,6 +191,11 @@ pub enum KeyList {
     /// Until the next key.
     Open,
 }
+
+/// Where a panel is, how much it reserves, which layer it is on, what it
+/// wants of the keyboard and whether it shows a picture.
+pub type LayerSeen =
+    (Option<Rectangle<i32, Logical>>, Rectangle<i32, Logical>, Layer, KeyboardInteractivity, bool);
 
 pub struct Jelly {
     pub handle: LoopHandle<'static, Jelly>,
@@ -272,6 +279,9 @@ pub struct Jelly {
     pub gpu_timer: Option<GpuTimer>,
     /// A panel that took focus by a click.
     pub layer_focus: Option<LayerSurface>,
+    /// What each panel looked like at its last commit, to tell a new picture
+    /// from a change that needs the layout redone.
+    pub layers_seen: HashMap<WlSurface, LayerSeen>,
     pub focus: Option<WlSurface>,
 
     pub seat: Seat<Jelly>,
@@ -455,6 +465,7 @@ impl Jelly {
             screens: Vec::new(),
             popups: PopupManager::default(),
             layer_focus: None,
+            layers_seen: HashMap::new(),
             focus: None,
             seat,
             keyboard,
@@ -556,6 +567,7 @@ impl Jelly {
             flip_since: None,
             failing_since: None,
             covered: false,
+            moving: false,
             near: None,
         });
         let area = rect(self.screens.last().expect("just added").area());

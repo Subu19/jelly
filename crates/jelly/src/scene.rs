@@ -189,11 +189,12 @@ fn paint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
 }
 
 impl Jelly {
-    /// How much work glass may take right now.
-    pub fn rung(&self) -> Rung {
+    /// How much work glass on a monitor may take right now.
+    pub fn rung(&self, id: OutputId) -> Rung {
+        let moving = self.screens.iter().any(|screen| screen.id == id && screen.moving);
         match self.config.look {
             Look::Solid | Look::Minimal => Rung::Solid,
-            Look::Liquid if !self.moving => Rung::Full,
+            Look::Liquid if !moving => Rung::Full,
             Look::Liquid if self.perf.is_slow() => Rung::SingleSample,
             Look::Liquid => Rung::Reduced,
         }
@@ -244,7 +245,7 @@ impl Jelly {
         let current = self.desktop.current_output() == Some(id);
         // Hints and key lists are in the frozen picture already.
         if current && !shooting {
-            self.add_panes(&mut p);
+            self.add_panes(&mut p, id);
         }
         let hides = self.hides_panels(id) || shooting;
         // The knobs of a panel lie on it, in front of what it draws.
@@ -257,7 +258,7 @@ impl Jelly {
         if !hides {
             p.layers(&output, Layer::Top, |layer| self.island_text(id, layer));
         }
-        let (look, rung, scale) = (self.config.look, self.rung(), p.scale as f32);
+        let (look, rung, scale) = (self.config.look, self.rung(id), p.scale as f32);
         if let Some(island) = self.islands.get(&id) {
             let accent = self.config.accent;
             if !hides {
@@ -510,7 +511,7 @@ impl Jelly {
     /// All there is to see while it is locked.
     fn add_lock(&mut self, p: &mut Painter, output: &Output, id: OutputId) {
         self.visible.retain(|(on, _)| *on != id);
-        let (look, rung) = (self.config.look, self.rung());
+        let (look, rung) = (self.config.look, self.rung(id));
         if self.desktop.current_output() == Some(id)
             && let Some(lock) = &self.lock
         {
@@ -544,8 +545,8 @@ impl Jelly {
 
     /// The list of keys and the line of hints. They say where they want to be
     /// in [`Jelly::place_panes`].
-    fn add_panes(&mut self, p: &mut Painter) {
-        let (look, rung) = (self.config.look, self.rung());
+    fn add_panes(&mut self, p: &mut Painter, id: OutputId) {
+        let (look, rung) = (self.config.look, self.rung(id));
         if self.keys_pane.shown() {
             let (list, place) = self.key_list_place();
             let alpha = self.keys_pane.text();

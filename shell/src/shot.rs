@@ -44,6 +44,8 @@ pub enum Grab {
 
 /// How near a corner a press must be to take it.
 const REACH: f32 = 12.0;
+/// The smallest part, wide and high; a smaller span is a click.
+const SMALLEST: f32 = 4.0;
 
 /// The part between two corners, whichever way the drag went.
 pub fn spanned(a: Spot, b: Spot) -> Rect {
@@ -66,9 +68,16 @@ pub fn grab(part: Rect, at: Spot) -> Grab {
     if inside { Grab::Inside } else { Grab::Outside }
 }
 
-/// The part with one corner dragged to `at`; the opposite one stays.
+/// The part with one corner dragged to `at`; the opposite one stays. Never
+/// smaller than `SMALLEST`: too near, the corner stays on the side it came
+/// from, which is on the screen.
 pub fn resized(part: Rect, corner: usize, at: Spot) -> Rect {
-    spanned(corners(part)[(corner + 2) % 4], at)
+    let (fixed, was) = (corners(part)[(corner + 2) % 4], corners(part)[corner]);
+    let keep = |i: usize| match at[i] - fixed[i] {
+        d if d.abs() < SMALLEST => fixed[i] + SMALLEST.copysign(was[i] - fixed[i]),
+        _ => at[i],
+    };
+    spanned(fixed, [keep(0), keep(1)])
 }
 
 /// The part moved by `by`, kept on a screen of `screen` size.
@@ -208,6 +217,8 @@ pub struct Shot {
     /// The pixelated part while it is dragged out.
     blocking: Option<Rect>,
     typing: Option<usize>,
+    /// The monitor it is open on, which may have lost the focus since.
+    monitor: String,
     pub phase: Phase,
     opened: Instant,
     /// When the part was let go: its handles pop out.
@@ -251,7 +262,7 @@ fn share(since: Instant, of: Duration) -> f32 {
 }
 
 impl Shot {
-    pub fn new(frozen: Frozen, screen: Spot, requests: Requests) -> Self {
+    pub fn new(frozen: Frozen, screen: Spot, monitor: String, requests: Requests) -> Self {
         let now = Instant::now();
         Shot {
             picture: Arc::new(Image::from_bytes(ImageFormat::Png, frozen.file)),
@@ -266,6 +277,7 @@ impl Shot {
             drag: None,
             blocking: None,
             typing: None,
+            monitor,
             phase: Phase::Open,
             opened: now,
             chosen: now,
@@ -282,13 +294,34 @@ impl Shot {
         self.undone.clear();
     }
 
+    // Not while a drag goes on: it draws into the last mark, which must stay
+    // the one it started, with the tool it started with.
+
     fn undo(&mut self) {
-        self.typing = None;
-        self.undone.extend(self.marks.pop());
+        if self.drag.is_none() {
+            self.typing = None;
+            self.undone.extend(self.marks.pop());
+        }
     }
 
     fn redo(&mut self) {
-        self.marks.extend(self.undone.pop());
+        if self.drag.is_none() {
+            self.marks.extend(self.undone.pop());
+        }
+    }
+
+    /// A tool by its letter, or an ink by its number, 1 to 5.
+    fn choose(&mut self, key: &str) {
+        if self.drag.is_some() {
+            return;
+        }
+        if let Some((tool, ..)) = TOOLS.iter().find(|(_, _, k)| *k == key) {
+            self.tool = *tool;
+        }
+        let digit = key.parse::<usize>().ok().filter(|d| (1..=COLORS.len()).contains(d));
+        if let Some(digit) = digit {
+            self.color = rgb(COLORS[digit - 1]).into();
+        }
     }
 
     fn press(&mut self, at: Spot) {
@@ -356,7 +389,8 @@ impl Shot {
             Some(Drag::Span(from)) => {
                 let part = spanned(from, at);
                 // A click: the whole screen.
-                let part = if part.w < 4.0 || part.h < 4.0 { self.whole_screen() } else { part };
+                let part =
+                    if part.w < SMALLEST || part.h < SMALLEST { self.whole_screen() } else { part };
                 self.part = Some(part);
                 self.chosen = Instant::now();
             }
@@ -392,27 +426,43 @@ impl Shot {
         true
     }
 
-    /// Hands the part, as it shows now, to Jelly, then flashes away.
+    /// Hands the part, as it shows now, to Jelly, which says how it went.
     fn take(&mut self, cx: &mut Context<Self>) {
         if self.phase != Phase::Open {
             return;
         }
         let part = self.part.unwrap_or(self.whole_screen());
         (self.part, self.typing, self.phase) = (Some(part), None, Phase::Taking);
+        (self.drag, self.blocking) = (None, None);
         cx.notify();
         cx.spawn(async move |shot, cx| {
             // A frame or two for the toolbar and handles to be gone.
             cx.background_executor().timer(Duration::from_millis(90)).await;
-            let _ = shot.update(cx, |shot, cx| {
+            let sent = shot.update(cx, |shot, _| {
                 // Esc in the meantime: nothing is taken.
                 if shot.phase != Phase::Taking {
-                    return;
+                    return false;
                 }
-                shot.requests.send(Request::ScreenshotPart(whole(part)));
-                shot.close(true, cx);
+                let monitor = shot.monitor.clone();
+                shot.requests.send(Request::ScreenshotPart { monitor, part: whole(part) });
+                true
             });
+            if !matches!(sent, Ok(true)) {
+                return;
+            }
+            // Should Jelly never answer, the frozen screen must not stay up
+            // holding the keys.
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = shot.update(cx, |shot, cx| shot.taken(false, cx));
         })
         .detach();
+    }
+
+    /// Jelly took the part, or could not: it flashes away, or just fades.
+    pub fn taken(&mut self, ok: bool, cx: &mut Context<Self>) {
+        if self.phase == Phase::Taking {
+            self.close(ok, cx);
+        }
     }
 
     pub fn close(&mut self, taken: bool, cx: &mut Context<Self>) {
@@ -444,16 +494,7 @@ impl Shot {
             "z" if control && keys.modifiers.shift => self.redo(),
             "z" if control => self.undo(),
             "y" if control => self.redo(),
-            key if !control => {
-                if let Some((tool, ..)) = TOOLS.iter().find(|(_, _, k)| *k == key) {
-                    self.tool = *tool;
-                }
-                // 1 to 5: the ink.
-                let digit = key.parse::<usize>().ok().filter(|d| (1..=COLORS.len()).contains(d));
-                if let Some(digit) = digit {
-                    self.color = rgb(COLORS[digit - 1]).into();
-                }
-            }
+            key if !control => self.choose(key),
             _ => {}
         }
         cx.notify();
@@ -846,6 +887,42 @@ mod tests {
         // Past the other side, it turns over instead of going negative.
         let over = resized(AREA, 0, [400.0, 300.0]);
         assert_eq!(over, Rect { x: 300.0, y: 200.0, w: 100.0, h: 100.0 });
+    }
+
+    #[test]
+    fn a_corner_dragged_onto_its_opposite_keeps_a_small_part() {
+        // The top left onto the bottom right: 4 by 4, where it came from.
+        let tiny = resized(AREA, 0, [300.0, 200.0]);
+        assert_eq!(tiny, Rect { x: 296.0, y: 196.0, w: 4.0, h: 4.0 });
+        // Nearly there from the other side, along one edge only.
+        let thin = resized(AREA, 2, [101.0, 260.0]);
+        assert_eq!(thin, Rect { x: 100.0, y: 100.0, w: 4.0, h: 160.0 });
+    }
+
+    #[test]
+    fn keys_wait_while_a_mark_is_drawn() {
+        let frozen = Frozen { file: Vec::new(), pixels: Vec::new(), size: (800, 600) };
+        let mut shot = Shot::new(frozen, [800.0, 600.0], "test".into(), Requests::nowhere());
+        (shot.part, shot.tool) = (Some(AREA), Tool::Box);
+        shot.press([150.0, 120.0]);
+        shot.let_go([150.0, 120.0]);
+        shot.press([200.0, 150.0]);
+        // Undo, redo, another tool and ink in the middle of the drag.
+        shot.undo();
+        shot.redo();
+        shot.choose("x");
+        shot.choose("3");
+        shot.drag_to([250.0, 180.0]);
+        shot.let_go([250.0, 180.0]);
+        assert_eq!(
+            (shot.marks.len(), shot.tool, shot.color),
+            (2, Tool::Box, rgb(COLORS[0]).into())
+        );
+        let Mark::Box { from, to, .. } = &shot.marks[1] else { panic!() };
+        assert_eq!((*from, *to), ([200.0, 150.0], [250.0, 180.0]), "the drag drew its own mark");
+        // Afterwards they work again.
+        shot.undo();
+        assert_eq!(shot.marks.len(), 1);
     }
 
     #[test]

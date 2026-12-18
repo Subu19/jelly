@@ -277,7 +277,10 @@ Jelly lowers the quality of the glass by itself when the GPU is late.
 
 ## When something is wrong
 
-- `jelly msg perf` shows the time per frame and how many came late.
+- `jelly msg perf` shows the time per frame and how many came late
+  (`missed`). `missed_moving` of them came while Jelly itself moved
+  something; the rest while only apps drew. `stalls` counts how often Jelly
+  got no time from the machine, as during a big build.
 - The log is where you sent it above, or where the login screen puts it.
 - If the bar crashes, it comes back. Windows and keys do not depend on it.
 

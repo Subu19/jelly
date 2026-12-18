@@ -202,6 +202,7 @@ impl Jelly {
     /// Brings windows, focus and screen in line with the desktop. Call it
     /// after every change.
     pub fn refresh(&mut self) {
+        self.perf.refreshes += 1;
         for screen in &self.screens {
             let mut free = layer_map_for_output(&screen.output).non_exclusive_zone();
             free.loc += screen.output.current_location();

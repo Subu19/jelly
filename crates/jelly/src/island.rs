@@ -137,12 +137,15 @@ impl Island {
         self.pane.text()
     }
 
-    pub fn step(&mut self, dt: f32) -> bool {
-        let mut moving = self.pane.step(dt) | self.lens.step(dt) | self.panel.step(dt);
-        moving |= self.centre.step(dt);
+    /// True while anything that is drawn moves. `covered`: a fullscreen
+    /// window hides the pill and what sits on it, as in [`Island::glass`],
+    /// so their motion is no reason to draw.
+    pub fn step(&mut self, dt: f32, covered: bool) -> bool {
+        let mut hidden = self.pane.step(dt) | self.lens.step(dt);
+        let mut moving = self.panel.step(dt) | self.centre.step(dt);
         self.place_knobs();
         for (pane, _) in &mut self.knob_panes {
-            moving |= pane.step(dt);
+            hidden |= pane.step(dt);
         }
         // Gone and faded: forgotten.
         while self.knob_panes.len() > self.knobs.len()
@@ -150,8 +153,13 @@ impl Island {
         {
             self.knob_panes.pop();
         }
-        for (_, pane) in &mut self.sats {
-            moving |= pane.step(dt);
+        for (layer, pane) in &mut self.sats {
+            let moves = pane.step(dt);
+            if covered && !layer.namespace().starts_with(TOOLS) {
+                hidden |= moves;
+            } else {
+                moving |= moves;
+            }
         }
         if let Some(goo) = &mut self.goo {
             let pill = self.pane.shape();
@@ -188,7 +196,7 @@ impl Island {
         });
         if torn && self.pane.shown() {
             self.pane.jolt();
-            moving = true;
+            hidden = true;
         }
         self.drops.retain_mut(|(layer, pane)| {
             let moves = pane.step(dt);
@@ -196,7 +204,7 @@ impl Island {
             // Back in the pill, it is part of it.
             moves || layer.alive() && has_picture(layer.wl_surface())
         });
-        moving
+        moving || hidden && !covered
     }
 
     /// The glass under a press gives a little; a release lets all go.
