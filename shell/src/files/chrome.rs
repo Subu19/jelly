@@ -51,6 +51,10 @@ pub enum Act {
     Forget,
     EmptyTrash,
     OpenTrash,
+    /// A file chooser's filter, by its place.
+    Filter(usize),
+    /// An option of a file chooser's question: the question's place, its.
+    Choose(usize, usize),
 }
 
 pub struct Item {
@@ -121,7 +125,8 @@ impl FilesView {
             .child(self.toolbar(cx))
             .children((self.tabs.len() > 1).then(|| self.tab_strip(cx)))
             .child(content)
-            .child(self.status(cx));
+            .child(self.status(cx))
+            .children(self.pick_bar(cx));
         let menu = self.menu.as_ref().map(|menu| menu.at).map(|at| self.menu_view(at, cx));
         let overlay = self.overlay_view(window, cx);
         div()
@@ -743,6 +748,7 @@ impl FilesView {
             None => Item { on: false, ..item(words.to_string(), keys, act) },
         };
         match on {
+            MenuOn::Filters | MenuOn::Choice(_) => self.pick_menu_items(on),
             MenuOn::Files if trash => vec![
                 item("Put back", "", Act::Restore),
                 item("Delete for good", "Del", Act::Forget),
@@ -963,6 +969,8 @@ impl FilesView {
             Act::View(view) => self.set_view(view, cx),
             Act::Compress => self.compress(),
             Act::Extract => self.extract(),
+            Act::Filter(at) => self.set_pick_filter(at, cx),
+            Act::Choose(at, option) => self.set_choice(at, Some(option), cx),
         }
         cx.notify();
     }

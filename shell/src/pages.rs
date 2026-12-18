@@ -43,6 +43,8 @@ pub enum Act {
     Flip(&'static str),
     /// Start typing something, in a field under this row.
     Type(Typing),
+    /// Chooses a wallpaper in Files.
+    Wallpaper,
     /// Takes away a keyboard layout, by its place.
     Unlayout(usize),
     /// Adds a keyboard layout, by its xkb code.
@@ -88,8 +90,6 @@ pub enum Do {
 /// What is being typed in Settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Typing {
-    /// The path of a picture, or of a folder of them.
-    Path,
     /// Words to find a keyboard layout by.
     Layout,
     /// The command of the terminal or the launcher, by its config key.
@@ -726,8 +726,8 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             if world.walls.is_empty() {
                 lines.push(Line::Note("Pictures in ~/Pictures/Wallpapers show here".into()));
             }
-            let about = "A picture or a folder of them, by its path";
-            lines.push(row("Choose a picture…", about, Tail::None, Some(Act::Type(Typing::Path))));
+            let about = "Any picture, in Files; its folder shows here too";
+            lines.push(row("Choose a picture…", about, Tail::None, Some(Act::Wallpaper)));
             let looks = ["Liquid", "Solid", "Minimal"].map(String::from).to_vec();
             lines.push(label_line("Glass"));
             lines.push(Line::Choice {

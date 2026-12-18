@@ -10,6 +10,7 @@ pub mod bus;
 mod chrome;
 pub mod icons;
 pub mod model;
+pub mod pick;
 pub mod places;
 mod preview;
 pub mod thumbs;
@@ -109,11 +110,16 @@ impl Pane {
 
     /// The paths selected, or the one under the cursor when none are.
     fn chosen_paths(&self) -> Vec<PathBuf> {
+        self.chosen_entries().into_iter().map(|(path, _)| path).collect()
+    }
+
+    /// The same, with whether each is a folder.
+    fn chosen_entries(&self) -> Vec<(PathBuf, bool)> {
         let f = &self.folder;
         // What is in the trash is where the trash keeps it.
         let path = |e: &model::Entry| match &e.trashed {
-            Some(item) => item.file.clone(),
-            None => f.dir.join(&e.name),
+            Some(item) => (item.file.clone(), e.dir),
+            None => (f.dir.join(&e.name), e.dir),
         };
         if self.sel.is_empty() {
             return f.entry().map(path).into_iter().collect();
@@ -144,6 +150,8 @@ enum Field {
     Search(Line),
     /// A new name for the entry of this name, in place.
     Rename(String, Line),
+    /// The name to save under, in a file chooser; kept in `FilesView::name`.
+    Name,
 }
 
 /// What covers the folder for a moment.
@@ -157,6 +165,8 @@ enum Overlay {
     Failures(String, Vec<Failure>),
     /// Something that cannot be undone, asked first.
     Confirm(String, Task),
+    /// A file chooser saving over these, asked first.
+    Replace(String, Vec<PathBuf>),
 }
 
 /// What to do once a job is done.
@@ -176,6 +186,9 @@ enum MenuOn {
     OpenWith,
     Sort,
     Trash,
+    /// A file chooser's filters, and one of its app's questions.
+    Filters,
+    Choice(usize),
 }
 
 struct Menu {
@@ -233,6 +246,10 @@ pub struct FilesView {
     accent: Hsla,
     dirs: Dirs,
     mode: Mode,
+    /// A file chooser's answer, until it is given.
+    answer: Option<pick::Answer>,
+    /// A file chooser's name to save under.
+    name: pick::Name,
     engine: Engine,
     drives: Vec<Drive>,
     prefs: Prefs,
@@ -343,6 +360,8 @@ impl FilesView {
             theme: Arc::default(),
             apps: Arc::default(),
             mode: Mode::Browse,
+            answer: None,
+            name: pick::Name::default(),
             engine,
             drives: Vec::new(),
             tabs: Vec::new(),
@@ -443,6 +462,7 @@ impl FilesView {
         let mut pane = Pane::new(self.next_pane, dir.clone());
         (pane.folder.sort, pane.folder.rev, pane.folder.hidden) =
             (self.prefs.sort, self.prefs.rev, self.prefs.hidden);
+        pane.folder.only = self.asked().and_then(pick::Ask::only);
         let job = pane.folder.go(dir, None);
         self.ask(pane.id, Which::Main, job, cx);
         pane
@@ -600,7 +620,9 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        (self.field, self.menu, self.band) = (None, None, None);
+        // The name to save under stays, wherever it goes.
+        self.field = self.field.take().filter(|field| matches!(field, Field::Name));
+        (self.menu, self.band) = (None, None);
         self.ahead.0.clear();
         let pane = self.pane_mut();
         pane.sel.clear();
@@ -615,7 +637,9 @@ impl FilesView {
     /// After going anywhere: the title, the free space and the watch.
     fn went(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = &self.pane().folder;
-        let title = if let Some(label) = folder.label() {
+        let title = if let Some(ask) = self.asked() {
+            ask.title.clone()
+        } else if let Some(label) = folder.label() {
             label.to_string()
         } else {
             folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
@@ -825,6 +849,11 @@ impl FilesView {
             let p = self.pane();
             p.sel.has(&p.folder.at(row).name)
         };
+        if !shift && !ctrl {
+            // Chosen first, so a file's name is the one to save under.
+            self.pane_mut().folder.chosen = row;
+            self.pick_pressed();
+        }
         if shift || ctrl {
             let p = self.pane_mut();
             p.folder.chosen = row;
@@ -854,6 +883,9 @@ impl FilesView {
 
     /// A folder opens in place; a file opens in its app.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asked().is_some() {
+            return self.pick_accept(false, window, cx);
+        }
         let pane = self.pane();
         let Some(entry) = pane.folder.entry() else { return };
         if pane.folder.trash() {
@@ -1028,9 +1060,11 @@ impl FilesView {
         cx.notify();
     }
 
-    fn confirmed(&mut self, cx: &mut Context<Self>) {
-        if let Some(Overlay::Confirm(_, task)) = self.overlay.take() {
-            self.start(task, None, cx);
+    fn confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.overlay.take() {
+            Some(Overlay::Confirm(_, task)) => self.start(task, None, cx),
+            Some(Overlay::Replace(_, paths)) => self.finish(paths, window, cx),
+            other => self.overlay = other,
         }
     }
 
@@ -1408,7 +1442,9 @@ impl FilesView {
                     };
                     return self.answer(answer, cx);
                 }
-                Overlay::Confirm(..) if key == "enter" => return self.confirmed(cx),
+                Overlay::Confirm(..) | Overlay::Replace(..) if key == "enter" => {
+                    return self.confirmed(window, cx);
+                }
                 _ if key == "escape" || key == "enter" || typed == Some("?") => {
                     self.close_overlay();
                     return cx.notify();
@@ -1439,6 +1475,10 @@ impl FilesView {
                 let n = self.tabs.len();
                 self.tab = if shift { (self.tab + n - 1) % n } else { (self.tab + 1) % n };
                 self.went(window, cx);
+            }
+            // Saving: Tab goes back to the name.
+            "tab" if !ctrl && self.asked().is_some_and(|ask| ask.save.is_some()) => {
+                self.field = Some(Field::Name);
             }
             "tab" if !ctrl && self.tabs[self.tab].panes.len() == 2 => {
                 let tab = &mut self.tabs[self.tab];
@@ -1507,6 +1547,7 @@ impl FilesView {
             {
                 self.end_search(cx)
             }
+            "escape" if self.asked().is_some() => return self.pick_cancel(window),
             "escape" => {
                 self.ahead.0.clear();
                 self.pane_mut().sel.clear();
@@ -1573,6 +1614,7 @@ impl FilesView {
         let Some(field) = &mut self.field else { return };
         let line = match field {
             Field::Path(line) | Field::Search(line) | Field::Rename(_, line) => line,
+            Field::Name => return self.name_key(key, ctrl, typed, window, cx),
         };
         let edited = if line.key(key, ctrl) {
             true
@@ -1635,8 +1677,17 @@ impl FilesView {
                 Ok(true) => view.go(path, None, window, cx),
                 Ok(false) => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    // A file typed into a chooser that opens is the answer.
+                    if view.asked().is_some_and(|ask| !ask.saving() && !ask.folders) {
+                        return view.finish(vec![path], window, cx);
+                    }
                     if let Some(parent) = path.parent() {
-                        view.go(parent.to_path_buf(), name, window, cx);
+                        view.go(parent.to_path_buf(), name.clone(), window, cx);
+                    }
+                    if let (Some(name), true) =
+                        (name, view.asked().is_some_and(|a| a.save.is_some()))
+                    {
+                        view.name = pick::Name::new(&name);
                     }
                 }
                 Err(error) => {

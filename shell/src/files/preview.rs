@@ -360,7 +360,8 @@ impl FilesView {
             Overlay::Keys => keys_view(),
             Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
             Overlay::Failures(title, failures) => self.failures_view(title, failures),
-            Overlay::Confirm(words, _) => self.confirm_view(words, cx),
+            Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
+            Overlay::Replace(words, _) => self.confirm_view(words, "Replace", cx),
         };
         Some(
             div()
@@ -714,8 +715,8 @@ impl FilesView {
     }
 
     /// Asked before what cannot be undone.
-    fn confirm_view(&self, words: &str, cx: &mut Context<Self>) -> AnyElement {
-        let button = |id: &'static str, words: &'static str, go: bool| {
+    fn confirm_view(&self, words: &str, verb: &str, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, words: String, go: bool| {
             div()
                 .id(id)
                 .px(px(14.0))
@@ -730,8 +731,8 @@ impl FilesView {
                 .hover(|b| b.bg(lit()))
                 .active(|b| b.bg(pressed()))
                 .child(words)
-                .on_click(cx.listener(move |view, _, _, cx| match go {
-                    true => view.confirmed(cx),
+                .on_click(cx.listener(move |view, _, window, cx| match go {
+                    true => view.confirmed(window, cx),
                     false => {
                         view.overlay = None;
                         cx.notify();
@@ -749,8 +750,8 @@ impl FilesView {
                     .justify_end()
                     .gap(px(8.0))
                     .text_size(px(13.0))
-                    .child(button("confirm-no", "Cancel  Esc", false))
-                    .child(button("confirm-yes", "Delete  Enter", true)),
+                    .child(button("confirm-no", "Cancel  Esc".into(), false))
+                    .child(button("confirm-yes", format!("{verb}  Enter"), true)),
             )
             .into_any_element()
     }
