@@ -292,7 +292,7 @@ impl Jelly {
             lock.checking = false;
             lock.says = match verdict {
                 Ok(Verdict::Right) => return jelly.unlock(),
-                Ok(Verdict::Wrong(why)) => why,
+                Ok(Verdict::Wrong(why)) => jelly_core::locked_out(&why).unwrap_or(why),
                 Err(error) => {
                     warn!("could not check the password: {error}");
                     format!("could not check it: {error}")

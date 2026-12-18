@@ -1270,7 +1270,13 @@ fn main() {
     let (_portal, sharing) = portal::serve(requests.clone(), tell.clone());
     let _screen_saver = awake::serve(requests.clone());
     chooser::serve(_portal.as_ref(), tell.clone());
-    let _agent = polkit::serve(tell.clone(), &requests);
+    // A shell started by tests stays off the real system: its password asks,
+    // unanswered, would count as wrong passwords and lock the owner out.
+    let testing = std::env::var_os("JELLY_TEST").is_some();
+    if testing {
+        log::warn!("a test: not the password dialog, and no Wi-Fi or Bluetooth");
+    }
+    let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();
     let _file_manager = files::bus::serve(tell.clone());
     let engine = fileops::Engine::new(fileops::World::real());
     std::thread::spawn({
@@ -1278,7 +1284,7 @@ fn main() {
         move || tell.unbounded_send(News::Apps(apps::load()))
     });
     // Live from the start, so a panel never waits on a cold start.
-    let radio = radio::Radio::system(&tell);
+    let radio = radio::Radio::system(&tell, testing);
     let quiet = state_path("quiet").is_some_and(|path| path.exists());
     let used = state_path("apps.json").and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
