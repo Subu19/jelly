@@ -587,7 +587,6 @@ impl FilesView {
             return;
         }
         if let Some(watch) = &self.watch {
-            cx.background_executor().spawn(async move {}).detach();
             let set = watch.setter(dirs.clone());
             cx.background_executor().spawn(async move { set() }).detach();
         }

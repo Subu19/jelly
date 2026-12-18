@@ -1477,13 +1477,23 @@ fn the_real_shell_opens_files_as_a_window() {
     let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
         return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
     };
+    // Thumbnails, recent files and the like go here, never to a real home.
+    let xdg = std::env::temp_dir().join(format!("jelly-files-xdg-{}", std::process::id()));
+    std::fs::create_dir_all(&xdg).unwrap();
+    let xdg = xdg.to_str().unwrap();
     let env = [
         ("JELLY_SHELL", shell.to_str().unwrap()),
         // Never the live session's bus: its notices and portal stay its own.
         ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_CACHE_HOME", xdg),
+        ("XDG_DATA_HOME", xdg),
+        ("XDG_STATE_HOME", xdg),
     ];
     // Before the shell listens, the key falls back to a terminal: a harmless one.
     let Some(mut s) = Session::start_with("terminal = 'true'", &[], &env) else { return };
+    // Files opens in the session's home: one folder, with a note in it.
+    std::fs::create_dir_all(s.dir.join("00-inner")).unwrap();
+    std::fs::write(s.dir.join("00-inner/note.txt"), "hello from a test\n").unwrap();
     let files = |s: &mut Session| {
         s.windows().into_iter().filter(|w| w.app_id == "jelly-files").collect::<Vec<_>>()
     };
@@ -1496,6 +1506,24 @@ fn the_real_shell_opens_files_as_a_window() {
     }
     let window = &files(&mut s)[0];
     assert_eq!((window.role.as_str(), window.focused), ("float", true), "{window:?}");
+    // Every view, then into the folder (the title says so, so the keys
+    // arrived), Quick Look on the note and out again; it lives through all.
+    let alive = |s: &mut Session| assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+    for view in ["ctrl+2", "ctrl+3", "ctrl+1"] {
+        s.press(view);
+        std::thread::sleep(Duration::from_millis(300));
+        alive(&mut s);
+    }
+    s.press("return");
+    wait(&mut [], || files(&mut s).first().is_some_and(|w| w.title == "00-inner"));
+    // Read before Quick Look has a file to show.
+    std::thread::sleep(Duration::from_millis(300));
+    s.press("space");
+    std::thread::sleep(Duration::from_millis(500));
+    s.press("escape");
+    std::thread::sleep(Duration::from_millis(300));
+    alive(&mut s);
+    assert_eq!(files(&mut s).len(), 1);
     // Asked again, the same one comes forward.
     let mut app = App::open(&mut s, "other");
     wait(&mut [&mut app], || s.focused() == "other");
@@ -1509,6 +1537,7 @@ fn the_real_shell_opens_files_as_a_window() {
     assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
     s.act("files");
     wait(&mut [&mut app], || !files(&mut s).is_empty());
+    let _ = std::fs::remove_dir_all(xdg);
 }
 
 // Lock and idle
