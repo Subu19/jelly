@@ -45,7 +45,7 @@ const ROAM: f32 = 0.5;
 /// Automatic gain: the bands are read against the loudest of late, which
 /// sinks back over this many seconds, and never below the floor, so near
 /// silence is not blown up into music.
-const GAIN_FALL: f32 = 4.0;
+const GAIN_FALL: f32 = 8.0;
 const GAIN_FLOOR: f32 = 0.18;
 /// Seconds over which the song's loudness and the bass bed are taken.
 const ENERGY: f32 = 1.5;
@@ -175,7 +175,8 @@ impl Centre {
         let beat = beat.map(|b| if b.is_finite() { b.clamp(0.0, 1.0) * self.live } else { 0.0 });
         self.peak = beat.into_iter().fold(self.peak, f32::max);
         let bass = beat[0] / self.peak;
-        let kick = onset(bass, self.bed);
+        // Only a rise is a kick: a held note sent again is none.
+        let kick = if beat[0] > self.beat[0] { onset(bass, self.bed) } else { 0.0 };
         if kick > 0.0 && self.since >= REFRACTORY {
             // Set, not added: kicks in a row never wind it up.
             self.punch.velocity = self.punch.velocity.max(kick * KICK);
@@ -758,14 +759,15 @@ mod tests {
         beats: impl Fn(f32) -> [f32; 4],
         mut look: impl FnMut(&Centre),
     ) {
-        let (mut at, mut next) = (0.0, 0.0);
-        while at < seconds {
+        // As many steps as `run` takes, so the two can be compared.
+        let mut next = 0.0;
+        for step in 0..(seconds / dt) as usize {
+            let at = step as f32 * dt;
             if at >= next {
                 centre.hear(beats(at));
                 next += 1.0 / 30.0;
             }
             centre.step(dt);
-            at += dt;
             look(centre);
         }
     }
