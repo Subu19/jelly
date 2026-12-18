@@ -1353,7 +1353,7 @@ mod tests {
         let doc = Doc::parse("").unwrap();
         let radios = Radios {
             loaded: true,
-            wifi: Some(Wifi { on: true, networks: vec![] }),
+            wifi: Some(Wifi { on: true, ..Default::default() }),
             ..Default::default()
         };
         let system = System { loaded: true, ..Default::default() };
