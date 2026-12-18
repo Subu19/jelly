@@ -47,6 +47,8 @@ pub enum Redraw {
 pub struct Perf {
     pub frames: u64,
     pub missed: u64,
+    /// Full reconciliations of windows and panels.
+    pub refreshes: u64,
     cpu_ms: VecDeque<f32>,
     gpu_ms: VecDeque<f32>,
     /// The GPU does not keep up with the motion.

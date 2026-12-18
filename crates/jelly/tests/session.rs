@@ -345,6 +345,28 @@ fn a_launcher_takes_the_keys_and_gives_them_back() {
     assert!(app.has_keyboard(0));
 }
 
+/// A bar draws a new picture every frame. That must not redo the layout, but
+/// a change of what it reserves still must.
+#[test]
+fn a_panel_that_only_draws_does_not_redo_the_layout() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let panel = app.on_demand_panel();
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let y = s.window("below").rect.unwrap()[1];
+    assert!(y >= 60, "the tile made room");
+    let before = s.perf().refreshes;
+    for _ in 0..5 {
+        app.redraw(panel);
+    }
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(s.perf().refreshes, before, "a new picture is not a new layout");
+    app.set_exclusive_zone(panel, 120);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(s.perf().refreshes > before);
+    assert!(s.window("below").rect.unwrap()[1] >= y + 50, "the tile made more room");
+}
+
 /// Rofi asks for all shortcuts while it is open.
 #[test]
 fn the_launcher_key_also_closes_it() {

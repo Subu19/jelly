@@ -218,6 +218,9 @@ pub struct PerfInfo {
     pub frames: u64,
     /// Frames that came later than the next refresh while drawing nonstop.
     pub missed: u64,
+    /// Times the whole layout was redone.
+    #[serde(default)]
+    pub refreshes: u64,
     pub cpu_ms_p50: f32,
     pub cpu_ms_p95: f32,
     pub gpu_ms_p50: f32,
