@@ -906,6 +906,34 @@ fn the_shell_hears_what_changes() {
     assert!(matches!(s.ask(&Request::FocusWindow(999)), Reply::Error(_)));
 }
 
+/// The next panel the shell is asked to open.
+fn opened(from: &mut BufReader<UnixStream>) -> Panel {
+    loop {
+        if let Event::Open(panel) = event(from) {
+            return panel;
+        }
+    }
+}
+
+#[test]
+fn another_panel_key_switches_the_panel() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    let mut app = App::open(&mut s, "below");
+    s.press("super+ctrl+w");
+    assert_eq!(opened(&mut shell), Panel::Wifi);
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.has_keyboard(panel));
+    s.press("super+ctrl+b");
+    assert_eq!(opened(&mut shell), Panel::Bluetooth, "it changes to the other one");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(!app.data.windows[panel].close_asked);
+    s.press("super+ctrl+b");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.windows[panel].close_asked, "its own key closes it");
+}
+
 #[test]
 fn the_shell_says_where_the_workspace_is() {
     let mut s = session!("");

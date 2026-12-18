@@ -19,6 +19,8 @@ pub struct Pane {
     blob: Blob,
     show: Fade,
     place: Rect,
+    /// Flowing back into what it came out of, and gone once there.
+    going: bool,
 }
 
 /// Glass dark enough for white text, whatever is behind it.
@@ -69,6 +71,7 @@ impl Pane {
             blob: Blob::new(nothing, 0.0, 0.0),
             show: Fade::new(0.0, 0.0),
             place: nothing,
+            going: false,
         }
     }
 
@@ -77,6 +80,16 @@ impl Pane {
         self.blob = Blob::new(from, radius, jelly);
         self.place = from;
         self.show = Fade::new(1.0, 1.0);
+        self.going = false;
+    }
+
+    /// Flows back into `home` like a drop, and is gone once there.
+    pub fn swallow(&mut self, home: Rect, radius: f32) {
+        if self.shown() && !self.going {
+            self.blob.retarget(home, radius);
+            self.place = home;
+            self.going = true;
+        }
     }
 
     /// Opens at `place`, moves there, or goes away.
@@ -92,17 +105,26 @@ impl Pane {
             self.place = place;
         }
         self.show.target = f32::from(u8::from(place.is_some()));
+        self.going = false;
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
         if self.show.target == 0.0 && self.show.get() == 0.0 {
             return false;
         }
-        self.blob.step(dt) | self.show.step(dt)
+        let moving = self.blob.step(dt) | self.show.step(dt);
+        if self.going && !moving {
+            self.going = false;
+            self.show = Fade::new(0.0, 0.0);
+        }
+        moving
     }
 
     pub fn settle(&mut self) {
         self.blob.settle();
+        if std::mem::take(&mut self.going) {
+            self.show = Fade::new(0.0, 0.0);
+        }
         self.show.snap();
     }
 
@@ -117,8 +139,13 @@ impl Pane {
     /// Text shows while the glass is large enough to hold it, and comes as
     /// the glass grows to it.
     pub fn text(&self) -> f32 {
-        let GlassShape { half: [w, h], .. } = self.blob.shape();
-        let fits = (w * 2.0 / self.place.w).min(h * 2.0 / self.place.h);
+        let GlassShape { center: [x, y], half: [w, h], .. } = self.blob.shape();
+        // How much of its place the glass covers, on the barer side.
+        let p = self.place;
+        let cover = |lo: f32, hi: f32, from: f32, size: f32| {
+            ((hi.min(from + size) - lo.max(from)) / size).max(0.0)
+        };
+        let fits = cover(x - w, x + w, p.x, p.w).min(cover(y - h, y + h, p.y, p.h));
         let t = ((fits - 0.8) / 0.18).clamp(0.0, 1.0);
         self.show.get() * t * t * (3.0 - 2.0 * t)
     }
@@ -221,5 +248,35 @@ mod tests {
             last = pane.text();
         }
         assert_eq!(pane.text(), 1.0);
+    }
+
+    #[test]
+    fn text_waits_for_the_glass_to_arrive() {
+        let mut pane = opened(LAUNCHER);
+        let away = Rect { x: LAUNCHER.x + 800.0, ..LAUNCHER };
+        pane.set(Some(away), 22.0, 1.0);
+        pane.step(1.0 / 165.0);
+        assert!(pane.text() < 0.1, "the glass is far from it: {}", pane.text());
+        while pane.step(1.0 / 165.0) {}
+        assert_eq!(pane.text(), 1.0);
+    }
+
+    #[test]
+    fn a_swallowed_pane_flows_home_then_goes() {
+        let mut pane = opened(LAUNCHER);
+        pane.swallow(PILL, 22.0);
+        for _ in 0..10 {
+            pane.step(1.0 / 165.0);
+        }
+        assert!(pane.shown(), "it flows back, it does not fade");
+        assert!(pane.opacity() > 0.99);
+        let mut time = 0.0;
+        while pane.step(1.0 / 165.0) {
+            time += 1.0 / 165.0;
+            assert!(time < 1.5, "never got home");
+        }
+        assert!(!pane.shown(), "gone once home");
+        let [x, y] = pane.shape().center;
+        assert!((x - PILL.center()[0]).abs() < 8.0 && (y - PILL.center()[1]).abs() < 8.0);
     }
 }

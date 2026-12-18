@@ -545,12 +545,16 @@ impl App {
 
     /// A panel that takes the keyboard, like a launcher.
     pub fn exclusive_panel(&mut self) -> usize {
+        self.exclusive_panel_named("launcher")
+    }
+
+    pub fn exclusive_panel_named(&mut self, name: &str) -> usize {
         use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
         let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
             self.globals.bind(&self.qh, 1..=4, ()).unwrap();
         let surface = self.data.compositor.create_surface(&self.qh, ());
         let index = self.data.windows.len();
-        let (kind, name) = (zwlr_layer_shell_v1::Layer::Top, "launcher".into());
+        let (kind, name) = (zwlr_layer_shell_v1::Layer::Top, name.into());
         let layer = shell.get_layer_surface(&surface, None, kind, name, &self.qh, index);
         layer.set_size(500, 60);
         layer.set_anchor(Anchor::Top);

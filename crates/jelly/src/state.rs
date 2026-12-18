@@ -235,6 +235,8 @@ pub struct Jelly {
     /// When the shell was asked for a panel that has not come yet, and the
     /// command that does the same.
     pub unanswered: Option<(Instant, Option<String>)>,
+    /// The panel the shell was last asked for.
+    pub asked_panel: Option<jelly_core::ipc::Panel>,
     pub state_changed: bool,
     pub told: Option<jelly_core::ipc::State>,
     pub keys_pane: Pane,
@@ -415,6 +417,7 @@ impl Jelly {
             listeners: Vec::new(),
             shell_pid: None,
             unanswered: None,
+            asked_panel: None,
             state_changed: false,
             told: None,
             keys_pane: Pane::new(),

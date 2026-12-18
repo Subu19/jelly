@@ -431,7 +431,7 @@ impl Jelly {
                 let shell = shell.display().to_string().replace('\'', "");
                 return self.spawn(&format!("'{shell}' settings"));
             }
-            // The same key closes them again.
+            // The same key closes them again; another changes the shell's.
             Action::Launcher
             | Action::Power
             | Action::Clipboard
@@ -439,9 +439,6 @@ impl Jelly {
             | Action::Wifi
             | Action::Bluetooth
             | Action::Notices => {
-                if let Some(layer) = self.exclusive_layer() {
-                    return self.dismiss_layer(&layer);
-                }
                 let (panel, command) = match action {
                     Action::Launcher => (Panel::Launcher, Some(self.config.launcher.clone())),
                     Action::Power => (Panel::Power, Some(self.config.power_menu.clone())),
@@ -454,6 +451,12 @@ impl Jelly {
                     }
                     _ => (Panel::Notices, None),
                 };
+                if let Some(layer) = self.exclusive_layer() {
+                    let ours = layer.namespace() == jelly_core::ipc::PANEL;
+                    if !ours || self.asked_panel == Some(panel) {
+                        return self.dismiss_layer(&layer);
+                    }
+                }
                 self.open_panel(panel, command);
                 return;
             }

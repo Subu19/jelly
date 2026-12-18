@@ -74,6 +74,8 @@ pub struct Model {
     workspaces: HashMap<String, Option<WindowHandle<WorkspacesView>>>,
     statuses: HashMap<String, Option<WindowHandle<StatusView>>>,
     panel: Option<WindowHandle<PanelView>>,
+    /// Where the open panel hangs.
+    panel_anchor: Anchor,
     drop: Option<WindowHandle<DropView>>,
     panel_opens: bool,
     drop_opens: bool,
@@ -261,12 +263,24 @@ impl Model {
         if matches!(panel, Panel::Wifi | Panel::Bluetooth) {
             radio::refresh(self.tell.clone());
         }
-        // The compositor closes it, so an open one only changes.
-        if let Some(open) = &self.panel
-            && open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
-        {
-            return;
+        // Status panels hang below their icons, the rest below the master.
+        let anchor = match panel {
+            Panel::Wifi | Panel::Bluetooth | Panel::Notices | Panel::Power => {
+                Anchor::TOP | Anchor::RIGHT
+            }
+            _ => Anchor::TOP,
+        };
+        // The compositor closes it, so an open one only changes, unless it
+        // must hang elsewhere: then the glass flows across to the new one.
+        if let Some(open) = self.panel.take() {
+            if anchor != self.panel_anchor {
+                let _ = open.update(cx, |_, window, _| window.remove_window());
+            } else if open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok() {
+                self.panel = Some(open);
+                return;
+            }
         }
+        self.panel_anchor = anchor;
         if std::mem::replace(&mut self.panel_opens, true) {
             return;
         }
@@ -274,12 +288,12 @@ impl Model {
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
             size: panel::size(panel),
-            below: TOP,
+            below: TOP + PILL_HEIGHT + 14.0,
             layer: Layer::Overlay,
             keys: true,
             room: None,
-            anchor: Anchor::TOP,
-            side: 0.0,
+            anchor,
+            side: if anchor == Anchor::TOP { 0.0 } else { 12.0 },
         };
         let view = {
             let model = model.clone();
@@ -476,6 +490,7 @@ fn main() {
             workspaces: HashMap::new(),
             statuses: HashMap::new(),
             panel: None,
+            panel_anchor: Anchor::TOP,
             drop: None,
             drop_opens: false,
             panel_opens: false,

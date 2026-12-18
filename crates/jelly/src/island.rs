@@ -71,8 +71,10 @@ pub struct Island {
     pane: Pane,
     /// The pill when nothing else is open.
     home: Rect,
-    /// Its place now belongs to a panel.
+    /// A panel is open; it poured out of the pill.
     open: bool,
+    /// The panel's glass, which flows out of the pill and back into it.
+    panel: Pane,
     drops: Vec<(LayerSurface, Pane)>,
     /// The workspaces and the status icons, each its own piece of glass.
     sats: Vec<(LayerSurface, Pane)>,
@@ -92,7 +94,7 @@ pub struct Opening {
 
 impl Island {
     pub fn step(&mut self, dt: f32) -> bool {
-        let mut moving = self.pane.step(dt) | self.lens.step(dt);
+        let mut moving = self.pane.step(dt) | self.lens.step(dt) | self.panel.step(dt);
         for (_, pane) in &mut self.sats {
             moving |= pane.step(dt);
         }
@@ -118,6 +120,7 @@ impl Island {
     fn settle(&mut self) {
         self.pane.settle();
         self.lens.settle();
+        self.panel.settle();
         self.drops.retain(|(layer, _)| layer.alive() && has_picture(layer.wl_surface()));
         self.drops.iter_mut().for_each(|(_, pane)| pane.settle());
         self.sats.iter_mut().for_each(|(_, pane)| pane.settle());
@@ -132,9 +135,12 @@ impl Island {
         scale: f32,
         covered: bool,
     ) -> Option<GlassElement> {
-        // A fullscreen window covers the pill, but not what opens over it.
-        let island = (!covered || self.open).then_some(&self.pane).filter(|pane| pane.shown());
-        let opacity = island.map_or(1.0, Pane::opacity);
+        // A fullscreen window covers the pill, but not what pours out of it.
+        let island = (!covered).then_some(&self.pane).filter(|pane| pane.shown());
+        let panel = Some(&self.panel).filter(|pane| pane.shown());
+        let opacity = island.into_iter().chain(panel).map(Pane::opacity).reduce(f32::max);
+        let opacity = opacity.unwrap_or(1.0);
+        let island = island.into_iter().chain(panel);
         let drops = self.drops.iter().map(|(_, pane)| pane.shape());
         // They sit apart from the pill and never flow into it.
         let sats = self.sats.iter().filter(|_| !covered).map(|(_, pane)| pane.shape());
@@ -142,7 +148,7 @@ impl Island {
         let shapes: Vec<_> = match &self.goo {
             // Its master stands in for the pill.
             Some(goo) => goo.shapes().into_iter().chain(drops).collect(),
-            None => island.map(Pane::shape).into_iter().chain(drops).collect(),
+            None => island.map(Pane::shape).chain(drops).collect(),
         };
         let shapes: Vec<_> =
             shapes.into_iter().take(8).map(|shape| on_output(shape, corner, scale)).collect();
@@ -251,9 +257,11 @@ impl Jelly {
             let mut sats = island.sats.iter();
             return sats.find(|(sat, _)| sat == layer).map_or(1.0, |(_, pane)| pane.text());
         }
-        if name.starts_with(PILL) || name == PANEL {
-            let has_it = island.open == (name == PANEL);
-            return if has_it { island.pane.text() } else { 0.0 };
+        if name == PANEL {
+            return island.panel.text();
+        }
+        if name.starts_with(PILL) {
+            return island.pane.text();
         }
         let mut drops = island.drops.iter();
         drops.find(|(drop, _)| drop == layer).map_or(1.0, |(_, pane)| pane.text())
@@ -286,13 +294,26 @@ impl Jelly {
                 let home = Rect { x: x - 60.0, y: area.loc.y as f32 - 40.0, w: 120.0, h: 36.0 };
                 let (pane, drops) = (Pane::new(), Vec::new());
                 let (selector, lens) = (None, Pane::new());
-                let (goo, sats) = (None, Vec::new());
-                Island { id: Id::new(), pane, home, open: false, drops, sats, selector, lens, goo }
+                let (goo, sats, panel) = (None, Vec::new(), Pane::new());
+                let open = false;
+                Island { id: Id::new(), pane, home, open, panel, drops, sats, selector, lens, goo }
             });
             island.home = pill.unwrap_or(island.home);
             island.open = panel.is_some();
-            let radius = if panel.is_some() { PANEL_RADIUS } else { island.home.h / 2.0 };
-            island.pane.set(panel.or(pill), radius, jelly);
+            island.pane.set(pill, island.home.h / 2.0, jelly);
+            let home = island.home;
+            let inside =
+                Rect { x: home.x + 8.0, y: home.y + 4.0, w: home.w - 16.0, h: home.h - 8.0 };
+            match panel {
+                Some(place) => {
+                    // Pours out of the pill: a drop that grows into the panel.
+                    if !island.panel.shown() {
+                        island.panel.start_from(inside, inside.h / 2.0, jelly);
+                    }
+                    island.panel.set(Some(place), PANEL_RADIUS, jelly);
+                }
+                None => island.panel.swallow(inside, inside.h / 2.0),
+            }
             for layer in map.layers().filter(shown).filter(|l| l.namespace() == DROP) {
                 let Some(place) = place(layer) else { continue };
                 let radius = 22f32.min(place.h / 2.0);
@@ -382,6 +403,7 @@ impl Jelly {
 
     /// Lets the shell open something. Without it, the command does it.
     pub fn open_panel(&mut self, panel: Panel, command: Option<String>) {
+        self.asked_panel = Some(panel);
         if !self.tell(&Event::Open(panel)) {
             command.inspect(|command| self.spawn(command));
             return;
