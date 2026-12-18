@@ -41,6 +41,9 @@ const THUMB: f32 = 0.0;
 const LIFTED: f32 = 1.0;
 const CLEAR: f32 = 2.0;
 const PRESSED: f32 = 3.0;
+/// Under the pointer: a clear drop, or a thumb, swollen a little.
+const HOVERED: f32 = 4.0;
+const HOVERED_THUMB: f32 = 5.0;
 
 /// Where the knobs of a panel are; the compositor makes them glass.
 type Knobs = Rc<RefCell<Vec<[f32; 5]>>>;
@@ -131,6 +134,8 @@ pub struct ControlView {
     keyed: bool,
     /// The button under a press: its glass swells.
     pressing: Option<(usize, usize)>,
+    /// The knob under the pointer: its line and its part.
+    hovering: Option<(usize, usize)>,
     /// A slider's level as moved, before the system says it again.
     /// Levels the user set, kept over what the system says until it agrees.
     held: HashMap<usize, (f32, Instant)>,
@@ -176,6 +181,7 @@ impl ControlView {
             dragging: None,
             keyed: false,
             pressing: None,
+            hovering: None,
             held: HashMap::new(),
             requests,
             knobs: Rc::default(),
@@ -481,6 +487,19 @@ impl ControlView {
         cx.notify();
     }
 
+    /// The pointer came over a knob, or left it: the glass swells to meet it.
+    fn hover(&mut self, knob: (usize, usize), on: bool, cx: &mut Context<Self>) {
+        let was = self.hovering;
+        if on {
+            self.hovering = Some(knob);
+        } else if self.hovering == Some(knob) {
+            self.hovering = None;
+        }
+        if was != self.hovering {
+            cx.notify();
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.keyed = true;
         let key = event.keystroke.key.as_str();
@@ -574,7 +593,20 @@ impl ControlView {
                 }
                 if let Some((on, _)) = switch {
                     right = right.child(
-                        toggle(("head", at), *on, focus.is_some(), accent, &self.knobs).on_click(
+                        toggle(
+                            ("head", at),
+                            *on,
+                            focus.is_some(),
+                            self.hovering == Some((at, 100)),
+                            accent,
+                            &self.knobs,
+                        )
+                        .on_hover(
+                            cx.listener(move |view, on: &bool, _, cx| {
+                                view.hover((at, 100), *on, cx)
+                            }),
+                        )
+                        .on_click(
                             cx.listener(move |view, _, window, cx| view.press(at, 0, window, cx)),
                         ),
                     );
@@ -603,8 +635,18 @@ impl ControlView {
                         .child(SharedString::from(text.clone()))
                         .into_any_element(),
                     Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
-                    Tail::Switch(on) => toggle(("row-switch", at), *on, false, accent, &self.knobs)
-                        .into_any_element(),
+                    Tail::Switch(on) => toggle(
+                        ("row-switch", at),
+                        *on,
+                        false,
+                        self.hovering == Some((at, 101)),
+                        accent,
+                        &self.knobs,
+                    )
+                    .on_hover(
+                        cx.listener(move |view, on: &bool, _, cx| view.hover((at, 101), *on, cx)),
+                    )
+                    .into_any_element(),
                 };
                 let words = div()
                     .flex_1()
@@ -659,7 +701,11 @@ impl ControlView {
             Line::Slider { icon: picture, level, .. } => {
                 let sliders = self.sliders.clone();
                 let level = level.clamp(0.0, 1.0);
-                let kind = if self.dragging == Some(at) { LIFTED } else { THUMB };
+                let kind = match () {
+                    _ if self.dragging == Some(at) => LIFTED,
+                    _ if self.hovering == Some((at, 0)) => HOVERED_THUMB,
+                    _ => THUMB,
+                };
                 // A thin track, the accent filling it, and a glass thumb.
                 let track = div()
                     .absolute()
@@ -692,6 +738,9 @@ impl ControlView {
                         [middle - tw / 2.0, y + (h - th) / 2.0, tw, th, kind]
                     }))
                     .cursor_pointer()
+                    .on_hover(
+                        cx.listener(move |view, on: &bool, _, cx| view.hover((at, 0), *on, cx)),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
@@ -843,10 +892,17 @@ impl ControlView {
                     div().h(px(height(line))).flex().items_center().justify_between().px(px(2.0));
                 for (part, (picture, words, _)) in buttons.iter().enumerate() {
                     let here = focus == Some(part);
-                    let kind = if self.pressing == Some((at, part)) { PRESSED } else { CLEAR };
+                    let kind = match () {
+                        _ if self.pressing == Some((at, part)) => PRESSED,
+                        _ if self.hovering == Some((at, part)) => HOVERED,
+                        _ => CLEAR,
+                    };
                     row = row.child(
                         div()
                             .id(("button", at * 8 + part))
+                            .on_hover(cx.listener(move |view, on: &bool, _, cx| {
+                                view.hover((at, part), *on, cx)
+                            }))
                             .flex()
                             .flex_col()
                             .items_center()
@@ -984,9 +1040,11 @@ fn toggle(
     id: impl Into<gpui::ElementId>,
     on: bool,
     focused: bool,
+    hovered: bool,
     accent: Hsla,
     knobs: &Knobs,
 ) -> gpui::Stateful<gpui::Div> {
+    let kind = if hovered { HOVERED_THUMB } else { THUMB };
     div()
         .id(id.into())
         .relative()
@@ -1006,7 +1064,7 @@ fn toggle(
             let (x, y, w, h) = edges(b);
             let (kw, kh) = (28.0, 22.0);
             let left = if on { x + w - kw - 3.0 } else { x + 3.0 };
-            [left, y + (h - kh) / 2.0, kw, kh, THUMB]
+            [left, y + (h - kh) / 2.0, kw, kh, kind]
         }))
 }
 

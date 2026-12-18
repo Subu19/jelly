@@ -106,7 +106,7 @@ pub struct Island {
     pub knobs: Vec<[f32; 5]>,
     /// Their glass, and what kind each is: 0 a frosted thumb, 1 one held
     /// and lifted into a clear lens, 2 a clear selection or button, 3 a
-    /// button under a press.
+    /// button under a press, 4 a clear one and 5 a thumb under the pointer.
     knob_panes: Vec<(Pane, u8)>,
     /// Where the open panel's surface is.
     panel_at: Option<Rect>,
@@ -273,14 +273,18 @@ impl Island {
             .filter(|at| self.panel.shown() && 2.0 * hw > at.w * 0.85 && 2.0 * hh > at.h * 0.85);
         let knobs: Vec<(Rect, u8)> = on
             .map(|at| {
-                let (sx, sy) = (2.0 * hw / at.w, 2.0 * hh / at.h);
-                let (ox, oy) = (cx - hw, cy - hh);
+                // Where the shell drew them: the panel's words are there
+                // already while its glass still grows, and the knobs must
+                // sit on them, not be squeezed into the growing glass.
+                let (sx, sy, ox, oy) = (1.0, 1.0, at.x, at.y);
                 let place = |&[x, y, w, h, kind]: &[f32; 5]| {
-                    let kind = kind.round().clamp(0.0, 3.0) as u8;
-                    // Lifted, it swells into a lens; pressed, it swells.
+                    let kind = kind.round().clamp(0.0, 5.0) as u8;
+                    // Lifted, it swells into a lens; pressed, it swells;
+                    // under the pointer, a little, and wobbles as it does.
                     let grow = match kind {
                         1 => 1.35,
                         3 => 1.18,
+                        4 | 5 => 1.12,
                         _ => 1.0,
                     };
                     let (gw, gh) = (w * grow, h * grow);
@@ -363,13 +367,16 @@ impl Island {
     ) -> Vec<GlassElement> {
         // Thumbs lie in front of what the panel draws; selections behind
         // its words, which stay sharp.
-        let here = |(_, kind): &&(Pane, u8)| (*kind < 2) == front;
+        let here = |(_, kind): &&(Pane, u8)| (*kind < 2 || *kind == 5) == front;
         // ponytail: one element per knob, each copies what is behind it.
         // Fine for the handful a panel has; share one pass if it shows up.
         let tint = |kind: u8| match kind {
             0 => [0.97, 0.97, 1.0, 0.86],
             1 => [1.0, 1.0, 1.0, 0.04],
             3 => [1.0, 1.0, 1.0, 0.2],
+            // Under the pointer: a clear drop lit a little, a thumb whiter.
+            4 => [1.0, 1.0, 1.0, 0.17],
+            5 => [1.0, 1.0, 1.0, 0.94],
             _ => [1.0, 1.0, 1.0, 0.12],
         };
         let glass = |(pane, kind): &(Pane, u8)| {
