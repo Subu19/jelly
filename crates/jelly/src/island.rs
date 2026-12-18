@@ -616,6 +616,12 @@ impl Jelly {
             // has no pill. It comes back when the master is home again.
             let down = island.centre.shown();
             let round = (island.home.h / 2.0).min(GROWN_RADIUS);
+            // Home again: the pill goes on from the master as it is.
+            if let Some(last) = island.centre.handoff().filter(|_| !down) {
+                let ([x, y], [w, h]) = (last.center, last.half);
+                let from = Rect { x: x - w, y: y - h, w: w * 2.0, h: h * 2.0 };
+                island.pane.start_from(from, last.radius.min(h), jelly);
+            }
             island.pane.set(pill.filter(|_| !down), round, jelly);
             let home = island.home;
             for (layer, pane) in &mut island.drops {

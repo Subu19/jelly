@@ -180,9 +180,11 @@ impl ControlView {
     }
 
     /// Shows another panel in the same place.
-    pub fn show(&mut self, panel: Panel, _: &mut Window, cx: &mut Context<Self>) {
+    /// The model gives `page`: this runs while the model is busy, so it
+    /// cannot be asked here.
+    pub fn show(&mut self, panel: Panel, page: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
-        self.page = self.model.update(cx, |m, _| std::mem::take(&mut m.settings_page));
+        self.page = page;
         (self.stop, self.asking, self.dragging) = (0, None, None);
         self.typed.clear();
         self.held.clear();

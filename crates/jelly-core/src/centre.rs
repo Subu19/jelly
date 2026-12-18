@@ -31,6 +31,7 @@ pub struct Centre {
     /// How much it moves, 0 asleep to 1 awake.
     life: f32,
     shown: bool,
+    handed: Option<GlassShape>,
     /// What plays now: bass to treble, 0 to 1.
     beat: [f32; 4],
 }
@@ -47,6 +48,7 @@ impl Centre {
             awake: AWAKE,
             life: 1.0,
             shown: false,
+            handed: None,
             beat: [0.0; 4],
         }
     }
@@ -126,6 +128,12 @@ impl Centre {
         self.shown
     }
 
+    /// Its last shape once it went home, taken once: the pill goes on from
+    /// it, so there is never a moment with no master.
+    pub fn handoff(&mut self) -> Option<GlassShape> {
+        self.handed.take()
+    }
+
     /// True while it still moves.
     pub fn step(&mut self, dt: f32) -> bool {
         if !self.shown {
@@ -137,8 +145,14 @@ impl Centre {
         let was = self.out;
         self.out = approach(self.out, goal, dt * 2.2);
         moving |= self.out != was;
-        if self.place.is_none() && !moving {
+        // Home is reached when it is there, not when its wobble has died
+        // down: the pill takes over from it at once.
+        let [x, y] = self.master.shape().center;
+        let [hx, hy] = self.home.center();
+        let home = (x - hx).hypot(y - hy) < 6.0;
+        if self.place.is_none() && (home && self.out == 0.0 || !moving) {
             self.shown = false;
+            self.handed = Some(self.master.shape());
             return false;
         }
         if self.playing() {
@@ -165,9 +179,6 @@ impl Centre {
         let r = master.half[0].min(master.half[1]);
         let mut shapes = vec![master];
         let ease = self.out * self.out * (3.0 - 2.0 * self.out);
-        // Every drop that comes close pulls a little; the pulls add up, so
-        // the master leans smoothly and never snaps from one to another.
-        let mut pull = [0f32; 2];
         for i in 0..DROPS {
             let i = i as f32;
             let angle = t * 0.32 + i * TAU / DROPS as f32;
@@ -179,10 +190,6 @@ impl Centre {
             let size =
                 DROP_RADIUS * (0.4 + 0.6 * ease) * (1.0 + 0.12 * (t * 2.1 + i).sin() + 0.35 * band);
             let [x, y] = master.center;
-            // The master reaches out to a drop that comes close, like jelly.
-            let near = (1.0 - (reach - r - size) / 30.0).clamp(0.0, 1.0) * ease;
-            let near = near * near * (3.0 - 2.0 * near);
-            pull = [pull[0] + angle.cos() * 0.07 * near, pull[1] + angle.sin() * 0.07 * near];
             shapes.push(GlassShape {
                 center: [x + angle.cos() * reach, y + angle.sin() * reach],
                 half: [size, size],
@@ -192,10 +199,6 @@ impl Centre {
                 fuse: DROP_FUSE,
             });
         }
-        let [sx, sy] = [shapes[0].stretch[0] + pull[0], shapes[0].stretch[1] + pull[1]];
-        let length = sx.hypot(sy);
-        let cap = if length > REACH { REACH / length } else { 1.0 };
-        shapes[0].stretch = [sx * cap, sy * cap];
         shapes
     }
 
@@ -215,9 +218,6 @@ impl Default for Centre {
         Centre::new()
     }
 }
-
-/// The most the master leans toward its drops.
-const REACH: f32 = 0.08;
 
 fn approach(value: f32, goal: f32, by: f32) -> f32 {
     if value < goal { (value + by).min(goal) } else { (value - by).max(goal) }
@@ -312,36 +312,22 @@ mod tests {
     }
 
     #[test]
-    fn the_master_reaches_for_a_drop_that_comes_close() {
+    fn going_home_it_hands_itself_to_the_pill_as_soon_as_it_arrives() {
         let mut centre = Centre::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 3.0);
-        let mut most = 0f32;
-        for _ in 0..2000 {
-            centre.step(1.0 / 60.0);
-            let shapes = centre.shapes();
-            most = most.max(shapes[0].stretch[0].hypot(shapes[0].stretch[1]));
+        centre.set(None, PILL, 1.0);
+        let mut time = 0.0;
+        while centre.shown() {
+            centre.step(DT);
+            time += DT;
+            assert!(time < 0.7, "still hanging about at home");
         }
-        assert!(most > 0.05, "it stretches toward a drop now and then: {most}");
-    }
-
-    #[test]
-    fn the_master_never_jumps_from_one_drop_to_another() {
-        let mut centre = Centre::new();
-        centre.set(Some(MIDDLE), PILL, 1.0);
-        run(&mut centre, 3.0);
-        let dt = 1.0 / 165.0;
-        let mut before = centre.shapes()[0].stretch;
-        let mut worst = 0f32;
-        for _ in 0..(165 * 60) {
-            centre.poke();
-            centre.step(dt);
-            let now = centre.shapes()[0].stretch;
-            worst = worst.max((now[0] - before[0]).hypot(now[1] - before[1]));
-            before = now;
-        }
-        // At 165 frames a second, a smooth reach moves only a little each.
-        assert!(worst < 0.004, "the stretch jumped by {worst} in one frame");
+        let last = centre.handoff().expect("the pill takes over from it");
+        let [x, y] = last.center;
+        let [hx, hy] = PILL.center();
+        assert!((x - hx).hypot(y - hy) < 8.0, "it is at home: {x},{y}");
+        assert!(centre.handoff().is_none(), "handed over once");
     }
 
     #[test]

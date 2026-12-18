@@ -442,7 +442,8 @@ impl Model {
                     open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
                 }
                 Open::Controls(open) if controls(panel) => {
-                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
+                    let page = std::mem::take(&mut self.settings_page);
+                    open.update(cx, |view, window, cx| view.show(panel, page, window, cx)).is_ok()
                 }
                 Open::Files(open) if panel == Panel::Files => {
                     open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
