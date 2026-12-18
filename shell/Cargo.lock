@@ -2605,6 +2605,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "jelly-core",
  "libc",
  "log",

@@ -19,6 +19,7 @@ env_logger = "0.11"
 futures = "0.3"
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland"] }
 gpui_platform = { version = "=0.3.0", features = ["wayland"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jelly-core = { path = "../crates/jelly-core" }
 libc = "0.2"
 log = "0.4"

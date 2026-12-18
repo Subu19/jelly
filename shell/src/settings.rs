@@ -229,8 +229,12 @@ impl Doc {
     /// Puts a value at a path; keeps the file as it was if Jelly would not
     /// take it.
     fn put(&mut self, path: &[&str], value: Value) -> Result<(), String> {
+        self.edit(|doc| set(doc, path, value))
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut DocumentMut)) -> Result<(), String> {
         let before = self.doc.clone();
-        set(&mut self.doc, path, value);
+        change(&mut self.doc);
         let text = self.doc.to_string();
         match Config::parse(&text, any_key) {
             Ok(config) => {
@@ -327,6 +331,18 @@ impl Doc {
         self.put(&["scale", monitor], Value::from(scale))
     }
 
+    /// The picture on the desktop; `None` is Jelly's own.
+    pub fn wallpaper(&self) -> Option<&std::path::Path> {
+        self.config.wallpaper.as_deref()
+    }
+
+    pub fn set_wallpaper(&mut self, path: Option<&std::path::Path>) -> Result<(), String> {
+        match path {
+            Some(path) => self.put(&["wallpaper"], Value::from(path.to_string_lossy().as_ref())),
+            None => self.edit(|doc| drop(doc.remove("wallpaper"))),
+        }
+    }
+
     pub fn hints(&self, actions: &[jelly_core::desktop::Action]) -> Vec<(String, &'static str)> {
         self.config.hints(actions)
     }
@@ -413,5 +429,16 @@ mod tests {
         assert_eq!(doc.colors("Accent")[0], [0xff, 0xb5, 0x70]);
         doc.set_number("Lock after", 0.0).unwrap();
         assert_eq!(doc.shown_by("Lock after"), "never");
+    }
+
+    #[test]
+    fn a_wallpaper_is_set_and_taken_away() {
+        let mut doc = Doc::parse("# mine\ngap = 4\n").unwrap();
+        assert_eq!(doc.wallpaper(), None);
+        doc.set_wallpaper(Some(std::path::Path::new("/home/me/sea.jpg"))).unwrap();
+        assert_eq!(doc.wallpaper(), Some(std::path::Path::new("/home/me/sea.jpg")));
+        assert!(doc.text().contains("wallpaper = \"/home/me/sea.jpg\""), "{}", doc.text());
+        doc.set_wallpaper(None).unwrap();
+        assert_eq!((doc.wallpaper(), doc.text().as_str()), (None, "# mine\ngap = 4\n"));
     }
 }

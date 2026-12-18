@@ -12,8 +12,8 @@ use std::{
 
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent, MouseButton,
-    MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString, Size, Subscription, Window,
-    canvas, div, point, prelude::*, px,
+    MouseMoveEvent, ObjectFit, Pixels, ScrollEvent, ScrollHandle, SharedString, Size, Subscription,
+    Window, canvas, div, img, point, prelude::*, px,
 };
 use jelly_core::{
     desktop::Action,
@@ -28,6 +28,7 @@ use crate::{
     radio::Job,
     settings::{self, Doc},
     theme::{color, icon, icons, ink, lit, pressed, quiet},
+    walls,
 };
 
 const PAD: f32 = 14.0;
@@ -36,6 +37,8 @@ const PAD: f32 = 14.0;
 pub const APP_ID: &str = "jelly-settings";
 pub const SETTINGS_SIZE: (f32, f32) = (880.0, 620.0);
 const NAV: f32 = 196.0;
+/// A wallpaper to choose, 16:9.
+const TILE: (f32, f32) = (152.0, 90.0);
 const NAV_STEP: f32 = 40.0;
 
 /// Kinds of glass knob, as the compositor reads them.
@@ -132,7 +135,9 @@ fn height(line: &Line) -> f32 {
         Line::Note(_) => 38.0,
         Line::Sep => 17.0,
         Line::Buttons(_) => 76.0,
-        Line::Ask { .. } => 46.0,
+        Line::Ask { .. } | Line::Field(_) => 46.0,
+        // Wraps to the width; only Settings has it, which is not sized by it.
+        Line::Pictures { .. } => 120.0,
     }
 }
 
@@ -182,6 +187,12 @@ pub struct ControlView {
     /// A Wi-Fi password being typed.
     asking: Option<String>,
     typed: String,
+    /// The path of a picture being typed.
+    typing: Option<String>,
+    /// Pictures for the desktop; their small copies are the model's.
+    walls: Vec<PathBuf>,
+    /// Folders of pictures typed in, besides the usual ones.
+    folders: Vec<PathBuf>,
     /// Where each slider is on screen, by line.
     sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     dragging: Option<usize>,
@@ -238,6 +249,9 @@ impl ControlView {
             stop: 0,
             asking: None,
             typed: String::new(),
+            typing: None,
+            walls: Vec::new(),
+            folders: walls::folders(),
             sliders: Rc::default(),
             dragging: None,
             keyed: false,
@@ -254,7 +268,76 @@ impl ControlView {
             _seen: seen,
         };
         view.load();
+        if own {
+            view.find_walls(cx);
+        }
         view
+    }
+
+    /// Lists the pictures, then makes their small copies a few at a time,
+    /// all off the UI thread; each shows as it is ready.
+    fn find_walls(&mut self, cx: &mut Context<Self>) {
+        let folders = self.folders.clone();
+        cx.spawn(async move |view, cx| {
+            let found = cx.background_executor().spawn(async move { walls::list(&folders) }).await;
+            let Ok(new) = view.update(cx, |view, cx| {
+                view.walls = found.clone();
+                cx.notify();
+                // The one in use too, wherever it is.
+                let now = match &view.doc {
+                    Some(Ok(doc)) => doc.wallpaper().map(PathBuf::from),
+                    _ => None,
+                };
+                let made = &view.model.read(cx).thumbs;
+                let mut new: Vec<PathBuf> = found.into_iter().chain(now).collect();
+                new.retain(|p| !made.contains_key(p));
+                new.dedup();
+                new
+            }) else {
+                return;
+            };
+            // Four at once: big pictures take much memory to read.
+            let behind = cx.background_executor().clone();
+            for some in new.chunks(4) {
+                let made = some.iter().cloned().map(|path| {
+                    behind.spawn(async move {
+                        let thumb = walls::thumb(&path);
+                        (path, thumb)
+                    })
+                });
+                let made = futures::future::join_all(made).await;
+                let still = view.update(cx, |view, cx| {
+                    let made = made.into_iter().filter_map(|(p, t)| Some((p, t?)));
+                    view.model.update(cx, |model, _| model.thumbs.extend(made));
+                    cx.notify();
+                });
+                if still.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A picture typed: a folder joins the ones looked in.
+    fn use_path(&mut self, typed: &str, cx: &mut Context<Self>) {
+        let path = walls::expand(typed.trim());
+        if path.is_dir() {
+            if !self.folders.contains(&path) {
+                self.folders.push(path);
+            }
+            self.typing = None;
+            self.note = None;
+            return self.find_walls(cx);
+        }
+        if !path.is_file() || !walls::is_picture(&path) {
+            self.note = Some(format!("not a picture Jelly can show: {}", path.display()));
+            return cx.notify();
+        }
+        self.typing = None;
+        self.save(|doc| doc.set_wallpaper(Some(&path)), cx);
+        // Its small copy, from wherever it is.
+        self.find_walls(cx);
     }
 
     /// Shows another panel in the same place.
@@ -292,6 +375,7 @@ impl ControlView {
                     battery: model.battery,
                     monitor,
                     about: &self.about,
+                    walls: &self.walls,
                 };
                 match &self.doc {
                     Some(Ok(doc)) if !self.query.is_empty() => {
@@ -308,6 +392,10 @@ impl ControlView {
             }
             _ => Vec::new(),
         };
+        if let Some(typed) = &self.typing {
+            let at = lines.iter().position(|l| matches!(l, Line::Row { act: Some(Act::Path), .. }));
+            lines.insert(at.map_or(lines.len(), |at| at + 1), Line::Field(typed.clone()));
+        }
         // The password goes under its network.
         if let Some(ssid) = &self.asking {
             let at =
@@ -403,6 +491,10 @@ impl ControlView {
                 self.model.update(cx, |model, cx| model.open_settings(Some(page), cx));
                 self.close(window);
             }
+            Act::Path => {
+                self.typing = Some(String::new());
+                cx.notify();
+            }
             Act::LogOut => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Quit));
                 self.close(window);
@@ -457,6 +549,11 @@ impl ControlView {
         cx.notify();
     }
 
+    /// Puts a picture on the desktop; `None` is Jelly's own.
+    fn wall(&mut self, picture: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.save(|doc| doc.set_wallpaper(picture.as_deref()), cx);
+    }
+
     /// Enter, Space or a click on a place.
     fn press(&mut self, at: usize, part: usize, window: &mut Window, cx: &mut Context<Self>) {
         let lines = self.lines(cx);
@@ -480,6 +577,10 @@ impl ControlView {
             Line::Swatches { colors, chosen } => {
                 let next = (chosen.unwrap_or(0) + 1) % colors.len().max(1);
                 self.save(|doc| doc.set_choice("Accent", next), cx);
+            }
+            Line::Pictures { pictures, chosen } => {
+                let next = chosen.map_or(0, |c| c + 1) % pictures.len().max(1);
+                self.wall(pictures.get(next).cloned().flatten(), cx);
             }
             Line::Slider { to: Slide::Volume, .. } => {
                 let command = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle".to_string();
@@ -512,6 +613,10 @@ impl ControlView {
             Line::Swatches { colors, chosen } => {
                 let next = (chosen.unwrap_or(0) as i32 + by).rem_euclid(colors.len().max(1) as i32);
                 self.save(|doc| doc.set_choice("Accent", next as usize), cx);
+            }
+            Line::Pictures { pictures, chosen } => {
+                let next = (chosen.unwrap_or(0) as i32 + by).clamp(0, pictures.len() as i32 - 1);
+                self.wall(pictures.get(next as usize).cloned().flatten(), cx);
             }
             Line::Buttons(buttons) => {
                 let next = (part as i32 + by).clamp(0, buttons.len() as i32 - 1) as usize;
@@ -601,6 +706,24 @@ impl ControlView {
         self.keyed = true;
         let key = event.keystroke.key.as_str();
         let held = event.keystroke.modifiers;
+        if let Some(mut typed) = self.typing.clone() {
+            match key {
+                "escape" => (self.typing, self.note) = (None, None),
+                "enter" | "return" => return self.use_path(&typed, cx),
+                "tab" => self.typing = Some(walls::complete(&typed)),
+                "backspace" => {
+                    typed.pop();
+                    self.typing = Some(typed);
+                }
+                _ => {
+                    let text = event.keystroke.key_char.as_deref().unwrap_or_default();
+                    if !held.control && !text.contains(char::is_control) {
+                        self.typing = Some(typed + text);
+                    }
+                }
+            }
+            return cx.notify();
+        }
         if let Some(ssid) = self.asking.clone() {
             match key {
                 "escape" => self.asking = None,
@@ -1077,6 +1200,108 @@ impl ControlView {
                     );
                 }
                 row.into_any_element()
+            }
+            Line::Pictures { pictures, chosen } => {
+                let mut grid = div().flex().flex_wrap().gap(px(10.0)).p(px(6.0));
+                for (i, picture) in pictures.iter().enumerate() {
+                    let here = Some(i) == *chosen;
+                    let thumbs = &self.model.read(cx).thumbs;
+                    let thumb = picture.as_ref().and_then(|p| thumbs.get(p)).cloned();
+                    let name: SharedString = match picture {
+                        None => "Jelly's own".into(),
+                        Some(path) => path
+                            .file_stem()
+                            .map_or(String::new(), |n| n.to_string_lossy().into_owned())
+                            .into(),
+                    };
+                    let tile = div()
+                        .size_full()
+                        .rounded(px(10.0))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(match picture {
+                            // Ours is drawn by Jelly: its colours, roughly.
+                            None => accent.opacity(0.35),
+                            Some(_) => gpui::white().opacity(0.08),
+                        })
+                        .when_some(thumb, |tile, thumb| {
+                            tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
+                        });
+                    let picture = picture.clone();
+                    grid = grid.child(
+                        div()
+                            .id(("wall", i))
+                            .w(px(TILE.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .h(px(TILE.1))
+                                    .p(px(2.0))
+                                    .rounded(px(12.0))
+                                    .border_2()
+                                    .border_color(match here {
+                                        true => accent,
+                                        false => gpui::transparent_black(),
+                                    })
+                                    .hover(|b| b.border_color(ink().opacity(0.5)))
+                                    .child(tile),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(if here { ink() } else { quiet() })
+                                    .child(name),
+                            )
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(stop) =
+                                    Self::stops(&view.lines(cx)).iter().position(|s| *s == (at, 0))
+                                {
+                                    view.stop = stop;
+                                }
+                                view.side = false;
+                                view.wall(picture.clone(), cx)
+                            })),
+                    );
+                }
+                ring(div().rounded(px(14.0)), focus.is_some()).child(grid).into_any_element()
+            }
+            Line::Field(typed) => {
+                let empty = typed.is_empty();
+                let words: SharedString = match empty {
+                    true => "~/Pictures/sea.jpg, or a folder".into(),
+                    false => format!("{typed}▏").into(),
+                };
+                div()
+                    .h(px(height(line) - 4.0))
+                    .my(px(2.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(gpui::white().opacity(0.1))
+                    .border_1()
+                    .border_color(accent)
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_color(if empty { quiet() } else { ink() })
+                            .child(words),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(quiet())
+                            .child("Tab completes · Enter uses it · Esc"),
+                    )
+                    .into_any_element()
             }
             Line::Ask { ssid, typed } => {
                 let dots: SharedString = if *typed == 0 {

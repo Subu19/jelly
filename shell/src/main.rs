@@ -22,6 +22,7 @@ mod shot;
 mod sum;
 mod system;
 mod theme;
+mod walls;
 
 use std::{
     collections::HashMap,
@@ -120,6 +121,8 @@ pub struct Model {
     /// The Settings window, and whether it is on its way.
     settings: Option<WindowHandle<ControlView>>,
     settings_opens: bool,
+    /// Small copies of the wallpapers, made once while the shell runs.
+    pub thumbs: HashMap<PathBuf, std::sync::Arc<gpui::Image>>,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -993,6 +996,7 @@ fn main() {
             panel_opens: false,
             settings: None,
             settings_opens: false,
+            thumbs: HashMap::new(),
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

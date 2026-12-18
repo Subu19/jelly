@@ -31,6 +31,8 @@ pub enum Act {
     Settings(usize),
     /// Flips a switch of the settings, by its label.
     Flip(&'static str),
+    /// Type the path of a picture, or of a folder of them.
+    Path,
 }
 
 /// What a slider moves.
@@ -98,6 +100,13 @@ pub enum Line {
         colors: Vec<[u8; 3]>,
         chosen: Option<usize>,
     },
+    /// Wallpapers to choose from; `None` is Jelly's own.
+    Pictures {
+        pictures: Vec<Option<std::path::PathBuf>>,
+        chosen: Option<usize>,
+    },
+    /// A path being typed.
+    Field(String),
     /// A large number with a few words beside it.
     Big {
         text: String,
@@ -120,7 +129,10 @@ impl Line {
         match self {
             Line::Head { switch: Some(_), .. } => 1,
             Line::Row { act: Some(_), .. } => 1,
-            Line::Slider { .. } | Line::Choice { .. } | Line::Swatches { .. } => 1,
+            Line::Slider { .. }
+            | Line::Choice { .. }
+            | Line::Swatches { .. }
+            | Line::Pictures { .. } => 1,
             Line::Buttons(buttons) => buttons.len(),
             _ => 0,
         }
@@ -355,7 +367,7 @@ pub fn notices(past: &[Notice], quiet: bool) -> Vec<Line> {
 
 /// The pages of the settings: icon, name, and the words under the name.
 pub const PAGES: &[(&[u8], &str, &str)] = &[
-    (icons::PICTURE, "Look", "How glass and motion feel"),
+    (icons::PICTURE, "Appearance", "Wallpaper, colour, glass and motion"),
     (icons::WIFI, "Wi-Fi", "Networks around you"),
     (icons::BLUETOOTH, "Bluetooth", "Your devices"),
     (icons::SPEAKER, "Sound", "Output, input and apps"),
@@ -373,6 +385,8 @@ pub struct World<'a> {
     /// The monitor in use.
     pub monitor: Option<&'a str>,
     pub about: &'a [(String, String)],
+    /// Pictures found for the desktop.
+    pub walls: &'a [std::path::PathBuf],
 }
 
 fn switch(doc: &Doc, label: &'static str, about: &str) -> Line {
@@ -416,6 +430,21 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
     let mut lines = Vec::new();
     match page {
         0 => {
+            lines.push(label_line("Wallpaper"));
+            let now = doc.wallpaper();
+            let mut pictures = vec![None];
+            // The one in use, even from a folder not looked in.
+            pictures.extend(
+                now.filter(|now| !world.walls.iter().any(|w| w == now)).map(|now| Some(now.into())),
+            );
+            pictures.extend(world.walls.iter().cloned().map(Some));
+            let chosen = pictures.iter().position(|p| p.as_deref() == now);
+            lines.push(Line::Pictures { pictures, chosen });
+            if world.walls.is_empty() {
+                lines.push(Line::Note("Pictures in ~/Pictures/Wallpapers show here".into()));
+            }
+            let about = "A picture or a folder of them, by its path";
+            lines.push(row("Choose a picture…", about, Tail::None, Some(Act::Path)));
             let looks = ["Liquid", "Solid", "Minimal"].map(String::from).to_vec();
             lines.push(label_line("Glass"));
             lines.push(Line::Choice {
@@ -720,8 +749,14 @@ mod tests {
     fn about_offers_an_update() {
         let doc = Doc::parse("").unwrap();
         let (radios, system) = (Radios::default(), System::default());
-        let world =
-            World { radios: &radios, system: &system, battery: None, monitor: None, about: &[] };
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery: None,
+            monitor: None,
+            about: &[],
+            walls: &[],
+        };
         let about = PAGES.iter().position(|(_, name, _)| *name == "About").unwrap();
         let lines = settings(about, &doc, &world);
         let update =
@@ -730,11 +765,47 @@ mod tests {
     }
 
     #[test]
+    fn the_wallpaper_in_use_is_marked_even_from_elsewhere() {
+        let mut doc = Doc::parse("").unwrap();
+        let (radios, system) = (Radios::default(), System::default());
+        let walls = ["/w/a.jpg".into(), "/w/b.png".into()];
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery: None,
+            monitor: None,
+            about: &[],
+            walls: &walls,
+        };
+        let pictures = |doc: &Doc| {
+            let lines = settings(0, doc, &world);
+            let found = lines.into_iter().find_map(|l| match l {
+                Line::Pictures { pictures, chosen } => Some((pictures, chosen)),
+                _ => None,
+            });
+            found.unwrap()
+        };
+        let (all, chosen) = pictures(&doc);
+        assert_eq!((all.len(), chosen), (3, Some(0)), "Jelly's own first, and in use");
+        doc.set_wallpaper(Some(std::path::Path::new("/w/b.png"))).unwrap();
+        assert_eq!(pictures(&doc).1, Some(2));
+        doc.set_wallpaper(Some(std::path::Path::new("/else/c.jpg"))).unwrap();
+        let (all, chosen) = pictures(&doc);
+        assert_eq!((all.len(), chosen), (4, Some(1)));
+    }
+
+    #[test]
     fn search_finds_settings_on_every_page() {
         let doc = Doc::parse("").unwrap();
         let (radios, system) = (Radios::default(), System::default());
-        let world =
-            World { radios: &radios, system: &system, battery: None, monitor: None, about: &[] };
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery: None,
+            monitor: None,
+            about: &[],
+            walls: &[],
+        };
         let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
         let found = search(all(), "tap");
         assert_eq!(found[0], Line::Head { title: "Keyboard".into(), value: None, switch: None });
@@ -758,8 +829,14 @@ mod tests {
             ..Default::default()
         };
         let system = System { loaded: true, ..Default::default() };
-        let world =
-            World { radios: &radios, system: &system, battery: None, monitor: None, about: &[] };
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery: None,
+            monitor: None,
+            about: &[],
+            walls: &[],
+        };
         for page in 0..PAGES.len() {
             let lines = settings(page, &doc, &world);
             let link = |l: &Line| matches!(l, Line::Row { act: Some(Act::Settings(_)), .. });
@@ -783,6 +860,7 @@ mod tests {
             battery: None,
             monitor: Some("eDP-1"),
             about: &about,
+            walls: &[],
         };
         for (page, (_, name, _)) in PAGES.iter().enumerate() {
             let lines = settings(page, &doc, &world);
