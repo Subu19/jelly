@@ -46,6 +46,8 @@ Some packages make it complete:
 | Super+D or Super+Space | the launcher: apps, sums like `6*7`, `>` runs a command |
 | Super+Enter, Super+B | terminal, browser |
 | Super+Y, Super+Shift+Y | files in yazi, files in COSMIC Files |
+| Super+Ctrl+W, Super+Ctrl+B | Wi-Fi, Bluetooth |
+| Super+, | settings |
 | Super+W or Super+Shift+Q | close the window |
 | Super+H J K L or arrows | focus. Add Shift to move the window |
 | Super+Ctrl+H J K L, or Super+R | resize |
@@ -88,6 +90,13 @@ changes. Super+Enter starts Alacritty with them; your own Alacritty file is
 read first, so your font and keys stay. Apps with a see-through background
 that ask for blur, as Alacritty does here, get frosted glass behind them in
 the liquid look.
+
+Wi-Fi and Bluetooth open from the bar like the launcher: type to filter,
+Enter joins, leaves, connects or switches. A new network asks for its
+password right there. They use NetworkManager and BlueZ.
+
+Settings (Super+,) changes the look, accent, keyboard, touchpad and idle
+times in `config.toml`, keeping your comments, and Jelly applies them at once.
 
 yazi and COSMIC Files are not installed by Jelly:
 `sudo pacman -S yazi cosmic-files`.
@@ -162,7 +171,8 @@ Jelly lowers the quality of the glass by itself when the GPU is late.
 
 ## What is missing
 
-- Wi-Fi and Bluetooth panels, a tray, night light.
+- Pairing new Bluetooth devices in Jelly itself (bluetui does it), a tray,
+  night light.
 - Sharing a single window. Only whole monitors can be shared.
 - Other lock screens. Jelly has its own.
 - Touchscreens, drawing tablets and pinch gestures.

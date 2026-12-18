@@ -41,6 +41,7 @@ pub enum Action {
     /// Puts away what is open over the tiles.
     Dismiss,
     Terminal,
+    Settings,
     Launcher,
     Power,
     /// Shows all workspaces at once, and back.
@@ -837,6 +838,7 @@ impl Desktop {
             }
             Action::Close
             | Action::Terminal
+            | Action::Settings
             | Action::Launcher
             | Action::Power
             | Action::ResizeMode

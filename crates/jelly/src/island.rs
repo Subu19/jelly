@@ -140,7 +140,7 @@ impl Island {
 }
 
 /// Finds the program: next to our own, else installed.
-fn program(testing: bool) -> Option<PathBuf> {
+pub fn program(testing: bool) -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("JELLY_SHELL") {
         return Some(named.into()).filter(|path: &PathBuf| path.is_file());
     }

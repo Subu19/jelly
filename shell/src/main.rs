@@ -11,6 +11,8 @@ mod notices;
 mod panel;
 mod pill;
 mod radio;
+mod settings;
+mod settings_window;
 mod sum;
 mod theme;
 
@@ -396,6 +398,9 @@ fn used_path() -> Option<PathBuf> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("settings") {
+        return settings_window::run();
+    }
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("error,jelly_shell=warn,wgpu_hal=off"),
     )

@@ -424,6 +424,13 @@ impl Jelly {
                 return self.signal.stop();
             }
             Action::Terminal => return self.spawn(&self.terminal()),
+            Action::Settings => {
+                let Some(shell) = crate::island::program(false) else {
+                    return warn!("no jelly-shell, so no settings app");
+                };
+                let shell = shell.display().to_string().replace('\'', "");
+                return self.spawn(&format!("'{shell}' settings"));
+            }
             // The same key closes them again.
             Action::Launcher
             | Action::Power

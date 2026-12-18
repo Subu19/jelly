@@ -691,6 +691,9 @@ impl Jelly {
             process.env("YAZI_CONFIG_HOME", dir);
         }
         process.env("JELLY_TERMINAL", self.terminal());
+        if let Some(config) = &self.options.config {
+            process.env("JELLY_CONFIG", config);
+        }
         process.env("XDG_CURRENT_DESKTOP", "jelly").env("XDG_SESSION_TYPE", "wayland");
         if let Some(display) = &self.x11_display {
             process.env("DISPLAY", display);

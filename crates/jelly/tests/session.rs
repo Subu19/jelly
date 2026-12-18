@@ -1236,6 +1236,21 @@ fn a_lone_window_floats_and_moves() {
 }
 
 #[test]
+fn the_settings_app_floats_at_its_own_size() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    let at = app.prepare("Settings");
+    app.toplevel(at).set_app_id("jelly-settings".into());
+    app.toplevel(at).set_min_size(520, 740);
+    app.set_own_size(at, (520, 740));
+    app.show(&mut s, at, "Settings");
+    s.rest(&mut [&mut app]);
+    let window = s.window("Settings");
+    assert_eq!(window.role, "float");
+    assert_eq!(window.size, [520, 740]);
+}
+
+#[test]
 fn games_open_floating() {
     let mut s = session!("float = ['tes*']");
     let mut app = App::open(&mut s, "game");

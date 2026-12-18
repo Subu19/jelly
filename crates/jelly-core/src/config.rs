@@ -141,6 +141,7 @@ pub const FLOATING: &[&str] = &[
     "net.lutris.lutris",
     "com.heroicgameslauncher.hgl",
     "float-me",
+    "jelly-settings",
 ];
 
 /// Windows that float by title.
@@ -329,6 +330,7 @@ esac"#;
 
 pub const DEFAULT_KEYS: &str = "\
 Super+Return = terminal
+Super+, = settings
 Super+Y = spawn $JELLY_TERMINAL -e yazi
 Super+Shift+Y = spawn cosmic-files
 Super+D = launcher
@@ -516,8 +518,9 @@ impl Config {
     pub fn key_list(&self) -> Vec<(String, &'static str)> {
         use Action::*;
         use Direction::{Down, Left, Right, Up};
-        let rows: [(&[Action], &str); 31] = [
+        let rows: [(&[Action], &str); 32] = [
             (&[Terminal], "terminal"),
+            (&[Settings], "settings"),
             (&[Launcher], "apps"),
             (&[Close], "close the window"),
             (&[Dismiss], "put away what is open, or power menu"),
@@ -620,6 +623,7 @@ fn word(action: &Action) -> &'static str {
         Action::StackOut => "unstack",
         Action::Dismiss => "put away",
         Action::Terminal => "terminal",
+        Action::Settings => "settings",
         Action::Launcher => "launcher",
         Action::Screenshot => "screenshot",
         Action::ScreenshotArea => "screenshot of a part",
@@ -644,7 +648,7 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 39] = [
+const PLAIN: [(&str, Action); 40] = [
     ("clipboard", Action::Clipboard),
     ("emoji", Action::Emoji),
     ("wifi", Action::Wifi),
@@ -678,6 +682,7 @@ const PLAIN: [(&str, Action); 39] = [
     ("stack-out", Action::StackOut),
     ("dismiss", Action::Dismiss),
     ("terminal", Action::Terminal),
+    ("settings", Action::Settings),
     ("launcher", Action::Launcher),
     ("screenshot", Action::Screenshot),
     ("screenshot area", Action::ScreenshotArea),

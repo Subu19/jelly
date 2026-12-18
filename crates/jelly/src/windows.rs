@@ -111,18 +111,21 @@ impl Jelly {
         let toplevel = window.toplevel().expect("only Wayland windows are added");
         let parent = toplevel.parent();
         let parent = self.windows.iter().find(|win| Some(win.surface()) == parent.as_ref());
-        let fixed = with_states(toplevel.wl_surface(), |states| {
+        let (fixed, least) = with_states(toplevel.wl_surface(), |states| {
             let mut limits = states.cached_state.get::<SurfaceCachedState>();
             let limits = limits.current();
-            limits.min_size == limits.max_size && limits.min_size.w > 0 && limits.min_size.h > 0
+            let least = limits.min_size;
+            (least == limits.max_size && least.w > 0 && least.h > 0, least)
         });
         let (app_id, title) = crate::ipc::names(window);
-        let size = window.geometry().size;
+        // Our own settings app knows its size; GPUI cannot say it is fixed.
+        let ours = app_id == "jelly-settings" && least.w > 0 && least.h > 0;
+        let size = if ours { least } else { window.geometry().size };
         NewWindow {
             id,
             parent: parent.map(|win| win.id),
             size_hint: Some((size.w, size.h)),
-            dialog: parent.is_some() || fixed,
+            dialog: parent.is_some() || fixed || ours,
             // Decided once, when it is first told its size: a window that is
             // shown as a tile must not turn into a float when it draws.
             float: self
