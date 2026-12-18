@@ -1275,6 +1275,22 @@ fn tried_monitor_settings_go_back_unless_kept() {
 }
 
 #[test]
+fn a_monitor_off_in_the_config_can_be_tried_on() {
+    let Some(mut s) =
+        Session::start_with("[output.desk]\nenabled = false\n", &["--manual-time"], &[])
+    else {
+        return;
+    };
+    s.monitor("desk", Some((1600, 900)));
+    assert!(!s.outputs()[1].details.enabled);
+    // The Displays page turns it on to try, and Escape turns it off again.
+    try_outputs(&mut s, r#"{"desk": {"enabled": true}}"#);
+    assert!(s.outputs()[1].details.enabled, "{:#?}", s.outputs());
+    assert_eq!(s.ask(&Request::RevertOutputs), Reply::Ok);
+    assert!(!s.outputs()[1].details.enabled);
+}
+
+#[test]
 fn a_closed_lid_turns_the_panel_off_beside_another_monitor_and_locks_alone() {
     let mut s = session!("lid = 'lock'");
     let mut app = App::open(&mut s, "one");
