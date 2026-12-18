@@ -142,6 +142,7 @@ pub const FLOATING: &[&str] = &[
     "com.heroicgameslauncher.hgl",
     "float-me",
     "jelly-settings",
+    "jelly-files",
 ];
 
 /// Windows that float by title.
@@ -949,7 +950,12 @@ mod tests {
     fn games_and_named_apps_float() {
         let config = parse("float = ['Foo*', 'a*b*c']").unwrap();
         let ids = ["foobar", "FOO", "steam_app_1234", "Game.exe", "gamescope", "float-me", "abxbc"];
-        for id in ids.into_iter().chain(["xdg-desktop-portal-gtk", "pavucontrol", "zenity"]) {
+        for id in ids.into_iter().chain([
+            "xdg-desktop-portal-gtk",
+            "pavucontrol",
+            "zenity",
+            "jelly-files",
+        ]) {
             assert!(config.floats(id, "x"), "{id}");
         }
         for id in ["", "alacritty", "barfoo", "steam", "game.exe.log", "abx", "ac", "firefox"] {
