@@ -83,6 +83,24 @@ fn dialogs_float_at_their_own_size() {
 }
 
 #[test]
+fn small_and_passing_windows_float() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "main");
+    // It cannot grow to a tile.
+    let tool = app.prepare("tool");
+    app.toplevel(tool).set_max_size(500, 400);
+    app.show(&mut s, tool, "tool");
+    assert_eq!(s.window("tool").role, "float");
+    // A browser's small player.
+    let player = app.prepare("Picture-in-Picture");
+    app.show(&mut s, player, "Picture-in-Picture");
+    assert_eq!(s.window("Picture-in-Picture").role, "float");
+    let plain = app.prepare("plain");
+    app.show(&mut s, plain, "plain");
+    assert_eq!(s.window("plain").role, "tile");
+}
+
+#[test]
 fn a_window_can_hide_and_come_back() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "one");

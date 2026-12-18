@@ -106,8 +106,30 @@ fn minutes(time: f32) -> Option<Duration> {
     (time > 0.0).then(|| Duration::from_secs_f32(time.min(10_080.0) * 60.0))
 }
 
-/// Games, and launchers of games, float: they pick their own size.
-pub const GAMES: &[&str] = &[
+/// Apps that float by app id: games and their launchers, which pick their own
+/// size, and small tools that come up for a moment.
+pub const FLOATING: &[&str] = &[
+    // Pickers, passwords and questions.
+    "xdg-desktop-portal*",
+    "org.freedesktop.impl.portal.*",
+    "*polkit*",
+    "*pinentry*",
+    "gcr-prompter",
+    "org.gnome.keyring.*",
+    "zenity",
+    "yad",
+    "org.kde.kdialog",
+    "kdialog",
+    // Settings that are opened, changed and closed.
+    "pavucontrol",
+    "org.pulseaudio.pavucontrol",
+    "com.saivert.pwvucontrol",
+    "nm-connection-editor",
+    "blueman-manager",
+    ".blueman-manager-wrapped",
+    "org.gnome.calculator",
+    "qalculate*",
+    // Games.
     "steam_app_*",
     "gamescope",
     "*.exe",
@@ -119,6 +141,18 @@ pub const GAMES: &[&str] = &[
     "net.lutris.lutris",
     "com.heroicgameslauncher.hgl",
     "float-me",
+];
+
+/// Windows that float by title.
+pub const FLOATING_TITLES: &[&str] = &[
+    "picture-in-picture",
+    "picture in picture",
+    "open file*",
+    "open folder*",
+    "save file*",
+    "save as*",
+    "file upload*",
+    "choose files*",
 ];
 
 /// Matches with `*` for any text, case ignored.
@@ -156,7 +190,8 @@ pub struct Config {
     pub shell: bool,
     /// Commands that run when the session starts.
     pub startup: Vec<String>,
-    /// Apps that float, by app id, with `*` for any text. Added to [`GAMES`].
+    /// Apps that float, by app id or title, with `*` for any text. Added to
+    /// [`FLOATING`] and [`FLOATING_TITLES`].
     pub float: Vec<String>,
     /// The display device to use instead of the panel's, like
     /// `/dev/dri/card1`.
@@ -380,10 +415,14 @@ XF86AudioNext = media next
 XF86AudioPrev = media previous";
 
 impl Config {
-    /// Whether an app with this id opens floating.
-    pub fn floats(&self, app_id: &str) -> bool {
-        let mut patterns = GAMES.iter().copied().chain(self.float.iter().map(String::as_str));
-        !app_id.is_empty() && patterns.any(|pattern| matches(pattern, app_id))
+    /// Whether a window opens floating, by its app id and title.
+    pub fn floats(&self, app_id: &str, title: &str) -> bool {
+        let own = || self.float.iter().map(String::as_str);
+        let by = |mut patterns: Box<dyn Iterator<Item = &str> + '_>, text: &str| {
+            !text.is_empty() && patterns.any(|pattern| matches(pattern, text))
+        };
+        by(Box::new(FLOATING.iter().copied().chain(own())), app_id)
+            || by(Box::new(FLOATING_TITLES.iter().copied().chain(own())), title)
     }
 
     /// Reads a config file. Settings left out keep their defaults, and keys
@@ -864,13 +903,17 @@ mod tests {
     #[test]
     fn games_and_named_apps_float() {
         let config = parse("float = ['Foo*', 'a*b*c']").unwrap();
-        for id in ["foobar", "FOO", "steam_app_1234", "Game.exe", "gamescope", "float-me", "abxbc"]
-        {
-            assert!(config.floats(id), "{id}");
+        let ids = ["foobar", "FOO", "steam_app_1234", "Game.exe", "gamescope", "float-me", "abxbc"];
+        for id in ids.into_iter().chain(["xdg-desktop-portal-gtk", "pavucontrol", "zenity"]) {
+            assert!(config.floats(id, "x"), "{id}");
         }
-        for id in ["", "alacritty", "barfoo", "steam", "game.exe.log", "abx", "ac"] {
-            assert!(!config.floats(id), "{id}");
+        for id in ["", "alacritty", "barfoo", "steam", "game.exe.log", "abx", "ac", "firefox"] {
+            assert!(!config.floats(id, "Mozilla Firefox"), "{id}");
         }
+        assert!(config.floats("zen", "Picture-in-Picture"));
+        assert!(config.floats("gimp", "Save As"));
+        assert!(config.floats("anything", "foo window"), "the user's names count for titles too");
+        assert!(!config.floats("zen", ""));
     }
 
     #[test]

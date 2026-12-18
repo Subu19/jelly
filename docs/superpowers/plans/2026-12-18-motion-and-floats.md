@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans. Steps use checkbox (`- [ ]`) syntax.
 
+Feel: as smooth as the iPhone's Dynamic Island — near-critical springs, one soft settle, no jitter.
+
 **Goal:** Calmer motion, windows and deck cards that come out of the floating bar like jelly, and floating windows that behave like the user's i3: smaller 16:9 by default, games float, Super+left drag moves, Super+right drag resizes.
 
 **Architecture:** Motion lives in `jelly-core::stage` (pure, unit tested). The compositor tells the stage where the bar is on each monitor; windows and cards enter from there and leave back into it. A second glass element (a "drop") follows a window while it grows out of the bar and dissolves when it lands. Float sizes and float rules live in `jelly-core::desktop` and `config`.
@@ -48,6 +50,7 @@ Decisions:
 - Default float: 16:9, 55 % of the screen width, at most 80 % of its height, centred. A window that floats because it was a tile gets this size, not its tile size (the cause of "can't drag": a lone floated tile filled the screen, and screen edges stopped every move).
 - Dialogs and fixed-size windows keep the size they ask for.
 - `float = [...]` in the config: app ids, `*` as wildcard, case ignored, added to built-in game rules: `steam_app_*`, `gamescope`, `*.exe`, `java`, `minecraft*`, `modrinth-app`, `lutris`, `heroic`, `float-me`.
+- Popups float by nature, not only games: a parent window, a fixed size, or any maximum size (it cannot grow to a tile); known tools (file pickers, polkit and password prompts, zenity/kdialog, pavucontrol, network and bluetooth managers, calculators); titles like Picture-in-Picture, Open File, Save As. User patterns match app id or title.
 - Super+left drag moves, Super+right drag resizes from the nearest corner (already there; tests now cover the new size).
 
 - [ ] Core test `floats_are_16_by_9_and_smaller`: floating a lone tile on 2560x1440 gives 1408x792, centred.

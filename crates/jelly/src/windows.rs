@@ -114,15 +114,19 @@ impl Jelly {
         let fixed = with_states(toplevel.wl_surface(), |states| {
             let mut limits = states.cached_state.get::<SurfaceCachedState>();
             let limits = limits.current();
-            limits.min_size == limits.max_size && limits.min_size.w > 0 && limits.min_size.h > 0
+            let max = limits.max_size;
+            // A window that cannot grow to a tile is a small one: it floats.
+            let bounded = max.w > 0 && max.h > 0;
+            bounded || limits.min_size == max && limits.min_size.w > 0 && limits.min_size.h > 0
         });
+        let (app_id, title) = crate::ipc::names(window);
         let size = window.geometry().size;
         NewWindow {
             id,
             parent: parent.map(|win| win.id),
             size_hint: Some((size.w, size.h)),
             dialog: parent.is_some() || fixed,
-            float: self.config.floats(&crate::ipc::names(window).0),
+            float: self.config.floats(&app_id, &title),
         }
     }
 
