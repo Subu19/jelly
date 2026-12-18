@@ -1860,7 +1860,7 @@ fn three_fingers_switch_workspaces_and_open_the_overview() {
 }
 
 #[test]
-fn swiping_down_on_a_window_in_the_overview_goes_to_it() {
+fn the_pointer_chooses_the_workspace_in_the_overview_and_swiping_down_goes_there() {
     let mut s = session!("look = 'solid'");
     let mut app = App::open(&mut s, "one");
     s.act("workspace 2");
@@ -1871,6 +1871,7 @@ fn swiping_down_on_a_window_in_the_overview_goes_to_it() {
     assert!(s.perf().overview);
     // 1 and 2 side by side at the top, a fresh one below.
     s.pointer(1200, 250);
+    assert_eq!(s.workspace(), 2, "chosen as soon as the pointer is over it");
     s.swipe(0.0, 300.0);
     s.lift(false, 0);
     assert!(!s.perf().overview);
