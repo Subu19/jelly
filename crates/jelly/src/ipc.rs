@@ -185,8 +185,8 @@ impl Jelly {
                 self.save_screenshot(path);
                 Reply::Ok
             }
-            Request::ScreenshotPart(part) => {
-                self.screenshot_part(part);
+            Request::ScreenshotPart { monitor, part } => {
+                self.screenshot_part(&monitor, part);
                 Reply::Ok
             }
             Request::Key { code, pressed } if testing => {
