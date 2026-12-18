@@ -509,6 +509,12 @@ impl Jelly {
             Action::ScreenshotArea => return self.screenshot_tool(),
             Action::ScreenshotWindow => return self.screenshot_of_window(),
             Action::Lock => return self.lock(),
+            // A panel holding the keys is what the user sees; closing it must
+            // not close the window hidden behind it.
+            Action::Close if self.layer_focus.is_some() || self.exclusive_layer().is_some() => {
+                self.dismiss();
+                return;
+            }
             Action::Close => {
                 let focused = self.desktop.focused().and_then(|id| self.win(id));
                 if let Some(toplevel) = focused.and_then(|win| win.window.toplevel()) {

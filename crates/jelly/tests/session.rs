@@ -345,6 +345,25 @@ fn a_launcher_takes_the_keys_and_gives_them_back() {
     assert!(app.has_keyboard(0));
 }
 
+/// Close with a panel on top closes the panel, not the window behind it.
+#[test]
+fn close_closes_the_panel_before_the_window_behind() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let panel = app.exclusive_panel();
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.has_keyboard(panel));
+    s.press("super+w");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.windows[panel].close_asked);
+    assert!(!app.data.windows[0].close_asked, "the window behind was left alone");
+    app.close(panel);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.press("super+w");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.windows[0].close_asked, "the next Close reaches the window");
+}
+
 /// A bar draws a new picture every frame. That must not redo the layout, but
 /// a change of what it reserves still must.
 #[test]
