@@ -15,6 +15,7 @@ mod notices;
 mod pages;
 mod panel;
 mod pill;
+mod polkit;
 mod portal;
 mod radio;
 mod settings;
@@ -122,6 +123,11 @@ pub struct Model {
     files_opens: bool,
     /// How the update of Jelly goes, as `jelly-update` writes it.
     pub update: update::Update,
+    /// The password dialog, and whether it is on its way.
+    ask: Option<WindowHandle<polkit::AskView>>,
+    ask_opens: bool,
+    /// A request polkit took back before its dialog was up.
+    refused: Option<String>,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -302,6 +308,7 @@ impl Model {
                     return self.hear(News::Flash(flash), cx);
                 }
             }
+            News::Ask(cookie, asking) => return self.ask(cookie, asking, cx),
             News::Update(update) => {
                 if update == self.update {
                     return;
@@ -575,7 +582,72 @@ impl Model {
         open.filter(|open| open.alive(cx)).and(showing)
     }
 
+    /// polkit wants a password: Jelly's dialog, on the panel's glass, in
+    /// place of the panel. Esc, Super+W, a click away or another panel
+    /// close it, and the request is cancelled.
+    fn ask(&mut self, cookie: String, asking: polkit::Asking, cx: &mut Context<Self>) {
+        let alive = self.ask.filter(|window| window.update(cx, |_, _, _| ()).is_ok());
+        let polkit::Asking::Open { message, user, answers } = asking else {
+            let closing = matches!(asking, polkit::Asking::Close);
+            let heard = alive.map(|window| {
+                window.update(cx, |view, window, cx| {
+                    let mine = view.cookie == cookie;
+                    if mine {
+                        view.hear(asking, window, cx);
+                    }
+                    mine
+                })
+            });
+            if closing && !matches!(heard, Some(Ok(true))) {
+                self.refused = Some(cookie);
+            }
+            return;
+        };
+        // shortcut: one request at a time; another while one shows is
+        // cancelled. Queue them if two programs ever ask at once.
+        if alive.is_some() || self.ask_opens || self.refused.as_ref() == Some(&cookie) {
+            return;
+        }
+        if let Some(open) = self.panel.take() {
+            let _ = match open {
+                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
+                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+            };
+        }
+        self.ask_opens = true;
+        let model = cx.entity();
+        let surface = Surface {
+            name: jelly_core::ipc::PANEL,
+            size: polkit::SIZE,
+            below: TOP + PILL_HEIGHT + 14.0,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+            anchor: Anchor::empty(),
+            side: 12.0,
+        };
+        let asked = (message, user, answers);
+        let mine = cookie.clone();
+        let view = move |window: &mut Window, cx: &mut Context<polkit::AskView>| {
+            polkit::AskView::new(mine, asked, window, cx)
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, cx| {
+                model.ask_opens = false;
+                if model.refused.as_ref() == Some(&cookie) {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                } else {
+                    model.ask = Some(window);
+                }
+            });
+        });
+    }
+
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        // A panel asked for puts the password dialog away.
+        if let Some(window) = self.ask.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
         self.showing = Some(panel);
         if panel == Panel::Launcher {
             // The list on show now is the old one; the fresh one swaps in when read.
@@ -924,6 +996,7 @@ fn main() {
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
     let _portal = portal::serve(requests.clone());
+    let _agent = polkit::serve(tell.clone(), &requests);
     std::thread::spawn({
         let tell = tell.clone();
         move || {
@@ -980,6 +1053,9 @@ fn main() {
             panel_opens: false,
             settings_page: 0,
             update,
+            ask: None,
+            ask_opens: false,
+            refused: None,
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

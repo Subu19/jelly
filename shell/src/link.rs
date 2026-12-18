@@ -43,6 +43,8 @@ pub enum News {
         done: bool,
     },
     System(crate::system::System),
+    /// polkit asks for a password, by the request's cookie.
+    Ask(String, crate::polkit::Asking),
     /// The update of Jelly moved on.
     Update(crate::update::Update),
     Audio(crate::audio::Levels),
