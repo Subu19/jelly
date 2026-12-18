@@ -38,6 +38,7 @@ enum Current {
 }
 
 const LOOKS: &[&str] = &["liquid", "solid", "minimal"];
+const ACCELERATIONS: &[&str] = &["adaptive", "flat"];
 const ACCENTS: &[&str] =
     &["#ffb570", "#ff7a8a", "#c68be8", "#6aa7e8", "#6ad1d1", "#8fcf8a", "#e8c46a", "#dfe6ea"];
 
@@ -134,6 +135,44 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 kind: Kind::Toggle,
                 get: |c| Current::Bool(c.touchpad.natural_scroll),
             },
+            Setting {
+                path: &["touchpad", "disable_while_typing"],
+                label: "Off while typing",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.touchpad.disable_while_typing),
+            },
+            Setting {
+                path: &["touchpad", "middle_click"],
+                label: "Middle click",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.touchpad.middle_click),
+            },
+            Setting {
+                path: &["touchpad", "speed"],
+                label: "Touchpad speed",
+                kind: number(-1.0, 1.0, 0.1, false, ""),
+                get: |c| Current::Number(c.touchpad.speed),
+            },
+            Setting {
+                path: &["touchpad", "acceleration"],
+                label: "Touchpad acceleration",
+                kind: Kind::Choice(ACCELERATIONS),
+                get: |c| Current::Text(format!("{:?}", c.touchpad.acceleration).to_lowercase()),
+            },
+            Setting {
+                path: &["touchpad", "mouse_speed"],
+                label: "Mouse speed",
+                kind: number(-1.0, 1.0, 0.1, false, ""),
+                get: |c| Current::Number(c.touchpad.mouse_speed),
+            },
+            Setting {
+                path: &["touchpad", "mouse_acceleration"],
+                label: "Mouse acceleration",
+                kind: Kind::Choice(ACCELERATIONS),
+                get: |c| {
+                    Current::Text(format!("{:?}", c.touchpad.mouse_acceleration).to_lowercase())
+                },
+            },
         ],
     ),
     (
@@ -229,8 +268,12 @@ impl Doc {
     /// Puts a value at a path; keeps the file as it was if Jelly would not
     /// take it.
     fn put(&mut self, path: &[&str], value: Value) -> Result<(), String> {
+        self.edit(|doc| set(doc, path, value))
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut DocumentMut)) -> Result<(), String> {
         let before = self.doc.clone();
-        set(&mut self.doc, path, value);
+        change(&mut self.doc);
         let text = self.doc.to_string();
         match Config::parse(&text, any_key) {
             Ok(config) => {
@@ -327,8 +370,76 @@ impl Doc {
         self.put(&["scale", monitor], Value::from(scale))
     }
 
-    pub fn hints(&self, actions: &[jelly_core::desktop::Action]) -> Vec<(String, &'static str)> {
-        self.config.hints(actions)
+    /// The picture on the desktop; `None` is Jelly's own.
+    pub fn wallpaper(&self) -> Option<&std::path::Path> {
+        self.config.wallpaper.as_deref()
+    }
+
+    pub fn set_wallpaper(&mut self, path: Option<&std::path::Path>) -> Result<(), String> {
+        match path {
+            Some(path) => self.put(&["wallpaper"], Value::from(path.to_string_lossy().as_ref())),
+            None => self.edit(|doc| drop(doc.remove("wallpaper"))),
+        }
+    }
+
+    /// Keyboard layouts with their variants, as xkb pairs them: by place.
+    pub fn layouts(&self) -> Vec<(String, String)> {
+        let keys = &self.config.keyboard;
+        let variants: Vec<&str> = keys.variant.split(',').collect();
+        let layouts = keys.layout.split(',').map(str::trim).filter(|l| !l.is_empty());
+        let pair = |(at, layout): (usize, &str)| {
+            (layout.to_string(), variants.get(at).unwrap_or(&"").trim().to_string())
+        };
+        layouts.enumerate().map(pair).collect()
+    }
+
+    pub fn set_layouts(&mut self, layouts: &[(String, String)]) -> Result<(), String> {
+        let join = |part: fn(&(String, String)) -> &str| {
+            layouts.iter().map(part).collect::<Vec<_>>().join(",")
+        };
+        let (layout, variant) = (join(|l| &l.0), join(|l| &l.1));
+        // No variants at all: just commas, which would only puzzle a reader.
+        let variant = if variant.chars().all(|c| c == ',') { String::new() } else { variant };
+        self.edit(|doc| {
+            set(doc, &["keyboard", "layout"], Value::from(layout));
+            set(doc, &["keyboard", "variant"], Value::from(variant));
+        })
+    }
+
+    /// The xkb option that switches layouts, like `grp:alt_shift_toggle`.
+    pub fn switch(&self) -> Option<&str> {
+        self.config.keyboard.options.split(',').find(|o| o.starts_with("grp:"))
+    }
+
+    /// Changes only the switch among the options.
+    pub fn set_switch(&mut self, switch: &str) -> Result<(), String> {
+        let others = self.config.keyboard.options.split(',');
+        let others = others.filter(|o| !o.is_empty() && !o.starts_with("grp:"));
+        let options: Vec<&str> = others.chain([switch]).collect();
+        self.put(&["keyboard", "options"], Value::from(options.join(",")))
+    }
+
+    /// The command of the terminal or the launcher.
+    pub fn command(&self, key: &str) -> &str {
+        match key {
+            "terminal" => &self.config.terminal,
+            _ => &self.config.launcher,
+        }
+    }
+
+    pub fn set_command(&mut self, key: &str, command: &str) -> Result<(), String> {
+        match command.trim() {
+            "" => Err(format!("the {key} needs a command")),
+            command => self.put(&[key], Value::from(command)),
+        }
+    }
+
+    /// Every key and what it does, as the config says it: `spawn foot`.
+    pub fn bindings(&self) -> Vec<(String, String)> {
+        self.config
+            .bindings()
+            .map(|(keys, action)| (keys.to_string(), action.to_string()))
+            .collect()
     }
 
     /// Written beside and moved over it, so Jelly never reads half a file.
@@ -341,6 +452,18 @@ impl Doc {
             .map_err(|error| format!("not saved: {error}"))
     }
 }
+
+/// Every keyboard layout xkb knows, code and name, from its list.
+pub fn xkb_layouts(list: &str) -> Vec<(String, String)> {
+    let section = list.split("\n! ").find_map(|part| part.strip_prefix("layout\n"));
+    let pair = |line: &str| {
+        let (code, name) = line.trim().split_once(char::is_whitespace)?;
+        Some((code.to_string(), name.trim().to_string()))
+    };
+    section.map(|lines| lines.lines().filter_map(pair).collect()).unwrap_or_default()
+}
+
+pub const XKB_LIST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
 
 /// A setting by its label.
 pub fn setting(label: &str) -> Option<&'static Setting> {
@@ -413,5 +536,51 @@ mod tests {
         assert_eq!(doc.colors("Accent")[0], [0xff, 0xb5, 0x70]);
         doc.set_number("Lock after", 0.0).unwrap();
         assert_eq!(doc.shown_by("Lock after"), "never");
+        doc.set_level("Touchpad speed", 0.75).unwrap();
+        assert_eq!(doc.shown_by("Touchpad speed"), "0.5");
+        doc.set_choice("Mouse acceleration", 1).unwrap();
+        assert!(doc.text().contains("mouse_acceleration = \"flat\""), "{}", doc.text());
+    }
+
+    #[test]
+    fn layouts_keep_their_variants_and_the_switch_the_other_options() {
+        let text =
+            "[keyboard]\nlayout = 'us,de'\nvariant = ',nodeadkeys'\noptions = 'caps:escape'\n";
+        let mut doc = Doc::parse(text).unwrap();
+        let pair = |l: &str, v: &str| (l.to_string(), v.to_string());
+        assert_eq!(doc.layouts(), [pair("us", ""), pair("de", "nodeadkeys")]);
+        doc.set_layouts(&[pair("de", "nodeadkeys"), pair("fr", "")]).unwrap();
+        assert!(doc.text().contains("layout = \"de,fr\""), "{}", doc.text());
+        assert!(doc.text().contains("variant = \"nodeadkeys,\""), "{}", doc.text());
+        doc.set_layouts(&[pair("us", ""), pair("fr", "")]).unwrap();
+        assert!(doc.text().contains("variant = \"\""), "{}", doc.text());
+        assert_eq!(doc.switch(), None);
+        doc.set_switch("grp:alt_shift_toggle").unwrap();
+        doc.set_switch("grp:caps_toggle").unwrap();
+        assert_eq!(doc.switch(), Some("grp:caps_toggle"));
+        assert!(doc.text().contains("options = \"caps:escape,grp:caps_toggle\""), "{}", doc.text());
+        assert_eq!(Doc::parse("").unwrap().layouts(), []);
+        assert!(doc.set_command("terminal", " ").is_err());
+        doc.set_command("terminal", "foot").unwrap();
+        assert_eq!(doc.command("terminal"), "foot");
+    }
+
+    #[test]
+    fn xkb_layouts_are_read_from_their_section() {
+        let list = "! model\n  pc105  Generic 105-key PC\n\n! layout\n  us              English (US)\n  de              German\n\n! variant\n  intl            us: English (intl.)\n";
+        let pair = |c: &str, n: &str| (c.to_string(), n.to_string());
+        assert_eq!(xkb_layouts(list), [pair("us", "English (US)"), pair("de", "German")]);
+        assert_eq!(xkb_layouts(""), []);
+    }
+
+    #[test]
+    fn a_wallpaper_is_set_and_taken_away() {
+        let mut doc = Doc::parse("# mine\ngap = 4\n").unwrap();
+        assert_eq!(doc.wallpaper(), None);
+        doc.set_wallpaper(Some(std::path::Path::new("/home/me/sea.jpg"))).unwrap();
+        assert_eq!(doc.wallpaper(), Some(std::path::Path::new("/home/me/sea.jpg")));
+        assert!(doc.text().contains("wallpaper = \"/home/me/sea.jpg\""), "{}", doc.text());
+        doc.set_wallpaper(None).unwrap();
+        assert_eq!((doc.wallpaper(), doc.text().as_str()), (None, "# mine\ngap = 4\n"));
     }
 }

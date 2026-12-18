@@ -8,7 +8,7 @@ use std::{
 };
 
 use jelly_core::{
-    config::{Display, Touchpad},
+    config::{Acceleration, Display, Touchpad},
     desktop::OutputId,
 };
 use smithay::{
@@ -38,7 +38,7 @@ use smithay::{
     reexports::{
         calloop::{EventLoop, RegistrationToken},
         drm::control::{ModeFlags, ModeTypeFlags, connector, crtc},
-        input::{Device as InputDevice, DeviceCapability, Libinput},
+        input::{AccelProfile, Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::{
             linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
@@ -377,11 +377,32 @@ impl Tty {
     }
 }
 
-/// Touchpads are the devices that can tap.
+/// Touchpads are the devices that can tap; other pointers are mice.
 fn set_up(device: &mut InputDevice, touchpad: &Touchpad) {
-    if device.config_tap_finger_count() > 0 {
+    let pad = device.config_tap_finger_count() > 0;
+    if pad {
         let _ = device.config_tap_set_enabled(touchpad.tap);
         let _ = device.config_scroll_set_natural_scroll_enabled(touchpad.natural_scroll);
+        if device.config_dwt_is_available() {
+            let _ = device.config_dwt_set_enabled(touchpad.disable_while_typing);
+        }
+    }
+    if !device.has_capability(DeviceCapability::Pointer) {
+        return;
+    }
+    if device.config_middle_emulation_is_available() {
+        let _ = device.config_middle_emulation_set_enabled(touchpad.middle_click);
+    }
+    if device.config_accel_is_available() {
+        let (speed, profile) = match pad {
+            true => (touchpad.speed, touchpad.acceleration),
+            false => (touchpad.mouse_speed, touchpad.mouse_acceleration),
+        };
+        let _ = device.config_accel_set_speed(speed.clamp(-1.0, 1.0));
+        let _ = device.config_accel_set_profile(match profile {
+            Acceleration::Adaptive => AccelProfile::Adaptive,
+            Acceleration::Flat => AccelProfile::Flat,
+        });
     }
 }
 

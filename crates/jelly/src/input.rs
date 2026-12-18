@@ -454,7 +454,6 @@ impl Jelly {
             Action::Terminal => return self.spawn(&self.terminal()),
             // The same key closes them again; another changes the shell's.
             Action::Launcher
-            | Action::Settings
             | Action::Power
             | Action::Clipboard
             | Action::Emoji
@@ -473,7 +472,6 @@ impl Jelly {
                         (Panel::Bluetooth, Some(format!("{} -e bluetui", self.terminal())))
                     }
                     Action::Sound => (Panel::Sound, Some("pavucontrol".into())),
-                    Action::Settings => (Panel::Settings, None),
                     _ => (Panel::Notices, None),
                 };
                 if let Some(layer) = self.exclusive_layer() {
@@ -483,6 +481,15 @@ impl Jelly {
                     }
                 }
                 self.open_panel(panel, command);
+                return;
+            }
+            // Settings is a window of the shell's too: no panel is asked
+            // for, so nothing waits for one to come.
+            Action::Settings => {
+                if let Some(layer) = self.exclusive_layer() {
+                    self.dismiss_layer(&layer);
+                }
+                self.tell(&jelly_core::ipc::Event::Open(Panel::Settings));
                 return;
             }
             // Files is a window of the shell's, not a panel: a panel holding
