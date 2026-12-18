@@ -8,6 +8,7 @@ pub mod dwindle;
 pub mod geom;
 pub mod goo;
 pub mod ipc;
+pub mod night;
 pub mod spring;
 pub mod stack;
 pub mod stage;

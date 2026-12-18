@@ -651,6 +651,7 @@ impl Jelly {
             self.keyboard.change_repeat_info(keys.repeat_rate, keys.repeat_delay);
         }
         self.backend.set_touchpad(&self.config.touchpad);
+        self.update_night(true);
         if self.idle_timer.is_some() || self.options.test || matches!(self.backend, Backend::Tty(_))
         {
             self.watch_idle();

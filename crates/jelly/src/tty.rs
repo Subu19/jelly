@@ -101,6 +101,8 @@ pub struct Tty {
     touchpad: Touchpad,
     pub display: Display,
     asleep: bool,
+    /// Whether the screens are warm for the night, as last set.
+    night: Option<bool>,
 }
 
 /// The card to draw with: from the config, else the panel's, else the one
@@ -192,6 +194,7 @@ impl Tty {
             touchpad: jelly.config.touchpad.clone(),
             display: jelly.config.display,
             asleep: false,
+            night: None,
         }));
         let render = main.node_with_type(NodeType::Render).and_then(Result::ok);
         jelly.announce_buffers(render.or(Some(main)));
@@ -397,6 +400,30 @@ impl Jelly {
         self.release_keys();
     }
 
+    /// Night light: warm screens from evening to morning, if turned on.
+    /// `again`: also when it seems set already, as after a new monitor.
+    pub fn update_night(&mut self, again: bool) {
+        use jelly_core::night;
+        use smithay::reexports::drm::control::Device as _;
+        let warm = self.config.night_light && night::is_night(crate::lock::minutes_now());
+        let Some(tty) = self.tty() else { return };
+        if !again && tty.night == Some(warm) {
+            return;
+        }
+        tty.night = Some(warm);
+        for card in tty.cards.values() {
+            let device = card.manager.device();
+            for crtc in card.monitors.keys() {
+                let len = device.get_crtc(*crtc).map(|info| info.gamma_length() as usize);
+                let Ok(len @ 1..) = len else { continue };
+                let [r, g, b] = night::ramp(len, warm);
+                if let Err(error) = device.set_gamma(*crtc, &r, &g, &b) {
+                    warn!("night light: {error}");
+                }
+            }
+        }
+    }
+
     fn wake_up(&mut self) {
         let Some(tty) = self.tty() else { return };
         tty.asleep = false;
@@ -423,6 +450,7 @@ impl Jelly {
             }
         }
         self.refresh();
+        self.update_night(true);
     }
 
     /// Another card than the main one. If it does not work, we go without.
@@ -586,6 +614,7 @@ impl Jelly {
             // It joins the others, until someone is there.
             self.backend.go_dark();
         }
+        self.update_night(true);
         Ok(())
     }
 

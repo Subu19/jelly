@@ -105,6 +105,19 @@ impl Lock {
     }
 }
 
+/// Minutes since midnight, here.
+pub fn minutes_now() -> u32 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = now as libc::time_t;
+    // SAFETY: the time and the parts are ours.
+    let parts = unsafe {
+        let mut parts: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut parts);
+        parts
+    };
+    (parts.tm_hour * 60 + parts.tm_min) as u32
+}
+
 /// Hours and minutes here and now, and the date.
 pub fn clock() -> (String, String) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();

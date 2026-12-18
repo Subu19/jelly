@@ -208,6 +208,12 @@ fn start_heartbeat(jelly: &mut Jelly) -> Res<()> {
         TimeoutAction::ToDuration(Duration::from_secs(1))
     });
     added.map_err(|error| error.error)?;
+    // Night light comes and goes with the clock.
+    let added = jelly.handle.insert_source(Timer::immediate(), |_, _, jelly| {
+        jelly.update_night(false);
+        TimeoutAction::ToDuration(Duration::from_secs(60))
+    });
+    added.map_err(|error| error.error)?;
     Ok(())
 }
 
