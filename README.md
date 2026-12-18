@@ -66,7 +66,16 @@ Some packages make it complete:
 | Super+Esc | put away what is open. With nothing open: the power menu |
 
 With the mouse: Super and the left button move a window, the right button
-resizes it. On the touchpad, three fingers sideways change the workspace, and
+resizes it from the nearest corner, as in i3.
+
+Floating windows open in the middle, 16:9 and a little over half the screen
+wide. Some windows float by themselves: those that belong to another window,
+those that cannot grow to a tile, file pickers, password prompts, small
+settings tools, picture-in-picture players and games (Steam, Proton and Wine,
+Minecraft, Lutris, Heroic). Add your own with `float` below.
+
+New windows and deck cards come out of the bar as drops of glass. With
+`jelly = 0` or `look = "minimal"` they do not. On the touchpad, three fingers sideways change the workspace, and
 three fingers up show all of them.
 
 Pictures go to `~/Pictures` and the clipboard.
@@ -87,6 +96,7 @@ terminal = "alacritty"
 shell = true           # our bar, launcher and notices. Else `launcher` is used
 launcher = "rofi -show drun"
 startup = []           # commands that run when the session starts
+float = []             # more apps that float, by app id or title, * for any text: ["float-me", "*.exe"]
 # gpu = "/dev/dri/card1"
 
 [idle]                 # minutes, 0 is never

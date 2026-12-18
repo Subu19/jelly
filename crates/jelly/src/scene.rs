@@ -251,8 +251,10 @@ impl Jelly {
         let shown = self.stage.picture(&self.desktop, id);
         // Windows on their way out of the bar are drops of glass first.
         let flying: Vec<&Shown> = shown.iter().filter(|s| s.landing < 1.0).take(8).collect();
-        if !flying.is_empty() {
-            let least = flying.iter().map(|s| s.landing).fold(1.0, f32::min);
+        let least = flying.iter().map(|s| s.landing).fold(1.0, f32::min);
+        // Gone before it is large: glass over half the screen costs a frame.
+        let opacity = 1.0 - smooth(0.3, 0.7, least);
+        if opacity > 0.01 {
             let shape = |s: &&Shown| {
                 let r = s.rect;
                 let radius =
@@ -267,10 +269,16 @@ impl Jelly {
                 on_output(shape, p.corner, scale)
             };
             let shapes = flying.iter().map(shape).collect();
-            let style =
-                GlassStyle { opacity: 1.0 - smooth(0.55, 1.0, least), ..style(look, scale) };
-            let drops =
-                glass(p.shaders, self.drop_glass.clone(), shapes, 16.0 * scale, style, rung);
+            let style = GlassStyle { opacity, ..style(look, scale) };
+            // It moves, so one sample is enough; it still bends.
+            let drops = glass(
+                p.shaders,
+                self.drop_glass.clone(),
+                shapes,
+                16.0 * scale,
+                style,
+                Rung::SingleSample,
+            );
             p.scene.push(drops.into());
         }
         self.visible.retain(|(on, _)| *on != id);

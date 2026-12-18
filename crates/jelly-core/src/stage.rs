@@ -555,6 +555,11 @@ impl Stage {
             let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
             let held = self.held.is_some_and(|(window, _)| window == actor.window);
             let center = if held { HELD } else { center };
+            if let Some(trip) = actor.lift {
+                // Whole while in front, a strip once behind.
+                let left = distance(actor.rect.rect(), actor.target) / trip.max(1.0);
+                actor.content.target = if left > 0.5 { 1.0 } else { 0.0 };
+            }
             let moves = actor.rect.step(actor.target, center, size, dt);
             if !moves {
                 (actor.launch, actor.lift) = (None, None);
@@ -1056,7 +1061,9 @@ mod tests {
         let top = play.shown().last().unwrap().window;
         play.act(Action::Deck);
         play.stage.step(DT * 4.0);
-        assert_eq!(play.shown().last().unwrap().window, top, "still in front");
+        let front = *play.shown().last().unwrap();
+        assert_eq!(front.window, top, "still in front");
+        assert!(front.content > 0.9, "and whole, not yet a strip: {}", front.content);
         play.rest();
         assert_ne!(play.shown().last().unwrap().window, top);
         play.check();

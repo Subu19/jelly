@@ -1151,7 +1151,7 @@ fn a_lone_window_floats_and_moves() {
     s.act("float");
     idle(&mut [&mut app], Duration::from_millis(100));
     let [x, y, w, h] = s.window("one").rect.unwrap();
-    assert_eq!((w * 9 / 16 - h).abs() <= 1, true, "16:9: {w}x{h}");
+    assert!((w * 9 / 16 - h).abs() <= 1, "16:9: {w}x{h}");
     assert!(w < 1600 * 6 / 10, "smaller than the screen: {w}");
     s.key(SUPER, true);
     s.drag(LEFT, (x + 50, y + 50), (x - 150, y - 50));
