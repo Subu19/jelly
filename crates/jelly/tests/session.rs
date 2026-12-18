@@ -251,6 +251,53 @@ fn the_open_deck_dims_what_is_under_it() {
 }
 
 #[test]
+fn a_see_through_card_never_shows_the_card_behind_it() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    for (index, title) in ["solid", "clear"].into_iter().enumerate() {
+        app.prepare(title);
+        if title == "clear" {
+            app.set_color(index, [30, 30, 200]);
+            app.set_alpha(index, 128);
+        }
+        app.show(&mut s, index, title);
+        s.act("deck-move");
+    }
+    let settle = |s: &mut Session, app: &mut App| {
+        idle(&mut [app], Duration::from_millis(60));
+        s.step(2000);
+        idle(&mut [app], Duration::from_millis(60));
+    };
+    s.act("deck");
+    if s.focused() != "solid" {
+        s.act("deck");
+    }
+    settle(&mut s, &mut app);
+    s.act("deck");
+    assert_eq!(s.focused(), "clear");
+    let [x, y, w, h] = s.window("clear").rect.unwrap();
+    let (x, y) = (x + w / 2, y + h / 2);
+    let mut seen = Vec::new();
+    for ms in (16..=800).step_by(16) {
+        idle(&mut [&mut app], Duration::from_millis(5));
+        s.step(16);
+        // Before this the solid card still fades out in front, as it should.
+        if ms >= 250 {
+            seen.push((ms, s.screenshot().at(x, y)));
+        }
+    }
+    settle(&mut s, &mut app);
+    let rest = s.screenshot().at(x, y);
+    assert!(rest[2] > rest[0] + 40, "the clear card is in front: {rest:?}");
+    for (ms, color) in seen {
+        let near = color.iter().zip(rest).all(|(a, b)| a.abs_diff(b) <= 12);
+        assert!(near, "{ms} ms: {color:?}, at rest {rest:?}");
+    }
+}
+
+#[test]
 fn stuck_app_blocks_nothing() {
     let mut s = session!("");
     let mut good = App::open(&mut s, "good");

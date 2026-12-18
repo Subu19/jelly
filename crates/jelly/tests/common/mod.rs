@@ -363,6 +363,8 @@ pub struct TestWindow {
     xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
     layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     color: [u8; 3],
+    /// How much it covers, like a see-through terminal.
+    alpha: u8,
     /// Draws nothing but clear pixels.
     see_through: bool,
     asked: (i32, i32),
@@ -509,6 +511,7 @@ impl App {
             xdg,
             layer,
             color: [200, 60, 60],
+            alpha: 255,
             see_through: false,
             asked: (0, 0),
             own_size: (400, 300),
@@ -529,6 +532,10 @@ impl App {
 
     pub fn set_color(&mut self, index: usize, color: [u8; 3]) {
         self.data.windows[index].color = color;
+    }
+
+    pub fn set_alpha(&mut self, index: usize, alpha: u8) {
+        self.data.windows[index].alpha = alpha;
     }
 
     /// Makes it clear and asks for the desktop behind it to be frosted, or
@@ -876,12 +883,14 @@ impl Data {
         let pick = |asked, own| if asked > 0 { asked } else { own };
         let (w, h) =
             (pick(window.asked.0, window.own_size.0), pick(window.asked.1, window.own_size.1));
-        let [r, g, b] = window.color;
+        // Shared memory holds colors already multiplied by their alpha.
+        let a = window.alpha;
+        let [r, g, b] = window.color.map(|c| (u16::from(c) * u16::from(a) / 255) as u8);
         let path = self.dir.join("buffer");
         let mut file =
             File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
         std::fs::remove_file(path).unwrap();
-        let pixel = if window.see_through { [0; 4] } else { [b, g, r, 255] };
+        let pixel = if window.see_through { [0; 4] } else { [b, g, r, a] };
         file.write_all(&pixel.repeat((w * h) as usize)).unwrap();
         let pool = self.shm.create_pool(file.as_fd(), w * h * 4, qh, ());
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
