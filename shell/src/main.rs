@@ -80,7 +80,9 @@ pub struct Model {
     /// Puts a copy back on the clipboard.
     pub keeper: copies::Keeper,
     pub apps: Vec<AppEntry>,
+    /// The radios as shown: what the system says, with a job's intent.
     pub radios: radio::Radios,
+    radio_watch: radio::Watch,
     pub system: system::System,
     /// Do not disturb: new notices wait in the list unless critical.
     /// Kept across restarts: see `set_quiet`.
@@ -286,7 +288,11 @@ impl Model {
             News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
-            News::Radio(radios) => {
+            News::Radio { radios, tag, done } => {
+                if let Some((job, tag)) = self.radio_watch.heard(radios, tag, done) {
+                    radio::start(job, tag, self.tell.clone());
+                }
+                let radios = self.radio_watch.shown();
                 let news = device::joined(&self.radios, &radios);
                 self.radios = radios;
                 if let Some(flash) = news {
@@ -487,7 +493,7 @@ impl Model {
     /// Reads again what a page of the settings shows.
     pub fn refresh_for(&mut self, page: usize, _: &mut Context<Self>) {
         match page {
-            1 | 2 => radio::refresh(self.tell.clone()),
+            1 | 2 => self.look_around(),
             3 | 4 | 6 => system::refresh(self.tell.clone()),
             _ => {}
         }
@@ -512,9 +518,21 @@ impl Model {
     }
 
     /// Starts a Wi-Fi or Bluetooth job; the list comes again when it is done.
+    /// The switch shows the new state at once and keeps it while the job
+    /// runs; a click meanwhile waits its turn.
     pub fn radio(&mut self, job: radio::Job) {
-        (self.radios.busy, self.radios.trouble) = (true, None);
-        radio::start(job, self.tell.clone());
+        if let Some((job, tag)) = self.radio_watch.ask(job) {
+            radio::start(job, tag, self.tell.clone());
+        }
+        self.radios = self.radio_watch.shown();
+    }
+
+    /// Reads Wi-Fi and Bluetooth again, unless a job runs: it reads them at
+    /// its end, and a look begun now could show them half done.
+    fn look_around(&self) {
+        if let Some(tag) = self.radio_watch.look() {
+            radio::refresh(self.tell.clone(), tag);
+        }
     }
 
     /// The panel on screen now, if any.
@@ -534,7 +552,7 @@ impl Model {
             std::thread::spawn(move || tell.unbounded_send(News::Apps(apps::load())));
         }
         if matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Settings) {
-            radio::refresh(self.tell.clone());
+            self.look_around();
         }
         if matches!(panel, Panel::Sound | Panel::Power | Panel::Settings) {
             system::refresh(self.tell.clone());
@@ -878,7 +896,7 @@ fn main() {
         let tell = tell.clone();
         move || {
             // Ready before a panel asks, so it never waits on a cold start.
-            radio::refresh(tell.clone());
+            radio::refresh(tell.clone(), 0);
             tell.unbounded_send(News::Apps(apps::load()))
         }
     });
@@ -902,6 +920,7 @@ fn main() {
             keeper: keeper.clone(),
             apps: Vec::new(),
             radios: radio::Radios::default(),
+            radio_watch: radio::Watch::default(),
             system: system::System::default(),
             quiet,
             listening: false,

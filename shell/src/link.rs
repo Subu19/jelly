@@ -36,7 +36,12 @@ pub enum News {
     CloseNotice(u32),
     Copied(crate::copies::Copy),
     Apps(Vec<AppEntry>),
-    Radio(crate::radio::Radios),
+    /// Tagged by `radio::Watch`; `done`: the word of a job at its end.
+    Radio {
+        radios: crate::radio::Radios,
+        tag: u64,
+        done: bool,
+    },
     System(crate::system::System),
     Audio(crate::audio::Levels),
     /// The screen is frozen in this picture for the screenshot tool.
