@@ -41,9 +41,20 @@ install)
     build
     # The updater builds from this very repository.
     sed "s|@REPO@|'$PWD'|" dist/jelly-update > target/jelly-update
+    # What is new, read before the copy changes it.
+    changed=
+    for program in jelly jelly-shell; do
+        cmp -s "target/release/$program" "/usr/local/bin/$program" || changed="$changed $program"
+    done
     sudo sh -eu -c '
-        install -Dm755 -t /usr/local/bin target/release/jelly target/release/jelly-shell
-        install -Dm755 target/jelly-update /usr/local/bin/jelly-update
+        # Each next to its place, then renamed over it: a running program
+        # is never written into, and one that did not change is left alone.
+        for new in target/release/jelly target/release/jelly-shell target/jelly-update; do
+            to=/usr/local/bin/${new##*/}
+            cmp -s "$new" "$to" && continue
+            install -Dm755 "$new" "$to.new"
+            mv -f "$to.new" "$to"
+        done
         install -Dm644 dist/jelly.desktop "$1"
         # Our rules build on those of Arch. Elsewhere the lock screen uses
         # the rules for logging in, which are always there.
@@ -60,7 +71,29 @@ install)
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
     mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
     systemctl --user daemon-reload || true
-    echo "Done. Log out and pick Jelly on the login screen."
+    # A Jelly that runs takes a new shell at once; a new compositor waits
+    # for a restart, so open apps are not cut off.
+    running=
+    for socket in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/jelly-*.sock; do
+        [ -S "$socket" ] || continue
+        display=${socket##*/jelly-}
+        running=${display%.sock}
+    done
+    if [ -z "$running" ]; then
+        echo "Done. Log out and pick Jelly on the login screen."
+    else
+        case "$changed " in
+        *" jelly "*) echo "Done. Restart Jelly to finish: on the island, or Settings, About." ;;
+        *jelly-shell*)
+            if WAYLAND_DISPLAY=$running /usr/local/bin/jelly msg reload-shell; then
+                echo "Done. The bar restarted."
+            else
+                echo "Done. The bar starts anew at the next log in."
+            fi
+            ;;
+        *) echo "Done." ;;
+        esac
+    fi
     ;;
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \

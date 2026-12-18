@@ -21,6 +21,7 @@ use jelly_core::{
         BUBBLE, CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, TOOLS,
         WORKSPACES, WindowName, is_beside,
     },
+    session,
     theme::{CENTRE_SIZE, DROP_RADIUS, PANEL_RADIUS},
 };
 use jelly_glass::{GlassElement, GlassStyle, Rung};
@@ -482,30 +483,106 @@ impl Jelly {
             return warn!("{PROGRAM} keeps crashing, going on without it");
         }
         self.shell_starts.push(Instant::now());
-        let mut child = match self.run_shell(&program) {
+        self.spawn_shell(&program);
+    }
+
+    fn spawn_shell(&mut self, program: &PathBuf) {
+        let mut child = match self.run_shell(program) {
             Ok(child) => child,
             Err(error) => return warn!("could not start {}: {error}", program.display()),
         };
-        self.shell_pid = Some(child.id());
+        let pid = child.id();
+        self.shell_pid = Some(pid);
+        let client = self.shell_client.clone();
         let (sender, ended) = channel::channel();
         std::thread::spawn(move || {
             let _ = sender.send(child.wait().map(|status| status.to_string()));
         });
-        let added = self.handle.insert_source(ended, |event, _, jelly| {
+        let added = self.handle.insert_source(ended, move |event, _, jelly| {
             if let ChannelEvent::Msg(how) = event {
                 warn!("{PROGRAM} ended: {}", how.unwrap_or_else(|error| error.to_string()));
-                jelly.shell_pid = None;
                 // Whatever still holds its socket, its surfaces go with it:
                 // a dead shell's pill must never stay on the bar.
-                if let Some(client) = jelly.shell_client.take() {
+                if let Some(client) = &client {
                     let reason = smithay::reexports::wayland_server::backend::DisconnectReason::ConnectionClosed;
                     jelly.dh.backend_handle().kill_client(client.id(), reason);
+                }
+                // One that was replaced by a newer one is simply gone.
+                if jelly.shell_pid != Some(pid) {
+                    return;
+                }
+                (jelly.shell_pid, jelly.shell_client) = (None, None);
+                // The new one died while taking over: the old one stays.
+                if let Some((old, client)) = jelly.old_shell.take() {
+                    warn!("the new {PROGRAM} did not start, keeping the one before");
+                    (jelly.shell_pid, jelly.shell_client) = (Some(old), Some(client));
+                    jelly.reopen.clear();
+                    return;
                 }
                 jelly.start_shell();
             }
         });
         if let Err(error) = added {
             warn!("cannot watch {PROGRAM}: {error}");
+        }
+    }
+
+    /// Starts the shell on disk next to the running one, which ends once the
+    /// new one has drawn its pill, so the bar never blinks. Its Files and
+    /// Settings windows open again in the new one, where they were.
+    pub fn reload_shell(&mut self) {
+        if self.old_shell.is_some() {
+            return;
+        }
+        let (Some(pid), Some(client)) = (self.shell_pid, self.shell_client.clone()) else {
+            // None runs, maybe given up on: a new one gets a fresh start.
+            self.shell_starts.clear();
+            return self.start_shell();
+        };
+        let Some(program) = program(self.options.test).filter(|_| self.config.shell) else {
+            return;
+        };
+        info!("starting the new {PROGRAM}");
+        let theirs = |win: &&crate::state::Win| {
+            win.surface().client().is_some_and(|c| c.id() == client.id())
+        };
+        let places: Vec<_> =
+            self.windows.iter().filter(theirs).map(|win| self.place_of(win)).collect();
+        self.reopen =
+            places.iter().filter_map(|place| session::shell_event(&place.app_id)).collect();
+        self.expect(places);
+        self.old_shell = Some((pid, client));
+        self.spawn_shell(&program);
+        // One that takes long to draw still takes over in the end.
+        let timer = Timer::from_duration(HUNG);
+        let added = self.handle.insert_source(timer, move |_, _, jelly| {
+            if jelly.old_shell.as_ref().is_some_and(|(old, _)| *old == pid) {
+                warn!("the new {PROGRAM} is slow to draw, ending the old one anyway");
+                jelly.end_old_shell();
+            }
+            TimeoutAction::Drop
+        });
+        if let Err(error) = added {
+            warn!("cannot time the new {PROGRAM}: {error}");
+        }
+    }
+
+    /// The new shell has drawn: the old one goes.
+    pub fn end_old_shell(&mut self) {
+        let Some((pid, _)) = self.old_shell.take() else { return };
+        if let Some(pid) = Pid::from_raw(pid as i32) {
+            let _ = kill_process(pid, Signal::TERM);
+        }
+    }
+
+    /// Tells a shell that just started to listen what the one before had open.
+    pub fn greet_shell(&mut self, stream: &mut UnixStream) {
+        use std::io::Write;
+        for event in std::mem::take(&mut self.reopen) {
+            if let Ok(mut line) = serde_json::to_vec(&event) {
+                line.push(b'\n');
+                let _ = stream.write_all(&line);
+            }
         }
     }
 

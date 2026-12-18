@@ -69,8 +69,12 @@ pub enum Action {
     Adjust(Adjust),
     Spawn(String),
     Quit,
-    /// Starts Jelly again, as the new version after an update.
+    /// Starts Jelly again, as the new version after an update. Open apps
+    /// are asked to close first, and come back after.
     Restart,
+    /// Starts the shell again, as the new version after an update, without
+    /// a blink of the bar; apps go on.
+    ReloadShell,
 }
 
 /// Keys for sound, light and music.
@@ -755,6 +759,23 @@ impl Desktop {
         true
     }
 
+    /// Where a window is kept: its monitor and workspace, and where it
+    /// floats on screen if it does. `None` for cards and the homeless.
+    pub fn home_of(&self, id: WindowId) -> Option<(OutputId, u8, Option<IRect>)> {
+        let at = self.workspace_of(id)?;
+        let (output, number) = self.workspaces[at].at?;
+        let floats = self.workspaces[at].floats.contains(&id);
+        Some((output, number, floats.then(|| self.float_rect(id, self.usable(at)))))
+    }
+
+    /// Puts a floating window where it was on screen, as before a restart.
+    pub fn restore_float(&mut self, id: WindowId, rect: IRect) {
+        let Some(usable) = self.workspace_of(id).map(|at| self.usable(at)) else { return };
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.rect = Some(IRect { x: rect.x - usable.x, y: rect.y - usable.y, ..rect });
+        }
+    }
+
     /// Lets two tiles of the same workspace trade places.
     pub fn swap(&mut self, a: WindowId, b: WindowId) -> bool {
         let Some(at) = self.workspace_of(a).filter(|_| a != b) else { return false };
@@ -874,7 +895,8 @@ impl Desktop {
             | Action::Adjust(_)
             | Action::Spawn(_)
             | Action::Quit
-            | Action::Restart => false,
+            | Action::Restart
+            | Action::ReloadShell => false,
         }
     }
 
@@ -1861,5 +1883,17 @@ mod tests {
             expected.sort_unstable();
             assert_eq!(known, expected, "round {round}: a window got lost");
         }
+    }
+
+    #[test]
+    fn a_window_goes_back_where_it_was_kept() {
+        let mut d = desktop(1);
+        d.open(NewWindow { float: true, ..new(2) });
+        assert!(d.send(w(1), A, 3));
+        let float = IRect { x: 100, y: 200, w: 640, h: 360 };
+        d.restore_float(w(2), float);
+        assert_eq!(d.home_of(w(1)), Some((A, 3, None)), "a tile, on workspace 3");
+        assert_eq!(d.home_of(w(2)), Some((A, 1, Some(float))), "a float, where it was");
+        assert_eq!(place(&d, 2).unwrap().rect, float);
     }
 }

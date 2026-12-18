@@ -1,6 +1,7 @@
 #!/bin/sh
-# Updates Jelly from its repository. The new version starts at the next
-# log in: the running one is never swapped under you.
+# Updates Jelly from its repository. A new shell takes over at once, without
+# a blink of the bar; a new compositor waits until Jelly restarts (the
+# island offers it) or the next log in, so open apps are never cut off.
 #
 #   jelly-update          update if there is something new
 #   jelly-update check    only say whether there is something new
@@ -67,7 +68,21 @@ step installing
 say "Installing Jelly" "it asks for your password"
 # The updater comes along, so the next update is done by this one.
 sed "s|@REPO@|'$repo'|" dist/jelly-update >target/jelly-update
-copy='cd "$1" && install -Dm755 -t /usr/local/bin target/release/jelly target/release/jelly-shell target/jelly-update'
+# What is new, read before the copy changes it.
+changed=
+for program in jelly jelly-shell; do
+    cmp -s "target/release/$program" "/usr/local/bin/$program" || changed="$changed $program"
+done
+# Each next to its place, then renamed over it: a running program is never
+# written into, and one that did not change is left alone, so the running
+# compositor can tell whether it is the newest.
+copy='cd "$1"
+for new in target/release/jelly target/release/jelly-shell target/jelly-update; do
+    to=/usr/local/bin/${new##*/}
+    cmp -s "$new" "$to" && continue
+    install -Dm755 "$new" "$to.new"
+    mv -f "$to.new" "$to"
+done'
 if [ -t 0 ]; then ask=sudo; else ask=pkexec; fi
 got=0
 $ask sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 || got=$?
@@ -79,5 +94,26 @@ case $got in
 *) fail "it could not be installed" ;;
 esac
 git rev-parse HEAD >"$dir/installed"
-step done
-say "Jelly is updated" "log out and in to use it"
+
+# Tells every Jelly of this user that runs; fails if none listens.
+tell() {
+    told=1
+    for socket in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/jelly-*.sock; do
+        [ -S "$socket" ] || continue
+        display=${socket##*/jelly-}
+        WAYLAND_DISPLAY=${display%.sock} /usr/local/bin/jelly msg "$1" >>"$log" 2>&1 && told=0
+    done
+    return $told
+}
+case "$changed " in
+# A new compositor may speak to its shell differently: both start together.
+*" jelly "*) step done && say "Jelly is updated" "restart Jelly to finish: on the island, or Settings, About" ;;
+*jelly-shell*)
+    if tell reload-shell; then
+        step done && say "Jelly is updated" "the bar restarted"
+    else
+        step done && say "Jelly is updated" "the bar starts anew at the next log in"
+    fi
+    ;;
+*) step done && say "Jelly is updated" ;;
+esac

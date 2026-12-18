@@ -50,7 +50,7 @@ use gpui::{
     point, px,
 };
 use jelly_core::{
-    desktop::Adjust,
+    desktop::{Action, Adjust},
     ipc::{
         BUBBLE, CENTRE, DROP, MonitorState, PILL, Panel, Request, SHOT, STATUS, State, TOOLS,
         WORKSPACES,
@@ -1117,6 +1117,9 @@ impl Model {
         closed: Closed,
         cx: &mut Context<Self>,
     ) {
+        if id == update::NOTICE && action.as_deref() == Some(update::RESTART) {
+            self.requests.act(Action::Restart);
+        }
         let told = match action {
             Some(key) => self.shelf.act(id, &key),
             None => self.shelf.close(id, closed),

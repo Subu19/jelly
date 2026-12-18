@@ -444,7 +444,8 @@ impl Jelly {
     }
 
     pub fn act(&mut self, action: &Action) {
-        if self.lock.is_some() && !matches!(action, Action::Adjust(_)) {
+        // An update may finish while the screen is locked; the bar is behind it.
+        if self.lock.is_some() && !matches!(action, Action::Adjust(_) | Action::ReloadShell) {
             return;
         }
         if self.stage.overview() && self.act_in_overview(action) {
@@ -455,11 +456,8 @@ impl Jelly {
                 info!("quitting");
                 return self.signal.stop();
             }
-            Action::Restart => {
-                info!("restarting");
-                crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-                return self.signal.stop();
-            }
+            Action::Restart => return self.restart(),
+            Action::ReloadShell => return self.reload_shell(),
             Action::Terminal => return self.spawn(&self.terminal()),
             // The same key closes them again; another changes the shell's.
             Action::Launcher

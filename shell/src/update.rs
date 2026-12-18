@@ -19,6 +19,8 @@ use crate::{
 
 /// The number of the shell's own notice about it.
 pub const NOTICE: u32 = u32::MAX;
+/// The notice's action that restarts Jelly.
+pub const RESTART: &str = "restart";
 const EVERY: Duration = Duration::from_millis(500);
 /// Enough of the log's end to hold cargo's last bar.
 const TAIL: u64 = 4096;
@@ -33,6 +35,9 @@ pub enum Update {
     /// Waits for the password, then copies the programs.
     Installing,
     Done,
+    /// Installed, and the compositor on disk is newer than the one that
+    /// runs: it starts when Jelly restarts. The shell is new already.
+    Restart,
     /// Nothing new.
     Current,
     Failed(String),
@@ -72,7 +77,8 @@ impl Update {
             Update::Building(Some((done, all))) => format!("Building, {done} of {all} parts"),
             Update::Building(None) => "Building…".into(),
             Update::Installing => "Installing: Jelly asks for your password".into(),
-            Update::Done => "Installed: log out and in to use it".into(),
+            Update::Done => "Installed, and in use".into(),
+            Update::Restart => "Restart Jelly to finish updating".into(),
             Update::Current => "Jelly is up to date".into(),
             Update::Failed(why) => format!("Did not update: {why}"),
         }
@@ -84,6 +90,7 @@ impl Update {
             // One title while it runs, so the notice changes in place.
             _ if self.running() => "Updating Jelly",
             Update::Done => "Jelly is updated",
+            Update::Restart => "Restart Jelly to finish updating",
             Update::Failed(_) => "Jelly did not update",
             _ => return None,
         };
@@ -93,7 +100,14 @@ impl Update {
         };
         let body = match self {
             Update::Failed(why) => format!("{why}; the log is in Settings, About"),
+            Update::Restart => "Open apps are asked to close, so you can save, and come back \
+                                where they were."
+                .into(),
             _ => self.words(),
+        };
+        let actions = match self {
+            Update::Restart => vec![(RESTART.into(), "Restart now".into())],
+            _ => Vec::new(),
         };
         Some(Notice {
             id: NOTICE,
@@ -101,6 +115,7 @@ impl Update {
             title: title.into(),
             body,
             progress,
+            actions,
             icon: Some(Icon::Name("system-software-update".into())),
             ..Notice::default()
         })
@@ -117,6 +132,28 @@ fn built(log: &str) -> Option<(u32, u32)> {
     })
 }
 
+/// Whether the program behind `/proc/PID/exe` was replaced on disk, as an
+/// update does: the link then names a file that is gone.
+pub fn replaced(exe: &Path) -> bool {
+    exe.as_os_str().as_encoded_bytes().ends_with(b" (deleted)")
+}
+
+/// What is left to do once the updater is not running: a compositor that
+/// was replaced starts only when Jelly restarts. The shell never waits, it
+/// was started anew by the update.
+pub fn finish(update: Update, compositor_replaced: bool) -> Update {
+    match update {
+        Update::Done | Update::Current | Update::Idle if compositor_replaced => Update::Restart,
+        update => update,
+    }
+}
+
+/// The compositor is the shell's parent.
+fn compositor_replaced() -> bool {
+    let exe = format!("/proc/{}/exe", std::os::unix::process::parent_id());
+    std::fs::read_link(exe).is_ok_and(|exe| replaced(&exe))
+}
+
 pub fn log_path() -> Option<std::path::PathBuf> {
     state_path("update.log")
 }
@@ -130,7 +167,7 @@ pub fn load() -> Update {
         false => String::new(),
     };
     let running = state_path("update.lock").is_some_and(|path| held(&path));
-    Update::read(&line, &log, running)
+    finish(Update::read(&line, &log, running), compositor_replaced())
 }
 
 fn tail(path: &Path) -> Option<String> {
@@ -212,6 +249,26 @@ mod tests {
         assert_eq!(built("Building [==] x/9: a"), None);
         let notice = Update::Building(Some((170, 340))).notice().unwrap();
         assert_eq!(notice.progress, Some(50));
+    }
+
+    #[test]
+    fn a_new_compositor_waits_for_a_restart() {
+        assert!(replaced(Path::new("/usr/local/bin/jelly (deleted)")));
+        assert!(!replaced(Path::new("/usr/local/bin/jelly")));
+        assert!(!replaced(Path::new("/opt/my (deleted) things/jelly")));
+        // Only the shell changed, or nothing: all is in use already.
+        assert_eq!(finish(Update::Done, false), Update::Done);
+        assert_eq!(finish(Update::Done, true), Update::Restart);
+        // Installed some other way, as by install.sh.
+        assert_eq!(finish(Update::Idle, true), Update::Restart);
+        // A running or failed update says so first.
+        assert_eq!(finish(Update::Installing, true), Update::Installing);
+        let failed = Update::Failed("the build failed".into());
+        assert_eq!(finish(failed.clone(), true), failed);
+        let notice = Update::Restart.notice().unwrap();
+        assert_eq!(notice.id, NOTICE);
+        assert_eq!(notice.actions, [(RESTART.to_string(), "Restart now".to_string())]);
+        assert!(!Update::Restart.running(), "it can be started again");
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod goo;
 pub mod ipc;
 pub mod night;
 pub mod outputs;
+pub mod session;
 pub mod spring;
 pub mod stack;
 pub mod stage;

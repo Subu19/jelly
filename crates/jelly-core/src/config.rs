@@ -771,6 +771,7 @@ fn word(action: &Action) -> &'static str {
         Action::Spawn(_) => "run",
         Action::Quit => "quit",
         Action::Restart => "restart",
+        Action::ReloadShell => "restart the bar",
     }
 }
 
@@ -782,7 +783,7 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 43] = [
+const PLAIN: [(&str, Action); 44] = [
     ("clipboard", Action::Clipboard),
     ("sound", Action::Sound),
     ("emoji", Action::Emoji),
@@ -826,6 +827,7 @@ const PLAIN: [(&str, Action); 43] = [
     ("lock", Action::Lock),
     ("quit", Action::Quit),
     ("restart", Action::Restart),
+    ("reload-shell", Action::ReloadShell),
 ];
 
 impl FromStr for Action {
@@ -1145,5 +1147,7 @@ mod tests {
     fn restart_is_an_action_of_its_own() {
         assert_eq!("restart".parse::<Action>(), Ok(Action::Restart));
         assert_eq!(Action::Restart.to_string(), "restart");
+        assert_eq!("reload-shell".parse::<Action>(), Ok(Action::ReloadShell));
+        assert_eq!(Action::ReloadShell.to_string(), "reload-shell");
     }
 }
