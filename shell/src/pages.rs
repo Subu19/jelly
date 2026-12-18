@@ -1575,6 +1575,7 @@ mod tests {
             system: &system,
             battery: None,
             about: &[],
+            update: &Update::Idle,
             walls: &[],
             layouts: &[],
             apps: &[],
