@@ -2606,6 +2606,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "jelly-core",
+ "libc",
  "log",
  "serde_json",
  "toml_edit 0.25.22+spec-1.1.0",

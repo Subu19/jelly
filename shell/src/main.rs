@@ -21,7 +21,11 @@ mod sum;
 mod system;
 mod theme;
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
 
 use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
@@ -52,7 +56,6 @@ use crate::{
 const PEEK: Duration = Duration::from_secs(6);
 /// How long sound and light stay in the pill.
 const FLASH: Duration = Duration::from_millis(1400);
-const COPIES: usize = 50;
 const PAST: usize = 50;
 /// Notices on screen at once.
 pub const NOTICES: usize = 3;
@@ -72,7 +75,9 @@ pub struct Model {
     /// On screen, the newest first.
     pub notices: Vec<Notice>,
     pub past: Vec<Notice>,
-    pub copies: Vec<String>,
+    pub copies: Vec<(copies::Copy, std::time::SystemTime)>,
+    /// Puts a copy back on the clipboard.
+    pub keeper: copies::Keeper,
     pub apps: Vec<AppEntry>,
     pub radios: radio::Radios,
     pub system: system::System,
@@ -248,11 +253,7 @@ impl Model {
             }
             News::Notice(notice) => self.add_notice(notice, cx),
             News::CloseNotice(id) => self.close_notice(id, None, Closed::Asked, cx),
-            News::Copied(text) => {
-                self.copies.retain(|known| *known != text);
-                self.copies.insert(0, text);
-                self.copies.truncate(COPIES);
-            }
+            News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
             News::Radio(radios) => {
@@ -385,6 +386,20 @@ impl Model {
             1 | 2 => radio::refresh(self.tell.clone()),
             3 | 4 | 6 => system::refresh(self.tell.clone()),
             _ => {}
+        }
+    }
+
+    /// Puts it on the clipboard again, and first in the list.
+    pub fn copy(&mut self, copy: copies::Copy) {
+        self.keeper.keep(copy.clone());
+        copies::remember(&mut self.copies, copy, SystemTime::now());
+    }
+
+    /// Forgets one copy, or all of them.
+    pub fn forget(&mut self, copy: Option<&copies::Copy>) {
+        match copy {
+            Some(copy) => self.copies.retain(|(known, _)| known != copy),
+            None => self.copies.clear(),
         }
     }
 
@@ -676,7 +691,7 @@ fn main() {
     device::watch(tell.clone());
     device::watch_microphone(tell.clone());
     media::watch(tell.clone());
-    copies::watch(tell.clone());
+    let keeper = copies::watch(tell.clone());
     let bus = notices::serve(tell.clone());
     std::thread::spawn({
         let tell = tell.clone();
@@ -699,6 +714,7 @@ fn main() {
             notices: Vec::new(),
             past: Vec::new(),
             copies: Vec::new(),
+            keeper: keeper.clone(),
             apps: Vec::new(),
             radios: radio::Radios::default(),
             system: system::System::default(),

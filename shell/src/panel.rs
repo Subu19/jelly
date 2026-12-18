@@ -2,7 +2,7 @@
 //! in and a list.
 
 use gpui::{
-    ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, SharedString, Size, Subscription,
+    Context, Entity, FocusHandle, KeyDownEvent, ObjectFit, SharedString, Size, Subscription,
     Window, div, img, prelude::*, px,
 };
 use jelly_core::{
@@ -19,10 +19,13 @@ use crate::{
 const ROWS: usize = 8;
 const ROW: f32 = 46.0;
 
-/// Five things to do with the power, and a list of any length otherwise.
+/// What was copied gets a preview beside the list.
+const PREVIEW: f32 = 380.0;
+
+/// A list of any length, and for copies a preview beside it.
 pub fn size(panel: Panel) -> (f32, f32) {
-    let _ = panel;
-    (640.0, 64.0 + ROWS as f32 * ROW + 48.0)
+    let wide = if panel == Panel::Clipboard { 640.0 + PREVIEW } else { 640.0 };
+    (wide, 64.0 + ROWS as f32 * ROW + 48.0)
 }
 
 pub struct PanelView {
@@ -75,6 +78,7 @@ impl PanelView {
             windows: &model.state.windows,
             copies: &model.copies,
             system: &model.system,
+            now: std::time::SystemTime::now(),
         };
         let items = find::items(self.panel, &self.typed, &from);
         if items != self.items {
@@ -105,6 +109,21 @@ impl PanelView {
         match key {
             "escape" => return window.remove_window(),
             "enter" | "return" => return self.run(self.chosen, window, cx),
+            "delete" if self.panel == Panel::Clipboard => {
+                let chosen = self.items.get(self.chosen).map(|item| item.does.clone());
+                let copy = match chosen {
+                    Some(Do::Copy(copy)) => Some(copy),
+                    _ => None,
+                };
+                // Shift: everything. Otherwise the one chosen.
+                if held.shift || copy.is_some() {
+                    let all = held.shift;
+                    self.model.update(cx, |model, model_cx| {
+                        model.forget(if all { None } else { copy.as_ref() });
+                        model_cx.notify();
+                    });
+                }
+            }
             "down" => self.choose(next(1)),
             "up" => self.choose(next(count.max(1) - 1)),
             "tab" if held.shift => self.choose(next(count.max(1) - 1)),
@@ -153,7 +172,7 @@ impl PanelView {
             }
             _ => {}
         }
-        self.model.update(cx, |model, cx| {
+        self.model.update(cx, |model, _| {
             let requests = &model.requests;
             match item.does {
                 Do::Focus(id) => requests.send(Request::FocusWindow(id)),
@@ -167,7 +186,7 @@ impl PanelView {
                     model.count_use(&app.id);
                 }
                 Do::Run(command) => requests.act(Action::Spawn(command)),
-                Do::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Do::Copy(copy) => model.copy(copy),
                 Do::Lock => requests.act(Action::Lock),
                 Do::LogOut => requests.act(Action::Quit),
                 Do::Settings => requests.act(Action::Settings),
@@ -190,6 +209,9 @@ impl PanelView {
             Picture::Text(text) => {
                 picture.text_size(px(22.0)).child(SharedString::from(text.clone()))
             }
+            Picture::Image(image) => picture.child(
+                img(image.clone()).size(px(28.0)).rounded(px(6.0)).object_fit(ObjectFit::Cover),
+            ),
         };
         let nth = at - self.top + 1;
         div()
@@ -231,6 +253,74 @@ impl PanelView {
     }
 }
 
+impl PanelView {
+    /// The chosen copy, whole: the text as it was, or the picture.
+    fn preview(&self) -> impl IntoElement + use<> {
+        let pane = div()
+            .w(px(PREVIEW - 10.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(14.0))
+            .rounded(px(18.0))
+            .bg(gpui::white().opacity(0.05))
+            .overflow_hidden();
+        let Some(item) = self.items.get(self.chosen) else { return pane };
+        let Do::Copy(copy) = &item.does else { return pane };
+        let (body, about) = match copy {
+            crate::copies::Copy::Text(text) => {
+                // Enough to see what it is; the rest is copied all the same.
+                let shown: String = text.chars().take(2000).collect();
+                let words = text.split_whitespace().count();
+                let plural =
+                    |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+                let about = format!(
+                    "{} · {}",
+                    plural(text.chars().count(), "character"),
+                    plural(words, "word")
+                );
+                let body = div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .text_size(px(13.5))
+                    .line_height(px(19.0))
+                    .child(SharedString::from(shown));
+                (body, about)
+            }
+            crate::copies::Copy::Image { picture, kind } => {
+                let size = copy.size().map(|(w, h)| format!("{w}×{h} · ")).unwrap_or_default();
+                let kind = kind.trim_start_matches("image/").to_uppercase();
+                let about = format!("{size}{kind} · {}", kilobytes(picture.bytes.len()));
+                let body = div().flex_1().min_h_0().flex().items_center().justify_center().child(
+                    img(picture.clone())
+                        .size_full()
+                        .rounded(px(10.0))
+                        .object_fit(ObjectFit::Contain),
+                );
+                (body, about)
+            }
+        };
+        let foot = div()
+            .flex()
+            .justify_between()
+            .text_size(px(12.0))
+            .text_color(quiet())
+            .child(SharedString::from(about))
+            .child(SharedString::from(item.about.rsplit(" · ").next().unwrap_or("").to_string()));
+        pane.child(body).child(foot)
+    }
+}
+
+fn kilobytes(bytes: usize) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f32 / 1_000_000.0)
+    } else {
+        format!("{} kB", bytes.div_ceil(1000))
+    }
+}
+
 impl Render for PanelView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
@@ -239,7 +329,11 @@ impl Render for PanelView {
             Panel::Launcher => {
                 (icons::FIND, "apps, windows, sums", "> run a command      : emoji      6*7 sums")
             }
-            Panel::Clipboard => (icons::COPY, "copied before", "Enter copies it again, then paste"),
+            Panel::Clipboard => (
+                icons::COPY,
+                "copied before",
+                "Enter copies it again      Delete forgets it      Shift+Delete forgets all",
+            ),
             Panel::Emoji => (icons::FIND, "emoji", "Enter copies it, then paste"),
             // The rest are switches and sliders, in controls.rs.
             _ => (icons::FIND, "", ""),
@@ -278,7 +372,16 @@ impl Render for PanelView {
             .text_size(px(15.0))
             .text_color(ink())
             .child(line)
-            .child(div().flex_1().flex().flex_col().children(rows).children(nothing))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(
+                        div().flex_1().min_w_0().flex().flex_col().children(rows).children(nothing),
+                    )
+                    .children((self.panel == Panel::Clipboard).then(|| self.preview())),
+            )
             .child(
                 div()
                     .h(px(28.0))

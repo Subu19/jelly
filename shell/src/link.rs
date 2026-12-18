@@ -32,7 +32,7 @@ pub enum News {
     Track(Option<Track>),
     Notice(Notice),
     CloseNotice(u32),
-    Copied(String),
+    Copied(crate::copies::Copy),
     Apps(Vec<AppEntry>),
     Radio(crate::radio::Radios),
     System(crate::system::System),

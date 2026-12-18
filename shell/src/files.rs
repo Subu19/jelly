@@ -8,8 +8,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Window, canvas, div, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, Window, canvas, div, prelude::*, px,
 };
 use jelly_core::{
     desktop::Action,
@@ -94,6 +94,7 @@ struct Menu {
 
 pub struct FilesView {
     requests: Requests,
+    keeper: crate::copies::Keeper,
     columns: Vec<Column>,
     /// The column the keys are in; the one after it shows what is chosen.
     cur: usize,
@@ -112,6 +113,7 @@ impl FilesView {
         let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
         let mut view = FilesView {
             requests: model.read(cx).requests.clone(),
+            keeper: model.read(cx).keeper.clone(),
             columns: vec![Column::new(home, false)],
             cur: 0,
             typed: String::new(),
@@ -332,7 +334,7 @@ impl FilesView {
                     .on_click(cx.listener(move |view, _, window, _| view.terminal_in(&p2, window))),
             )
             .child(item("copy", "Copy path").on_click(cx.listener(move |view, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(p3.to_string_lossy().into()));
+                view.keeper.keep(crate::copies::Copy::Text(p3.to_string_lossy().into()));
                 view.menu = None;
                 cx.notify();
             })))

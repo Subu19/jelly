@@ -1,17 +1,17 @@
 //! What the panel lists, and how typed text finds it.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
 use jelly_core::ipc::{Panel, WindowName};
 
-use crate::{apps::AppEntry, sum, system::System, theme::icons};
+use crate::{apps::AppEntry, copies::Copy, sum, system::System, theme::icons};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Focus(u64),
     Launch(AppEntry),
     Run(String),
-    Copy(String),
+    Copy(Copy),
     Lock,
     LogOut,
     /// Opens the settings sheet.
@@ -27,6 +27,8 @@ pub enum Picture {
     Icon(&'static [u8]),
     File(PathBuf),
     Text(String),
+    /// A copied picture, shown small.
+    Image(Arc<gpui::Image>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,8 +45,10 @@ pub struct Sources<'a> {
     /// How often an app was started.
     pub used: &'a dyn Fn(&str) -> u32,
     pub windows: &'a [WindowName],
-    pub copies: &'a [String],
+    pub copies: &'a [(Copy, SystemTime)],
     pub system: &'a System,
+    /// To say how long ago something was copied.
+    pub now: SystemTime,
 }
 
 const MOST: usize = 60;
@@ -118,6 +122,18 @@ fn best(query: &str, items: impl Iterator<Item = (Item, String, u32)>) -> Vec<It
 }
 
 /// One line of it, for the list.
+/// How long ago, the way a person says it.
+pub fn ago(now: SystemTime, at: SystemTime) -> String {
+    let seconds = now.duration_since(at).map_or(0, |d| d.as_secs());
+    match seconds {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86_400 => format!("{} h ago", seconds / 3600),
+        86_400..172_800 => "yesterday".into(),
+        _ => format!("{} days ago", seconds / 86_400),
+    }
+}
+
 fn line(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().take(40).collect();
     words.join(" ").chars().take(160).collect()
@@ -133,12 +149,27 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
     match panel {
         Panel::Launcher => launcher(typed, &query, from),
         Panel::Clipboard => {
-            let copies = from.copies.iter().map(|text| {
-                let count = text.lines().count();
-                let about = if count > 1 { format!("{count} lines") } else { String::new() };
-                let picture = Picture::Icon(icons::COPY);
-                let item = Item { picture, title: line(text), about, does: Do::Copy(text.clone()) };
-                (item, text.clone(), 0)
+            let copies = from.copies.iter().map(|(copy, at)| {
+                let when = ago(from.now, *at);
+                let does = Do::Copy(copy.clone());
+                match copy {
+                    Copy::Text(text) => {
+                        let count = text.lines().count();
+                        let about =
+                            if count > 1 { format!("{count} lines · {when}") } else { when };
+                        let picture = Picture::Icon(icons::COPY);
+                        (Item { picture, title: line(text), about, does }, text.clone(), 0)
+                    }
+                    Copy::Image { picture, .. } => {
+                        let about = match copy.size() {
+                            Some((w, h)) => format!("{w}×{h} · {when}"),
+                            None => when,
+                        };
+                        let picture = Picture::Image(picture.clone());
+                        let item = Item { picture, title: "Picture".into(), about, does };
+                        (item, "picture image screenshot".into(), 0)
+                    }
+                }
             });
             best(&query, copies)
         }
@@ -149,7 +180,7 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
                     picture: Picture::Text(emoji.as_str().into()),
                     title: emoji.name().into(),
                     about: String::new(),
-                    does: Do::Copy(emoji.as_str().into()),
+                    does: Do::Copy(Copy::Text(emoji.as_str().into())),
                 };
                 (item, codes.join(" "), 0)
             });
@@ -203,7 +234,7 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
             picture: Picture::Icon(icons::SUM),
             title: result.clone(),
             about: "copy".into(),
-            does: Do::Copy(result),
+            does: Do::Copy(Copy::Text(result)),
         };
         items.insert(0, item);
     }
@@ -237,7 +268,15 @@ mod tests {
             app("Profiler", ""),
         ];
         let windows = [WindowName { id: 7, app_id: "kitty".into(), title: "notes".into() }];
-        let copies = ["one\ntwo".to_string(), "three".into()];
+        let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
+        let ago = |s| now - std::time::Duration::from_secs(s);
+        let png =
+            std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, PNG.to_vec()));
+        let copies = [
+            (Copy::Text("one\ntwo".into()), ago(30)),
+            (Copy::Text("three".into()), ago(600)),
+            (Copy::Image { picture: png, kind: "image/png".into() }, ago(7200)),
+        ];
         let used = |id: &str| if id == "files" { 5 } else { 0 };
         let from = Sources {
             apps: &apps,
@@ -245,8 +284,33 @@ mod tests {
             windows: &windows,
             copies: &copies,
             system: &System::default(),
+            now,
         };
         items(panel, typed, &from).into_iter().map(|item| item.title).collect()
+    }
+
+    /// A PNG header of 1920 by 1080, enough to read its size.
+    const PNG: [u8; 24] = [
+        0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 7, 128,
+        0, 0, 4, 56,
+    ];
+
+    #[test]
+    fn copied_pictures_are_listed_and_found_with_their_size_and_age() {
+        assert_eq!(titles(Panel::Clipboard, ""), ["one two", "three", "Picture"]);
+        assert_eq!(titles(Panel::Clipboard, "picture"), ["Picture"]);
+        assert_eq!(titles(Panel::Clipboard, "screenshot"), ["Picture"]);
+    }
+
+    #[test]
+    fn ages_read_like_a_person_says_them() {
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100_000);
+        let ago = |s| ago(at, at - std::time::Duration::from_secs(s));
+        assert_eq!(ago(5), "just now");
+        assert_eq!(ago(150), "2 min ago");
+        assert_eq!(ago(7300), "2 h ago");
+        assert_eq!(ago(90_000), "yesterday");
+        assert_eq!(ago(3 * 86_400), "3 days ago");
     }
 
     #[test]
