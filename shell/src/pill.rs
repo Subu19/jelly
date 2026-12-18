@@ -11,8 +11,8 @@ use crate::{
     device::{Battery, Flash},
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
-        BODY, CAPTION, ICON, ICON_LARGE, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, alarm,
-        color, faint, icon, icons, ink, lit, pressed, quiet, wave, well,
+        BODY, CAPTION, ICON, ICON_LARGE, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
+        alarm, chosen, color, faint, icon, icons, ink, lit, pressed, quiet, wave, well,
     },
 };
 
@@ -323,18 +323,18 @@ impl Render for PillView {
                 row.child(
                     div()
                         .id("sharing")
-                        .h(px(24.0))
-                        .pl(px(9.0))
-                        .pr(px(7.0))
+                        .h(px(S6))
+                        .pl(px(S2))
+                        .pr(px(S1))
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(S1))
                         .rounded_full()
                         .cursor_pointer()
-                        .bg(alarm().opacity(0.22))
+                        .bg(chosen(alarm()))
                         .hover(|b| b.bg(alarm().opacity(0.38)))
-                        .text_size(px(12.5))
-                        .child(div().size(px(7.0)).rounded(px(3.5)).bg(alarm()))
+                        .text_size(px(CAPTION))
+                        .child(div().size(px(S2)).rounded_full().bg(alarm()))
                         .child("Sharing")
                         .child(icon(icons::CLOSE, 12.0, ink()))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -13,7 +13,10 @@ use jelly_core::ipc::{CastTarget, Request, thumbnail_dir};
 
 use crate::{
     Model, apps,
-    theme::{color, icon, icons, ink, lit, pressed, quiet},
+    theme::{
+        CAPTION, CARD_RADIUS, HEADLINE, ICON_SMALL, LABEL, S1, S2, S3, S4, S6, chosen, color, icon,
+        icons, ink, lit, nested, pressed, quiet, well,
+    },
 };
 
 pub const SIZE: (f32, f32) = (720.0, 540.0);
@@ -22,7 +25,7 @@ const CARD: (f32, f32) = (208.0, 117.0);
 const COLUMNS: usize = 3;
 /// Corners of a card; the picture inside sits within its border and gap,
 /// so its corners are that much smaller and both curves run together.
-const OUTER: f32 = 14.0;
+const OUTER: f32 = CARD_RADIUS;
 const BORDER: f32 = 2.0;
 const GAP: f32 = 2.0;
 /// The pictures the compositor draws, this wide: sharp on the card.
@@ -263,7 +266,7 @@ impl ShareView {
     ) -> gpui::Stateful<gpui::Div> {
         let here = at == self.chosen;
         let picture = self.pictures.get(&choice.key).cloned();
-        let inner = OUTER - BORDER - GAP;
+        let inner = nested(OUTER, BORDER + GAP);
         let shot = div()
             .size_full()
             .rounded(px(inner))
@@ -276,17 +279,17 @@ impl ShareView {
                 Some(picture) => {
                     shot.child(img(picture).size_full().object_fit(ObjectFit::Contain))
                 }
-                None => shot.child(icon(icons::PICTURE, 22.0, quiet())),
+                None => shot.child(icon(icons::PICTURE, 2.0 * ICON_SMALL, quiet())),
             });
         let badge = match &choice.icon {
-            Some(path) => img(path.clone()).size(px(16.0)).flex_none().into_any_element(),
+            Some(path) => img(path.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
             None => {
                 let glyph = if matches!(choice.target, CastTarget::Monitor(_)) {
                     icons::PICTURE
                 } else {
                     icons::WINDOW
                 };
-                icon(glyph, 15.0, if here { ink() } else { quiet() }).into_any_element()
+                icon(glyph, ICON_SMALL, if here { ink() } else { quiet() }).into_any_element()
             }
         };
         div()
@@ -294,7 +297,7 @@ impl ShareView {
             .w(px(CARD.0))
             .flex()
             .flex_col()
-            .gap(px(7.0))
+            .gap(px(S2))
             .cursor_pointer()
             .child(
                 div()
@@ -307,10 +310,10 @@ impl ShareView {
                     .child(shot),
             )
             .child(
-                div().px(px(4.0)).flex().items_center().gap(px(6.0)).child(badge).child(
+                div().px(px(S1)).flex().items_center().gap(px(S2)).child(badge).child(
                     div()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(px(CAPTION))
                         .text_color(if here { ink() } else { quiet() })
                         .child(choice.name.clone()),
                 ),
@@ -334,19 +337,21 @@ fn button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(34.0))
-        .px(px(18.0))
+        .h(px(32.0))
+        .px(px(S4))
         .flex()
         .items_center()
         .rounded_full()
         .cursor_pointer()
-        .text_size(px(13.5))
+        .text_size(px(LABEL))
         .map(|b| match fill {
+            // As the picker's accept button.
             Some(fill) => b
-                .bg(fill)
-                .text_color(gpui::black().opacity(0.85))
+                .bg(fill.opacity(0.75))
+                .hover(move |b| b.bg(fill.opacity(0.9)))
+                .active(move |b| b.bg(fill))
                 .font_weight(gpui::FontWeight::SEMIBOLD),
-            None => b.bg(lit()).hover(|b| b.bg(pressed())),
+            None => b.bg(well()).hover(|b| b.bg(lit())).active(|b| b.bg(pressed())),
         })
         .child(words)
 }
@@ -356,8 +361,7 @@ impl Render for ShareView {
         let accent = color(self.model.read(cx).state.accent);
         let choices = self.choices(cx);
         self.chosen = self.chosen.min(choices.len().saturating_sub(1));
-        let mut tabs =
-            div().flex().gap(px(4.0)).p(px(3.0)).rounded_full().bg(gpui::white().opacity(0.06));
+        let mut tabs = div().flex().gap(px(S1)).p(px(S1)).rounded_full().bg(well());
         for (at, kind) in self.kinds.iter().enumerate() {
             let on = at == self.kind;
             let words = match kind {
@@ -368,20 +372,20 @@ impl Render for ShareView {
                 div()
                     .id(("kind", at))
                     .h(px(28.0))
-                    .px(px(16.0))
+                    .px(px(S4))
                     .flex()
                     .items_center()
                     .rounded_full()
                     .cursor_pointer()
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .text_color(if on { ink() } else { quiet() })
-                    .when(on, |b| b.bg(gpui::white().opacity(0.16)))
+                    .when(on, |b| b.bg(chosen(accent)))
                     .when(!on, |b| b.hover(|b| b.bg(lit())))
                     .child(words)
                     .on_click(cx.listener(move |view, _, _, cx| view.turn(at, cx))),
             );
         }
-        let mut grid = div().flex().flex_wrap().gap(px(12.0));
+        let mut grid = div().flex().flex_wrap().gap(px(S3));
         for (at, choice) in choices.iter().enumerate() {
             grid = grid.child(self.card(at, choice, accent, cx));
         }
@@ -401,8 +405,8 @@ impl Render for ShareView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .p(px(24.0))
+            .gap(px(S4))
+            .p(px(S6))
             .text_color(ink())
             .child(
                 div()
@@ -413,14 +417,14 @@ impl Render for ShareView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(S1))
                             .child(
                                 div()
-                                    .text_size(px(18.0))
+                                    .text_size(px(HEADLINE))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child("Share your screen"),
                             )
-                            .child(div().text_size(px(13.0)).text_color(quiet()).child(
+                            .child(div().text_size(px(LABEL)).text_color(quiet()).child(
                                 SharedString::from(format!(
                                     "{} will see what you choose",
                                     self.app
@@ -442,11 +446,11 @@ impl Render for ShareView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(S3))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.0))
+                            .text_size(px(CAPTION))
                             .text_color(quiet())
                             .child("Arrows choose · Tab screens or windows · Enter shares · Esc"),
                     )

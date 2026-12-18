@@ -16,7 +16,7 @@ use super::{
     chrome::{Act, Item},
     model::{Line, Mode},
 };
-use crate::theme::{ink, lit, pressed, quiet};
+use crate::theme::{LABEL, S1, S2, S3, ink, lit, pressed, quiet, well};
 
 /// Its own app id, so the compositor floats it at its size.
 pub const APP_ID: &str = "jelly-files-picker";
@@ -538,20 +538,20 @@ impl FilesView {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .px(px(14.0))
+                .gap(px(S2))
+                .px(px(S3))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(13.5))
-                .bg(gpui::white().opacity(0.08))
+                .text_size(px(LABEL))
+                .bg(well())
                 .hover(|b| b.bg(lit()))
                 .active(|b| b.bg(pressed()))
         };
-        let mut bar = div().h(px(44.0)).flex_none().flex().items_center().gap(px(8.0)).px(px(4.0));
+        let mut bar = div().h(px(44.0)).flex_none().flex().items_center().gap(px(S2)).px(px(S1));
         if ask.save.is_some() {
             let typing = matches!(self.field, Some(Field::Name));
             bar =
-                bar.child(div().flex_none().text_size(px(13.0)).text_color(quiet()).child("Name"));
+                bar.child(div().flex_none().text_size(px(LABEL)).text_color(quiet()).child("Name"));
             bar = bar.child(
                 div()
                     .id("pick-name")
@@ -561,10 +561,10 @@ impl FilesView {
                     .h(px(32.0))
                     .flex()
                     .items_center()
-                    .px(px(14.0))
+                    .px(px(S3))
                     .rounded_full()
                     .cursor_text()
-                    .bg(gpui::white().opacity(0.06))
+                    .bg(well())
                     .border_1()
                     .border_color(if typing {
                         accent.opacity(0.7)
