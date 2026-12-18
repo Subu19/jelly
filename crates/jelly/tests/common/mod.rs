@@ -40,12 +40,14 @@ use wayland_protocols::ext::{
     },
 };
 use wayland_protocols::wp::{
+    fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
     idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1},
     keyboard_shortcuts_inhibit::zv1::client::{
         zwp_keyboard_shortcuts_inhibit_manager_v1, zwp_keyboard_shortcuts_inhibitor_v1,
     },
     linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1},
     pointer_constraints::zv1::client::{zwp_locked_pointer_v1, zwp_pointer_constraints_v1},
+    viewporter::client::{wp_viewport, wp_viewporter},
 };
 use wayland_protocols::xdg::{
     activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
@@ -370,6 +372,10 @@ pub struct TestWindow {
     asked: (i32, i32),
     /// What it draws when it may choose.
     own_size: (i32, i32),
+    /// Draws at the monitor's own pixels: the scale it was told, in 120ths,
+    /// and how it says where its larger picture goes.
+    pub preferred: u32,
+    viewport: Option<wp_viewport::WpViewport>,
     /// Draw again after every frame.
     pub animate: bool,
     pub frames: u32,
@@ -515,6 +521,8 @@ impl App {
             see_through: false,
             asked: (0, 0),
             own_size: (400, 300),
+            preferred: 0,
+            viewport: None,
             animate: false,
             frames: 0,
             configures: 0,
@@ -551,6 +559,17 @@ impl App {
             manager.unset(&surface);
         }
         self.redraw(index);
+    }
+
+    /// Draws at the scale it is told, like an app that is sharp at 125 %.
+    pub fn fractional(&mut self, index: usize) {
+        let manager: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let viewporter: wp_viewporter::WpViewporter =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let surface = self.data.windows[index].surface.clone();
+        manager.get_fractional_scale(&surface, &self.qh, index);
+        self.data.windows[index].viewport = Some(viewporter.get_viewport(&surface, &self.qh, ()));
     }
 
     pub fn set_own_size(&mut self, index: usize, size: (i32, i32)) {
@@ -900,6 +919,14 @@ impl Data {
         let pick = |asked, own| if asked > 0 { asked } else { own };
         let (w, h) =
             (pick(window.asked.0, window.own_size.0), pick(window.asked.1, window.own_size.1));
+        let (w, h) = match (&window.viewport, window.preferred) {
+            (Some(viewport), scale) if scale > 0 => {
+                viewport.set_destination(w, h);
+                let at = |v: i32| (f64::from(v) * f64::from(scale) / 120.0).round() as i32;
+                (at(w), at(h))
+            }
+            _ => (w, h),
+        };
         // Shared memory holds colors already multiplied by their alpha.
         let a = window.alpha;
         let [r, g, b] = window.color.map(|c| (u16::from(c) * u16::from(a) / 255) as u8);
@@ -916,6 +943,21 @@ impl Data {
         window.surface.damage_buffer(0, 0, w, h);
         window.surface.frame(qh, index);
         window.surface.commit();
+    }
+}
+
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, usize> for Data {
+    fn event(
+        data: &mut Self,
+        _: &wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            data.windows[*index].preferred = scale;
+        }
     }
 }
 
@@ -1201,6 +1243,9 @@ delegate_noop!(Data: ignore zwp_input_method_v2::ZwpInputMethodV2);
 delegate_noop!(Data: zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Data: zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1);
 delegate_noop!(Data: wl_compositor::WlCompositor);
+delegate_noop!(Data: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+delegate_noop!(Data: wp_viewporter::WpViewporter);
+delegate_noop!(Data: wp_viewport::WpViewport);
 delegate_noop!(Data: wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(Data: wl_shm_pool::WlShmPool);
 delegate_noop!(Data: xdg_activation_v1::XdgActivationV1);

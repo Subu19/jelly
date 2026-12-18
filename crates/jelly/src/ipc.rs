@@ -175,6 +175,7 @@ impl Jelly {
                 refreshes: self.perf.refreshes,
                 missed_moving: self.perf.missed_moving,
                 stalls: self.perf.stalls,
+                scanout_frames: self.tty().map_or(0, |tty| tty.scanout_frames),
                 cpu_ms_p50: self.perf.cpu(0.5),
                 cpu_ms_p95: self.perf.cpu(0.95),
                 gpu_ms_p50: self.perf.gpu(0.5),

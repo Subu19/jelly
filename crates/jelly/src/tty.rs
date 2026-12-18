@@ -108,6 +108,8 @@ pub struct Tty {
     asleep: bool,
     /// How warm the screens are, as last set.
     night: Option<u32>,
+    /// Frames the display read straight from an app's picture.
+    pub scanout_frames: u64,
 }
 
 /// The card to draw with: from the config, else the panel's, else the one
@@ -221,6 +223,7 @@ impl Tty {
             display: jelly.config.display,
             asleep: false,
             night: None,
+            scanout_frames: 0,
         }));
         let render = main.node_with_type(NodeType::Render).and_then(Result::ok);
         jelly.announce_buffers(render.or(Some(main)));
@@ -291,9 +294,14 @@ impl Tty {
         let monitor = found.into_iter().find(|m| m.id == screen.id).ok_or("no such monitor")?;
         let covered = screen.covered;
         let mut flags = FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        // Our own pictures are 10 bits deep and games' mostly 8: the display
+        // reads either, so the format need not match ours.
         if covered && self.display.direct {
-            flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT;
+            flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY;
         }
+        // Nothing is drawn behind a fullscreen window. A black background is
+        // what the display shows under an app's picture by itself.
+        let background = if covered { [0.0, 0.0, 0.0, 1.0] } else { BACKGROUND };
         let vrr = covered && screen.vrr && monitor.vrr;
         let switched = monitor.drm.with_compositor(|drm| {
             if drm.vrr_enabled() == vrr { Ok(()) } else { drm.use_vrr(vrr) }
@@ -305,16 +313,19 @@ impl Tty {
         }
         let result = monitor
             .drm
-            .render_frame(&mut self.renderer, scene, BACKGROUND, flags)
+            .render_frame(&mut self.renderer, scene, background, flags)
             .map_err(|error| error.to_string());
         let states = match result {
             Ok(result) if result.is_empty => return Ok(Drawn::Same),
             Ok(result) => {
+                use smithay::backend::drm::compositor::PrimaryPlaneElement;
                 if result.needs_sync()
-                    && let smithay::backend::drm::compositor::PrimaryPlaneElement::Swapchain(e) =
-                        &result.primary_element
+                    && let PrimaryPlaneElement::Swapchain(e) = &result.primary_element
                 {
                     e.sync.wait()?;
+                }
+                if matches!(result.primary_element, PrimaryPlaneElement::Element(_)) {
+                    self.scanout_frames += 1;
                 }
                 result.states
             }
@@ -441,7 +452,7 @@ fn set_up(device: &mut InputDevice, touchpad: &Touchpad) {
 }
 
 impl Jelly {
-    fn tty(&mut self) -> Option<&mut Tty> {
+    pub fn tty(&mut self) -> Option<&mut Tty> {
         match &mut self.backend {
             Backend::Tty(tty) => Some(tty),
             _ => None,

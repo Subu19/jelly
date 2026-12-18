@@ -295,6 +295,10 @@ pub struct PerfInfo {
     /// machine gave it no time. No glass is to blame for these.
     #[serde(default)]
     pub stalls: u64,
+    /// Frames the display read straight from a fullscreen app's picture,
+    /// with nothing drawn by Jelly.
+    #[serde(default)]
+    pub scanout_frames: u64,
     pub cpu_ms_p50: f32,
     pub cpu_ms_p95: f32,
     pub gpu_ms_p50: f32,
