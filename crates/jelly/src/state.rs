@@ -725,9 +725,18 @@ impl Jelly {
         if let Some(display) = &self.x11_display {
             process.env("DISPLAY", display);
         }
-        if !nvidia_works() && std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none() {
+        if !nvidia_works() {
             // A dead NVIDIA card makes every Vulkan app wait for seconds.
-            process.env("VK_LOADER_DRIVERS_DISABLE", "nvidia*");
+            if std::env::var_os("VK_LOADER_DRIVERS_DISABLE").is_none() {
+                process.env("VK_LOADER_DRIVERS_DISABLE", "nvidia*");
+            }
+            // And its driver is asked first for OpenGL without a window,
+            // which web views use: some abort instead of trying the next.
+            if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none()
+                && std::path::Path::new(MESA_EGL).exists()
+            {
+                process.env("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL);
+            }
         }
         // The supervisor listens on our stdout.
         process.stdin(Stdio::null()).stdout(Stdio::null());
@@ -739,6 +748,9 @@ fn stage_style(config: &Config) -> Style {
     let radius = if minimal { 0.0 } else { config.corners };
     Style { jelly: config.jelly, still: minimal, radius }
 }
+
+/// Where Mesa says it does OpenGL, for apps that must not ask NVIDIA.
+const MESA_EGL: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
 
 fn nvidia_works() -> bool {
     let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
