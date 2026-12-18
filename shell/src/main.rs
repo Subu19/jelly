@@ -6,6 +6,7 @@ mod audio;
 mod awake;
 mod bar;
 mod bluez;
+mod chooser;
 mod controls;
 mod copies;
 mod device;
@@ -255,6 +256,7 @@ impl Model {
                 self.files_shows.push((paths, items));
                 return self.open_files(cx);
             }
+            News::Pick(ask, answer) => return self.pick(*ask, answer, cx),
             News::Adjust(what) => return self.adjust(what),
             News::Clock(clock) => self.clock = clock.into(),
             News::Battery(battery) => {
@@ -901,6 +903,50 @@ impl Model {
         .detach();
     }
 
+    /// A file chooser, for an app or for Settings: Files in a window of its
+    /// own, one for each asking, which answers once and goes. Closed any
+    /// way but its buttons, the answer is dropped, which is a cancel.
+    pub fn pick(
+        &mut self,
+        ask: files::pick::Ask,
+        answer: files::pick::Answer,
+        cx: &mut Context<Self>,
+    ) {
+        let (requests, keeper, engine) =
+            (self.requests.clone(), self.keeper.clone(), self.engine.clone());
+        let (accent, (w, h)) = (self.state.accent, files::pick::SIZE);
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(ask.title.clone().into()),
+                    ..TitlebarOptions::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: Size::new(px(w), px(h)),
+                })),
+                kind: WindowKind::Normal,
+                app_id: Some(files::pick::APP_ID.into()),
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..WindowOptions::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut view =
+                        files::FilesView::new(requests, keeper, engine, accent, window, cx);
+                    view.start_pick(ask, answer, window, cx);
+                    view
+                })
+            },
+        );
+        cx.spawn(async move |_, _| {
+            if let Err(error) = opened.await {
+                log::error!("could not open the file chooser: {error}");
+            }
+        })
+        .detach();
+    }
+
     /// Settings is a window too, at a page if one is asked for. There is
     /// one: asked again, it comes to the front.
     pub fn open_settings(&mut self, page: Option<usize>, cx: &mut Context<Self>) {
@@ -1176,6 +1222,7 @@ fn main() {
     // Held for as long as the shell runs.
     let _portal = portal::serve(requests.clone());
     let _screen_saver = awake::serve(requests.clone());
+    chooser::serve(_portal.as_ref(), tell.clone());
     let _agent = polkit::serve(tell.clone(), &requests);
     let _file_manager = files::bus::serve(tell.clone());
     let engine = fileops::Engine::new(fileops::World::real());

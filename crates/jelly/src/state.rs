@@ -954,6 +954,14 @@ impl Jelly {
             process.env("JELLY_CONFIG", config);
         }
         process.env("XDG_CURRENT_DESKTOP", "jelly").env("XDG_SESSION_TYPE", "wayland");
+        // GTK apps (and Firefox) open files through the portal, so their
+        // Open and Save dialogs are Jelly Files; GTK 4 is asked by GDK_DEBUG.
+        // Chromium and Electron ask the portal by themselves.
+        for (name, value) in [("GTK_USE_PORTAL", "1"), ("GDK_DEBUG", "portals")] {
+            if std::env::var_os(name).is_none() {
+                process.env(name, value);
+            }
+        }
         if let Some(display) = &self.x11_display {
             process.env("DISPLAY", display);
         }

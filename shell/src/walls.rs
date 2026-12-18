@@ -1,5 +1,5 @@
-//! Pictures for the desktop: where they are found, small copies to choose
-//! from, and a path typed with Tab completing it.
+//! Pictures for the desktop: where they are found, and small copies to
+//! choose from.
 
 use std::{
     path::{Path, PathBuf},
@@ -50,52 +50,12 @@ pub fn thumb(path: &Path) -> Option<Arc<gpui::Image>> {
     Some(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner())))
 }
 
-/// `~/` as the home folder.
-pub fn expand(typed: &str) -> PathBuf {
-    match (typed.strip_prefix("~/"), home()) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(typed),
-    }
-}
-
-/// Tab after a path: as far as every name that fits goes alike, and a `/`
-/// after a folder that is the only one.
-pub fn complete(typed: &str) -> String {
-    let path = expand(typed);
-    let (folder, start) = match typed.ends_with('/') || typed.is_empty() {
-        true => (path.as_path(), ""),
-        false => (
-            path.parent().unwrap_or(Path::new("/")),
-            path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-        ),
-    };
-    let Ok(entries) = std::fs::read_dir(folder) else { return typed.into() };
-    let names: Vec<String> = entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| {
-            name.starts_with(start) && (start.starts_with('.') || !name.starts_with('.'))
-        })
-        .collect();
-    let Some(first) = names.first() else { return typed.into() };
-    let mut common = first.clone();
-    for name in &names[1..] {
-        let alike = common.chars().zip(name.chars()).take_while(|(a, b)| a == b).count();
-        common = common.chars().take(alike).collect();
-    }
-    let mut done = typed.to_string() + &common[start.len()..];
-    if names.len() == 1 && folder.join(&common).is_dir() {
-        done.push('/');
-    }
-    done
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn pictures_are_found_and_paths_complete() {
+    fn pictures_are_found() {
         let dir = std::env::temp_dir().join(format!("jelly-walls-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("summer")).unwrap();
         for name in ["sea.JPG", "sea-night.png", "notes.txt", ".hidden.png"] {
@@ -104,13 +64,6 @@ mod tests {
         let found = list(&[dir.clone(), dir.join("nowhere")]);
         let names: Vec<_> = found.iter().map(|p| p.file_name().unwrap()).collect();
         assert_eq!(names, ["sea-night.png", "sea.JPG"], "pictures only, none hidden");
-
-        let at = |rest: &str| format!("{}/{rest}", dir.display());
-        assert_eq!(complete(&at("se")), at("sea"), "as far as both go alike");
-        assert_eq!(complete(&at("su")), at("summer/"), "a folder gets its slash");
-        assert_eq!(complete(&at("sea.")), at("sea.JPG"));
-        assert_eq!(complete(&at("zz")), at("zz"), "nothing fits: as typed");
-        assert_eq!(complete(&at(".h")), at(".hidden.png"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

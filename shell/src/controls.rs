@@ -462,22 +462,37 @@ impl ControlView {
         .detach();
     }
 
-    /// A picture typed: a folder joins the ones looked in.
-    fn use_path(&mut self, typed: &str, cx: &mut Context<Self>) {
-        let path = walls::expand(typed.trim());
-        if path.is_dir() {
-            if !self.folders.contains(&path) {
-                self.folders.push(path);
-            }
-            self.typing = None;
-            self.note = None;
-            return self.find_walls(cx);
-        }
-        if !path.is_file() || !walls::is_picture(&path) {
+    /// "Choose a picture…": Files, as a chooser of pictures, starting in
+    /// the folder of the wallpaper in use.
+    fn choose_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let now = match &self.doc {
+            Some(Ok(doc)) => doc.wallpaper().and_then(|p| Some(PathBuf::from(p).parent()?.into())),
+            _ => None,
+        };
+        let start = now.or_else(|| self.folders.iter().find(|f| f.is_dir()).cloned());
+        let (answer, picked) = futures::channel::oneshot::channel();
+        let ask = crate::files::pick::Ask::picture(start);
+        self.model.update(cx, |model, cx| model.pick(ask, answer, cx));
+        cx.spawn(async move |view, cx| {
+            let Ok(Some(picked)) = picked.await else { return };
+            let Some(path) = picked.paths.into_iter().next() else { return };
+            let _ = view.update(cx, |view, cx| view.use_picture(path, cx));
+        })
+        .detach();
+    }
+
+    /// A picture chosen: it is the wallpaper, and its folder joins the
+    /// ones looked in, so its neighbours show to choose from too.
+    fn use_picture(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        // A path typed in Files with Ctrl+L can be anything.
+        if !walls::is_picture(&path) {
             self.note = Some(format!("not a picture Jelly can show: {}", path.display()));
             return cx.notify();
         }
-        self.typing = None;
+        if let Some(folder) = path.parent().filter(|f| !self.folders.iter().any(|k| k == f)) {
+            self.folders.push(folder.to_path_buf());
+        }
+        self.note = None;
         self.save(|doc| doc.set_wallpaper(Some(&path)), cx);
         // Its small copy, from wherever it is.
         self.find_walls(cx);
@@ -758,6 +773,7 @@ impl ControlView {
                     model.hear(News::Flash(flash), cx);
                 });
             }
+            Act::Wallpaper => self.choose_wallpaper(cx),
             Act::Type(kind) => {
                 let now = match (&self.doc, kind) {
                     (Some(Ok(doc)), Typing::Command(key)) => doc.command(key).to_string(),
@@ -1193,7 +1209,6 @@ impl ControlView {
         if let Some((kind, mut typed)) = self.typing.clone() {
             match (key, kind) {
                 ("escape", _) => (self.typing, self.note) = (None, None),
-                ("enter" | "return", Typing::Path) => return self.use_path(&typed, cx),
                 ("enter" | "return", Typing::Layout) => {
                     let first =
                         pages::find_layouts(&self.layouts, &typed).first().map(|l| l.0.clone());
@@ -1213,7 +1228,6 @@ impl ControlView {
                         self.typing = None;
                     }
                 }
-                ("tab", Typing::Path) => self.typing = Some((kind, walls::complete(&typed))),
                 ("backspace", _) => {
                     typed.pop();
                     self.typing = Some((kind, typed));
@@ -1877,9 +1891,6 @@ impl ControlView {
             Line::Field(kind, typed) => {
                 let empty = typed.is_empty();
                 let (hint, keys) = match kind {
-                    Typing::Path => {
-                        ("~/Pictures/sea.jpg, or a folder", "Tab completes · Enter uses it · Esc")
-                    }
                     Typing::Layout => ("German, fr, Japanese…", "Enter adds the first · Esc"),
                     Typing::Command(_) => ("a command", "Enter keeps it · Esc"),
                     Typing::Zone => ("a city or region", "Enter takes the first · Esc"),

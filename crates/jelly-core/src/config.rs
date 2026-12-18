@@ -194,6 +194,8 @@ pub const FLOATING: &[&str] = &[
     "float-me",
     "jelly-settings",
     "jelly-files",
+    // Files as an app's Open or Save dialog.
+    "jelly-files-picker",
 ];
 
 /// Windows that float by title.
@@ -1114,6 +1116,7 @@ mod tests {
             "pavucontrol",
             "zenity",
             "jelly-files",
+            "jelly-files-picker",
         ]) {
             assert!(config.floats(id, "x"), "{id}");
         }
