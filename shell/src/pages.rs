@@ -10,6 +10,7 @@ use crate::{
     settings::Doc,
     system::System,
     theme::icons,
+    update::Update,
 };
 
 /// What a press does.
@@ -27,6 +28,8 @@ pub enum Act {
     Notice(u32),
     Lock,
     LogOut,
+    /// Updates Jelly; the panel stays to show how it goes.
+    Update,
     /// Opens the settings sheet on this page.
     Settings(usize),
     /// Flips a switch of the settings, by its label.
@@ -373,6 +376,7 @@ pub struct World<'a> {
     /// The monitor in use.
     pub monitor: Option<&'a str>,
     pub about: &'a [(String, String)],
+    pub update: &'a crate::update::Update,
 }
 
 fn switch(doc: &Doc, label: &'static str, about: &str) -> Line {
@@ -494,15 +498,16 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             for (what, value) in world.about {
                 lines.push(row(what, "", Tail::Text(value.clone()), None));
             }
-            // Builds the newest Jelly and starts it again, windows and all
-            // closing; it says how it goes in notices.
-            let update = Some(Act::Run("jelly-update".into()));
-            lines.push(row(
-                "Update Jelly",
-                "Get the newest version and restart",
-                Tail::None,
-                update,
-            ));
+            // Builds the newest Jelly; it starts at the next log in. Says
+            // how it goes here and on the island, and once at a time.
+            let update = world.update;
+            let act = (!update.running()).then_some(Act::Update);
+            lines.push(row("Update Jelly", update.words(), Tail::None, act));
+            let log = crate::update::log_path().filter(|_| matches!(update, Update::Failed(_)));
+            if let Some(log) = log {
+                let open = Act::Run(format!("xdg-open '{}'", log.display()));
+                lines.push(row("Show the log", "What the update did", Tail::None, Some(open)));
+            }
         }
     }
     lines
@@ -665,13 +670,26 @@ mod tests {
     fn about_offers_an_update() {
         let doc = Doc::parse("").unwrap();
         let (radios, system) = (Radios::default(), System::default());
-        let world =
-            World { radios: &radios, system: &system, battery: None, monitor: None, about: &[] };
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery: None,
+            monitor: None,
+            about: &[],
+            update: &Update::Idle,
+        };
         let about = PAGES.iter().position(|(_, name, _)| *name == "About").unwrap();
         let lines = settings(about, &doc, &world);
-        let update =
-            |l: &Line| matches!(l, Line::Row { act: Some(Act::Run(c)), .. } if c == "jelly-update");
+        let update = |l: &Line| matches!(l, Line::Row { act: Some(Act::Update), .. });
         assert!(lines.iter().any(update), "an update row on About");
+        // A second press while it runs starts nothing.
+        let running = Update::Building(Some((3, 9)));
+        let lines = settings(about, &doc, &World { update: &running, ..world });
+        let row =
+            lines.iter().find(|l| matches!(l, Line::Row { title, .. } if title == "Update Jelly"));
+        assert!(
+            matches!(row, Some(Line::Row { act: None, about, .. }) if about.contains("3 of 9"))
+        );
     }
 
     #[test]
@@ -685,6 +703,7 @@ mod tests {
             battery: None,
             monitor: Some("eDP-1"),
             about: &about,
+            update: &Update::Idle,
         };
         for (page, (_, name, _)) in PAGES.iter().enumerate() {
             let lines = settings(page, &doc, &world);

@@ -9,13 +9,6 @@ use crate::state::Jelly;
 const NAMES: [&str; 4] = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"];
 /// Part of `graphical-session.target`, which many services wait for.
 const TARGET: &str = "jelly-session.target";
-/// They ask for the password when a program needs more rights.
-const AGENTS: [&str; 4] = [
-    "/usr/lib/polkit-kde-authentication-agent-1",
-    "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1",
-    "/usr/lib/hyprpolkitagent/hyprpolkitagent",
-    "/usr/lib/mate-polkit/polkit-mate-authentication-agent-1",
-];
 
 /// Tells the services, and starts what belongs to every session.
 pub fn publish(jelly: &Jelly) {
@@ -25,9 +18,7 @@ pub fn publish(jelly: &Jelly) {
         "dbus-update-activation-environment --systemd {names}; \
          systemctl --user start {TARGET} 2>/dev/null"
     ));
-    if let Some(agent) = AGENTS.iter().find(|path| std::path::Path::new(path).is_file()) {
-        jelly.spawn(agent);
-    }
+    // The shell asks for passwords itself, or starts another agent that does.
 }
 
 /// What the services knew before, perhaps from another session that still

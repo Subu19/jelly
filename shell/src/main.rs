@@ -16,6 +16,7 @@ mod notices;
 mod pages;
 mod panel;
 mod pill;
+mod polkit;
 mod portal;
 mod radio;
 mod settings;
@@ -23,6 +24,7 @@ mod shot;
 mod sum;
 mod system;
 mod theme;
+mod update;
 
 use std::{
     collections::HashMap,
@@ -120,6 +122,13 @@ pub struct Model {
     /// The Files window, and whether it is on its way.
     files: Option<WindowHandle<files::FilesView>>,
     files_opens: bool,
+    /// How the update of Jelly goes, as `jelly-update` writes it.
+    pub update: update::Update,
+    /// The password dialog, and whether it is on its way.
+    ask: Option<WindowHandle<polkit::AskView>>,
+    ask_opens: bool,
+    /// A request polkit took back before its dialog was up.
+    refused: Option<String>,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -298,6 +307,25 @@ impl Model {
                 self.radios = radios;
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
+                }
+            }
+            News::Ask(cookie, asking) => return self.ask(cookie, asking, cx),
+            News::Update(update) => {
+                if update == self.update {
+                    return;
+                }
+                self.update = update;
+                if self.update == update::Update::Current {
+                    let icon = crate::theme::icons::CHECK;
+                    let text = "Jelly is up to date".into();
+                    self.hear(News::Flash(Flash { icon, level: None, text }), cx);
+                }
+                match self.update.notice() {
+                    Some(notice) => self.add_notice(notice, cx),
+                    None => {
+                        let told = self.shelf.close(update::NOTICE, Closed::Asked);
+                        self.tell_apps(told, cx);
+                    }
                 }
             }
             News::System(system) => {
@@ -514,6 +542,16 @@ impl Model {
         }
     }
 
+    /// Updates Jelly, unless it is updating already.
+    pub fn start_update(&mut self, cx: &mut Context<Self>) {
+        if self.update.running() {
+            return;
+        }
+        update::start(self.tell.clone());
+        // Seen at once; the updater says the rest.
+        self.hear(News::Update(update::Update::Checking), cx);
+    }
+
     pub fn change(&mut self, command: String) {
         system::change(command, self.tell.clone());
     }
@@ -545,7 +583,72 @@ impl Model {
         open.filter(|open| open.alive(cx)).and(showing)
     }
 
+    /// polkit wants a password: Jelly's dialog, on the panel's glass, in
+    /// place of the panel. Esc, Super+W, a click away or another panel
+    /// close it, and the request is cancelled.
+    fn ask(&mut self, cookie: String, asking: polkit::Asking, cx: &mut Context<Self>) {
+        let alive = self.ask.filter(|window| window.update(cx, |_, _, _| ()).is_ok());
+        let polkit::Asking::Open { message, user, answers } = asking else {
+            let closing = matches!(asking, polkit::Asking::Close);
+            let heard = alive.map(|window| {
+                window.update(cx, |view, window, cx| {
+                    let mine = view.cookie == cookie;
+                    if mine {
+                        view.hear(asking, window, cx);
+                    }
+                    mine
+                })
+            });
+            if closing && !matches!(heard, Some(Ok(true))) {
+                self.refused = Some(cookie);
+            }
+            return;
+        };
+        // shortcut: one request at a time; another while one shows is
+        // cancelled. Queue them if two programs ever ask at once.
+        if alive.is_some() || self.ask_opens || self.refused.as_ref() == Some(&cookie) {
+            return;
+        }
+        if let Some(open) = self.panel.take() {
+            let _ = match open {
+                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
+                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+            };
+        }
+        self.ask_opens = true;
+        let model = cx.entity();
+        let surface = Surface {
+            name: jelly_core::ipc::PANEL,
+            size: polkit::SIZE,
+            below: TOP + PILL_HEIGHT + 14.0,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+            anchor: Anchor::empty(),
+            side: 12.0,
+        };
+        let asked = (message, user, answers);
+        let mine = cookie.clone();
+        let view = move |window: &mut Window, cx: &mut Context<polkit::AskView>| {
+            polkit::AskView::new(mine, asked, window, cx)
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, cx| {
+                model.ask_opens = false;
+                if model.refused.as_ref() == Some(&cookie) {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                } else {
+                    model.ask = Some(window);
+                }
+            });
+        });
+    }
+
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        // A panel asked for puts the password dialog away.
+        if let Some(window) = self.ask.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
         self.showing = Some(panel);
         if panel == Panel::Launcher {
             // The list on show now is the old one; the fresh one swaps in when read.
@@ -758,8 +861,9 @@ impl Model {
     /// Answers the apps, and fits the pill and the drop to what is left.
     pub fn tell_apps(&mut self, told: impl IntoIterator<Item = Told>, cx: &mut Context<Self>) {
         for told in told {
-            // 0 is the shell's own.
-            if let Some(bus) = self.bus.clone().filter(|_| told.id != 0) {
+            // 0 and the update's are the shell's own.
+            let own = [0, update::NOTICE].contains(&told.id);
+            if let Some(bus) = self.bus.clone().filter(|_| !own) {
                 std::thread::spawn(move || notices::report(&bus, &told));
             }
         }
@@ -893,6 +997,7 @@ fn main() {
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
     let _portal = portal::serve(requests.clone());
+    let _agent = polkit::serve(tell.clone(), &requests);
     std::thread::spawn({
         let tell = tell.clone();
         move || {
@@ -904,6 +1009,9 @@ fn main() {
     let quiet = state_path("quiet").is_some_and(|path| path.exists());
     let used = state_path("apps.json").and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    // Known before the first look, so an old end is not news again.
+    let update = update::load();
+    update::watch(tell.clone(), update.clone());
     gpui_platform::application().run(move |cx: &mut App| {
         let model: Entity<Model> = cx.new(|cx| Model {
             audio: cx.new(|_| audio::Heard::default()),
@@ -945,6 +1053,10 @@ fn main() {
             showing: None,
             panel_opens: false,
             settings_page: 0,
+            update,
+            ask: None,
+            ask_opens: false,
+            refused: None,
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {
