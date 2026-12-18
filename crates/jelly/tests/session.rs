@@ -906,6 +906,40 @@ fn a_dead_app_fades_out_too() {
     assert!(s.screenshot().at(800, 450) != half);
 }
 
+/// Over what plays, the pill grows under the pointer, and its glass takes a
+/// moment to follow. The pointer must stay on it all along: let go while
+/// the glass is on its way, the pill shrank back, took the pointer again
+/// and grew, over and over.
+#[test]
+fn the_pill_keeps_the_pointer_that_grows_it() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    app.watch_pointer();
+    // Top middle of 1600 wide: 650..950 across, 0..36 down.
+    let pill = app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(2000);
+    // Near its lower edge, where the hand rests on the border.
+    s.pointer(800, 33);
+    idle(&mut [&mut app], Duration::from_millis(30));
+    assert_eq!(app.data.pointer_enters, 1, "the pointer came onto the pill");
+    // What the shell does on hover while something plays.
+    app.resize_panel(pill, (380, 120));
+    idle(&mut [&mut app], Duration::from_millis(30));
+    for frame in 0..40 {
+        s.step(16);
+        // A hand on a mouse is never quite still.
+        if frame % 4 == 0 {
+            s.pointer(800 + frame % 8 / 4, 33);
+        }
+        idle(&mut [&mut app], Duration::from_millis(5));
+    }
+    let seen = (app.data.pointer_enters, app.data.pointer_leaves);
+    assert_eq!(seen, (1, 0), "entered once and never left");
+}
+
 #[test]
 fn the_first_picture_comes_by_itself() {
     let mut s = session!("");
@@ -1019,6 +1053,9 @@ fn the_shell_hears_what_changes() {
     assert_eq!((state.monitors[0].workspace, &state.monitors[0].workspaces[..]), (3, &[1, 3][..]));
     s.press("super+v");
     assert_eq!(event(&mut shell), Event::Open(Panel::Clipboard));
+    // Files is a window of the shell's, not a panel: no panel to close.
+    s.press("super+y");
+    assert_eq!(event(&mut shell), Event::Files);
     s.act("volume up");
     assert_eq!(event(&mut shell), Event::Adjust(Adjust::Louder));
     // It picks a window by its number.
@@ -1285,6 +1322,47 @@ fn a_crashing_shell_is_given_up() {
     assert!(seen.lines().all(|line| line.parse::<u32>().is_ok()), "{seen}");
     assert_eq!(s.windows(), [], "and the session goes on");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The real shell opens Files as a window of its own, and lives on. Needs a
+/// built `jelly-shell`, named by `JELLY_TEST_SHELL`; skipped without one.
+#[test]
+fn the_real_shell_opens_files_as_a_window() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        // Never the live session's bus: its notices and portal stay its own.
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+    ];
+    // Before the shell listens, the key falls back to a terminal: a harmless one.
+    let Some(mut s) = Session::start_with("terminal = 'true'", &[], &env) else { return };
+    let files = |s: &mut Session| {
+        s.windows().into_iter().filter(|w| w.app_id == "jelly-files").collect::<Vec<_>>()
+    };
+    let started = Instant::now();
+    while files(&mut s).is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files window\n{}", s.log());
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let window = &files(&mut s)[0];
+    assert_eq!((window.role.as_str(), window.focused), ("float", true), "{window:?}");
+    // Asked again, the same one comes forward.
+    let mut app = App::open(&mut s, "other");
+    wait(&mut [&mut app], || s.focused() == "other");
+    s.act("files");
+    wait(&mut [&mut app], || files(&mut s).first().is_some_and(|w| w.focused));
+    assert_eq!(files(&mut s).len(), 1);
+    // It closes like any window, and the shell goes on.
+    s.act("close");
+    wait(&mut [&mut app], || files(&mut s).is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+    s.act("files");
+    wait(&mut [&mut app], || !files(&mut s).is_empty());
 }
 
 // Lock and idle

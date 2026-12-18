@@ -396,6 +396,9 @@ pub struct Data {
     pub locked: bool,
     /// Monitors that windows were told they are on.
     pub entered: u32,
+    /// Pointer enters and leaves, once [`App::watch_pointer`] asked for them.
+    pub pointer_enters: u32,
+    pub pointer_leaves: u32,
     /// How often it was told what keys mean.
     pub keymaps: u32,
     /// Keys that it read as an input method.
@@ -450,6 +453,8 @@ impl App {
             inhibits: false,
             locked: false,
             entered: 0,
+            pointer_enters: 0,
+            pointer_leaves: 0,
             keymaps: 0,
             helped: Vec::new(),
             shot_size: (0, 0),
@@ -569,16 +574,43 @@ impl App {
 
     pub fn exclusive_panel_named(&mut self, name: &str) -> usize {
         use zwlr_layer_surface_v1::KeyboardInteractivity;
-        self.panel(name, KeyboardInteractivity::Exclusive)
+        self.panel(name, KeyboardInteractivity::Exclusive, (500, 60), 60)
     }
 
     /// A panel that takes the keys only when clicked, like a dropdown terminal.
     pub fn on_demand_panel(&mut self) -> usize {
         use zwlr_layer_surface_v1::KeyboardInteractivity;
-        self.panel("dropdown", KeyboardInteractivity::OnDemand)
+        self.panel("dropdown", KeyboardInteractivity::OnDemand, (500, 60), 60)
     }
 
-    fn panel(&mut self, name: &str, keys: zwlr_layer_surface_v1::KeyboardInteractivity) -> usize {
+    /// A surface on top in the middle that takes no keys, like the pill.
+    pub fn pill(&mut self, name: &str, size: (u32, u32)) -> usize {
+        use zwlr_layer_surface_v1::KeyboardInteractivity;
+        self.panel(name, KeyboardInteractivity::None, size, 0)
+    }
+
+    /// Asks for another size of a panel, and commits.
+    pub fn resize_panel(&mut self, index: usize, (w, h): (u32, u32)) {
+        let window = &self.data.windows[index];
+        window.layer.as_ref().unwrap().set_size(w, h);
+        window.surface.commit();
+        self.run();
+    }
+
+    /// Hears where the pointer comes and goes, in `pointer_enters` and
+    /// `pointer_leaves`.
+    pub fn watch_pointer(&mut self) {
+        self.seat.get_pointer(&self.qh, ());
+        self.run();
+    }
+
+    fn panel(
+        &mut self,
+        name: &str,
+        keys: zwlr_layer_surface_v1::KeyboardInteractivity,
+        (w, h): (u32, u32),
+        zone: i32,
+    ) -> usize {
         use zwlr_layer_surface_v1::Anchor;
         let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
             self.globals.bind(&self.qh, 1..=4, ()).unwrap();
@@ -586,9 +618,9 @@ impl App {
         let index = self.data.windows.len();
         let (kind, name) = (zwlr_layer_shell_v1::Layer::Top, name.into());
         let layer = shell.get_layer_surface(&surface, None, kind, name, &self.qh, index);
-        layer.set_size(500, 60);
+        layer.set_size(w, h);
         layer.set_anchor(Anchor::Top);
-        layer.set_exclusive_zone(60);
+        layer.set_exclusive_zone(zone);
         layer.set_keyboard_interactivity(keys);
         surface.commit();
         self.add(surface, None, Some(layer));
@@ -909,6 +941,23 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, usize> for Data {
     }
 }
 
+impl Dispatch<wl_pointer::WlPointer, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter { .. } => data.pointer_enters += 1,
+            wl_pointer::Event::Leave { .. } => data.pointer_leaves += 1,
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<wl_callback::WlCallback, usize> for Data {
     fn event(
         data: &mut Self,
@@ -1125,7 +1174,6 @@ delegate_noop!(Data: ignore wl_data_offer::WlDataOffer);
 delegate_noop!(Data: ignore wl_seat::WlSeat);
 delegate_noop!(Data: ignore wl_shm::WlShm);
 delegate_noop!(Data: ignore wl_output::WlOutput);
-delegate_noop!(Data: ignore wl_pointer::WlPointer);
 delegate_noop!(Data: zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(Data: zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1);
 delegate_noop!(Data: zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1);

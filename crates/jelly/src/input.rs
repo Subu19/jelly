@@ -461,7 +461,6 @@ impl Jelly {
             | Action::Wifi
             | Action::Bluetooth
             | Action::Sound
-            | Action::Files
             | Action::Notices => {
                 let (panel, command) = match action {
                     Action::Launcher => (Panel::Launcher, Some(self.config.launcher.clone())),
@@ -475,8 +474,6 @@ impl Jelly {
                     }
                     Action::Sound => (Panel::Sound, Some("pavucontrol".into())),
                     Action::Settings => (Panel::Settings, None),
-                    // Without the shell, yazi in a terminal.
-                    Action::Files => (Panel::Files, Some(format!("{} -e yazi", self.terminal()))),
                     _ => (Panel::Notices, None),
                 };
                 if let Some(layer) = self.exclusive_layer() {
@@ -486,6 +483,17 @@ impl Jelly {
                     }
                 }
                 self.open_panel(panel, command);
+                return;
+            }
+            // Files is a window of the shell's, not a panel: a panel holding
+            // the keys gives way to it. Without the shell, yazi in a terminal.
+            Action::Files => {
+                if let Some(layer) = self.exclusive_layer() {
+                    self.dismiss_layer(&layer);
+                }
+                if !self.tell(&jelly_core::ipc::Event::Files) {
+                    self.spawn(&format!("{} -e yazi", self.terminal()));
+                }
                 return;
             }
             Action::Adjust(what) => {

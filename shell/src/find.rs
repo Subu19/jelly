@@ -4,11 +4,18 @@ use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
 use jelly_core::ipc::{Panel, WindowName};
 
-use crate::{apps::AppEntry, copies::Copy, sum, system::System, theme::icons};
+use crate::{
+    apps::{self, AppEntry},
+    copies::Copy,
+    sum,
+    system::System,
+    theme::icons,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    Focus(u64),
+    /// Goes to a window. With its app, Shift+Enter starts another one instead.
+    Focus(u64, Option<AppEntry>),
     Launch(AppEntry),
     Run(String),
     Copy(Copy),
@@ -52,6 +59,8 @@ pub struct Sources<'a> {
 }
 
 const MOST: usize = 60;
+/// Most windows of one app listed.
+const WINDOWS: usize = 3;
 
 /// How well `text` matches, or `None`. Both are in lower case.
 fn score(query: &str, text: &str) -> Option<u32> {
@@ -97,7 +106,7 @@ fn power(system: &System) -> Vec<Item> {
     });
     profiles
         .chain([
-            item(icons::FOLDER, "Files", "your home, in columns", Do::Files),
+            item(icons::FOLDER, "Files", "your folders and files", Do::Files),
             item(icons::SETTINGS, "Settings", "look, Wi-Fi, sound, display", Do::Settings),
             item(icons::LOCK, "Lock", "", Do::Lock),
             item(icons::SLEEP, "Sleep", "suspend", run("systemctl suspend")),
@@ -108,13 +117,18 @@ fn power(system: &System) -> Vec<Item> {
         .collect()
 }
 
+/// How well a title matches, or its other words (keywords, generic name) at a quarter.
+fn rank(query: &str, title: &str, more: &str) -> Option<u32> {
+    let by_title = score(query, &title.to_lowercase());
+    let by_more = score(query, &more.to_lowercase()).map(|score| score / 4);
+    by_title.max(by_more)
+}
+
 /// Sorts by how well things match, best first. Equals stay in order.
 fn best(query: &str, items: impl Iterator<Item = (Item, String, u32)>) -> Vec<Item> {
     let mut found: Vec<(u32, Item)> = items
         .filter_map(|(item, more, plus)| {
-            let by_title = score(query, &item.title.to_lowercase());
-            let by_more = score(query, &more.to_lowercase()).map(|score| score / 4);
-            Some((by_title.max(by_more)? + plus.min(90), item))
+            Some((rank(query, &item.title, &more)? + plus.min(90), item))
         })
         .collect();
     found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -202,33 +216,68 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
         let command = command.trim();
         return if command.is_empty() { Vec::new() } else { vec![run(command)] };
     }
-    let app = |app: &AppEntry| {
-        let item = Item {
-            picture: app.icon.clone().map_or(Picture::Icon(icons::WINDOW), Picture::File),
-            title: app.name.clone(),
-            about: app.about.clone(),
-            does: Do::Launch(app.clone()),
-        };
-        (item, app.keywords.clone(), (from.used)(&app.id).min(80))
-    };
-    let window = |window: &WindowName| {
-        let name = if window.title.is_empty() { &window.app_id } else { &window.title };
-        let item = Item {
-            picture: Picture::Icon(icons::WINDOW),
-            title: line(name),
-            about: "open now".into(),
-            does: Do::Focus(window.id),
-        };
-        (item, window.app_id.clone(), 85)
-    };
+    // Match quality first; then an open window before starting the app; then use.
+    let mut found: Vec<((u32, bool, u32), Item)> = Vec::new();
+    let picture =
+        |app: &AppEntry| app.icon.clone().map_or(Picture::Icon(icons::WINDOW), Picture::File);
+    for app in from.apps {
+        if let Some(base) = rank(query, &app.name, &app.keywords) {
+            let item = Item {
+                picture: picture(app),
+                title: app.name.clone(),
+                about: app.about.clone(),
+                does: Do::Launch(app.clone()),
+            };
+            found.push(((base, false, (from.used)(&app.id)), item));
+        }
+    }
     // Without any text only apps make sense, the ones in use first.
     let some = !query.is_empty();
-    let windows = from.windows.iter().filter(|_| some).map(window);
-    let power = power(from.system).into_iter().filter(|_| some).map(|item| {
-        let about = item.about.clone();
-        (item, about, 0)
-    });
-    let mut items = best(query, windows.chain(from.apps.iter().map(app)).chain(power));
+    let mut shown: Vec<&str> = Vec::new();
+    for window in from.windows.iter().filter(|_| some) {
+        let owner = from
+            .apps
+            .iter()
+            .filter_map(|app| Some((apps::owns(app, &window.app_id)?, app)))
+            .min_by_key(|(how, _)| *how)
+            .map(|(_, app)| app);
+        let name = if window.title.is_empty() { &window.app_id } else { &window.title };
+        let item = match owner {
+            Some(app) => {
+                // A few windows of one app are enough; the rest are a search away.
+                if shown.iter().filter(|id| **id == app.id).count() >= WINDOWS {
+                    continue;
+                }
+                shown.push(&app.id);
+                Item {
+                    picture: picture(app),
+                    title: app.name.clone(),
+                    about: format!("● open · {}", line(name)),
+                    does: Do::Focus(window.id, Some(app.clone())),
+                }
+            }
+            None => Item {
+                picture: Picture::Icon(icons::WINDOW),
+                title: line(name),
+                about: "● open".into(),
+                does: Do::Focus(window.id, None),
+            },
+        };
+        let by_app = owner.and_then(|app| rank(query, &app.name, &app.keywords));
+        let by_window = rank(query, name, &window.app_id);
+        if let Some(base) = by_app.max(by_window) {
+            found.push(((base, true, 0), item));
+        }
+    }
+    if some {
+        for item in power(from.system) {
+            if let Some(base) = rank(query, &item.title, &item.about) {
+                found.push(((base, false, 0), item));
+            }
+        }
+    }
+    found.sort_by_key(|(key, _)| std::cmp::Reverse(*key));
+    let mut items: Vec<Item> = found.into_iter().take(MOST).map(|(_, item)| item).collect();
     if let Some(result) = sum::solve(typed) {
         let item = Item {
             picture: Picture::Icon(icons::SUM),
@@ -255,6 +304,7 @@ mod tests {
             about: String::new(),
             keywords: keywords.into(),
             command: name.to_lowercase(),
+            class: String::new(),
             terminal: false,
             icon: None,
         }
@@ -330,6 +380,91 @@ mod tests {
         assert_eq!(titles(Panel::Launcher, "fx"), ["Firefox"]);
         assert_eq!(titles(Panel::Launcher, "notes"), ["notes"], "open windows too");
         assert_eq!(titles(Panel::Launcher, "shut"), ["Shut down"]);
+    }
+
+    /// What the launcher lists for `typed`, with these windows open: title and second line.
+    fn rows(typed: &str, open: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut zen = app("Zen Browser", "web browser internet");
+        zen.id = "zen.desktop".into();
+        let mut term = app("Terminal", "shell console");
+        term.id = "kitty.desktop".into();
+        term.command = "kitty".into();
+        let apps = [zen, term, app("Webcam", "camera")];
+        let windows: Vec<WindowName> = open
+            .iter()
+            .enumerate()
+            .map(|(id, (app_id, title))| WindowName {
+                id: id as u64,
+                app_id: (*app_id).into(),
+                title: (*title).into(),
+            })
+            .collect();
+        let from = Sources {
+            apps: &apps,
+            used: &|_| 0,
+            windows: &windows,
+            copies: &[],
+            system: &System::default(),
+            now: SystemTime::UNIX_EPOCH,
+        };
+        let found = items(Panel::Launcher, typed, &from);
+        found.into_iter().map(|item| (item.title, item.about)).collect()
+    }
+
+    #[test]
+    fn an_open_app_comes_before_starting_it() {
+        let top = |typed, open: &[(&str, &str)]| rows(typed, open)[0].clone();
+        let open = [("zen", "GitHub")];
+        assert_eq!(top("browser", &open), ("Zen Browser".into(), "● open · GitHub".into()));
+        assert_eq!(rows("browser", &open)[1].0, "Zen Browser", "then the app itself");
+        assert_eq!(rows("browser", &open)[1].1, "");
+        assert_eq!(rows("browser", &[]).len(), 1, "nothing open: the launch row alone");
+        assert_eq!(top("zen", &[("zen-browser", "x")]).1, "● open · x", "exact name");
+        assert_eq!(top("zen", &[]).1, "");
+    }
+
+    #[test]
+    fn match_quality_beats_being_open() {
+        // A prefix of Webcam outranks a keyword match on the open browser.
+        let found = rows("web", &[("zen", "GitHub")]);
+        assert_eq!(found[0].0, "Webcam");
+        assert_eq!(found[1].1, "● open · GitHub");
+    }
+
+    #[test]
+    fn several_windows_get_a_row_each_up_to_a_few() {
+        let two = rows("term", &[("kitty", "one"), ("kitty", "two")]);
+        assert_eq!(
+            two[..3],
+            [
+                ("Terminal".into(), "● open · one".into()),
+                ("Terminal".into(), "● open · two".into()),
+                ("Terminal".into(), "".into()),
+            ]
+        );
+        let many: Vec<_> = (0..6).map(|_| ("kitty", "t")).collect();
+        assert_eq!(rows("term", &many).len(), WINDOWS + 1);
+    }
+
+    #[test]
+    fn windows_of_no_app_are_still_found() {
+        assert_eq!(rows("odd", &[("odd-tool", "scratch")])[0], ("scratch".into(), "● open".into()));
+    }
+
+    #[test]
+    fn shift_enter_starts_a_new_one() {
+        let apps = [app("Zen", "")];
+        let windows = [WindowName { id: 3, app_id: "zen".into(), title: "x".into() }];
+        let from = Sources {
+            apps: &apps,
+            used: &|_| 0,
+            windows: &windows,
+            copies: &[],
+            system: &System::default(),
+            now: SystemTime::UNIX_EPOCH,
+        };
+        let does = items(Panel::Launcher, "zen", &from)[0].does.clone();
+        assert_eq!(does, Do::Focus(3, Some(apps[0].clone())), "carries its app for Shift+Enter");
     }
 
     #[test]
