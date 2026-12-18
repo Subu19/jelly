@@ -2,7 +2,7 @@
 //! command line tools.
 
 /// A Wi-Fi network in reach.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Network {
     pub ssid: String,
     /// 0 to 100.
@@ -13,7 +13,7 @@ pub struct Network {
     pub known: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device {
     pub address: String,
     pub name: String,

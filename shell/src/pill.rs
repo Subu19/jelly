@@ -36,6 +36,45 @@ impl PillView {
     }
 }
 
+/// Across, the round drop of a second activity.
+pub const BUBBLE: f32 = 44.0;
+
+/// What plays, in a round drop beside the grown pill. A click plays or
+/// pauses it.
+pub struct BubbleView {
+    model: Entity<Model>,
+    _seen: Subscription,
+    _heard: Subscription,
+}
+
+impl BubbleView {
+    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        let seen = cx.observe(&model, |_, _, cx| cx.notify());
+        let heard = cx.observe(&model.read(cx).audio.clone(), |_, _, cx| cx.notify());
+        BubbleView { model, _seen: seen, _heard: heard }
+    }
+}
+
+impl Render for BubbleView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let (levels, accent) = (model.audio.read(cx).0, color(model.state.accent));
+        let toggle = self.model.clone();
+        div()
+            .id("bubble")
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(crate::theme::meter(levels, accent, 18.0))
+            .on_click(move |_, _, cx| {
+                use jelly_core::desktop::Adjust;
+                toggle.update(cx, |model, _| model.adjust(Adjust::PlayPause));
+            })
+    }
+}
+
 /// A vessel that is as full as the battery.
 fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
     let low = battery.level <= 0.15 && !battery.charging;
@@ -263,6 +302,10 @@ impl Render for PillView {
                     .child(icon(icons::BELL, 15.0, tone))
                     .child(SharedString::from(waiting.to_string()))
             }));
+            // Like a phone: a dot while something listens.
+            let row = row.when(model.listening, |row| {
+                row.child(div().size(px(7.0)).rounded(px(3.5)).bg(gpui::rgb(0xff9f0a)))
+            });
             let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
             let row = row.children(low.map(|now| battery(now, accent)));
             let requests = model.requests.clone();
@@ -272,12 +315,23 @@ impl Render for PillView {
             row.child(clock.on_click(move |_, _, _| requests.act(Action::Launcher)))
         };
         let requests = model.requests.clone();
-        let content = div().id("master").child(content).on_hover(cx.listener(
-            |view, hovered: &bool, _, cx| {
-                view.hovered = *hovered;
-                cx.notify();
-            },
-        ));
+        // Only a real move counts: before any, the window thinks the
+        // pointer sits at its corner, which is on the pill.
+        let content = div()
+            .id("master")
+            .child(content)
+            .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {
+                if !view.hovered {
+                    view.hovered = true;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if !hovered && view.hovered {
+                    view.hovered = false;
+                    cx.notify();
+                }
+            }));
         let content = content.on_mouse_down(MouseButton::Right, move |_, _, _| {
             requests.act(Action::Notices);
         });

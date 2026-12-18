@@ -16,11 +16,13 @@ use jelly_core::{
 
 use crate::{
     Model,
+    device::Flash,
+    link::News,
     notices::Closed,
     pages::{self, Act, Line, Pick, Slide, Tail, World},
     radio::Job,
     settings::{self, Doc},
-    theme::{color, icon, ink, quiet},
+    theme::{color, icon, icons, ink, quiet},
 };
 
 const PAD: f32 = 14.0;
@@ -251,6 +253,9 @@ impl ControlView {
             Act::Change(command) => self.model.update(cx, |model, _| model.change(command)),
             Act::Quiet => self.model.update(cx, |model, cx| {
                 model.quiet = !model.quiet;
+                let text = if model.quiet { "do not disturb" } else { "notices on" };
+                let flash = Flash { icon: icons::BELL, level: None, text: text.into() };
+                model.hear(News::Flash(flash), cx);
                 cx.notify();
             }),
             Act::ClearNotices => self.model.update(cx, |model, cx| {

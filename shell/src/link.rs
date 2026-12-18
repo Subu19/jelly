@@ -21,6 +21,8 @@ use crate::{
 };
 
 pub enum News {
+    /// Some app records from the microphone.
+    Listening(bool),
     State(State),
     Open(Panel),
     Adjust(Adjust),

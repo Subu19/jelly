@@ -157,6 +157,9 @@ pub struct MonitorState {
     /// The master is down in the middle: what opens here grows out of it.
     #[serde(default)]
     pub bare: bool,
+    /// Wide, in logical pixels: where beside the pill is.
+    #[serde(default)]
+    pub width: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,17 +183,21 @@ pub const WORKSPACES: &str = "jelly-workspaces:";
 pub const STATUS: &str = "jelly-status:";
 /// The clock on the master in the middle of an empty workspace.
 pub const CENTRE: &str = "jelly-centre:";
+/// A second activity, in a round drop beside the pill.
+pub const BUBBLE: &str = "jelly-bubble:";
 pub const PANEL: &str = "jelly-panel";
 pub const DROP: &str = "jelly-drop";
 
 /// The monitor a piece of the bar belongs to, from its name.
 pub fn monitor_of(namespace: &str) -> Option<&str> {
-    [PILL, WORKSPACES, STATUS, CENTRE].iter().find_map(|prefix| namespace.strip_prefix(prefix))
+    [PILL, WORKSPACES, STATUS, CENTRE, BUBBLE]
+        .iter()
+        .find_map(|prefix| namespace.strip_prefix(prefix))
 }
 
 /// Whether a surface is one of the small pieces beside the pill.
 pub fn is_beside(namespace: &str) -> bool {
-    namespace.starts_with(WORKSPACES) || namespace.starts_with(STATUS)
+    [WORKSPACES, STATUS, BUBBLE].iter().any(|prefix| namespace.starts_with(prefix))
 }
 
 /// Counters since the start, and times over the last few hundred frames.
@@ -222,6 +229,9 @@ mod tests {
         assert_eq!(monitor_of("jelly-status:eDP-1"), Some("eDP-1"));
         assert_eq!(monitor_of("jelly-panel"), None);
         assert!(is_beside("jelly-status:x") && !is_beside("jelly-pill:x"));
+        // A second activity floats beside the pill as a round drop.
+        assert!(is_beside("jelly-bubble:eDP-1"));
+        assert_eq!(monitor_of("jelly-bubble:eDP-1"), Some("eDP-1"));
     }
     use crate::dwindle::Direction;
 

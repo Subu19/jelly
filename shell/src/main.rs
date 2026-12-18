@@ -32,7 +32,7 @@ use gpui::{
 };
 use jelly_core::{
     desktop::Adjust,
-    ipc::{CENTRE, DROP, PILL, Panel, STATUS, State, WORKSPACES},
+    ipc::{BUBBLE, CENTRE, DROP, PILL, Panel, STATUS, State, WORKSPACES},
 };
 
 use crate::{
@@ -77,6 +77,8 @@ pub struct Model {
     pub system: system::System,
     /// Do not disturb: new notices wait in the list unless urgent.
     pub quiet: bool,
+    /// Some app records from the microphone.
+    pub listening: bool,
     used: HashMap<String, u32>,
     pub requests: Requests,
     bus: Option<zbus::blocking::Connection>,
@@ -97,6 +99,9 @@ pub struct Model {
     pub audio: Entity<audio::Heard>,
     listener: audio::Listener,
     drop_opens: bool,
+    /// A second activity beside the grown pill: what plays.
+    bubble: Option<WindowHandle<pill::BubbleView>>,
+    bubble_opens: bool,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -179,7 +184,7 @@ pub fn open<V: Render + 'static>(
 }
 
 impl Model {
-    fn hear(&mut self, news: News, cx: &mut Context<Self>) {
+    pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::State(state) => {
                 self.state = state;
@@ -248,10 +253,68 @@ impl Model {
                 self.copies.truncate(COPIES);
             }
             News::Apps(apps) => self.apps = apps,
-            News::Radio(radios) => self.radios = radios,
-            News::System(system) => self.system = system,
+            News::Listening(on) => self.listening = on,
+            News::Radio(radios) => {
+                let news = device::joined(&self.radios, &radios);
+                self.radios = radios;
+                if let Some(flash) = news {
+                    return self.hear(News::Flash(flash), cx);
+                }
+            }
+            News::System(system) => {
+                let news = device::switched(&self.system, &system);
+                self.system = system;
+                if let Some(flash) = news {
+                    return self.hear(News::Flash(flash), cx);
+                }
+            }
         }
+        self.keep_bubble(cx);
         cx.notify();
+    }
+
+    /// Music beside the pill while the pill shows a notice: two activities
+    /// at once, the second in a round drop of its own.
+    fn keep_bubble(&mut self, cx: &mut Context<Self>) {
+        let playing = self.track.as_ref().is_some_and(|t| t.playing);
+        let wanted = self.peek.is_some() && playing && !self.covered();
+        let monitor = self.state.monitors.iter().find(|m| m.focused);
+        let width = monitor.map_or(0.0, |m| m.width);
+        if !wanted || width == 0.0 {
+            if let Some(window) = self.bubble.take() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+            return;
+        }
+        if self.bubble.is_some() || std::mem::replace(&mut self.bubble_opens, true) {
+            return;
+        }
+        let model = cx.entity();
+        let name = format!("{BUBBLE}{}", monitor.map_or("", |m| m.name.as_str()));
+        let surface = Surface {
+            name: &name,
+            size: (pill::BUBBLE, pill::BUBBLE),
+            below: TOP + 6.0,
+            layer: Layer::Overlay,
+            keys: false,
+            room: None,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            // Right of the grown pill, which is centred.
+            side: width / 2.0 + pill::DROP_WIDTH / 2.0 + 12.0,
+        };
+        let view = {
+            let model = model.clone();
+            move |_: &mut Window, cx: &mut Context<pill::BubbleView>| {
+                pill::BubbleView::new(model, cx)
+            }
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, cx| {
+                (model.bubble, model.bubble_opens) = (Some(window), false);
+                // It may be over already.
+                model.keep_bubble(cx);
+            });
+        });
     }
 
     /// The bar of every monitor: workspaces, pill and status icons.
@@ -480,6 +543,7 @@ impl Model {
             let _ = model.update(cx, |model, cx| {
                 if model.peek == Some(id) {
                     model.peek = None;
+                    model.keep_bubble(cx);
                     cx.notify();
                 }
             });
@@ -505,6 +569,7 @@ impl Model {
         self.notices.retain(|notice| notice.id != id);
         if self.peek == Some(id) {
             self.peek = None;
+            self.keep_bubble(cx);
         }
         if before == self.notices.len() && action.is_none() {
             return;
@@ -631,6 +696,7 @@ fn main() {
             radios: radio::Radios::default(),
             system: system::System::default(),
             quiet: false,
+            listening: false,
             used,
             requests,
             bus,
@@ -643,6 +709,8 @@ fn main() {
             panel_anchor: Anchor::TOP,
             drop: None,
             drop_opens: false,
+            bubble: None,
+            bubble_opens: false,
             panel_opens: false,
             settings_page: 0,
         });

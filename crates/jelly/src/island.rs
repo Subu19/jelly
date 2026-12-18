@@ -18,7 +18,7 @@ use jelly_core::{
     geom::Rect,
     goo::Goo,
     ipc::{
-        CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, WORKSPACES,
+        BUBBLE, CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, WORKSPACES,
         WindowName, is_beside,
     },
 };
@@ -580,7 +580,16 @@ impl Jelly {
                 let Some(place) = place(layer) else { continue };
                 let at = island.sats.iter().position(|(known, _)| known == layer);
                 let at = at.unwrap_or_else(|| {
-                    island.sats.push((layer.clone(), Pane::new()));
+                    let mut pane = Pane::new();
+                    // A second activity buds off the pill's side.
+                    if layer.namespace().starts_with(BUBBLE) && island.pane.shown() {
+                        let pill = island.pane.place();
+                        let bud = Rect { x: pill.x + pill.w - pill.h, w: pill.h, ..pill };
+                        pane.start_from(bud, pill.h / 2.0, jelly);
+                        let ([fx, fy], [tx, ty]) = (bud.center(), place.center());
+                        island.pane.tug([tx - fx, ty - fy]);
+                    }
+                    island.sats.push((layer.clone(), pane));
                     island.sats.len() - 1
                 });
                 island.sats[at].1.set(Some(place), place.h / 2.0, jelly);
@@ -804,6 +813,7 @@ impl Jelly {
             covered: self.hides_panels(screen.id),
             workspaces: self.desktop.numbers(screen.id),
             bare: self.bare(screen.id),
+            width: screen.area().size.w as f32,
         };
         let name = |win: &crate::state::Win| {
             let (app_id, title) = names(&win.window);

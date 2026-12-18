@@ -39,7 +39,7 @@ fn battery() -> Option<Battery> {
 /// Tells the time and the battery whenever they change.
 pub fn watch(tell: Teller) {
     std::thread::spawn(move || {
-        let (mut clock, mut power) = (String::new(), None);
+        let (mut clock, mut power, mut heard) = (String::new(), None, false);
         loop {
             let now = Local::now();
             let time = now.format("%H:%M").to_string();
@@ -54,9 +54,17 @@ pub fn watch(tell: Teller) {
                 power = battery;
                 let _ = battery.map(|battery| tell.unbounded_send(News::Battery(battery)));
             }
-            // Short enough to be right soon after the laptop slept.
+            // Something listens to the microphone: the pill shows a dot.
+            let listening =
+                output("pactl list short source-outputs").is_some_and(|t| !t.trim().is_empty());
+            if listening != heard {
+                heard = listening;
+                let _ = tell.unbounded_send(News::Listening(heard));
+            }
+            // Short enough to be right soon after the laptop slept, and to
+            // show the microphone dot within a moment.
             let rest = 60 - u64::from(now.second().min(59));
-            std::thread::sleep(Duration::from_secs(rest.min(10)));
+            std::thread::sleep(Duration::from_secs(rest.min(3)));
         }
     });
 }
@@ -113,9 +121,41 @@ pub fn plugged(before: Option<Battery>, now: Battery) -> Option<Flash> {
     })
 }
 
+/// A network joined or a device connected since last time.
+pub fn joined(before: &crate::radio::Radios, now: &crate::radio::Radios) -> Option<Flash> {
+    use crate::theme::icons;
+    if !before.loaded {
+        return None;
+    }
+    let network = |r: &crate::radio::Radios| {
+        r.wifi.as_ref()?.networks.iter().find(|n| n.active).map(|n| n.ssid.clone())
+    };
+    let wifi = network(now).filter(|ssid| network(before).as_ref() != Some(ssid));
+    let wifi = wifi.map(|text| Flash { icon: icons::WIFI, level: None, text });
+    let had = |name: &str| {
+        let devices = before.bluetooth.iter().flat_map(|b| &b.devices);
+        devices.into_iter().any(|d| d.connected && d.name == name)
+    };
+    let devices = now.bluetooth.iter().flat_map(|b| &b.devices);
+    let device = devices.into_iter().find(|d| d.connected && !had(&d.name));
+    let device =
+        device.map(|d| Flash { icon: icons::BLUETOOTH, level: None, text: d.name.clone() });
+    wifi.or(device)
+}
+
+/// The power profile changed since last time.
+pub fn switched(before: &crate::system::System, now: &crate::system::System) -> Option<Flash> {
+    let active =
+        |s: &crate::system::System| s.profiles.iter().find(|(_, on)| *on).map(|(n, _)| n.clone());
+    let name = active(now).filter(|name| before.loaded && active(before).as_ref() != Some(name))?;
+    Some(Flash { icon: crate::theme::icons::CHARGE, level: None, text: name.replace('-', " ") })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::radio::{Bluetooth, Device, Network, Radios, Wifi};
+    use crate::system::System;
 
     #[test]
     fn the_charger_going_in_flashes_once() {
@@ -134,5 +174,42 @@ mod tests {
         assert_eq!(volume("error"), None);
         assert_eq!(brightness("intel_backlight,backlight,1200,25%,4800\n"), Some(0.25));
         assert_eq!(brightness(""), None);
+    }
+
+    fn radios(ssid: &str, device: Option<&str>) -> Radios {
+        let network = Network { ssid: ssid.into(), active: true, ..Network::default() };
+        let device =
+            device.map(|name| Device { name: name.into(), connected: true, ..Device::default() });
+        Radios {
+            loaded: true,
+            wifi: Some(Wifi { on: true, networks: vec![network] }),
+            bluetooth: Some(Bluetooth { on: true, devices: device.into_iter().collect() }),
+            ..Radios::default()
+        }
+    }
+
+    #[test]
+    fn joining_a_network_or_a_device_flashes_its_name() {
+        let home = radios("home", None);
+        let cafe = radios("cafe", None);
+        assert_eq!(joined(&home, &cafe).map(|f| f.text), Some("cafe".into()));
+        let buds = radios("home", Some("Buds"));
+        assert_eq!(joined(&home, &buds).map(|f| f.text), Some("Buds".into()));
+        assert_eq!(joined(&home, &home), None);
+        // What was there when it first looked is no news.
+        assert_eq!(joined(&Radios::default(), &cafe), None);
+    }
+
+    #[test]
+    fn a_new_power_profile_flashes() {
+        let on = |name: &str| System {
+            loaded: true,
+            profiles: ["power-saver", "balanced"].map(|p| (p.to_string(), p == name)).to_vec(),
+            ..System::default()
+        };
+        let text = switched(&on("balanced"), &on("power-saver")).map(|f| f.text);
+        assert_eq!(text, Some("power saver".into()));
+        assert_eq!(switched(&on("balanced"), &on("balanced")), None);
+        assert_eq!(switched(&System::default(), &on("balanced")), None);
     }
 }
