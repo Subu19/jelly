@@ -177,13 +177,15 @@ impl Jelly {
         self.take_picture(Aim::File(path), None);
     }
 
-    /// A part of the focused monitor, in its own logical pixels, for the
-    /// pictures and the clipboard.
-    pub fn screenshot_part(&mut self, [x, y, w, h]: [i32; 4]) {
-        let current = self.desktop.current_output();
-        let Some(screen) = self.screens.iter().find(|s| Some(s.id) == current) else { return };
-        let corner = screen.area().loc;
-        self.take_picture(Aim::Keep, Some(IRect { x: corner.x + x, y: corner.y + y, w, h }));
+    /// A part of a monitor, in its own logical pixels, for the pictures and
+    /// the clipboard. The monitor is named: the focus may have moved since
+    /// the user chose the part.
+    pub fn screenshot_part(&mut self, monitor: &str, [x, y, w, h]: [i32; 4]) {
+        let Some(at) = self.screens.iter().position(|s| s.output.name() == monitor) else {
+            return self.not_taken(true, format!("{monitor} is gone"));
+        };
+        let corner = self.screens[at].area().loc;
+        self.picture_of(at, Aim::Keep, Some(IRect { x: corner.x + x, y: corner.y + y, w, h }));
     }
 
     /// Super+Shift+S: the shell's screenshot tool gets the screen frozen;
@@ -192,25 +194,40 @@ impl Jelly {
         if self.shell_pid.is_none() {
             return self.start_picking();
         }
-        let dir =
-            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        self.take_picture(Aim::Freeze(dir.join("jelly-frozen.png")), None);
+        // Not the shared temporary folder: everyone could read the picture.
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else { return self.start_picking() };
+        self.take_picture(Aim::Freeze(PathBuf::from(dir).join("jelly-frozen.png")), None);
     }
 
-    /// The whole screen, or a part in layout pixels.
+    /// The whole focused monitor, or a part in layout pixels.
     fn take_picture(&mut self, aim: Aim, part: Option<IRect>) {
         let current = self.desktop.current_output();
-        let Some(at) = self.screens.iter().position(|s| Some(s.id) == current) else { return };
+        match self.screens.iter().position(|s| Some(s.id) == current) {
+            Some(at) => self.picture_of(at, aim, part),
+            None => self.not_taken(matches!(aim, Aim::Keep), "no monitor"),
+        }
+    }
+
+    /// A picture the user asked for did not come about. `tell`: they wait
+    /// to hear how it went.
+    fn not_taken(&mut self, tell: bool, why: impl std::fmt::Display) {
+        warn!("could not take a screenshot: {why}");
+        if tell {
+            self.tell(&Told::PictureFailed(format!("not taken: {why}")));
+        }
+    }
+
+    fn picture_of(&mut self, at: usize, aim: Aim, part: Option<IRect>) {
+        let keep = matches!(aim, Aim::Keep);
         let mut backend = std::mem::replace(&mut self.backend, Backend::None);
         let picture = backend.renderer().map(|renderer| {
             let scene = self.scene(renderer, at, false);
             capture(renderer, &self.screens[at], &scene, Fourcc::Abgr8888)
         });
         self.backend = backend;
-        let (pixels, size) = match picture {
-            Some(Ok(picture)) => picture,
-            Some(Err(error)) => return warn!("could not take a screenshot: {error}"),
-            None => return,
+        let (pixels, size) = match picture.unwrap_or_else(|| Err("nothing draws".into())) {
+            Ok(picture) => picture,
+            Err(error) => return self.not_taken(keep, error),
         };
         let screen = &self.screens[at];
         let (corner, scale) = (screen.area().loc, screen.output.current_scale().fractional_scale());
@@ -222,7 +239,7 @@ impl Jelly {
             IRect { x: left, y: top, w: right - left, h: bottom - top }
         });
         if part.is_some_and(|part| part.w < 1 || part.h < 1) {
-            return;
+            return self.not_taken(keep, "the part is empty");
         }
         let (tell, done) = channel::channel::<Saved>();
         // Packing the picture takes too long for the main loop.
@@ -237,24 +254,44 @@ impl Jelly {
                 Some(part) => encode(&crop(&pixels, size, part), (part.w, part.h)),
                 None => encode(&pixels, size),
             };
-            match file.and_then(|file| save(&path, &file).map(|()| file)) {
-                Ok(file) => {
-                    info!("screenshot saved as {}", path.display());
-                    if own {
-                        let _ = tell.send(Saved::Keep(Arc::new(file)));
-                    } else if freeze {
-                        let _ = tell.send(Saved::Frozen(path));
-                    }
+            let file = match file {
+                Ok(file) => file,
+                Err(error) => {
+                    warn!("could not take a screenshot: {error}");
+                    let _ = tell.send(Saved::Failed(format!("not taken: {error}")));
+                    return;
                 }
-                Err(error) => warn!("could not save {}: {error}", path.display()),
+            };
+            let unsaved = save(&path, &file).err().map(|error| {
+                warn!("could not save {}: {error}", path.display());
+                // In a few words: "read-only filesystem", "no storage space".
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .map_or(error.to_string(), |e| e.kind().to_string())
+            });
+            if unsaved.is_none() {
+                info!("screenshot saved as {}", path.display());
+            }
+            if own {
+                // The clipboard has it even when the file failed.
+                let _ = tell.send(Saved::Keep(Arc::new(file), unsaved));
+            } else if freeze && unsaved.is_none() {
+                let _ = tell.send(Saved::Frozen(path));
             }
         });
-        let added = self.handle.insert_source(done, |event, _, jelly| match event {
-            Event::Msg(Saved::Keep(file)) => {
+        let added = self.handle.insert_source(done, move |event, _, jelly| match event {
+            Event::Msg(Saved::Keep(file, unsaved)) => {
                 let kinds = vec!["image/png".into()];
                 set_data_device_selection(&jelly.dh, &jelly.seat, kinds, file);
-                jelly.tell(&Told::PictureSaved);
+                jelly.tell(&match unsaved {
+                    None => Told::PictureSaved,
+                    Some(why) => Told::PictureFailed(format!("copied, but not saved: {why}")),
+                });
             }
+            Event::Msg(Saved::Failed(why)) if keep => {
+                jelly.tell(&Told::PictureFailed(why));
+            }
+            Event::Msg(Saved::Failed(_)) => {}
             Event::Msg(Saved::Frozen(path)) => {
                 // An open panel is in the picture now: the live one goes at
                 // once, before a click outside it is spent closing it.
@@ -268,7 +305,7 @@ impl Jelly {
             Event::Closed => {}
         });
         if let Err(error) = added {
-            warn!("the screenshot will not be in the clipboard: {error}");
+            self.not_taken(keep, error);
         }
     }
 
@@ -428,8 +465,10 @@ enum Aim {
 }
 
 enum Saved {
-    Keep(Arc<Vec<u8>>),
+    /// With why it is not in the pictures, if it is not.
+    Keep(Arc<Vec<u8>>, Option<String>),
     Frozen(PathBuf),
+    Failed(String),
 }
 
 fn new_name() -> PathBuf {

@@ -1859,6 +1859,73 @@ fn part_of_the_screen() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
+/// The screenshots in the session's home, which has no pictures folder.
+fn pictures(s: &Session) -> Vec<std::path::PathBuf> {
+    let list = std::fs::read_dir(&s.dir).unwrap().map(|file| file.unwrap().path());
+    let name = |path: &std::path::PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+    list.filter(|path| name(path).starts_with("jelly-") && name(path).ends_with(".png")).collect()
+}
+
+#[test]
+fn a_part_comes_from_the_monitor_it_names() {
+    let mut s = session!("");
+    s.monitor("desk", Some((1600, 900)));
+    let mut app = App::open(&mut s, "here");
+    s.act("focus right");
+    let there = app.window(&mut s, "there");
+    app.set_color(there, [30, 30, 200]);
+    app.redraw(there);
+    idle(&mut [&mut app], Duration::from_millis(200));
+    assert!(s.window("there").rect.unwrap()[0] >= 1600, "on the desk");
+    let focused = s.outputs().into_iter().find(|o| o.focused).unwrap();
+    assert_eq!(focused.name, "desk");
+
+    // The tool was opened on the first monitor, then the focus moved.
+    let mut shell = subscribe(&s);
+    let take = |s: &mut Session, monitor: &str, part| {
+        assert_eq!(s.ask(&Request::ScreenshotPart { monitor: monitor.into(), part }), Reply::Ok);
+    };
+    take(&mut s, "test-1", [400, 300, 100, 100]);
+    wait(&mut [&mut app], || pictures(&s).len() == 1);
+    // Red, dimmed as it has no focus; the focused desk's window is blue.
+    let [red, green, blue] = common::Picture::read(&pictures(&s)[0]).at(50, 50);
+    assert!(red > 150 && red > 2 * green.max(blue), "{:?}", [red, green, blue]);
+
+    // A monitor that is gone, or no part at all: the shell hears, no file.
+    take(&mut s, "gone", [400, 300, 100, 100]);
+    assert_eq!(failed(&mut shell), "not taken: gone is gone");
+    take(&mut s, "desk", [400, 300, 0, 100]);
+    assert_eq!(failed(&mut shell), "not taken: the part is empty");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert_eq!(pictures(&s).len(), 1);
+}
+
+/// The next screenshot that did not work out, and why.
+fn failed(from: &mut BufReader<UnixStream>) -> String {
+    loop {
+        if let Event::PictureFailed(why) = event(from) {
+            return why;
+        }
+    }
+}
+
+#[test]
+fn a_picture_that_cannot_be_saved_is_still_copied() {
+    let home = format!("/nonexistent/jelly-{}", std::process::id());
+    let Some(mut s) = Session::start_with("", &[], &[("HOME", &home)]) else { return };
+    let mut app = App::open(&mut s, "app");
+    let mut shell = subscribe(&s);
+    let part = Request::ScreenshotPart { monitor: "test-1".into(), part: [400, 300, 100, 100] };
+    assert_eq!(s.ask(&part), Reply::Ok);
+    let why = failed(&mut shell);
+    assert!(why.starts_with("copied, but not saved: "), "{why}");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let mut pipe = app.paste_as("image/png").expect("nothing on the clipboard");
+    let mut start = [0; 8];
+    std::io::Read::read_exact(&mut pipe, &mut start).unwrap();
+    assert_eq!(&start[1..4], b"PNG");
+}
+
 /// Like the one that `wtype` makes: key 1 is "ä".
 const OWN_KEYMAP: &str = r#"xkb_keymap {
     xkb_keycodes "(unnamed)" { minimum = 8; maximum = 255; <K1> = 9; };

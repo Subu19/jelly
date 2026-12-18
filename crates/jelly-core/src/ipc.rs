@@ -27,9 +27,12 @@ pub enum Request {
     Version,
     /// Saves a picture of the focused monitor. The file appears when done.
     Screenshot(PathBuf),
-    /// A part of the focused monitor as it is drawn now, in its logical
-    /// pixels: x, y, width, height. Goes to the pictures and the clipboard.
-    ScreenshotPart([i32; 4]),
+    /// A part of a monitor as it is drawn now, in its logical pixels: x, y,
+    /// width, height. Goes to the pictures and the clipboard.
+    ScreenshotPart {
+        monitor: String,
+        part: [i32; 4],
+    },
     /// Connects (`Some`, with its size) or disconnects a pretend monitor.
     /// Only works in test runs.
     Monitor {
@@ -120,6 +123,8 @@ pub enum Event {
     Adjust(Adjust),
     /// A screenshot is in the pictures and the clipboard.
     PictureSaved,
+    /// A screenshot did not get to both: why, in a few words for the user.
+    PictureFailed(String),
     /// Caps Lock went on or off.
     CapsLock(bool),
     /// The focused monitor was pictured for the screenshot tool: show it,
@@ -266,7 +271,7 @@ mod tests {
             Request::Action(Action::Spawn("echo 'a\nb'".into())),
             Request::Windows,
             Request::Key { code: 30, pressed: true },
-            Request::ScreenshotPart([10, 20, 300, 200]),
+            Request::ScreenshotPart { monitor: "eDP-1".into(), part: [10, 20, 300, 200] },
         ];
         for request in requests {
             let line = serde_json::to_string(&request).unwrap();
@@ -277,8 +282,12 @@ mod tests {
         let line = serde_json::to_string(&reply).unwrap();
         assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
         assert!(serde_json::from_str::<Request>("{\"Action\":\"fly\"}").is_err());
-        let frozen = Event::Frozen("/run/user/1000/jelly-frozen.png".into());
-        let line = serde_json::to_string(&frozen).unwrap();
-        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), frozen);
+        for event in [
+            Event::Frozen("/run/user/1000/jelly-frozen.png".into()),
+            Event::PictureFailed("copied, but not saved: permission denied".into()),
+        ] {
+            let line = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
+        }
     }
 }
