@@ -16,7 +16,7 @@ use jelly_core::{geom::Rect, ipc::Request};
 
 use crate::{
     link::Requests,
-    theme::{icon, icons, ink},
+    theme::{icon, icons, ink, lit, pressed},
 };
 
 /// The glass toolbar, centred near the bottom of the screen.
@@ -751,8 +751,8 @@ impl ToolsView {
             .rounded_full()
             .cursor_pointer()
             .when(on, |b| b.bg(gpui::white().opacity(0.2)))
-            .hover(|b| b.bg(gpui::white().opacity(0.12)))
-            .active(|b| b.bg(gpui::white().opacity(0.28)))
+            .hover(|b| b.bg(lit()))
+            .active(|b| b.bg(pressed()))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 shot.update(cx, |shot, cx| {
                     act(shot, cx);

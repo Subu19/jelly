@@ -17,7 +17,7 @@ use crate::{
     Model,
     device::Battery,
     link::Requests,
-    theme::{PILL_HEIGHT, color, faint, icon, icons, ink, quiet},
+    theme::{PILL_HEIGHT, color, icon, icons, ink, lit, pressed, quiet},
 };
 
 /// Scrolling this far, in pixels, is one step.
@@ -107,8 +107,8 @@ impl Render for WorkspacesView {
             } else {
                 dot.text_color(quiet())
                     .cursor_pointer()
-                    .hover(|dot| dot.bg(faint()).text_color(ink()))
-                    .active(|dot| dot.bg(ink().opacity(0.28)))
+                    .hover(|dot| dot.bg(lit()).text_color(ink()))
+                    .active(|dot| dot.bg(pressed()))
             };
             dot.on_click(move |_, _, _| requests.act(Action::Workspace(number)))
         });
@@ -157,10 +157,7 @@ fn button(
     let button = div().id(id).h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded(px(14.0));
     let button = button.flex().items_center().justify_center().gap(px(5.0));
     // Lights under the pointer, more under a press.
-    let button = button
-        .cursor_pointer()
-        .hover(|b| b.bg(faint()))
-        .active(|b| b.bg(ink().opacity(0.28)).opacity(0.8));
+    let button = button.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed()));
     button
         .child(icon(glyph, 17.0, ink()))
         .children(words.map(|w| div().text_size(px(13.0)).child(w)))

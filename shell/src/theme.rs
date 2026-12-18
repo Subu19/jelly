@@ -16,6 +16,17 @@ pub fn quiet() -> Hsla {
     rgb(0xa9bbbc).into()
 }
 
+/// Every flat control under the pointer, and under a press: one tint, so
+/// the whole shell answers the same way. The shape is always the control's
+/// own, a capsule like the glass.
+pub fn lit() -> Hsla {
+    gpui::white().opacity(0.1)
+}
+
+pub fn pressed() -> Hsla {
+    gpui::white().opacity(0.18)
+}
+
 pub fn faint() -> Hsla {
     ink().opacity(0.16)
 }

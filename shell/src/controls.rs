@@ -28,7 +28,7 @@ use crate::{
     pages::{self, Act, Line, Pick, Slide, Tail, World},
     radio::Job,
     settings::{self, Doc},
-    theme::{color, icon, icons, ink, quiet},
+    theme::{color, icon, icons, ink, lit, pressed, quiet},
 };
 
 const PAD: f32 = 14.0;
@@ -673,14 +673,14 @@ impl ControlView {
                         .items_center()
                         .gap(px(10.0))
                         .px(px(10.0))
-                        .rounded(px(12.0))
+                        .rounded_full()
                         .when_some(*picture, |row, picture| row.child(icon(picture, 18.0, quiet())))
                         .child(words)
                         .child(tail)
                         .when(focus.is_some(), |row| row.bg(accent.opacity(0.22)))
                         .when(clickable, |row| {
-                            row.hover(|row| row.bg(gpui::white().opacity(0.12)))
-                                .active(|row| row.bg(gpui::white().opacity(0.2)))
+                            row.hover(|row| row.bg(lit()))
+                                .active(|row| row.bg(pressed()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.press(at, 0, window, cx)
@@ -786,7 +786,7 @@ impl ControlView {
                     .relative()
                     .h(px(36.0))
                     .flex()
-                    .rounded(px(12.0))
+                    .rounded_full()
                     .bg(gpui::white().opacity(0.12))
                     .child(mark);
                 for (i, option) in options.iter().enumerate() {
@@ -805,9 +805,13 @@ impl ControlView {
                             .text_size(px(13.0))
                             .text_color(if i == *chosen { ink() } else { quiet() })
                             .cursor_pointer()
-                            .rounded(px(12.0))
-                            .hover(|b| b.bg(gpui::white().opacity(0.08)).text_color(ink()))
-                            .active(|b| b.bg(gpui::white().opacity(0.16)))
+                            // Exactly where the chosen one's glass lies.
+                            .m(px(3.0))
+                            .rounded_full()
+                            .when(i != *chosen, |b| {
+                                b.hover(|b| b.bg(lit()).text_color(ink()))
+                                    .active(|b| b.bg(pressed()))
+                            })
                             .child(SharedString::from(option.clone()))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(stop) =
@@ -908,7 +912,6 @@ impl ControlView {
                             .items_center()
                             .gap(px(5.0))
                             .cursor_pointer()
-                            .active(|b| b.opacity(0.7))
                             .child(
                                 // A drop of clear glass, which swells under a press.
                                 div()
@@ -919,7 +922,6 @@ impl ControlView {
                                     .items_center()
                                     .justify_center()
                                     .when(here, |b| b.bg(accent.opacity(0.4)))
-                                    .hover(|b| b.bg(gpui::white().opacity(0.08)))
                                     .child(spot(&self.knobs, move |b| {
                                         let (x, y, w, h) = edges(b);
                                         [x, y, w, h, kind]
@@ -1014,8 +1016,7 @@ impl ControlView {
                 .cursor_pointer()
                 .when(here, |row| row.bg(accent.opacity(0.22)))
                 .when(!here, |row| {
-                    row.hover(|b| b.bg(gpui::white().opacity(0.08)).text_color(ink()))
-                        .active(|b| b.bg(gpui::white().opacity(0.16)))
+                    row.hover(|b| b.bg(lit()).text_color(ink())).active(|b| b.bg(pressed()))
                 })
                 .child(icon(picture, 18.0, if here { ink() } else { quiet() }))
                 .child(SharedString::from(*name))

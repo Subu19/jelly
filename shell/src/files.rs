@@ -19,7 +19,7 @@ use jelly_core::{
 use crate::{
     Model,
     link::Requests,
-    theme::{icon, icons, ink, quiet},
+    theme::{icon, icons, ink, lit, pressed, quiet},
 };
 
 pub const SIZE: (f32, f32) = (900.0, 540.0);
@@ -233,11 +233,11 @@ impl FilesView {
                 .items_center()
                 .gap(px(8.0))
                 .px(px(10.0))
-                .rounded(px(10.0))
+                .rounded_full()
                 .cursor_pointer()
                 .text_color(if here { ink() } else { quiet() })
-                .hover(|b| b.bg(gpui::white().opacity(0.07)))
-                .active(|b| b.bg(gpui::white().opacity(0.16)))
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
                 .child(icon(picture, 16.0, if here { ink() } else { quiet() }))
                 .child(div().flex_1().truncate().child(SharedString::from(entry.name.clone())))
                 .when(entry.dir, |b| b.child(div().text_color(quiet()).child("›")))
@@ -310,10 +310,10 @@ impl FilesView {
                 .id(id)
                 .px(px(12.0))
                 .py(px(7.0))
-                .rounded(px(9.0))
+                .rounded_full()
                 .cursor_pointer()
-                .hover(|b| b.bg(gpui::white().opacity(0.12)))
-                .active(|b| b.bg(gpui::white().opacity(0.22)))
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
                 .child(words)
         };
         let (p1, p2, p3, p4) = (path.clone(), path.clone(), path.clone(), path);

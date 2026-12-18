@@ -221,7 +221,7 @@ impl PanelView {
             .items_center()
             .gap(px(14.0))
             .px(px(14.0))
-            .rounded(px(16.0))
+            .rounded_full()
             .when(chosen, |row| row.bg(accent.opacity(0.2)))
             .cursor_pointer()
             .active(|row| row.bg(accent.opacity(0.38)))
