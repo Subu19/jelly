@@ -1,12 +1,12 @@
 //! What `jelly msg` and the compositor say to each other: one JSON value per
 //! line, one reply per request.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::{Action, Adjust};
-use crate::outputs::{ModeInfo, Transform};
+use crate::outputs::{ModeInfo, OutputConfig, Transform};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
@@ -84,6 +84,13 @@ pub enum Request {
     /// Splits this many test drops out of the island, or takes them back
     /// with 0. A place to feel and tune the goo.
     Goo(u32),
+    /// Sets monitors this way for a while, by the keys of `[output]`, without
+    /// touching the config. The compositor asks on every monitor whether to
+    /// keep them, and puts everything back unless `KeepOutputs` or Enter
+    /// comes in time.
+    TryOutputs(BTreeMap<String, OutputConfig>),
+    KeepOutputs,
+    RevertOutputs,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,6 +185,8 @@ pub enum Event {
     /// The focused monitor was pictured for the screenshot tool: show it,
     /// frozen, from this file.
     Frozen(PathBuf),
+    /// Monitor settings that were tried are kept (`true`) or were put back.
+    OutputsKept(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

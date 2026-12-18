@@ -605,7 +605,8 @@ impl Config {
     }
 }
 
-fn clamp_scale(scale: f64) -> f64 {
+/// A scale apps can use: 0.5 to 4, in 120ths.
+pub fn clamp_scale(scale: f64) -> f64 {
     // Apps count in 120ths.
     if scale.is_finite() { (scale.clamp(0.5, 4.0) * 120.0).round() / 120.0 } else { 1.0 }
 }

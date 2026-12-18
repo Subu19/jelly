@@ -1214,6 +1214,53 @@ fn the_last_monitor_on_is_never_turned_off() {
     assert!(s.log().contains("test-1 stays on"), "{}", s.log());
 }
 
+fn try_outputs(s: &mut Session, json: &str) {
+    assert_eq!(s.ask(&Request::TryOutputs(serde_json::from_str(json).unwrap())), Reply::Ok);
+}
+
+/// The next word on whether tried monitor settings were kept.
+fn kept(from: &mut BufReader<UnixStream>) -> bool {
+    loop {
+        if let Event::OutputsKept(kept) = event(from) {
+            return kept;
+        }
+    }
+}
+
+#[test]
+fn tried_monitor_settings_go_back_unless_kept() {
+    let Some(mut s) = Session::start_with("", &["--manual-time"], &[]) else { return };
+    let mut shell = subscribe(&s);
+    let mut app = App::open(&mut s, "one");
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30"}}"#);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    // The question is in the middle, on a dark band over the red window.
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let dark = |[r, g, b]: [u8; 3]| r < 40 && g < 40 && b < 40;
+    assert!(dark(s.screenshot().at(400, 225 - 22)), "the band");
+    // Unanswered, it goes back when the time is up, and not before.
+    s.step(14_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    s.step(1_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 1600, 900]);
+    assert!(!kept(&mut shell));
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(!dark(s.screenshot().at(800, 450 - 22)), "the question is gone");
+    // Kept, it stays.
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30"}}"#);
+    assert_eq!(s.ask(&Request::KeepOutputs), Reply::Ok);
+    assert!(kept(&mut shell));
+    s.step(20_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    // Escape puts back what was there before the try.
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30", "scale": 2}}"#);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 400, 225]);
+    s.press("escape");
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    assert!(!kept(&mut shell));
+    assert!(matches!(s.ask(&Request::RevertOutputs), Reply::Error(_)));
+}
+
 // The shell
 
 /// Listens like the shell does.

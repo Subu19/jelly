@@ -39,8 +39,8 @@ pub enum Transform {
 
 /// The mode asked for in the config: `"2560x1440@165"`, `"2560x1440"` for
 /// the fastest at that size, or `"preferred"`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum WantedMode {
     /// The fastest at the size the monitor prefers.
     #[default]
@@ -71,6 +71,16 @@ impl std::str::FromStr for WantedMode {
             return Err(wrong());
         }
         Ok(WantedMode::Size { width, height, hertz })
+    }
+}
+
+impl From<WantedMode> for String {
+    fn from(mode: WantedMode) -> String {
+        match mode {
+            WantedMode::Preferred => "preferred".into(),
+            WantedMode::Size { width, height, hertz: None } => format!("{width}x{height}"),
+            WantedMode::Size { width, height, hertz: Some(hz) } => format!("{width}x{height}@{hz}"),
+        }
     }
 }
 
@@ -105,7 +115,7 @@ impl WantedMode {
 }
 
 /// What the config says about one monitor, under `[output."<key>"]`.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutputConfig {
     pub mode: Option<WantedMode>,
@@ -341,6 +351,9 @@ mod tests {
         assert_eq!("2560x1440@165".parse(), Ok(size(2560, 1440, Some(165.0))));
         assert_eq!("1920x1080".parse(), Ok(size(1920, 1080, None)));
         assert_eq!("preferred".parse(), Ok(WantedMode::Preferred));
+        for text in ["2560x1440@165", "1920x1080@59.94", "1920x1080", "preferred"] {
+            assert_eq!(String::from(text.parse::<WantedMode>().unwrap()), text, "written back");
+        }
         for bad in ["", "2560", "2560x", "x1440", "0x0", "2560x1440@", "2560x1440@-5", "fast"] {
             assert!(bad.parse::<WantedMode>().is_err(), "{bad}");
         }

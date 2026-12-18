@@ -239,6 +239,9 @@ impl Jelly {
 
     pub fn on_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
         self.take_own_keymap();
+        if self.trial_key(code, state == KeyState::Pressed) {
+            return;
+        }
         if self.lock.is_some() {
             return self.lock_key(code, state, time);
         }

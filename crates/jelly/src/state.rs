@@ -1,7 +1,7 @@
 //! Everything the compositor knows, and how it starts.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ffi::OsString,
     os::unix::net::UnixStream,
     path::PathBuf,
@@ -257,6 +257,12 @@ pub struct Jelly {
     pub screens: Vec<Screen>,
     /// Monitors turned off by the config, in the order they came.
     pub off: Vec<Screen>,
+    /// Monitor settings being tried, over the config.
+    pub trial: Option<crate::trial::Trial>,
+    /// Tried ones that were kept, until the config reloads with them.
+    pub kept_outputs: BTreeMap<String, OutputConfig>,
+    /// Keys the trial took, whose release it takes too.
+    pub trial_keys: Vec<u32>,
     pub popups: PopupManager,
     /// Where everything is drawn, on its way to where it belongs.
     pub stage: Stage,
@@ -534,6 +540,9 @@ impl Jelly {
             next_id: 0,
             screens: Vec::new(),
             off: Vec::new(),
+            trial: None,
+            kept_outputs: BTreeMap::new(),
+            trial_keys: Vec::new(),
             popups: PopupManager::default(),
             layer_focus: None,
             layers_seen: HashMap::new(),
@@ -750,10 +759,20 @@ impl Jelly {
         }
     }
 
-    /// What the config says about a monitor.
+    /// What the config says about a monitor, or settings tried or kept.
     pub fn wanted(&self, output: &Output) -> OutputConfig {
-        let made = output.physical_properties();
-        self.config.output(&made.make, &made.model, &made.serial_number, &output.name())
+        let (made, name) = (output.physical_properties(), output.name());
+        let base = self.config.output(&made.make, &made.model, &made.serial_number, &name);
+        let keys = outputs::keys(&made.make, &made.model, &made.serial_number, &name);
+        let tried = self.trial.as_ref().map(|trial| &trial.settings);
+        let mut over = tried.into_iter().chain([&self.kept_outputs]);
+        match over.find_map(|settings| keys.iter().find_map(|key| settings.get(key))) {
+            Some(over) => {
+                let scale = over.scale.map(jelly_core::config::clamp_scale).or(base.scale);
+                OutputConfig { scale, ..over.clone() }
+            }
+            None => base,
+        }
     }
 
     /// Sets the monitors as the config says, puts them where it says or
@@ -826,6 +845,8 @@ impl Jelly {
             Err(error) => return error!("keeping the old config, {}: {error}", path.display()),
         };
         info!("config reloaded");
+        // It has the kept monitor settings now, if the shell wrote them.
+        self.kept_outputs.clear();
         let old = std::mem::replace(&mut self.config, config);
         if old.keyboard != self.config.keyboard {
             self.typed_by = None;

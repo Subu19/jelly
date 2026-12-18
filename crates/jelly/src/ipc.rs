@@ -250,7 +250,23 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
+            Request::TryOutputs(settings) => {
+                self.try_outputs(settings);
+                Reply::Ok
+            }
+            Request::KeepOutputs | Request::RevertOutputs if self.trial.is_none() => {
+                Reply::Error("no monitor settings are being tried".into())
+            }
+            Request::KeepOutputs => {
+                self.end_trial(true);
+                Reply::Ok
+            }
+            Request::RevertOutputs => {
+                self.end_trial(false);
+                Reply::Ok
+            }
             Request::Step(ms) if testing => {
+                self.tick_trial(Duration::from_millis(ms));
                 self.step(Duration::from_millis(ms));
                 self.queue_redraw();
                 Reply::Ok
@@ -321,6 +337,10 @@ pub fn send(words: &[String]) -> Res<()> {
         Some("perf") => Request::Perf,
         Some("version") => Request::Version,
         Some("goo") if words.len() == 2 => Request::Goo(words[1].parse()?),
+        // Like `try-outputs '{"eDP-1": {"mode": "2560x1440@60"}}'`.
+        Some("try-outputs") if words.len() == 2 => Request::TryOutputs(serde_json::from_str(&words[1])?),
+        Some("keep-outputs") => Request::KeepOutputs,
+        Some("revert-outputs") => Request::RevertOutputs,
         Some("screenshot") if words.len() == 2 => {
             Request::Screenshot(std::path::absolute(&words[1])?)
         }
