@@ -12,12 +12,14 @@ use std::{
 
 use jelly_core::{
     blob::GlassShape,
+    centre::Centre,
     config::Look,
     desktop::OutputId,
     geom::Rect,
     goo::Goo,
     ipc::{
-        DROP, Event, MonitorState, PANEL, PILL, Panel, State, WORKSPACES, WindowName, is_beside,
+        CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, State, WORKSPACES, WindowName,
+        is_beside,
     },
 };
 use jelly_glass::{GlassElement, GlassStyle, Rung};
@@ -58,6 +60,8 @@ const MAX_STARTS: usize = 3;
 const PANEL_RADIUS: f32 = 26.0;
 /// Shapes closer than this flow into each other.
 const FUSE: f32 = 16.0;
+/// The master in the middle of an empty workspace.
+const CENTRE_SIZE: f32 = 250.0;
 /// The glass behind the active workspace.
 const LENS_HEIGHT: f32 = 28.0;
 /// Keys typed before the launcher shows wait for it this long.
@@ -84,6 +88,9 @@ pub struct Island {
     lens: Pane,
     /// Test drops, for feeling and tuning the goo.
     goo: Option<Goo>,
+    /// The master in the middle of an empty workspace, below the windows.
+    pub centre: Centre,
+    centre_id: Id,
 }
 
 /// The shell opens something that takes the keys.
@@ -95,6 +102,7 @@ pub struct Opening {
 impl Island {
     pub fn step(&mut self, dt: f32) -> bool {
         let mut moving = self.pane.step(dt) | self.lens.step(dt) | self.panel.step(dt);
+        moving |= self.centre.step(dt);
         for (_, pane) in &mut self.sats {
             moving |= pane.step(dt);
         }
@@ -155,6 +163,22 @@ impl Island {
         let style = GlassStyle { opacity, ..style(look, scale) };
         (!shapes.is_empty())
             .then(|| glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
+    }
+
+    /// The master in the middle, when the workspace is empty.
+    pub fn centre_glass(
+        &self,
+        shaders: &Shaders,
+        look: Look,
+        rung: Rung,
+        corner: Point<i32, Logical>,
+        scale: f32,
+    ) -> Option<GlassElement> {
+        let shapes: Vec<_> =
+            self.centre.shapes().into_iter().map(|shape| on_output(shape, corner, scale)).collect();
+        let style = style(look, scale);
+        (!shapes.is_empty())
+            .then(|| glass(shaders, self.centre_id.clone(), shapes, FUSE * scale, style, rung))
     }
 
     /// The lens behind the active workspace, in the accent's color.
@@ -260,6 +284,9 @@ impl Jelly {
         if name == PANEL {
             return island.panel.text();
         }
+        if name.starts_with(CENTRE) {
+            return island.centre.text();
+        }
         if name.starts_with(PILL) {
             return island.pane.text();
         }
@@ -295,8 +322,21 @@ impl Jelly {
                 let (pane, drops) = (Pane::new(), Vec::new());
                 let (selector, lens) = (None, Pane::new());
                 let (goo, sats, panel) = (None, Vec::new(), Pane::new());
-                let open = false;
-                Island { id: Id::new(), pane, home, open, panel, drops, sats, selector, lens, goo }
+                let (open, centre, centre_id) = (false, Centre::new(), Id::new());
+                Island {
+                    id: Id::new(),
+                    pane,
+                    home,
+                    open,
+                    panel,
+                    drops,
+                    sats,
+                    selector,
+                    lens,
+                    goo,
+                    centre,
+                    centre_id,
+                }
             });
             island.home = pill.unwrap_or(island.home);
             island.open = panel.is_some();
@@ -344,6 +384,20 @@ impl Jelly {
                 island.sats[at].1.set(Some(place), place.h / 2.0, jelly);
             }
             let workspaces = find(&|name| name.starts_with(WORKSPACES));
+            // Nothing open here: the master comes down to the middle.
+            let empty = self.config.centre
+                && self.lock.is_none()
+                && !self.stage.overview()
+                && !self.placements.iter().any(|place| place.output == screen.id);
+            let middle = find(&|name| name.starts_with(CENTRE)).unwrap_or_else(|| {
+                let area = screen.area();
+                let (w, h) = (area.size.w as f32, area.size.h as f32);
+                let side = CENTRE_SIZE;
+                let (x, y) =
+                    (area.loc.x as f32 + (w - side) / 2.0, area.loc.y as f32 + (h - side) / 2.0);
+                Rect { x, y, w: side, h: side }
+            });
+            island.centre.set(empty.then_some(middle), island.home, jelly);
             let home = island.home;
             for (layer, pane) in &mut island.drops {
                 if !layer.alive()
@@ -397,6 +451,16 @@ impl Jelly {
             let drop = Rect { x: left, y: master.y + master.h + 16.0, w: size, h: size };
             goo.open(i, drop, size / 2.0);
         }
+    }
+
+    /// The master sits in the middle of the monitor in use: nothing is
+    /// open there and it is turned on.
+    pub fn empty_here(&self) -> bool {
+        let Some(id) = self.desktop.current_output() else { return false };
+        self.config.centre
+            && self.lock.is_none()
+            && self.desktop.focused().is_none()
+            && !self.placements.iter().any(|place| place.output == id)
     }
 
     // Messages

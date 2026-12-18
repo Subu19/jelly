@@ -160,12 +160,14 @@ pub const PILL: &str = "jelly-pill:";
 /// Left of the bar, and right of it, beside the pill.
 pub const WORKSPACES: &str = "jelly-workspaces:";
 pub const STATUS: &str = "jelly-status:";
+/// The clock on the master in the middle of an empty workspace.
+pub const CENTRE: &str = "jelly-centre:";
 pub const PANEL: &str = "jelly-panel";
 pub const DROP: &str = "jelly-drop";
 
 /// The monitor a piece of the bar belongs to, from its name.
 pub fn monitor_of(namespace: &str) -> Option<&str> {
-    [PILL, WORKSPACES, STATUS].iter().find_map(|prefix| namespace.strip_prefix(prefix))
+    [PILL, WORKSPACES, STATUS, CENTRE].iter().find_map(|prefix| namespace.strip_prefix(prefix))
 }
 
 /// Whether a surface is one of the small pieces beside the pill.

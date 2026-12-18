@@ -272,7 +272,11 @@ impl Jelly {
                 self.add_window(&mut p, s);
             }
         }
-        p.layers(&output, Layer::Bottom, |_| 1.0);
+        p.layers(&output, Layer::Bottom, |layer| self.island_text(id, layer));
+        if let Some(island) = self.islands.get(&id) {
+            let glass = island.centre_glass(p.shaders, look, rung, p.corner, scale);
+            p.scene.extend(glass.map(Scene::from));
+        }
         p.layers(&output, Layer::Background, |_| 1.0);
         self.add_wall(&mut p, &output, id, over);
         let scene = p.scene;

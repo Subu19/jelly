@@ -122,6 +122,13 @@ fn overview_key(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
 
 impl Jelly {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        let mut slept = false;
+        for island in self.islands.values_mut() {
+            slept |= island.centre.poke();
+        }
+        if slept {
+            self.queue_redraw();
+        }
         if let InputEvent::Keyboard { event } = &event {
             if self.wakes_by_key(event.state()) {
                 return;
@@ -265,6 +272,18 @@ impl Jelly {
                     && jelly.exclusive_layer().is_none()
                     && jelly.keep_key(code, *modifiers) =>
                 {
+                    jelly.held.push((code, None));
+                    return FilterResult::Intercept(());
+                }
+                // On an empty workspace, typing searches.
+                None if !(modifiers.logo || modifiers.ctrl || modifiers.alt)
+                    && key.key_char().is_some_and(|c| !c.is_control())
+                    && jelly.exclusive_layer().is_none()
+                    && !in_overview
+                    && jelly.empty_here() =>
+                {
+                    jelly.open_panel(jelly_core::ipc::Panel::Launcher, None);
+                    jelly.keep_key(code, *modifiers);
                     jelly.held.push((code, None));
                     return FilterResult::Intercept(());
                 }

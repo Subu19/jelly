@@ -108,7 +108,9 @@ impl Session {
         std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         // Most tests look at what happens, not at how it gets there.
         let look = if config.contains("look") { "" } else { "look = 'minimal'\n" };
-        std::fs::write(dir.join("config.toml"), format!("{look}{config}")).unwrap();
+        // It breathes, so the screen would never be still.
+        let centre = if config.contains("centre") { "" } else { "centre = false\n" };
+        std::fs::write(dir.join("config.toml"), format!("{look}{centre}{config}")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_jelly"));
         command.args(["--headless", "1600x900", "--test", "--config"]);
         command.arg(dir.join("config.toml")).args(args);

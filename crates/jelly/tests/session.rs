@@ -935,6 +935,42 @@ fn another_panel_key_switches_the_panel() {
 }
 
 #[test]
+fn an_empty_workspace_has_the_master_in_the_middle() {
+    let mut off = session!("look = 'liquid'");
+    off.rest(&mut []);
+    let without = off.screenshot();
+    drop(off);
+    let mut on = session!("centre = true\nlook = 'liquid'");
+    idle(&mut [], Duration::from_millis(1500));
+    let with = on.screenshot();
+    assert!(with.changed(&without) > 20_000, "{}", with.changed(&without));
+}
+
+#[test]
+fn typing_on_an_empty_workspace_searches() {
+    let mut s = session!("centre = true");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    s.press("a");
+    assert_eq!(opened(&mut shell), Panel::Launcher);
+}
+
+#[test]
+fn typing_into_a_window_stays_there() {
+    let mut s = session!("centre = true");
+    let mut shell = subscribe(&s);
+    let mut app = App::open(&mut s, "here");
+    s.press("a");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    shell.get_ref().set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let mut line = String::new();
+    while shell.read_line(&mut line).is_ok_and(|n| n > 0) {
+        assert!(!line.contains("Open"), "{line}");
+        line.clear();
+    }
+}
+
+#[test]
 fn the_shell_says_where_the_workspace_is() {
     let mut s = session!("");
     let at = |monitor: &str, at| Request::Selector { monitor: monitor.into(), at };

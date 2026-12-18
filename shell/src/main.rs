@@ -28,12 +28,12 @@ use gpui::{
 };
 use jelly_core::{
     desktop::Adjust,
-    ipc::{DROP, PILL, Panel, STATUS, State, WORKSPACES},
+    ipc::{CENTRE, DROP, PILL, Panel, STATUS, State, WORKSPACES},
 };
 
 use crate::{
     apps::AppEntry,
-    bar::{StatusView, WorkspacesView},
+    bar::{CENTRE_SIZE, CentreView, StatusView, WorkspacesView},
     device::{Battery, Flash},
     link::{News, Requests},
     media::Track,
@@ -73,6 +73,7 @@ pub struct Model {
     pills: HashMap<String, Option<WindowHandle<PillView>>>,
     workspaces: HashMap<String, Option<WindowHandle<WorkspacesView>>>,
     statuses: HashMap<String, Option<WindowHandle<StatusView>>>,
+    centres: HashMap<String, Option<WindowHandle<CentreView>>>,
     panel: Option<WindowHandle<PanelView>>,
     /// Where the open panel hangs.
     panel_anchor: Anchor,
@@ -200,12 +201,16 @@ impl Model {
 
     /// The bar of every monitor: workspaces, pill and status icons.
     fn keep_pills(&mut self, cx: &mut Context<Self>) {
-        let pill = (Anchor::TOP, Some(PILL_HEIGHT), 180.0);
+        let bar = |anchor, room, width| (anchor, room, (width, PILL_HEIGHT), Layer::Top);
+        let pill = bar(Anchor::TOP, Some(PILL_HEIGHT), 180.0);
         self.keep(cx, |m| &mut m.pills, PILL, pill, PillView::new);
-        let left = (Anchor::TOP | Anchor::LEFT, None, 120.0);
+        let left = bar(Anchor::TOP | Anchor::LEFT, None, 120.0);
         self.keep(cx, |m| &mut m.workspaces, WORKSPACES, left, WorkspacesView::new);
-        let right = (Anchor::TOP | Anchor::RIGHT, None, 200.0);
+        let right = bar(Anchor::TOP | Anchor::RIGHT, None, 200.0);
         self.keep(cx, |m| &mut m.statuses, STATUS, right, StatusView::new);
+        // Below the windows, in the middle: seen only when nothing is open.
+        let middle = (Anchor::empty(), None, (CENTRE_SIZE, CENTRE_SIZE), Layer::Bottom);
+        self.keep(cx, |m| &mut m.centres, CENTRE, middle, CentreView::new);
     }
 
     /// Keeps one surface of a kind for every monitor, and none for monitors
@@ -215,7 +220,7 @@ impl Model {
         cx: &mut Context<Self>,
         pick: fn(&mut Model) -> &mut HashMap<String, Option<WindowHandle<V>>>,
         prefix: &'static str,
-        (anchor, room, width): (Anchor, Option<f32>, f32),
+        (anchor, room, size, layer): (Anchor, Option<f32>, (f32, f32), Layer),
         make: fn(Entity<Model>, String, &mut Context<V>) -> V,
     ) {
         let names: Vec<String> = self.state.monitors.iter().map(|m| m.name.clone()).collect();
@@ -235,12 +240,13 @@ impl Model {
             pick(self).insert(name.clone(), None);
             let (model, of) = (cx.entity(), name.clone());
             let keeper = model.clone();
-            let side = if anchor == Anchor::TOP { 0.0 } else { 12.0 };
+            let side = if anchor.intersects(Anchor::LEFT | Anchor::RIGHT) { 12.0 } else { 0.0 };
+            let below = if anchor.contains(Anchor::TOP) { TOP } else { 0.0 };
             let surface = Surface {
                 name: &format!("{prefix}{name}"),
-                size: (width, PILL_HEIGHT),
-                below: TOP,
-                layer: Layer::Top,
+                size,
+                below,
+                layer,
                 keys: false,
                 room,
                 anchor,
@@ -489,6 +495,7 @@ fn main() {
             pills: HashMap::new(),
             workspaces: HashMap::new(),
             statuses: HashMap::new(),
+            centres: HashMap::new(),
             panel: None,
             panel_anchor: Anchor::TOP,
             drop: None,

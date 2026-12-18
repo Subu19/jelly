@@ -189,6 +189,8 @@ pub struct Config {
     pub power_menu: String,
     /// Our own bar, launcher and notifications.
     pub shell: bool,
+    /// On an empty workspace the master comes down to the middle.
+    pub centre: bool,
     /// Commands that run when the session starts.
     pub startup: Vec<String>,
     /// Apps that float, by app id or title, with `*` for any text. Added to
@@ -228,6 +230,7 @@ struct File {
     launcher: String,
     power_menu: String,
     shell: bool,
+    centre: bool,
     startup: Vec<String>,
     float: Vec<String>,
     gpu: Option<PathBuf>,
@@ -254,6 +257,7 @@ impl Default for File {
             launcher: "rofi -show drun".into(),
             power_menu: POWER_MENU.into(),
             shell: true,
+            centre: true,
             startup: Vec::new(),
             float: Vec::new(),
             gpu: None,
@@ -473,6 +477,7 @@ impl Config {
             launcher: file.launcher,
             power_menu: file.power_menu,
             shell: file.shell,
+            centre: file.centre,
             startup: file.startup,
             float: file.float,
             gpu: file.gpu,

@@ -82,6 +82,14 @@ three fingers up show all of them.
 
 Pictures go to `~/Pictures` and the clipboard.
 
+## The master in the middle
+
+On an empty workspace the pill's glass comes down to the middle of the
+screen with the time and date, and small drops orbit it, touching it now and
+then. Typing anything searches; a click on it does too. It stops moving
+twelve seconds after the last thing you do, so an idle desktop draws
+nothing. Turn it off with `centre = false`.
+
 ## Goo lab
 
 The island is becoming the master blob that every menu and control splits
