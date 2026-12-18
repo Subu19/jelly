@@ -731,10 +731,8 @@ impl Stage {
             actor.alpha.target = shows;
             let goal = actor.via.unwrap_or(actor.target);
             let moves = actor.rect.step(goal, center, size, dt) || actor.via.is_some();
-            let shifts = moves
-                | actor.radius.step(radius, FADE, dt)
-                | fades
-                | actor.content.step(dt);
+            let shifts =
+                moves | actor.radius.step(radius, FADE, dt) | fades | actor.content.step(dt);
             let shades = actor.focus.step(dt);
             if shifts {
                 self.shifting_on.insert(actor.output);
