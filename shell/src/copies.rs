@@ -1,8 +1,9 @@
-//! Remembers what was copied, text and pictures, and puts it back on the
+//! Remembers what was copied, text, pictures and files, and puts it back on the
 //! clipboard when asked. What an app copied stays there after the app has
 //! closed. Nothing is written to disk.
 
 use std::{
+    borrow::Cow,
     io::{Read, Write},
     os::{
         fd::{AsFd, AsRawFd},
@@ -24,7 +25,10 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_source_v1::{self as source, ZwlrDataControlSourceV1},
 };
 
-use crate::link::{News, Teller};
+use crate::{
+    fileops::clip::{self, FileCopy},
+    link::{News, Teller},
+};
 
 /// Longer texts are not worth a place in the list.
 const MOST_TEXT: u64 = 100_000;
@@ -48,7 +52,12 @@ const OURS: &str = "application/x-jelly-copy";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Copy {
     Text(String),
-    Image { picture: Arc<gpui::Image>, kind: String },
+    Image {
+        picture: Arc<gpui::Image>,
+        kind: String,
+    },
+    /// Files copied or cut in a file manager.
+    Files(FileCopy),
 }
 
 impl Copy {
@@ -56,14 +65,16 @@ impl Copy {
     pub fn size(&self) -> Option<(u32, u32)> {
         match self {
             Copy::Image { picture, .. } => png_size(&picture.bytes),
-            Copy::Text(_) => None,
+            Copy::Text(_) | Copy::Files(_) => None,
         }
     }
 
-    fn bytes(&self) -> &[u8] {
+    /// What to send when an app asks for it as `kind`.
+    fn bytes(&self, kind: &str) -> Cow<'_, [u8]> {
         match self {
-            Copy::Text(text) => text.as_bytes(),
-            Copy::Image { picture, .. } => &picture.bytes,
+            Copy::Text(text) => text.as_bytes().into(),
+            Copy::Image { picture, .. } => picture.bytes.as_slice().into(),
+            Copy::Files(files) => clip::bytes(files, kind).into(),
         }
     }
 
@@ -71,6 +82,7 @@ impl Copy {
         match self {
             Copy::Text(_) => TEXT_OFFERS.to_vec(),
             Copy::Image { kind, .. } => vec![kind.as_str()],
+            Copy::Files(_) => clip::OFFERS.to_vec(),
         }
     }
 }
@@ -215,22 +227,30 @@ fn listen(
 }
 
 impl Watcher {
-    fn read(&self, connection: &Connection) -> Option<Copy> {
-        let (offer, kinds) = self.offer.as_ref()?;
-        let kind = pick(kinds)?;
+    /// Reads the offer as one kind.
+    fn receive(&self, connection: &Connection, kind: &str, most: u64) -> Option<Vec<u8>> {
+        let (offer, _) = self.offer.as_ref()?;
         let (ours, its) = UnixStream::pair().ok()?;
         offer.receive(kind.into(), its.as_fd());
         connection.flush().ok()?;
         drop(its);
         // An app that hangs must not stop us forever.
         ours.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-        let text = KINDS.contains(&kind);
-        let most = if text { MOST_TEXT } else { MOST_PICTURE };
         let mut bytes = Vec::new();
         ours.take(most + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > most || bytes.is_empty() {
-            return None;
+        (bytes.len() as u64 <= most && !bytes.is_empty()).then_some(bytes)
+    }
+
+    fn read(&self, connection: &Connection) -> Option<Copy> {
+        let (_, kinds) = self.offer.as_ref()?;
+        // Files first: file managers offer their paths as text too.
+        let files = clip::read(kinds, |kind| self.receive(connection, kind, MOST_TEXT));
+        if let Some(files) = files {
+            return Some(Copy::Files(files));
         }
+        let kind = pick(kinds)?;
+        let text = KINDS.contains(&kind);
+        let bytes = self.receive(connection, kind, if text { MOST_TEXT } else { MOST_PICTURE })?;
         if text {
             let text = String::from_utf8(bytes).ok()?;
             return (!text.trim().is_empty()).then_some(Copy::Text(text));
@@ -339,7 +359,7 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for Watcher {
                 // A slow reader must not hold the clipboard up.
                 let copy = copy.clone();
                 std::thread::spawn(move || {
-                    let _ = std::fs::File::from(fd).write_all(copy.bytes());
+                    let _ = std::fs::File::from(fd).write_all(&copy.bytes(&mime_type));
                 });
             }
             source::Event::Cancelled => {

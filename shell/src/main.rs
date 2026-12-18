@@ -7,6 +7,7 @@ mod bar;
 mod controls;
 mod copies;
 mod device;
+mod fileops;
 mod files;
 mod find;
 mod link;

@@ -505,7 +505,10 @@ impl Desktop {
         }
         let parent = parent.filter(|p| self.windows.contains_key(p));
         let size_hint = size_hint.filter(|(w, h)| *w > 0 && *h > 0);
-        self.windows.insert(id, Window { parent, size_hint, own_size: dialog, rect: None });
+        // One that floats from the start comes at the size it chose, like a
+        // dialog. A tile set afloat later has no size of its own to go by.
+        let own_size = dialog || float;
+        self.windows.insert(id, Window { parent, size_hint, own_size, rect: None });
         if dialog && parent.is_some_and(|p| self.deck_history.contains(&p)) {
             self.deck_history.push(id);
             return;
@@ -1619,8 +1622,14 @@ mod tests {
         d.open(NewWindow { float: true, size_hint: Some((800, 600)), ..new(2) });
         let place = place(&d, 2).unwrap();
         assert_eq!(place.role, Role::Float);
-        assert_eq!((place.rect.w, place.rect.h), (1408, 792));
+        assert_eq!((place.rect.w, place.rect.h), (800, 600), "the size it chose, not ours");
         assert_eq!(d.focused(), Some(w(2)));
+        // Until it has drawn it has ours. More than the screen is cut to it.
+        d.open(NewWindow { float: true, ..new(3) });
+        assert_eq!(self::place(&d, 3).map(|p| (p.rect.w, p.rect.h)), Some((1408, 792)));
+        d.open(NewWindow { float: true, size_hint: Some((9000, 600)), ..new(4) });
+        let wide = self::place(&d, 4).unwrap().rect;
+        assert!(wide.w <= 2560 && wide.h == 600, "{wide:?}");
     }
 
     #[test]

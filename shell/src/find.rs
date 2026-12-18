@@ -183,6 +183,20 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
                         let item = Item { picture, title: "Picture".into(), about, does };
                         (item, "picture image screenshot".into(), 0)
                     }
+                    Copy::Files(files) => {
+                        let name = |p: &std::path::PathBuf| {
+                            p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+                        };
+                        let names: Vec<String> = files.paths.iter().map(name).collect();
+                        let title = match names.as_slice() {
+                            [one] => one.clone(),
+                            _ => format!("{} files", names.len()),
+                        };
+                        let how = if files.cut { "cut" } else { "copied" };
+                        let picture = Picture::Icon(icons::FOLDER);
+                        let item = Item { picture, title, about: format!("{how} · {when}"), does };
+                        (item, format!("files {}", names.join(" ")), 0)
+                    }
                 }
             });
             best(&query, copies)
