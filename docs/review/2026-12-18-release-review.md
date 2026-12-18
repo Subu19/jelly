@@ -30,28 +30,37 @@ setting gone.
 
 ## Fixed on this branch
 
-These were small. Only the `jelly-core` ones were run here; the rest still
-need `cargo test` on the laptop (see the end of this section). Each is one of
+These were small. All tests were then run on the Linux laptop, on this
+branch at `683dbeb` (results below the table). Each is one of
 the numbered findings below.
 
 | | Change | Checked by |
 |---|---|---|
 | 1 | `install.sh` installs the lock screen's PAM file only where its include exists | reading; needs one lock on Ubuntu |
 | 2 | README starts the trial session with `exec` | – |
-| 3 | The watchdog allows 60 s for the first sign of life | unit test, **not yet run** |
-| 4 | Settings no longer treat an unreadable `config.toml` as empty | builds on Linux; **not yet run** |
-| 5 | Wi-Fi and Bluetooth panels show "working…" and what went wrong | unit test, **not yet run** |
-| 6 | Esc right after Enter in the screenshot tool no longer saves | builds on Linux; **not yet run** |
-| 8 | A spring given a non-number recovers; `[goo]` settings are clamped | unit tests, run here |
+| 3 | The watchdog allows 60 s for the first sign of life | unit test, passes |
+| 4 | Settings no longer treat an unreadable `config.toml` as empty | builds; no test of its own |
+| 5 | Wi-Fi and Bluetooth panels show "working…" and what went wrong | unit test, passes |
+| 6 | Esc right after Enter in the screenshot tool no longer saves | builds; no test of its own |
+| 8 | A spring given a non-number recovers; `[goo]` settings are clamped | unit tests, pass |
 | – | `rust-toolchain.toml` names the Rust version the shell needs | – |
 | – | README: what to install to build, more runtime packages, two wrong sentences, pictures | – |
 | – | `CONTRIBUTING.md`, `SECURITY.md` | – |
 
-To check them on the laptop:
+On the laptop (CachyOS, Intel graphics), in a clone of its own so the
+working folder was not touched:
 
-```sh
-cargo test --workspace && (cd shell && cargo test)
-```
+| Suite | Result |
+|---|---|
+| compositor unit tests | 14 passed |
+| whole sessions (`crates/jelly/tests`), with the GPU | 88 passed |
+| `jelly-core` | 126 passed |
+| `jelly-glass`, unit and lens | 16 passed |
+| shell | 52 passed |
+
+Nothing failed. This shows the changes build and break no test. It does
+not show them on screen: nobody has yet looked at the Wi-Fi error line,
+locked and unlocked, or started a slow session.
 
 One CI run was started and then stopped, by choice: checks are done on the
 laptop for now. Before it stopped it showed that the shell with these
@@ -241,7 +250,7 @@ This is not politeness; these are the reasons the project is worth finishing.
 
 In this order. Each step is small.
 
-1. Merge this branch after `cargo test --workspace && (cd shell && cargo test)` passes on the laptop, and one lock and unlock.
+1. Merge this branch. Its tests pass on the laptop. Then look once at each fix on screen: a wrong Wi-Fi password, a lock and unlock, Esc right after Enter in the screenshot tool. Mind commit `3294b4c` on `whole-desktop`, which changes the same Wi-Fi page.
 2. Findings 6 and 7 (screenshot truth, scrolling panels). These are what a first user hits in the first hour.
 3. Finding 10: tag `v0.1.0-rc1`, make the updater follow tags and keep the old program.
 4. One install on a machine that is not yours: another distribution, another GPU (AMD is enough). Fix what that shows. This matters more than any item below.
@@ -266,7 +275,7 @@ Lean: about −200 lines possible from the dead and doubled code listed above, 0
 ## Not checked
 
 - Anything on real hardware: frame times, the glass quality switch, variable refresh, sharpness at scale 1.25 and 1.5, the watchdog's timing.
-- Whether the compositor changes build (they were not compiled anywhere), and whether the library list in the README is complete.
+- Whether the library lists in the README are complete: nothing was built from them.
 - `crates/jelly/src/pane.rs` and `paint.rs` were only searched; `glass-bench.rs` was not read; test bodies were sampled.
 - GPUI's own behaviour (picture caches, input methods): its source was not at hand.
 - `nmcli` leaving a saved profile after a failed join; which password managers leave the clipboard hint out.
