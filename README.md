@@ -40,7 +40,8 @@ Some packages make it complete:
 | Package | For |
 |---|---|
 | `xwayland-satellite` | apps that only know X11 |
-| `xdg-desktop-portal-wlr`, `xdg-desktop-portal-gtk` | sharing the screen, file dialogs |
+| `xdg-desktop-portal`, `pipewire` | sharing the screen (Jelly is the portal's backend for it) |
+| `xdg-desktop-portal-gtk` | file dialogs |
 | `polkit-kde-agent` | asking for your password when a program needs more rights |
 | `brightnessctl`, `wireplumber` | the brightness and volume keys |
 | `networkmanager`, `bluez` | the Wi-Fi and Bluetooth panels (`bluez-utils` only if the bar is not running) |
@@ -144,6 +145,18 @@ leaves. Print still takes the whole screen at once.
 Jelly also answers the desktop portal's screenshot requests, so other tools
 such as Flameshot work too; `dist/flameshot.ini` dresses it in Jelly's
 colours.
+
+## Sharing the screen
+
+Video calls, browsers and recorders (Discord, Firefox, Chromium, OBS) share
+the screen through the desktop portal, and Jelly answers it. A chooser opens
+in the middle with a live picture of every monitor and every window: arrows
+choose, Tab switches between screens and windows, Enter (or a double click)
+shares, Esc cancels. A window is shared whole wherever it is, behind others
+or on another workspace. While anything is shared, a red "Sharing" dot sits
+in the pill; a click on it stops every share. When an app asks to remember
+the choice ("allow restore"), it reconnects later without asking, as long as
+that monitor or an app's window is still there.
 
 ## The island
 

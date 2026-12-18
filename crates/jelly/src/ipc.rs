@@ -7,6 +7,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -67,44 +68,77 @@ pub fn listen(jelly: &mut Jelly) -> Res<Socket> {
 }
 
 fn serve(jelly: &mut Jelly, stream: UnixStream) -> Res<()> {
+    static CONNECTIONS: AtomicU64 = AtomicU64::new(0);
+    let conn = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     stream.set_nonblocking(true)?;
     let mut input = Vec::new();
     let source = Generic::new(stream, Interest::READ, Mode::Level);
     let added = jelly.handle.insert_source(source, move |_, stream, jelly| {
-        let mut stream: &UnixStream = stream;
-        let mut part = [0; 4096];
-        match stream.read(&mut part) {
-            Ok(0) => return Ok(PostAction::Remove),
-            Ok(n) => input.extend_from_slice(&part[..n]),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(_) => return Ok(PostAction::Remove),
+        let action = take_lines(jelly, stream, &mut input, conn);
+        if matches!(action, PostAction::Remove) {
+            // Screens it shares stop with it.
+            jelly.end_casts_of(conn);
         }
-        while let Some(end) = input.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = input.drain(..=end).collect();
-            let reply = match serde_json::from_slice(&line) {
-                Ok(Request::Subscribe) => {
-                    let Ok(copy) = stream.try_clone() else { return Ok(PostAction::Remove) };
-                    let shell = jelly.options.test || jelly.is_shell_process(&copy);
-                    jelly.listeners.push((copy, shell));
-                    (jelly.told, jelly.state_changed) = (None, true);
-                    continue;
-                }
-                Ok(request) => jelly.answer(request),
-                Err(error) => Reply::Error(error.to_string()),
-            };
-            let Ok(mut reply) = serde_json::to_vec(&reply) else {
-                return Ok(PostAction::Remove);
-            };
-            reply.push(b'\n');
-            // Whoever does not read its replies is dropped, not waited for.
-            if stream.write_all(&reply).is_err() {
-                return Ok(PostAction::Remove);
-            }
-        }
-        Ok(if input.len() > MAX_LINE { PostAction::Remove } else { PostAction::Continue })
+        Ok(action)
     });
     added.map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Answers what came on a connection. `Remove`: it is over.
+fn take_lines(
+    jelly: &mut Jelly,
+    stream: &UnixStream,
+    input: &mut Vec<u8>,
+    conn: u64,
+) -> PostAction {
+    let mut stream: &UnixStream = stream;
+    let mut part = [0; 4096];
+    match stream.read(&mut part) {
+        Ok(0) => return PostAction::Remove,
+        Ok(n) => input.extend_from_slice(&part[..n]),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+        Err(_) => return PostAction::Remove,
+    }
+    while let Some(end) = input.iter().position(|byte| *byte == b'\n') {
+        let line: Vec<u8> = input.drain(..=end).collect();
+        let reply = match serde_json::from_slice(&line) {
+            Ok(Request::Subscribe) => {
+                let Ok(copy) = stream.try_clone() else { return PostAction::Remove };
+                let shell = jelly.options.test || jelly.is_shell_process(&copy);
+                jelly.listeners.push((copy, shell));
+                (jelly.told, jelly.state_changed) = (None, true);
+                continue;
+            }
+            Ok(Request::Cast { target, cursor }) => {
+                let Ok(copy) = stream.try_clone() else { return PostAction::Remove };
+                // The user chose what to share in the shell's dialog;
+                // nobody else may start a share behind their back.
+                if !jelly.options.test && !jelly.is_shell_process(&copy) {
+                    Reply::Error("only Jelly's shell shares screens".into())
+                } else if jelly.lock.is_some() {
+                    Reply::Error("the screen is locked".into())
+                } else {
+                    match jelly.start_cast(target, cursor, conn, copy) {
+                        // The answer comes once PipeWire has the stream.
+                        Ok(()) => continue,
+                        Err(error) => Reply::Error(format!("cannot share the screen: {error}")),
+                    }
+                }
+            }
+            Ok(request) => jelly.answer(request),
+            Err(error) => Reply::Error(error.to_string()),
+        };
+        let Ok(mut reply) = serde_json::to_vec(&reply) else {
+            return PostAction::Remove;
+        };
+        reply.push(b'\n');
+        // Whoever does not read its replies is dropped, not waited for.
+        if stream.write_all(&reply).is_err() {
+            return PostAction::Remove;
+        }
+    }
+    if input.len() > MAX_LINE { PostAction::Remove } else { PostAction::Continue }
 }
 
 /// App id and title.
@@ -127,7 +161,7 @@ impl Jelly {
         if self.lock.is_some()
             && match &request {
                 Request::Action(action) => !harmless(action),
-                request => matches!(request, Request::FocusWindow(_)),
+                request => matches!(request, Request::FocusWindow(_) | Request::Thumbnails(_)),
             }
         {
             return Reply::Error("the screen is locked".into());
@@ -191,6 +225,10 @@ impl Jelly {
             }
             Request::ScreenshotPart { monitor, part } => {
                 self.screenshot_part(&monitor, part);
+                Reply::Ok
+            }
+            Request::Thumbnails(width) => {
+                self.thumbnails(width);
                 Reply::Ok
             }
             Request::Key { code, pressed } if testing => {
@@ -368,6 +406,7 @@ pub fn send(words: &[String]) -> Res<()> {
         Reply::Outputs(outputs) => println!("{}", serde_json::to_string_pretty(&outputs)?),
         Reply::Perf(perf) => println!("{}", serde_json::to_string_pretty(&perf)?),
         Reply::Version(version) => println!("{version}"),
+        Reply::Cast(info) => println!("{}", serde_json::to_string_pretty(&info)?),
     }
     Ok(())
 }

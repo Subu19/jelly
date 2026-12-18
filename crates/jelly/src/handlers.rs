@@ -174,6 +174,7 @@ impl CompositorHandler for Jelly {
             return;
         }
         let root = root_of(surface);
+        self.cast_committed(&root);
         self.window_committed(&root);
         self.layer_committed(&root);
         if self.is_visible(&root) {
