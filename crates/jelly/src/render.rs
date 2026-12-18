@@ -47,6 +47,8 @@ pub enum Redraw {
 pub struct Perf {
     pub frames: u64,
     pub missed: u64,
+    pub missed_moving: u64,
+    pub stalls: u64,
     cpu_ms: VecDeque<f32>,
     gpu_ms: VecDeque<f32>,
     /// The GPU does not keep up with the motion.
@@ -271,6 +273,7 @@ impl Jelly {
 
     /// The last picture is on screen and the next one can be drawn.
     pub fn frame_done(&mut self, id: jelly_core::desktop::OutputId) {
+        let moving = self.moving;
         let Some(screen) = self.screens.iter_mut().find(|screen| screen.id == id) else { return };
         let again = matches!(screen.redraw, Redraw::Waiting { again: true } | Redraw::Queued);
         if again
@@ -278,6 +281,7 @@ impl Jelly {
             && since.elapsed() > refresh_time(&screen.output) * 3 / 2
         {
             self.perf.missed += 1;
+            self.perf.missed_moving += u64::from(moving);
         }
         screen.flip_since = None;
         screen.redraw = if again { Redraw::Queued } else { Redraw::Idle };

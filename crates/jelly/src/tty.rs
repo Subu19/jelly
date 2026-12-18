@@ -70,6 +70,9 @@ type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
 type Frame = Option<OutputPresentationFeedback>;
 
+/// Hearing of a new frame this much after it was shown counts as a stall:
+/// at 165 Hz it is a third of the time there is to draw the next one.
+const STALL: Duration = Duration::from_millis(2);
 const FORMATS: [Fourcc; 4] =
     [Fourcc::Abgr2101010, Fourcc::Argb2101010, Fourcc::Abgr8888, Fourcc::Argb8888];
 
@@ -654,6 +657,14 @@ impl Jelly {
 
     fn on_vblank(&mut self, node: DrmNode, crtc: crtc::Handle, when: Option<DrmEventMetadata>) {
         let now = self.clock.now();
+        // The display said when the frame came; how long ago is that?
+        let shown = when.as_ref().and_then(|when| match when.time {
+            DrmEventTime::Monotonic(time) if time > Duration::ZERO => Some(time),
+            _ => None,
+        });
+        if shown.is_some_and(|shown| Duration::from(now).saturating_sub(shown) > STALL) {
+            self.perf.stalls += 1;
+        }
         let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) else { return };
         let Some(monitor) = card.monitors.get_mut(&crtc) else { return };
         let id = monitor.id;
