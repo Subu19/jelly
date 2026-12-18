@@ -1,5 +1,5 @@
-//! The panel that takes the keys: launcher, power, copied text, emoji and
-//! earlier notifications. All are a line to type in and a list.
+//! The panels to search: launcher, copied text and emoji. A line to type
+//! in and a list.
 
 use gpui::{
     ClipboardItem, Context, Entity, FocusHandle, KeyDownEvent, SharedString, Size, Subscription,
@@ -13,8 +13,6 @@ use jelly_core::{
 use crate::{
     Model,
     find::{self, Do, Item, Picture, Sources},
-    notices::Closed,
-    radio::Job,
     theme::{color, icon, icons, ink, quiet},
 };
 
@@ -23,11 +21,8 @@ const ROW: f32 = 46.0;
 
 /// Five things to do with the power, and a list of any length otherwise.
 pub fn size(panel: Panel) -> (f32, f32) {
-    let rows = match panel {
-        Panel::Sound => 6,
-        _ => ROWS,
-    };
-    (640.0, 64.0 + rows as f32 * ROW + 48.0)
+    let _ = panel;
+    (640.0, 64.0 + ROWS as f32 * ROW + 48.0)
 }
 
 pub struct PanelView {
@@ -39,8 +34,6 @@ pub struct PanelView {
     /// The first row on screen.
     top: usize,
     focus: FocusHandle,
-    /// The network whose password is being typed.
-    asking: Option<String>,
     _seen: Subscription,
 }
 
@@ -56,17 +49,8 @@ impl PanelView {
         // Apps can still be loading, and a notice can come in.
         let seen = cx.observe(&model, |view, _, cx| view.search(cx));
         let (typed, items) = (String::new(), Vec::new());
-        let mut view = PanelView {
-            model,
-            panel,
-            typed,
-            items,
-            chosen: 0,
-            top: 0,
-            focus,
-            asking: None,
-            _seen: seen,
-        };
+        let mut view =
+            PanelView { model, panel, typed, items, chosen: 0, top: 0, focus, _seen: seen };
         view.search(cx);
         view
     }
@@ -75,7 +59,6 @@ impl PanelView {
         let (w, h) = size(panel);
         window.resize(Size::new(px(w), px(h)));
         self.panel = panel;
-        self.asking = None;
         self.typed.clear();
         self.choose(0);
         // Called while the model is being changed, so it reads it later.
@@ -91,26 +74,10 @@ impl PanelView {
             used: &|app| model.used(app),
             windows: &model.state.windows,
             copies: &model.copies,
-            notices: &model.past,
-            radios: &model.radios,
             system: &model.system,
-            quiet: model.quiet,
         };
-        let items = match self.asking {
-            Some(_) => Vec::new(),
-            None => find::items(self.panel, &self.typed, &from),
-        };
+        let items = find::items(self.panel, &self.typed, &from);
         if items != self.items {
-            // Never start on a switch or a connection: Enter would cut it.
-            let joins = |item: &Item| match &item.does {
-                Do::Radio(Job::Join { .. } | Job::Connect(_)) | Do::Password(_) => true,
-                _ => false,
-            };
-            let fresh = self.typed.is_empty() && self.chosen == 0;
-            let radio = matches!(self.panel, Panel::Wifi | Panel::Bluetooth);
-            if fresh && radio {
-                self.chosen = items.iter().position(joins).unwrap_or(items.len().saturating_sub(1));
-            }
             self.items = items;
             self.choose(self.chosen);
             cx.notify();
@@ -135,32 +102,6 @@ impl PanelView {
         let held = event.keystroke.modifiers;
         let count = self.items.len();
         let next = |by: usize| (self.chosen + by) % count.max(1);
-        if let Some(ssid) = self.asking.clone() {
-            match key {
-                "escape" => {
-                    self.asking = None;
-                    return self.change(String::new(), cx);
-                }
-                "enter" | "return" => {
-                    let password = Some(std::mem::take(&mut self.typed));
-                    let job = Job::Join { ssid, password };
-                    self.model.update(cx, |model, _| model.radio(job));
-                    self.asking = None;
-                    return self.change(String::new(), cx);
-                }
-                _ => {}
-            }
-        }
-        // Left and right change the volume in the sound panel.
-        let step = match key {
-            "left" => Some("5%-"),
-            "right" => Some("5%+"),
-            _ => None,
-        };
-        if let Some(step) = step.filter(|_| self.panel == Panel::Sound) {
-            let command = format!("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ {step}");
-            return self.model.update(cx, |model, _| model.change(command));
-        }
         match key {
             "escape" => return window.remove_window(),
             "enter" | "return" => return self.run(self.chosen, window, cx),
@@ -207,30 +148,8 @@ impl PanelView {
     fn run(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.items.get(at).cloned() else { return };
         match item.does {
-            Do::Radio(job) => {
-                return self.model.update(cx, |model, cx| {
-                    model.radio(job);
-                    cx.notify();
-                });
-            }
-            Do::Password(ssid) => {
-                self.asking = Some(ssid);
-                return self.change(String::new(), cx);
-            }
             Do::Change(command) => {
                 return self.model.update(cx, |model, _| model.change(command));
-            }
-            Do::Quiet => {
-                return self.model.update(cx, |model, cx| {
-                    model.quiet = !model.quiet;
-                    cx.notify();
-                });
-            }
-            Do::ClearNotices => {
-                return self.model.update(cx, |model, cx| {
-                    model.past.clear();
-                    cx.notify();
-                });
             }
             _ => {}
         }
@@ -251,14 +170,7 @@ impl PanelView {
                 Do::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
                 Do::Lock => requests.act(Action::Lock),
                 Do::LogOut => requests.act(Action::Quit),
-                Do::Notice(id) => {
-                    let notice = model.past.iter().find(|notice| notice.id == id);
-                    let mut keys = notice.into_iter().flat_map(|notice| &notice.actions);
-                    let key = keys.find(|(key, _)| key == "default").map(|(key, _)| key.clone());
-                    model.past.retain(|notice| notice.id != id);
-                    model.close_notice(id, key, Closed::Dismissed, cx);
-                }
-                Do::Radio(_) | Do::Password(_) | Do::Change(_) | Do::Quiet | Do::ClearNotices => {}
+                Do::Change(_) => {}
             }
         });
         window.remove_window();
@@ -321,34 +233,17 @@ impl Render for PanelView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let accent = color(model.state.accent);
-        let radios = model.radios.clone();
         let (sign, ask, hint) = match self.panel {
             Panel::Launcher => {
                 (icons::FIND, "apps, windows, sums", "> run a command      : emoji      6*7 sums")
             }
-            Panel::Power => (icons::POWER, "power", "Esc back"),
             Panel::Clipboard => (icons::COPY, "copied before", "Enter copies it again, then paste"),
             Panel::Emoji => (icons::FIND, "emoji", "Enter copies it, then paste"),
-            Panel::Notices => (icons::BELL, "earlier notifications", "Enter opens it"),
-            Panel::Wifi => (icons::WIFI, "Wi-Fi networks", "Enter joins or leaves"),
-            Panel::Bluetooth => {
-                (icons::BLUETOOTH, "Bluetooth devices", "Enter connects or disconnects")
-            }
-            Panel::Sound => (icons::SPEAKER, "sound", "← → volume      Enter picks it"),
+            // The rest are switches and sliders, in controls.rs.
+            _ => (icons::FIND, "", ""),
         };
-        let asking = self.asking.as_ref().map(|ssid| format!("password for {ssid}"));
-        let ask: SharedString = asking.clone().unwrap_or(ask.into()).into();
-        let hint: SharedString = match (&radios.trouble, radios.busy, &asking) {
-            (_, _, Some(_)) => "Enter joins      Esc back".into(),
-            (_, true, _) => "working…".into(),
-            (Some(trouble), _, _) => trouble.clone().into(),
-            _ => hint.into(),
-        };
-        let shown_text = if self.asking.is_some() {
-            "•".repeat(self.typed.chars().count())
-        } else {
-            self.typed.clone()
-        };
+        let (ask, hint): (SharedString, SharedString) = (ask.into(), hint.into());
+        let shown_text = self.typed.clone();
         let typed = if self.typed.is_empty() {
             div().text_color(quiet().opacity(0.8)).child(ask)
         } else {
@@ -368,24 +263,7 @@ impl Render for PanelView {
             self.items.iter().cloned().enumerate().skip(self.top).take(ROWS).collect();
         let rows: Vec<_> = shown.iter().map(|(at, item)| self.row(*at, item, cx)).collect();
         let nothing = rows.is_empty().then(|| {
-            let radio = matches!(self.panel, Panel::Wifi | Panel::Bluetooth);
-            let missing = match self.panel {
-                Panel::Wifi => radios.wifi.is_none(),
-                _ => radios.bluetooth.is_none(),
-            };
-            let words = if self.asking.is_some() {
-                ""
-            } else if radio && !radios.loaded {
-                "looking…"
-            } else if radio && missing && self.panel == Panel::Wifi {
-                "Wi-Fi is not available"
-            } else if radio && missing {
-                "Bluetooth is not available"
-            } else if self.typed.is_empty() {
-                "nothing here yet"
-            } else {
-                "nothing found"
-            };
+            let words = if self.typed.is_empty() { "nothing here yet" } else { "nothing found" };
             div().px(px(16.0)).py(px(12.0)).text_color(quiet()).child(words)
         });
         div()

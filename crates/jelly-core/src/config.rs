@@ -193,6 +193,8 @@ pub struct Config {
     pub centre: bool,
     /// The pointer in the top left corner opens the overview.
     pub hot_corner: bool,
+    /// Warmer colours in the evening and at night.
+    pub night_light: bool,
     /// Commands that run when the session starts.
     pub startup: Vec<String>,
     /// Apps that float, by app id or title, with `*` for any text. Added to
@@ -234,6 +236,7 @@ struct File {
     shell: bool,
     centre: bool,
     hot_corner: bool,
+    night_light: bool,
     startup: Vec<String>,
     float: Vec<String>,
     gpu: Option<PathBuf>,
@@ -262,6 +265,7 @@ impl Default for File {
             shell: true,
             centre: true,
             hot_corner: true,
+            night_light: false,
             startup: Vec::new(),
             float: Vec::new(),
             gpu: None,
@@ -483,6 +487,7 @@ impl Config {
             shell: file.shell,
             centre: file.centre,
             hot_corner: file.hot_corner,
+            night_light: file.night_light,
             startup: file.startup,
             float: file.float,
             gpu: file.gpu,

@@ -31,6 +31,8 @@ pub struct Centre {
     /// How much it moves, 0 asleep to 1 awake.
     life: f32,
     shown: bool,
+    /// What plays now: bass to treble, 0 to 1.
+    beat: [f32; 4],
 }
 
 impl Centre {
@@ -45,6 +47,7 @@ impl Centre {
             awake: AWAKE,
             life: 1.0,
             shown: false,
+            beat: [0.0; 4],
         }
     }
 
@@ -75,6 +78,18 @@ impl Centre {
         let slept = self.shown && self.awake == 0.0;
         self.awake = AWAKE;
         slept
+    }
+
+    /// The music, as four bands from bass to treble. True if it was asleep
+    /// and needs a frame to start again.
+    pub fn hear(&mut self, beat: [f32; 4]) -> bool {
+        self.beat = beat.map(|b| b.clamp(0.0, 1.0));
+        let loud = self.beat.iter().any(|b| *b > 0.03);
+        loud && self.poke()
+    }
+
+    fn playing(&self) -> bool {
+        self.beat.iter().any(|b| *b > 0.03)
     }
 
     /// True if it changed.
@@ -118,12 +133,15 @@ impl Centre {
             self.shown = false;
             return false;
         }
+        if self.playing() {
+            self.awake = AWAKE;
+        }
         self.awake = (self.awake - dt).max(0.0);
         let life = if self.awake > 0.0 { 1.0 } else { 0.0 };
         let was = self.life;
         self.life = approach(self.life, life, dt * 0.8);
         self.time += dt * self.life;
-        moving || self.life != was || self.life > 0.0 && self.out > 0.0
+        moving || self.life != was || self.life > 0.0 && self.out > 0.0 || self.playing()
     }
 
     pub fn shapes(&self) -> Vec<GlassShape> {
@@ -132,8 +150,8 @@ impl Centre {
         }
         let mut master = self.master.shape();
         let t = self.time;
-        // Breathing: a slow swell.
-        let breath = 1.0 + 0.035 * (t * 1.3).sin() * self.out;
+        // Breathing: a slow swell, and the bass pushes it out.
+        let breath = 1.0 + (0.035 * (t * 1.3).sin() + 0.12 * self.beat[0]) * self.out;
         master.half = master.half.map(|h| h * breath);
         master.radius *= breath;
         let r = master.half[0].min(master.half[1]);
@@ -144,8 +162,11 @@ impl Centre {
             let angle = t * 0.32 + i * TAU / DROPS as f32;
             // Now and then a drop dips in to touch the master.
             let reach = r + DROP_RADIUS + 22.0 + 20.0 * (t * 0.7 + i * 1.9).sin();
-            let reach = reach * ease;
-            let size = DROP_RADIUS * (0.4 + 0.6 * ease) * (1.0 + 0.12 * (t * 2.1 + i).sin());
+            // Each drop dances to its own band.
+            let band = self.beat[i as usize % 4];
+            let reach = (reach + 30.0 * band) * ease;
+            let size =
+                DROP_RADIUS * (0.4 + 0.6 * ease) * (1.0 + 0.12 * (t * 2.1 + i).sin() + 0.35 * band);
             let [x, y] = master.center;
             shapes.push(GlassShape {
                 center: [x + angle.cos() * reach, y + angle.sin() * reach],
@@ -266,5 +287,29 @@ mod tests {
         }
         assert!(near < DROP_FUSE * 0.5, "fuses with it: {near}");
         assert!(far > DROP_FUSE, "and lets go: {far}");
+    }
+
+    #[test]
+    fn music_makes_it_swell_and_keeps_it_awake() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 30.0);
+        assert!(!centre.step(DT), "asleep");
+        let still = centre.shapes();
+        assert!(centre.hear([1.0, 0.8, 0.6, 0.4]), "the music wakes it");
+        assert!(centre.step(DT));
+        let loud = centre.shapes();
+        assert!(loud[0].half[0] > still[0].half[0] * 1.05, "the master swells");
+        let dist = |s: &[GlassShape], i: usize| {
+            let [x, y] = s[i].center;
+            let [cx, cy] = s[0].center;
+            ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
+        };
+        assert!(dist(&loud, 1) > dist(&still, 1), "the drops are thrown out");
+        run(&mut centre, 30.0);
+        assert!(centre.step(DT), "it stays awake while it plays");
+        centre.hear([0.0; 4]);
+        run(&mut centre, 30.0);
+        assert!(!centre.step(DT), "quiet again, it sleeps");
     }
 }

@@ -18,9 +18,87 @@ pub struct System {
     pub sinks: Vec<Sink>,
     /// 0 to 1, and muted.
     pub volume: Option<(f32, bool)>,
-    pub mic_muted: Option<bool>,
     /// By name, and the one in use.
     pub profiles: Vec<(String, bool)>,
+    /// 0 to 1, and muted.
+    pub mic: Option<(f32, bool)>,
+    /// Apps playing sound now.
+    pub streams: Vec<Stream>,
+    /// The screen, 0 to 1.
+    pub brightness: Option<f32>,
+    /// "3 h 20 min left", "full in 40 min".
+    pub battery_left: Option<String>,
+}
+
+/// An app playing sound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stream {
+    pub id: u32,
+    pub name: String,
+    /// 0 to 1.
+    pub level: f32,
+    pub muted: bool,
+}
+
+/// `pactl -f json list sink-inputs`.
+pub fn streams(json: &str) -> Vec<Stream> {
+    let Ok(serde_json::Value::Array(all)) = serde_json::from_str(json) else { return Vec::new() };
+    let read = |v: &serde_json::Value| -> Option<Stream> {
+        let props = &v["properties"];
+        // Loopbacks and virtual cables are not apps.
+        if props["node.virtual"] == "true" {
+            return None;
+        }
+        let name = ["application.name", "media.name", "node.name"]
+            .iter()
+            .find_map(|key| props[key].as_str().filter(|name| !name.is_empty()))?;
+        let channels = v["volume"].as_object()?;
+        let percent: Vec<f32> = channels
+            .values()
+            .filter_map(|c| c["value_percent"].as_str()?.trim_end_matches('%').parse().ok())
+            .collect();
+        let level = percent.iter().copied().fold(0.0, f32::max) / 100.0;
+        let muted = v["mute"].as_bool().unwrap_or(false);
+        Some(Stream { id: v["index"].as_u64()? as u32, name: name.to_string(), level, muted })
+    };
+    all.iter().filter_map(read).collect()
+}
+
+/// Hours and minutes from what is left and how fast it goes.
+pub fn time_left(now: f64, full: f64, rate: f64, charging: bool) -> Option<String> {
+    if rate <= 0.0 || now <= 0.0 {
+        return None;
+    }
+    let hours = if charging { (full - now).max(0.0) } else { now } / rate;
+    if hours > 48.0 {
+        return None;
+    }
+    let minutes = (hours * 60.0).round() as u32;
+    let span = match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    };
+    Some(if charging { format!("full in {span}") } else { format!("{span} left") })
+}
+
+fn battery_left() -> Option<String> {
+    let folder = std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().find(|entry| {
+        std::fs::read_to_string(entry.path().join("type")).is_ok_and(|t| t.trim() == "Battery")
+    })?;
+    let read = |name: &str| -> Option<f64> {
+        std::fs::read_to_string(folder.path().join(name)).ok()?.trim().parse().ok()
+    };
+    let status = std::fs::read_to_string(folder.path().join("status")).unwrap_or_default();
+    let charging = status.trim() == "Charging";
+    if status.trim() == "Full" {
+        return Some("full".into());
+    }
+    let (now, full, rate) = match read("energy_now") {
+        Some(now) => (now, read("energy_full")?, read("power_now")?),
+        None => (read("charge_now")?, read("charge_full")?, read("current_now")?),
+    };
+    time_left(now, full, rate, charging)
 }
 
 /// The outputs in `wpctl status`.
@@ -82,12 +160,17 @@ pub fn refresh(tell: Teller) {
             sinks: sinks(&status),
             volume: output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
                 .and_then(|t| volume(&t)),
-            mic_muted: output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
-                .and_then(|t| volume(&t))
-                .map(|(_, muted)| muted),
             profiles: output("powerprofilesctl", &["list"])
                 .map(|t| profiles(&t))
                 .unwrap_or_default(),
+            mic: output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
+                .and_then(|t| volume(&t)),
+            streams: output("pactl", &["-f", "json", "list", "sink-inputs"])
+                .map(|t| streams(&t))
+                .unwrap_or_default(),
+            brightness: output("brightnessctl", &["-m"])
+                .and_then(|t| crate::device::brightness(&t)),
+            battery_left: battery_left(),
         };
         let _ = tell.unbounded_send(News::System(system));
     });
@@ -164,5 +247,30 @@ Video
         );
         let bad = ":\n* :\n  evil;rm -rf ~:\n  $(x):\n";
         assert!(profiles(bad).is_empty(), "only plain names");
+    }
+
+    #[test]
+    fn reads_the_apps_playing() {
+        let json = r#"[{"index":37,"mute":false,"volume":{"front-left":{"value_percent":"100%"}},
+            "properties":{"node.virtual":"true","media.name":"Virtual Source output"}},
+          {"index":1321,"mute":true,"volume":{"front-left":{"value_percent":"40%"},"front-right":{"value_percent":"55%"}},
+            "properties":{"application.name":"Firefox","media.name":"Video"}}]"#;
+        let found = streams(json);
+        assert_eq!(found, [Stream { id: 1321, name: "Firefox".into(), level: 0.55, muted: true }]);
+        assert!(streams("not json").is_empty());
+    }
+
+    #[test]
+    fn says_how_long_the_battery_lasts() {
+        assert_eq!(
+            time_left(3_000_000.0, 5_000_000.0, 900_000.0, false).as_deref(),
+            Some("3 h 20 min left")
+        );
+        assert_eq!(
+            time_left(4_000_000.0, 5_000_000.0, 1_500_000.0, true).as_deref(),
+            Some("full in 40 min")
+        );
+        assert_eq!(time_left(3_000_000.0, 5_000_000.0, 0.0, false), None, "not draining");
+        assert_eq!(time_left(3_000_000.0, 5_000_000.0, 1.0, false), None, "nonsense rate");
     }
 }

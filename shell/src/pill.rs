@@ -23,12 +23,14 @@ pub struct PillView {
     model: Entity<Model>,
     monitor: String,
     _seen: Subscription,
+    _heard: Subscription,
 }
 
 impl PillView {
     pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        PillView { model, monitor, _seen: seen }
+        let heard = cx.observe(&model.read(cx).audio.clone(), |_, _, cx| cx.notify());
+        PillView { model, monitor, _seen: seen, _heard: heard }
     }
 }
 
@@ -74,6 +76,7 @@ fn short(text: &str, most: usize) -> SharedString {
 impl Render for PillView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
+        let levels = model.audio.read(cx).0;
         let accent = color(model.state.accent);
         let Some(monitor) = model.state.monitors.iter().find(|m| m.name == self.monitor) else {
             return div();
@@ -86,7 +89,7 @@ impl Render for PillView {
             let playing = model.track.as_ref().filter(|track| track.playing);
             let row = row.children(playing.map(|track| {
                 let words = div().text_color(quiet()).child(short(&track.title, 28));
-                let note = icon(icons::NOTE, 16.0, accent);
+                let note = crate::theme::meter(levels, accent, 16.0);
                 div().flex().items_center().gap(px(5.0)).child(note).child(words)
             }));
             let row = row.children((model.state.deck > 0).then(|| {

@@ -137,6 +137,18 @@ impl Jelly {
                 self.act(&action);
                 Reply::Ok
             }
+            Request::Beat(beat) => {
+                let mut woke = false;
+                for island in self.islands.values_mut() {
+                    woke |= island.centre.hear(beat);
+                }
+                // Only worth a frame where the master shows.
+                let shown = self.islands.values().any(|island| island.centre.shown());
+                if woke || shown && beat.iter().any(|b| *b > 0.0) {
+                    self.queue_redraw();
+                }
+                Reply::Ok
+            }
             Request::FocusWindow(id) => {
                 let id = WindowId(id);
                 if self.win(id).is_none() {

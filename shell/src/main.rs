@@ -2,18 +2,20 @@
 //! below is the compositor's work, which also decides what is where.
 
 mod apps;
+mod audio;
 mod bar;
+mod controls;
 mod copies;
 mod device;
 mod find;
 mod link;
 mod media;
 mod notices;
+mod pages;
 mod panel;
 mod pill;
 mod radio;
 mod settings;
-mod settings_window;
 mod sum;
 mod system;
 mod theme;
@@ -35,6 +37,7 @@ use jelly_core::{
 use crate::{
     apps::AppEntry,
     bar::{CENTRE_SIZE, CentreView, StatusView, WorkspacesView},
+    controls::ControlView,
     device::{Battery, Flash},
     link::{News, Requests},
     media::Track,
@@ -78,12 +81,35 @@ pub struct Model {
     workspaces: HashMap<String, Option<WindowHandle<WorkspacesView>>>,
     statuses: HashMap<String, Option<WindowHandle<StatusView>>>,
     centres: HashMap<String, Option<WindowHandle<CentreView>>>,
-    panel: Option<WindowHandle<PanelView>>,
+    panel: Option<Open>,
     /// Where the open panel hangs.
     panel_anchor: Anchor,
     drop: Option<WindowHandle<DropView>>,
     panel_opens: bool,
+    /// What plays, in bands: only the pill and the middle watch it.
+    pub audio: Entity<audio::Heard>,
+    listener: audio::Listener,
     drop_opens: bool,
+}
+
+/// The open panel: a list to search, or switches and sliders.
+#[derive(Clone, Copy)]
+enum Open {
+    List(WindowHandle<PanelView>),
+    Controls(WindowHandle<ControlView>),
+}
+
+/// Panels that are switches and sliders rather than a list to search.
+fn controls(panel: Panel) -> bool {
+    matches!(
+        panel,
+        Panel::Wifi
+            | Panel::Bluetooth
+            | Panel::Sound
+            | Panel::Power
+            | Panel::Notices
+            | Panel::Settings
+    )
 }
 
 /// A transparent surface at the top of the screen.
@@ -192,7 +218,20 @@ impl Model {
                 .detach();
                 self.keep_drop(cx);
             }
-            News::Track(track) => self.track = track,
+            News::Track(track) => {
+                let playing = track.as_ref().is_some_and(|track| track.playing);
+                self.listener.set(playing, &self.tell);
+                self.track = track;
+            }
+            // Thirty times a second: it skips the rest of the shell.
+            News::Audio(levels) => {
+                let pair = |i: usize| (levels[i * 2] + levels[i * 2 + 1]) / 2.0;
+                self.requests.send(jelly_core::ipc::Request::Beat(std::array::from_fn(pair)));
+                return self.audio.update(cx, |heard, cx| {
+                    heard.0 = levels;
+                    cx.notify();
+                });
+            }
             News::Notice(notice) => self.add_notice(notice, cx),
             News::CloseNotice(id) => self.close_notice(id, None, Closed::Asked, cx),
             News::Copied(text) => {
@@ -268,6 +307,15 @@ impl Model {
     }
 
     /// Changes sound or power; the lists come again when it is done.
+    /// Reads again what a page of the settings shows.
+    pub fn refresh_for(&mut self, page: usize, _: &mut Context<Self>) {
+        match page {
+            1 | 2 => radio::refresh(self.tell.clone()),
+            3 | 4 | 6 => system::refresh(self.tell.clone()),
+            _ => {}
+        }
+    }
+
     pub fn change(&mut self, command: String) {
         system::change(command, self.tell.clone());
     }
@@ -279,10 +327,10 @@ impl Model {
     }
 
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        if matches!(panel, Panel::Wifi | Panel::Bluetooth) {
+        if matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Settings) {
             radio::refresh(self.tell.clone());
         }
-        if matches!(panel, Panel::Sound | Panel::Power) {
+        if matches!(panel, Panel::Sound | Panel::Power | Panel::Settings) {
             system::refresh(self.tell.clone());
         }
         // Status panels hang below their icons, the rest below the master.
@@ -295,12 +343,24 @@ impl Model {
         // The compositor closes it, so an open one only changes, unless it
         // must hang elsewhere: then the glass flows across to the new one.
         if let Some(open) = self.panel.take() {
-            if anchor != self.panel_anchor {
-                let _ = open.update(cx, |_, window, _| window.remove_window());
-            } else if open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok() {
+            let shown = match open {
+                _ if anchor != self.panel_anchor => false,
+                Open::List(open) if !controls(panel) => {
+                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
+                }
+                Open::Controls(open) if controls(panel) => {
+                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
+                }
+                _ => false,
+            };
+            if shown {
                 self.panel = Some(open);
                 return;
             }
+            let _ = match open {
+                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
+                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+            };
         }
         if std::mem::replace(&mut self.panel_opens, true) {
             return;
@@ -309,7 +369,7 @@ impl Model {
         let model = cx.entity();
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
-            size: panel::size(panel),
+            size: if controls(panel) { controls::size(panel, &[]) } else { panel::size(panel) },
             below: TOP + PILL_HEIGHT + 14.0,
             layer: Layer::Overlay,
             keys: true,
@@ -317,6 +377,19 @@ impl Model {
             anchor,
             side: if anchor == Anchor::TOP { 0.0 } else { 12.0 },
         };
+        if controls(panel) {
+            let view = {
+                let model = model.clone();
+                move |window: &mut Window, cx: &mut Context<ControlView>| {
+                    ControlView::new(model, panel, window, cx)
+                }
+            };
+            return open(surface, cx, view, move |window, cx| {
+                model.update(cx, |model, _| {
+                    (model.panel, model.panel_opens) = (Some(Open::Controls(window)), false);
+                });
+            });
+        }
         let view = {
             let model = model.clone();
             move |window: &mut Window, cx: &mut Context<PanelView>| {
@@ -325,7 +398,7 @@ impl Model {
         };
         open(surface, cx, view, move |window, cx| {
             model.update(cx, |model, _| {
-                (model.panel, model.panel_opens) = (Some(window), false);
+                (model.panel, model.panel_opens) = (Some(Open::List(window)), false);
             });
         });
     }
@@ -469,9 +542,6 @@ fn used_path() -> Option<PathBuf> {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("settings") {
-        return settings_window::run();
-    }
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("error,jelly_shell=warn,wgpu_hal=off"),
     )
@@ -495,7 +565,9 @@ fn main() {
     let used = used_path().and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     gpui_platform::application().run(move |cx: &mut App| {
-        let model: Entity<Model> = cx.new(|_| Model {
+        let model: Entity<Model> = cx.new(|cx| Model {
+            audio: cx.new(|_| audio::Heard::default()),
+            listener: audio::Listener::default(),
             state: State::default(),
             clock: SharedString::default(),
             battery: None,

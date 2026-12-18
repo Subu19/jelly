@@ -33,6 +33,18 @@ pub fn icon(data: &'static [u8], size: f32, color: Hsla) -> impl IntoElement {
     svg().data(data).size(px(size)).flex_none().text_color(color)
 }
 
+/// Bars that dance to the music: one per band, low to high.
+pub fn meter(levels: [f32; 8], color: Hsla, tall: f32) -> impl IntoElement {
+    use gpui::ParentElement;
+    let mut row = gpui::div().flex().items_center().gap(px(tall / 9.0)).h(px(tall));
+    for level in levels {
+        let height = (tall * (0.18 + 0.82 * level)).max(2.0);
+        row = row
+            .child(gpui::div().w(px(tall / 6.0)).h(px(height)).rounded(px(tall / 12.0)).bg(color));
+    }
+    row
+}
+
 /// A line that ripples as far as the level goes.
 pub fn wave(level: f32, color: Hsla) -> impl IntoElement + Styled {
     canvas(
@@ -85,7 +97,6 @@ pub mod icons {
         MIC_OFF = r#"<path d="M10 2.500c2 2.700 3 4.500 3 6.200a3 3 0 0 1-6 0c0-1.700 1-3.500 3-6.200z"/><path d="M10 14.500v3M3.500 3.500l13 13"/>"#;
         SUN = r#"<path d="M5 12a5 5 0 0 1 10 0"/><path d="M2 15.500c1.300-1.200 2.700-1.200 4 0s2.700 1.200 4 0 2.700-1.200 4 0 2.700 1.200 4 0M10 2.500v2M3.700 5.200l1.300 1.300M16.300 5.200L15 6.500"/>"#;
         PICTURE = r#"<path d="M3 7V5.500A2.500 2.500 0 0 1 5.500 3H7M13 3h1.500A2.500 2.500 0 0 1 17 5.500V7M17 13v1.500a2.500 2.500 0 0 1-2.500 2.500H13M7 17H5.500A2.500 2.500 0 0 1 3 14.500V13M6 11c1.300-1.500 2.700-1.500 4 0s2.700 1.500 4 0"/>"#;
-        NOTE = r#"<path d="M4 12.500V8M8 15V5M12 13V7M16 11.500V9"/>"#;
         DECK = r#"<path d="M6 4h8M4.500 7h11"/><rect x="3" y="10" width="14" height="7" rx="2.500"/>"#;
         LOCK = r#"<path d="M10 3c3 3.600 5 6.300 5 9a5 5 0 0 1-10 0c0-2.700 2-5.400 5-9z"/><path d="M10 11v2.500"/>"#;
         SLEEP = r#"<path d="M3 8c1.200-1.300 2.500-1.300 3.700 0s2.500 1.300 3.700 0 2.400-1.300 3.600 0 2 1.300 3 .4M5 13c1-1 2-1 3 0s2 1 3 0 2-1 3 0"/>"#;

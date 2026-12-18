@@ -73,7 +73,7 @@ fn volume(text: &str) -> Option<(f32, bool)> {
 }
 
 /// Reads `intel_backlight,backlight,1200,25%,4800`.
-fn brightness(text: &str) -> Option<f32> {
+pub fn brightness(text: &str) -> Option<f32> {
     let percent: f32 = text.lines().next()?.split(',').nth(3)?.strip_suffix('%')?.parse().ok()?;
     Some(percent / 100.0)
 }

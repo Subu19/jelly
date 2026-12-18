@@ -34,6 +34,7 @@ pub enum News {
     Apps(Vec<AppEntry>),
     Radio(crate::radio::Radios),
     System(crate::system::System),
+    Audio(crate::audio::Levels),
 }
 
 pub type Teller = UnboundedSender<News>;

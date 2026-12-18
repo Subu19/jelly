@@ -212,18 +212,21 @@ pub const CENTRE_SIZE: f32 = 250.0;
 pub struct CentreView {
     model: Entity<Model>,
     _seen: Subscription,
+    _heard: Subscription,
 }
 
 impl CentreView {
     pub fn new(model: Entity<Model>, _monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        CentreView { model, _seen: seen }
+        let heard = cx.observe(&model.read(cx).audio.clone(), |_, _, cx| cx.notify());
+        CentreView { model, _seen: seen, _heard: heard }
     }
 }
 
 impl Render for CentreView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
+        let levels = model.audio.read(cx).0;
         let accent = color(model.state.accent);
         let date = chrono::Local::now().format("%A %-d %B").to_string();
         let requests = model.requests.clone();
@@ -240,7 +243,7 @@ impl Render for CentreView {
                 .items_center()
                 .gap(px(5.0))
                 .text_color(accent)
-                .child(icon(icons::NOTE, 14.0, accent))
+                .child(crate::theme::meter(levels, accent, 14.0))
                 .child(words)
         });
         let hint =

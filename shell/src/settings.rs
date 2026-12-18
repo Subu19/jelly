@@ -82,6 +82,24 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 get: |c| Current::Number(f64::from(c.corners)),
             },
             Setting {
+                path: &["centre"],
+                label: "The master in the middle",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.centre),
+            },
+            Setting {
+                path: &["hot_corner"],
+                label: "Hot corner",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.hot_corner),
+            },
+            Setting {
+                path: &["night_light"],
+                label: "Night light",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.night_light),
+            },
+            Setting {
                 path: &["gap"],
                 label: "Gap between windows",
                 kind: number(0.0, 32.0, 2.0, true, " px"),
@@ -143,23 +161,6 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
     ),
 ];
 
-/// The group of the setting at `index` in [`all`].
-pub fn group_of(index: usize) -> usize {
-    let mut seen = 0;
-    for (group, (_, settings)) in GROUPS.iter().enumerate() {
-        seen += settings.len();
-        if index < seen {
-            return group;
-        }
-    }
-    GROUPS.len() - 1
-}
-
-/// Where a group starts in [`all`].
-pub fn first_of(group: usize) -> usize {
-    GROUPS.iter().take(group).map(|(_, settings)| settings.len()).sum()
-}
-
 /// Every setting in order, as the list shows them.
 pub fn all() -> impl Iterator<Item = &'static Setting> {
     GROUPS.iter().flat_map(|(_, settings)| settings.iter())
@@ -205,10 +206,6 @@ impl Doc {
         Ok(Doc { doc, config })
     }
 
-    pub fn accent(&self) -> [u8; 3] {
-        self.config.accent
-    }
-
     pub fn text(&self) -> String {
         self.doc.to_string()
     }
@@ -229,26 +226,11 @@ impl Doc {
         }
     }
 
-    /// Moves it one step on, or back with `by` below 0. Keeps the file as
-    /// it was if Jelly would not take the result.
-    pub fn change(&mut self, setting: &Setting, by: i32) -> Result<(), String> {
-        let round = |list: &[&str], now: &str| {
-            let at = list.iter().position(|item| *item == now).map_or(-1, |at| at as i32);
-            let next = if at < 0 && by > 0 { 0 } else { (at + by).rem_euclid(list.len() as i32) };
-            Value::from(list[next as usize])
-        };
-        let value = match ((setting.get)(&self.config), &setting.kind) {
-            (Current::Bool(on), _) => Value::from(!on),
-            (Current::Text(now), Kind::Choice(list) | Kind::Color(list)) => round(list, &now),
-            (Current::Number(n), Kind::Number { min, max, by: step, whole, .. }) => {
-                let next = ((n / step).round() + f64::from(by)) * step;
-                let next = next.clamp(*min, *max);
-                if *whole { Value::from(next as i64) } else { Value::from(next) }
-            }
-            _ => return Err(format!("{} cannot change", setting.label)),
-        };
+    /// Puts a value at a path; keeps the file as it was if Jelly would not
+    /// take it.
+    fn put(&mut self, path: &[&str], value: Value) -> Result<(), String> {
         let before = self.doc.clone();
-        set(&mut self.doc, setting.path, value);
+        set(&mut self.doc, path, value);
         let text = self.doc.to_string();
         match Config::parse(&text, any_key) {
             Ok(config) => {
@@ -263,26 +245,125 @@ impl Doc {
     }
 }
 
+impl Doc {
+    pub fn on(&self, label: &str) -> bool {
+        setting(label).is_some_and(|s| (s.get)(&self.config) == Current::Bool(true))
+    }
+
+    pub fn number(&self, label: &str) -> f64 {
+        match setting(label).map(|s| (s.get)(&self.config)) {
+            Some(Current::Number(n)) => n,
+            _ => 0.0,
+        }
+    }
+
+    pub fn shown_by(&self, label: &str) -> String {
+        setting(label).map(|s| self.shown(s)).unwrap_or_default()
+    }
+
+    /// Where a number is between its least and most, 0 to 1.
+    pub fn level(&self, label: &str) -> f32 {
+        match setting(label).map(|s| &s.kind) {
+            Some(Kind::Number { min, max, .. }) => {
+                ((self.number(label) - min) / (max - min)).clamp(0.0, 1.0) as f32
+            }
+            _ => 0.0,
+        }
+    }
+
+    pub fn set_level(&mut self, label: &str, level: f32) -> Result<(), String> {
+        let Some(s) = setting(label) else { return Err(format!("no {label}")) };
+        let Kind::Number { min, max, by, whole, .. } = s.kind else {
+            return Err(format!("{label} is not a number"));
+        };
+        let raw = min + f64::from(level.clamp(0.0, 1.0)) * (max - min);
+        let value = ((raw / by).round() * by).clamp(min, max);
+        self.put(s.path, if whole { Value::from(value as i64) } else { Value::from(value) })
+    }
+
+    pub fn set_number(&mut self, label: &str, value: f64) -> Result<(), String> {
+        let Some(s) = setting(label) else { return Err(format!("no {label}")) };
+        let whole = matches!(s.kind, Kind::Number { whole: true, .. });
+        self.put(s.path, if whole { Value::from(value as i64) } else { Value::from(value) })
+    }
+
+    fn list(label: &str) -> &'static [&'static str] {
+        match setting(label).map(|s| &s.kind) {
+            Some(Kind::Choice(list) | Kind::Color(list)) => list,
+            _ => &[],
+        }
+    }
+
+    pub fn choice(&self, label: &str) -> usize {
+        let now = self.shown_by(label);
+        Self::list(label).iter().position(|item| *item == now).unwrap_or(0)
+    }
+
+    pub fn set_choice(&mut self, label: &str, at: usize) -> Result<(), String> {
+        let (Some(s), Some(value)) = (setting(label), Self::list(label).get(at)) else {
+            return Err(format!("no {label} {at}"));
+        };
+        self.put(s.path, Value::from(*value))
+    }
+
+    pub fn flip(&mut self, label: &str) -> Result<(), String> {
+        let Some(s) = setting(label) else { return Err(format!("no {label}")) };
+        self.put(s.path, Value::from(!self.on(label)))
+    }
+
+    pub fn colors(&self, label: &str) -> Vec<[u8; 3]> {
+        let rgb = |hex: &&str| {
+            let n = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
+            [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+        };
+        Self::list(label).iter().map(rgb).collect()
+    }
+
+    pub fn scale(&self, monitor: &str) -> f64 {
+        self.config.scale(monitor)
+    }
+
+    pub fn set_scale(&mut self, monitor: &str, scale: f64) -> Result<(), String> {
+        self.put(&["scale", monitor], Value::from(scale))
+    }
+
+    pub fn hints(&self, actions: &[jelly_core::desktop::Action]) -> Vec<(String, &'static str)> {
+        self.config.hints(actions)
+    }
+
+    /// Written beside and moved over it, so Jelly never reads half a file.
+    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        let new = path.with_extension("toml.new");
+        let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+        folder
+            .and_then(|()| std::fs::write(&new, self.text()))
+            .and_then(|()| std::fs::rename(&new, path))
+            .map_err(|error| format!("not saved: {error}"))
+    }
+}
+
+/// A setting by its label.
+pub fn setting(label: &str) -> Option<&'static Setting> {
+    all().find(|s| s.label == label)
+}
+
+/// Where Jelly reads its config: the folder Jelly says, else the usual one.
+pub fn config_path() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if let Some(path) = std::env::var_os("JELLY_CONFIG") {
+        return Some(path.into());
+    }
+    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(home)?;
+    Some(config.join("jelly/config.toml"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn find(label: &str) -> &'static Setting {
         all().find(|s| s.label == label).unwrap()
-    }
-
-    #[test]
-    fn every_setting_has_its_group() {
-        let count = all().count();
-        assert_eq!(group_of(0), 0);
-        assert_eq!(group_of(count - 1), GROUPS.len() - 1);
-        for group in 0..GROUPS.len() {
-            assert_eq!(group_of(first_of(group)), group);
-        }
-        let second = GROUPS[0].1.len();
-        assert_eq!(first_of(1), second);
-        assert_eq!(group_of(second - 1), 0);
-        assert_eq!(group_of(count + 5), GROUPS.len() - 1, "past the end stays in the last");
     }
 
     #[test]
@@ -298,9 +379,9 @@ mod tests {
     fn changes_keep_comments_and_the_rest() {
         let text = "# my setup\nlook = 'solid' # plain\n\n[keys]\n\"Super+Y\" = \"spawn foot\"\n";
         let mut doc = Doc::parse(text).unwrap();
-        doc.change(find("Look"), 1).unwrap();
-        doc.change(find("Tap to click"), 1).unwrap();
-        doc.change(find("Gap between windows"), 1).unwrap();
+        doc.set_choice("Look", 2).unwrap();
+        doc.flip("Tap to click").unwrap();
+        doc.set_number("Gap between windows", 10.0).unwrap();
         let out = doc.text();
         assert!(out.starts_with("# my setup\nlook = \"minimal\" # plain\n"), "{out}");
         assert!(out.contains("\"Super+Y\" = \"spawn foot\""), "{out}");
@@ -311,29 +392,26 @@ mod tests {
     }
 
     #[test]
-    fn numbers_stop_at_their_ends_and_zero_has_a_name() {
-        let mut doc = Doc::parse("[idle]\nlock_after = 5.0\n").unwrap();
-        doc.change(find("Lock after"), -1).unwrap();
-        assert_eq!(doc.shown(find("Lock after")), "never");
-        doc.change(find("Lock after"), -1).unwrap();
-        assert_eq!(doc.shown(find("Lock after")), "never");
-        let mut doc = Doc::parse("jelly = 1.0\n").unwrap();
-        doc.change(find("Jelly"), 1).unwrap();
-        assert_eq!(doc.shown(find("Jelly")), "1");
-    }
-
-    #[test]
-    fn choices_go_round() {
-        let mut doc = Doc::parse("").unwrap();
-        doc.change(find("Look"), -1).unwrap();
-        assert_eq!(doc.shown(find("Look")), "minimal");
-        doc.change(find("Accent"), 1).unwrap();
-        assert_eq!(doc.shown(find("Accent")), "#ff7a8a");
-    }
-
-    #[test]
     fn a_broken_file_is_not_made_worse() {
         assert!(Doc::parse("look = 'shiny'\n").is_err());
         assert!(Doc::parse("look = \n").is_err());
+    }
+
+    #[test]
+    fn sliders_and_choices_write_the_file() {
+        let mut doc = Doc::parse("").unwrap();
+        doc.set_level("Gap between windows", 0.5).unwrap();
+        assert_eq!(doc.shown_by("Gap between windows"), "16 px");
+        assert!(doc.text().contains("gap = 16\n"), "{}", doc.text());
+        doc.set_choice("Look", 2).unwrap();
+        assert_eq!(doc.choice("Look"), 2);
+        assert!(!doc.on("Night light"));
+        doc.flip("Night light").unwrap();
+        assert!(doc.on("Night light"));
+        doc.set_scale("eDP-1", 1.25).unwrap();
+        assert_eq!(doc.scale("eDP-1"), 1.25);
+        assert_eq!(doc.colors("Accent")[0], [0xff, 0xb5, 0x70]);
+        doc.set_number("Lock after", 0.0).unwrap();
+        assert_eq!(doc.shown_by("Lock after"), "never");
     }
 }

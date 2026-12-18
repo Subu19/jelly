@@ -1,0 +1,1020 @@
+//! Panels and settings made of switches, sliders and choices. What they hold
+//! comes from `pages.rs`; this draws it and makes it work with the keys,
+//! the mouse and the touchpad.
+
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+
+use gpui::{
+    Animation, AnimationExt, AnyElement, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent,
+    MouseButton, MouseMoveEvent, Pixels, ScrollEvent, SharedString, Size, Subscription, Window,
+    canvas, div, prelude::*, px,
+};
+use jelly_core::{desktop::Action, ipc::Panel};
+
+use crate::{
+    Model,
+    notices::Closed,
+    pages::{self, Act, Line, Pick, Slide, Tail, World},
+    radio::Job,
+    settings::{self, Doc},
+    theme::{color, icon, ink, quiet},
+};
+
+const PAD: f32 = 14.0;
+pub const SETTINGS_SIZE: (f32, f32) = (840.0, 600.0);
+const NAV: f32 = 72.0;
+const NAV_STEP: f32 = 56.0;
+
+/// A spring that overshoots a little and settles: the jelly in the panels.
+fn jelly(t: f32) -> f32 {
+    let (c1, c3) = (1.4, 2.4);
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+fn soon(ms: u64) -> Animation {
+    Animation::new(Duration::from_millis(ms)).with_easing(jelly)
+}
+
+fn height(line: &Line) -> f32 {
+    match line {
+        Line::Head { .. } => 38.0,
+        Line::Row { about, .. } if !about.is_empty() => 50.0,
+        Line::Row { .. } => 40.0,
+        Line::Label(_) => 26.0,
+        Line::Slider { .. } => 38.0,
+        Line::Choice { .. } => 44.0,
+        Line::Swatches { .. } => 40.0,
+        Line::Big { .. } => 64.0,
+        Line::Note(_) => 38.0,
+        Line::Sep => 17.0,
+        Line::Buttons(_) => 76.0,
+        Line::Ask { .. } => 46.0,
+    }
+}
+
+/// The width of a status panel, and its height for what it holds.
+pub fn size(panel: Panel, lines: &[Line]) -> (f32, f32) {
+    if panel == Panel::Settings {
+        return SETTINGS_SIZE;
+    }
+    let width = if panel == Panel::Notices { 380.0 } else { 350.0 };
+    let tall: f32 = lines.iter().map(height).sum();
+    (width, (tall + 2.0 * PAD).clamp(100.0, 620.0))
+}
+
+/// Where a choice moves from and to, for the sliding mark.
+#[derive(Default)]
+struct Moves(HashMap<usize, (usize, usize)>);
+
+pub struct ControlView {
+    model: Entity<Model>,
+    panel: Panel,
+    /// The page of the settings.
+    page: usize,
+    doc: Option<Result<Doc, String>>,
+    path: Option<PathBuf>,
+    /// What went wrong last.
+    note: Option<String>,
+    /// The place the keys are on.
+    stop: usize,
+    /// A Wi-Fi password being typed.
+    asking: Option<String>,
+    typed: String,
+    /// Where each slider is on screen, by line.
+    sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    dragging: Option<usize>,
+    /// A slider's level as moved, before the system says it again.
+    held: HashMap<usize, f32>,
+    moves: RefCell<Moves>,
+    about: Vec<(String, String)>,
+    size: (f32, f32),
+    focus: FocusHandle,
+    _seen: Subscription,
+}
+
+impl ControlView {
+    pub fn new(
+        model: Entity<Model>,
+        panel: Panel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let seen = cx.observe(&model, |view, _, cx| {
+            // The system says how things are now.
+            if view.dragging.is_none() {
+                view.held.clear();
+            }
+            cx.notify();
+        });
+        let mut view = ControlView {
+            model,
+            panel,
+            page: 0,
+            doc: None,
+            path: None,
+            note: None,
+            stop: 0,
+            asking: None,
+            typed: String::new(),
+            sliders: Rc::default(),
+            dragging: None,
+            held: HashMap::new(),
+            moves: RefCell::default(),
+            about: Vec::new(),
+            size: (0.0, 0.0),
+            focus,
+            _seen: seen,
+        };
+        view.load();
+        view
+    }
+
+    /// Shows another panel in the same place.
+    pub fn show(&mut self, panel: Panel, _: &mut Window, cx: &mut Context<Self>) {
+        self.panel = panel;
+        (self.stop, self.asking, self.dragging) = (0, None, None);
+        self.typed.clear();
+        self.held.clear();
+        self.load();
+        cx.notify();
+    }
+
+    fn load(&mut self) {
+        if self.panel == Panel::Settings && self.doc.is_none() {
+            self.path = settings::config_path();
+            let text = self.path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+            self.doc = Some(Doc::parse(&text.unwrap_or_default()));
+            self.about = pages::about();
+        }
+    }
+
+    fn lines(&self, cx: &Context<Self>) -> Vec<Line> {
+        let model = self.model.read(cx);
+        let mut lines = match self.panel {
+            Panel::Wifi => pages::wifi(&model.radios),
+            Panel::Bluetooth => pages::bluetooth(&model.radios),
+            Panel::Sound => pages::sound(&model.system),
+            Panel::Power => pages::power(&model.system, model.battery),
+            Panel::Notices => pages::notices(&model.past, model.quiet),
+            Panel::Settings => {
+                let monitor =
+                    model.state.monitors.iter().find(|m| m.focused).map(|m| m.name.as_str());
+                let world = World {
+                    radios: &model.radios,
+                    system: &model.system,
+                    battery: model.battery,
+                    monitor,
+                    about: &self.about,
+                };
+                match &self.doc {
+                    Some(Ok(doc)) => pages::settings(self.page, doc, &world),
+                    Some(Err(error)) => {
+                        vec![Line::Note(format!("the config has a mistake: {error}"))]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        // The password goes under its network.
+        if let Some(ssid) = &self.asking {
+            let at =
+                lines.iter().position(|l| matches!(l, Line::Row { title, .. } if title == ssid));
+            let ask = Line::Ask { ssid: ssid.clone(), typed: self.typed.chars().count() };
+            lines.insert(at.map_or(lines.len(), |at| at + 1), ask);
+        }
+        for (at, level) in &self.held {
+            if let Some(Line::Slider { level: shown, .. }) = lines.get_mut(*at) {
+                *shown = *level;
+            }
+        }
+        lines
+    }
+
+    /// Each place the keys stop: its line and its part.
+    fn stops(lines: &[Line]) -> Vec<(usize, usize)> {
+        lines
+            .iter()
+            .enumerate()
+            .flat_map(|(at, line)| (0..line.stops()).map(move |part| (at, part)))
+            .collect()
+    }
+
+    fn close(&self, window: &mut Window) {
+        window.remove_window();
+    }
+
+    fn save(
+        &mut self,
+        change: impl FnOnce(&mut Doc) -> Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(Ok(doc)), Some(path)) = (&mut self.doc, &self.path) else { return };
+        self.note = change(doc).and_then(|()| doc.save(path)).err();
+        cx.notify();
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Radio(job) => self.model.update(cx, |model, cx| {
+                model.radio(job);
+                cx.notify();
+            }),
+            Act::Password(ssid) => {
+                self.asking = Some(ssid);
+                self.typed.clear();
+                cx.notify();
+            }
+            Act::Change(command) => self.model.update(cx, |model, _| model.change(command)),
+            Act::Quiet => self.model.update(cx, |model, cx| {
+                model.quiet = !model.quiet;
+                cx.notify();
+            }),
+            Act::ClearNotices => self.model.update(cx, |model, cx| {
+                model.past.clear();
+                cx.notify();
+            }),
+            Act::Flip(label) => self.save(|doc| doc.flip(label), cx),
+            Act::Notice(id) => {
+                self.model.update(cx, |model, cx| {
+                    let notice = model.past.iter().find(|notice| notice.id == id);
+                    let mut keys = notice.into_iter().flat_map(|notice| &notice.actions);
+                    let key = keys.find(|(key, _)| key == "default").map(|(key, _)| key.clone());
+                    model.past.retain(|notice| notice.id != id);
+                    model.close_notice(id, key, Closed::Dismissed, cx);
+                });
+                self.close(window);
+            }
+            Act::Run(command) => {
+                self.model.update(cx, |model, _| model.requests.act(Action::Spawn(command)));
+                self.close(window);
+            }
+            Act::Lock => {
+                self.model.update(cx, |model, _| model.requests.act(Action::Lock));
+                self.close(window);
+            }
+            Act::LogOut => {
+                self.model.update(cx, |model, _| model.requests.act(Action::Quit));
+                self.close(window);
+            }
+        }
+    }
+
+    // ponytail: one command per percent moved. wpctl takes a few ms; batch
+    // them if a slow tool ever shows up here.
+    fn slide(&mut self, at: usize, to: &Slide, level: f32, cx: &mut Context<Self>) {
+        let level = level.clamp(0.0, 1.0);
+        let before = self.held.insert(at, level);
+        if before.is_some_and(|b| (b * 100.0).round() == (level * 100.0).round()) {
+            return;
+        }
+        let percent = (level * 100.0).round() as u32;
+        let command = match to {
+            Slide::Volume => format!("wpctl set-volume @DEFAULT_AUDIO_SINK@ {percent}%"),
+            Slide::Mic => format!("wpctl set-volume @DEFAULT_AUDIO_SOURCE@ {percent}%"),
+            Slide::Stream(id) => format!("pactl set-sink-input-volume {id} {percent}%"),
+            // Never quite dark: a black screen looks broken.
+            Slide::Brightness => format!("brightnessctl -q set {}%", percent.max(2)),
+            Slide::Setting(label) => {
+                let label: &'static str = label;
+                return self.save(|doc| doc.set_level(label, level), cx);
+            }
+        };
+        self.model.update(cx, |model, _| model.change(command));
+        cx.notify();
+    }
+
+    fn pick(&mut self, at: usize, to: &Pick, chosen: usize, now: usize, cx: &mut Context<Self>) {
+        self.moves.borrow_mut().0.insert(at, (now, chosen));
+        match to.clone() {
+            Pick::Profile(names) => {
+                let Some(name) = names.get(chosen) else { return };
+                let command = format!("powerprofilesctl set {name}");
+                self.model.update(cx, |model, _| model.change(command));
+            }
+            Pick::Setting(label) => self.save(|doc| doc.set_choice(label, chosen), cx),
+            Pick::Minutes(label, list) => {
+                let Some(minutes) = list.get(chosen).copied() else { return };
+                self.save(|doc| doc.set_number(label, minutes), cx);
+            }
+            Pick::Scale(monitor) => {
+                let Some(scale) = pages::SCALES.get(chosen).copied() else { return };
+                self.save(|doc| doc.set_scale(&monitor, scale), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Enter, Space or a click on a place.
+    fn press(&mut self, at: usize, part: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = self.lines(cx);
+        let Some(line) = lines.get(at).cloned() else { return };
+        if let Some(stop) = Self::stops(&lines).iter().position(|s| *s == (at, part)) {
+            self.stop = stop;
+        }
+        match line {
+            Line::Head { switch: Some((_, act)), .. } | Line::Row { act: Some(act), .. } => {
+                self.act(act, window, cx)
+            }
+            Line::Buttons(buttons) => {
+                if let Some((_, _, act)) = buttons.get(part).cloned() {
+                    self.act(act, window, cx);
+                }
+            }
+            Line::Choice { options, chosen, to } => {
+                self.pick(at, &to, (chosen + 1) % options.len().max(1), chosen, cx)
+            }
+            Line::Swatches { colors, chosen } => {
+                let next = (chosen.unwrap_or(0) + 1) % colors.len().max(1);
+                self.save(|doc| doc.set_choice("Accent", next), cx);
+            }
+            Line::Slider { to: Slide::Volume, .. } => {
+                let command = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle".to_string();
+                self.model.update(cx, |model, _| model.change(command));
+            }
+            Line::Slider { to: Slide::Mic, .. } => {
+                let command = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle".to_string();
+                self.model.update(cx, |model, _| model.change(command));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Left and right.
+    fn nudge(&mut self, by: i32, cx: &mut Context<Self>) {
+        let lines = self.lines(cx);
+        let stops = Self::stops(&lines);
+        let Some(&(at, part)) = stops.get(self.stop) else { return };
+        match &lines[at] {
+            Line::Slider { level, to, .. } => {
+                self.slide(at, &to.clone(), level + by as f32 * 0.05, cx)
+            }
+            Line::Choice { options, chosen, to } => {
+                let next = (*chosen as i32 + by).clamp(0, options.len() as i32 - 1) as usize;
+                if next != *chosen {
+                    self.pick(at, &to.clone(), next, *chosen, cx);
+                }
+            }
+            Line::Swatches { colors, chosen } => {
+                let next = (chosen.unwrap_or(0) as i32 + by).rem_euclid(colors.len().max(1) as i32);
+                self.save(|doc| doc.set_choice("Accent", next as usize), cx);
+            }
+            Line::Buttons(buttons) => {
+                let next = (part as i32 + by).clamp(0, buttons.len() as i32 - 1) as usize;
+                self.stop = stops.iter().position(|s| *s == (at, next)).unwrap_or(self.stop);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn page_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.page = page % pages::PAGES.len();
+        (self.stop, self.asking) = (0, None);
+        self.held.clear();
+        // The radios and the sound are read again when their page opens.
+        self.model.update(cx, |model, cx| model.refresh_for(self.page, cx));
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let held = event.keystroke.modifiers;
+        if let Some(ssid) = self.asking.clone() {
+            match key {
+                "escape" => self.asking = None,
+                "enter" | "return" => {
+                    let password = Some(std::mem::take(&mut self.typed));
+                    self.model.update(cx, |model, _| model.radio(Job::Join { ssid, password }));
+                    self.asking = None;
+                }
+                "backspace" => {
+                    self.typed.pop();
+                }
+                _ => {
+                    let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
+                    if !held.control && !typed.contains(char::is_control) {
+                        self.typed.push_str(typed);
+                    }
+                }
+            }
+            return cx.notify();
+        }
+        let count = Self::stops(&self.lines(cx)).len().max(1);
+        let settings = self.panel == Panel::Settings;
+        match key {
+            "escape" => return self.close(window),
+            "tab" if settings && held.shift => {
+                return self.page_to(self.page + pages::PAGES.len() - 1, cx);
+            }
+            "tab" if settings => return self.page_to(self.page + 1, cx),
+            "pagedown" if settings => return self.page_to(self.page + 1, cx),
+            "pageup" if settings => return self.page_to(self.page + pages::PAGES.len() - 1, cx),
+            "down" | "j" | "tab" => self.stop = (self.stop + 1) % count,
+            "up" | "k" => self.stop = (self.stop + count - 1) % count,
+            "left" | "h" => return self.nudge(-1, cx),
+            "right" | "l" => return self.nudge(1, cx),
+            "enter" | "return" | "space" => {
+                let stops = Self::stops(&self.lines(cx));
+                if let Some(&(at, part)) = stops.get(self.stop) {
+                    self.press(at, part, window, cx);
+                }
+                return;
+            }
+            n if settings && held.alt => {
+                if let Some(page) =
+                    n.parse::<usize>().ok().filter(|n| (1..=pages::PAGES.len()).contains(n))
+                {
+                    return self.page_to(page - 1, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn slide_to(&mut self, at: usize, x: Pixels, cx: &mut Context<Self>) {
+        let Some(bounds) = self.sliders.borrow().get(&at).copied() else { return };
+        let level = f32::from(x - bounds.left()) / f32::from(bounds.size.width);
+        if let Some(Line::Slider { to, .. }) = self.lines(cx).get(at) {
+            self.slide(at, &to.clone(), level, cx);
+        }
+    }
+
+    fn draw(
+        &self,
+        at: usize,
+        line: &Line,
+        focus: Option<usize>,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ring = |el: gpui::Div, on: bool| {
+            el.border_2().border_color(if on {
+                accent.opacity(0.9)
+            } else {
+                gpui::transparent_black()
+            })
+        };
+        match line {
+            Line::Head { title, value, switch } => {
+                let mut right = div().flex().items_center().gap(px(10.0));
+                if let Some(value) = value {
+                    right = right.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(quiet())
+                            .child(SharedString::from(value.clone())),
+                    );
+                }
+                if let Some((on, _)) = switch {
+                    right =
+                        right.child(toggle(("head", at), *on, focus.is_some(), accent).on_click(
+                            cx.listener(move |view, _, window, cx| view.press(at, 0, window, cx)),
+                        ));
+                }
+                div()
+                    .h(px(height(line)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(6.0))
+                    .text_size(px(16.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(SharedString::from(title.clone()))
+                    .child(right)
+                    .into_any_element()
+            }
+            Line::Row { icon: picture, title, about, tail, act } => {
+                let tail: AnyElement = match tail {
+                    Tail::None => div().into_any_element(),
+                    Tail::Check => {
+                        icon(crate::theme::icons::CHARGE, 16.0, accent).into_any_element()
+                    }
+                    Tail::Text(text) => div()
+                        .text_size(px(12.5))
+                        .text_color(quiet())
+                        .child(SharedString::from(text.clone()))
+                        .into_any_element(),
+                    Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
+                    Tail::Switch(on) => {
+                        toggle(("row-switch", at), *on, false, accent).into_any_element()
+                    }
+                };
+                let words = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().child(SharedString::from(title.clone())))
+                    .when(!about.is_empty(), |w| {
+                        w.child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.0))
+                                .text_color(quiet())
+                                .child(SharedString::from(about.clone())),
+                        )
+                    });
+                let clickable = act.is_some();
+                let row =
+                    div()
+                        .id(("row", at))
+                        .h(px(height(line) - 2.0))
+                        .my(px(1.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .rounded(px(12.0))
+                        .when_some(*picture, |row, picture| row.child(icon(picture, 18.0, quiet())))
+                        .child(words)
+                        .child(tail)
+                        .when(focus.is_some(), |row| row.bg(accent.opacity(0.22)))
+                        .when(clickable, |row| {
+                            row.hover(|row| row.bg(gpui::white().opacity(0.12)))
+                                .active(|row| row.bg(gpui::white().opacity(0.2)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.press(at, 0, window, cx)
+                                }))
+                        });
+                row.into_any_element()
+            }
+            Line::Label(text) => div()
+                .h(px(height(line)))
+                .flex()
+                .items_end()
+                .pb(px(4.0))
+                .px(px(6.0))
+                .text_size(px(12.5))
+                .text_color(quiet())
+                .child(SharedString::from(text.clone()))
+                .into_any_element(),
+            Line::Slider { icon: picture, level, .. } => {
+                let sliders = self.sliders.clone();
+                let fill = div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(gpui::relative(level.clamp(0.0, 1.0)))
+                    .min_w(px(28.0))
+                    .rounded(px(14.0))
+                    .bg(gpui::white().opacity(0.92));
+                let bar = div()
+                    .id(("slider", at))
+                    .relative()
+                    .h(px(28.0))
+                    .rounded(px(14.0))
+                    .bg(gpui::white().opacity(0.16))
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                sliders.borrow_mut().insert(at, bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(fill)
+                    .child(div().absolute().left(px(7.0)).top(px(5.0)).child(icon(
+                        picture,
+                        18.0,
+                        gpui::black().opacity(0.7),
+                    )))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                            view.dragging = Some(at);
+                            if let Some(stop) =
+                                Self::stops(&view.lines(cx)).iter().position(|s| *s == (at, 0))
+                            {
+                                view.stop = stop;
+                            }
+                            view.slide_to(at, event.position.x, cx);
+                        }),
+                    )
+                    .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        let by = f32::from(delta.y - delta.x) / 400.0;
+                        if let Some(Line::Slider { level, to, .. }) = view.lines(cx).get(at) {
+                            view.slide(at, &to.clone(), level + by, cx);
+                        }
+                    }));
+                ring(
+                    div().h(px(height(line))).flex().items_center().p(px(2.0)).rounded(px(17.0)),
+                    focus.is_some(),
+                )
+                .child(div().flex_1().child(bar))
+                .into_any_element()
+            }
+            Line::Choice { options, chosen, .. } => {
+                let n = options.len().max(1) as f32;
+                let (from, to) =
+                    self.moves.borrow().0.get(&at).copied().unwrap_or((*chosen, *chosen));
+                let to = if to == *chosen { to } else { *chosen };
+                let from = if to == *chosen { from } else { *chosen };
+                let mark = div()
+                    .absolute()
+                    .top(px(3.0))
+                    .bottom(px(3.0))
+                    .w(gpui::relative(1.0 / n))
+                    .rounded(px(9.0))
+                    .bg(gpui::white().opacity(0.28))
+                    .with_animation(
+                        ("mark", at * 64 + to * 8 + from),
+                        soon(380),
+                        move |mark, t| {
+                            let x = from as f32 + (to as f32 - from as f32) * t;
+                            mark.left(gpui::relative(x / n))
+                        },
+                    );
+                let mut seg = div()
+                    .relative()
+                    .h(px(36.0))
+                    .flex()
+                    .rounded(px(12.0))
+                    .bg(gpui::white().opacity(0.12))
+                    .child(mark);
+                for (i, option) in options.iter().enumerate() {
+                    let to = match &line {
+                        Line::Choice { to, .. } => to.clone(),
+                        _ => unreachable!(),
+                    };
+                    let now = *chosen;
+                    seg = seg.child(
+                        div()
+                            .id(("seg", at * 16 + i))
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(13.0))
+                            .text_color(if i == *chosen { ink() } else { quiet() })
+                            .cursor_pointer()
+                            .child(SharedString::from(option.clone()))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(stop) =
+                                    Self::stops(&view.lines(cx)).iter().position(|s| *s == (at, 0))
+                                {
+                                    view.stop = stop;
+                                }
+                                if i != now {
+                                    view.pick(at, &to, i, now, cx);
+                                }
+                            })),
+                    );
+                }
+                ring(
+                    div().h(px(height(line))).flex().items_center().p(px(2.0)).rounded(px(15.0)),
+                    focus.is_some(),
+                )
+                .child(div().flex_1().child(seg))
+                .into_any_element()
+            }
+            Line::Swatches { colors, chosen } => {
+                let mut row = div().flex().gap(px(10.0)).items_center();
+                for (i, rgb) in colors.iter().enumerate() {
+                    let here = Some(i) == *chosen;
+                    row = row.child(
+                        div()
+                            .id(("swatch", i))
+                            .size(px(26.0))
+                            .rounded(px(13.0))
+                            .bg(color(*rgb))
+                            .border_2()
+                            .border_color(if here { ink() } else { gpui::transparent_black() })
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(ink().opacity(0.5)))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.save(|doc| doc.set_choice("Accent", i), cx)
+                            })),
+                    );
+                }
+                ring(
+                    div().h(px(height(line))).flex().items_center().px(px(6.0)).rounded(px(14.0)),
+                    focus.is_some(),
+                )
+                .child(row)
+                .into_any_element()
+            }
+            Line::Big { text, about } => div()
+                .h(px(height(line)))
+                .flex()
+                .items_end()
+                .gap(px(12.0))
+                .px(px(6.0))
+                .pb(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(38.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(SharedString::from(text.clone())),
+                )
+                .child(
+                    div().pb(px(6.0)).text_color(quiet()).child(SharedString::from(about.clone())),
+                )
+                .into_any_element(),
+            Line::Note(text) => div()
+                .h(px(height(line)))
+                .flex()
+                .items_center()
+                .px(px(10.0))
+                .text_color(quiet())
+                .child(SharedString::from(text.clone()))
+                .into_any_element(),
+            Line::Sep => div()
+                .h(px(height(line)))
+                .flex()
+                .items_center()
+                .px(px(4.0))
+                .child(div().h(px(1.0)).flex_1().bg(gpui::white().opacity(0.12)))
+                .into_any_element(),
+            Line::Buttons(buttons) => {
+                let mut row =
+                    div().h(px(height(line))).flex().items_center().justify_between().px(px(2.0));
+                for (part, (picture, words, _)) in buttons.iter().enumerate() {
+                    let here = focus == Some(part);
+                    row = row.child(
+                        div()
+                            .id(("button", at * 8 + part))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .size(px(44.0))
+                                    .rounded(px(22.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(if here {
+                                        accent.opacity(0.5)
+                                    } else {
+                                        gpui::white().opacity(0.13)
+                                    })
+                                    .hover(|b| b.bg(gpui::white().opacity(0.24)))
+                                    .child(icon(picture, 20.0, ink())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(if here { ink() } else { quiet() })
+                                    .child(*words),
+                            )
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.press(at, part, window, cx)
+                            })),
+                    );
+                }
+                row.into_any_element()
+            }
+            Line::Ask { ssid, typed } => {
+                let dots: SharedString = if *typed == 0 {
+                    format!("password for {ssid}").into()
+                } else {
+                    "•".repeat(*typed).into()
+                };
+                div()
+                    .h(px(height(line) - 4.0))
+                    .my(px(2.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(gpui::white().opacity(0.1))
+                    .border_1()
+                    .border_color(accent)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(if *typed == 0 { quiet() } else { ink() })
+                            .child(dots),
+                    )
+                    .child(div().text_size(px(12.0)).text_color(quiet()).child("Enter joins · Esc"))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn body(&self, lines: &[Line], accent: Hsla, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let stops = Self::stops(lines);
+        let focused = stops.get(self.stop).copied();
+        lines
+            .iter()
+            .enumerate()
+            .map(|(at, line)| {
+                let focus = focused.filter(|(line, _)| *line == at).map(|(_, part)| part);
+                self.draw(at, line, focus, accent, cx)
+            })
+            .collect()
+    }
+
+    fn nav(&self, accent: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.page;
+        // The mark slides to the page, with a little jelly.
+        let from = self.moves.borrow().0.get(&usize::MAX).map(|m| m.0).unwrap_or(page);
+        let mark = div()
+            .absolute()
+            .left(px(10.0))
+            .size(px(52.0))
+            .rounded(px(26.0))
+            .bg(accent.opacity(0.35))
+            .with_animation(("nav-mark", from * 16 + page), soon(420), move |mark, t| {
+                let y = from as f32 + (page as f32 - from as f32) * t;
+                mark.top(px(8.0 + y * NAV_STEP))
+            });
+        let mut nav = div()
+            .relative()
+            .w(px(NAV))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .py(px(8.0))
+            .gap(px(4.0))
+            .rounded(px(26.0))
+            .bg(gpui::white().opacity(0.06))
+            .child(mark);
+        for (i, (picture, name, _)) in pages::PAGES.iter().enumerate() {
+            let here = i == page;
+            nav = nav.child(
+                div()
+                    .id(("page", i))
+                    .size(px(52.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(26.0))
+                    .cursor_pointer()
+                    .hover(|b| b.bg(gpui::white().opacity(0.1)))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(name)).into())
+                    .child(icon(picture, 22.0, if here { ink() } else { quiet() }))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.moves.borrow_mut().0.insert(usize::MAX, (view.page, i));
+                        view.page_to(i, cx);
+                    })),
+            );
+        }
+        nav
+    }
+}
+
+struct Tip(&'static str);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(8.0))
+            .bg(gpui::black().opacity(0.7))
+            .text_color(ink())
+            .text_size(px(12.0))
+            .child(self.0)
+    }
+}
+
+/// A switch: a pill with a knob that slides across with a wobble.
+fn toggle(
+    id: impl Into<gpui::ElementId>,
+    on: bool,
+    focused: bool,
+    accent: Hsla,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    let knob = div()
+        .absolute()
+        .top(px(2.0))
+        .size(px(20.0))
+        .rounded(px(10.0))
+        .bg(gpui::white())
+        .shadow_sm()
+        .with_animation(
+            gpui::ElementId::NamedInteger(format!("{id:?}").into(), on as u64),
+            soon(340),
+            move |knob, t| {
+                let (a, b) = if on { (2.0, 18.0) } else { (18.0, 2.0) };
+                knob.left(px(a + (b - a) * t))
+            },
+        );
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .w(px(40.0))
+        .h(px(24.0))
+        .rounded(px(12.0))
+        .bg(if on { accent } else { gpui::white().opacity(0.22) })
+        .border_1()
+        .border_color(if focused { ink() } else { gpui::transparent_black() })
+        .cursor_pointer()
+        .child(knob)
+}
+
+/// Signal as four bars, with a lock in front when it wants a password.
+fn bars(n: u8, lock: bool) -> impl IntoElement {
+    let mut row = div().flex().items_end().gap(px(2.0)).h(px(12.0));
+    for (i, h) in [4.0, 7.0, 10.0, 12.0].into_iter().enumerate() {
+        row = row.child(
+            div()
+                .w(px(3.0))
+                .h(px(h))
+                .rounded(px(1.0))
+                .bg(gpui::white().opacity(if (i as u8) < n { 1.0 } else { 0.3 })),
+        );
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .when(lock, |d| d.child(icon(crate::theme::icons::LOCK, 14.0, quiet())))
+        .child(row)
+}
+
+impl Render for ControlView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = color(self.model.read(cx).state.accent);
+        let lines = self.lines(cx);
+        let stops = Self::stops(&lines).len();
+        if self.stop >= stops {
+            self.stop = stops.saturating_sub(1);
+        }
+        let size = size(self.panel, &lines);
+        if size != self.size {
+            self.size = size;
+            window.resize(Size::new(px(size.0), px(size.1)));
+        }
+        let body = self.body(&lines, accent, cx);
+        let root = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                match (view.dragging, event.pressed_button) {
+                    (Some(at), Some(MouseButton::Left)) => view.slide_to(at, event.position.x, cx),
+                    (Some(_), _) => view.dragging = None,
+                    _ => {}
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, _| view.dragging = None))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|view, _, _, _| view.dragging = None))
+            .size_full()
+            .text_size(px(14.5))
+            .text_color(ink());
+        if self.panel != Panel::Settings {
+            return root.flex().flex_col().p(px(PAD)).children(body);
+        }
+        let (_, name, sub) = pages::PAGES[self.page];
+        let hint: SharedString = match &self.note {
+            Some(note) => note.clone().into(),
+            None => "↑ ↓ choose   ← → change   Tab next page   Esc close".into(),
+        };
+        let card = div()
+            .id("card")
+            .flex_1()
+            .flex()
+            .flex_col()
+            .p(px(20.0))
+            .rounded(px(26.0))
+            .bg(gpui::white().opacity(0.06))
+            .overflow_y_scroll()
+            .child(div().text_size(px(26.0)).font_weight(gpui::FontWeight::BOLD).child(name))
+            .child(div().pb(px(12.0)).text_color(quiet()).child(sub))
+            .children(body);
+        // A bridge from the chosen page to the card, as in liquid.
+        let bridge = div()
+            .absolute()
+            .left(px(NAV - 14.0))
+            .w(px(32.0))
+            .h(px(36.0))
+            .top(px(PAD + 16.0 + self.page as f32 * NAV_STEP))
+            .rounded(px(18.0))
+            .bg(gpui::white().opacity(0.06));
+        root.relative()
+            .flex()
+            .flex_col()
+            .p(px(PAD))
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap(px(16.0))
+                    .min_h_0()
+                    .child(self.nav(accent, cx))
+                    .child(card),
+            )
+            .child(bridge)
+            .child(div().px(px(8.0)).text_size(px(12.0)).text_color(quiet()).child(hint))
+    }
+}

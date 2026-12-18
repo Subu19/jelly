@@ -464,15 +464,9 @@ impl Jelly {
                 return self.signal.stop();
             }
             Action::Terminal => return self.spawn(&self.terminal()),
-            Action::Settings => {
-                let Some(shell) = crate::island::program(false) else {
-                    return warn!("no jelly-shell, so no settings app");
-                };
-                let shell = shell.display().to_string().replace('\'', "");
-                return self.spawn(&format!("'{shell}' settings"));
-            }
             // The same key closes them again; another changes the shell's.
             Action::Launcher
+            | Action::Settings
             | Action::Power
             | Action::Clipboard
             | Action::Emoji
@@ -491,6 +485,7 @@ impl Jelly {
                         (Panel::Bluetooth, Some(format!("{} -e bluetui", self.terminal())))
                     }
                     Action::Sound => (Panel::Sound, Some("pavucontrol".into())),
+                    Action::Settings => (Panel::Settings, None),
                     _ => (Panel::Notices, None),
                 };
                 if let Some(layer) = self.exclusive_layer() {

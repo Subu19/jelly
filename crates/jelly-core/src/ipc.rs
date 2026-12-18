@@ -13,6 +13,8 @@ pub enum Request {
     /// Events follow on this connection, one per line, instead of replies.
     Subscribe,
     FocusWindow(u64),
+    /// What plays now, bass to treble, 0 to 1: the master dances to it.
+    Beat([f32; 4]),
     Windows,
     Outputs,
     Perf,
@@ -123,6 +125,7 @@ pub enum Panel {
     Wifi,
     Bluetooth,
     Sound,
+    Settings,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
