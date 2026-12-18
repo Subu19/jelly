@@ -839,6 +839,30 @@ fn all_looks_rest_when_nothing_happens() {
 }
 
 #[test]
+fn motion_on_one_monitor_leaves_the_other_alone() {
+    // Time stands still, so what moves keeps moving.
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    s.monitor("desk", Some((1600, 900)));
+    let mut app = App::open(&mut s, "game");
+    s.act("fullscreen");
+    s.act("focus right");
+    s.step(2000);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    app.window(&mut s, "there");
+    assert!(s.window("there").rect.unwrap()[0] >= 1600, "it opens on the desk");
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(16);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(s.perf().moving);
+    let (game, there) = (s.window("game").frames, s.window("there").frames);
+    idle(&mut [&mut app], Duration::from_millis(300));
+    assert!(s.window("there").frames > there + 5, "the desk draws its motion");
+    assert_eq!(s.window("game").frames, game, "the game's monitor rests");
+}
+
+#[test]
 fn monitors_can_be_scaled() {
     let mut s = session!("[scale]\ntest-1 = 1.5");
     let mut app = App::open(&mut s, "one");
