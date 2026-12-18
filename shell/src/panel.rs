@@ -307,6 +307,20 @@ impl PanelView {
                 );
                 (body, about)
             }
+            crate::copies::Copy::Files(files) => {
+                let shown: Vec<String> =
+                    files.paths.iter().take(200).map(|p| p.display().to_string()).collect();
+                let how = if files.cut { "cut" } else { "copied" };
+                let about = format!("{} files · {how}", files.paths.len());
+                let body = div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .text_size(px(13.5))
+                    .line_height(px(19.0))
+                    .child(SharedString::from(shown.join("\n")));
+                (body, about)
+            }
         };
         let foot = div()
             .flex()

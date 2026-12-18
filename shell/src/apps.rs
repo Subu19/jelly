@@ -17,6 +17,8 @@ pub struct AppEntry {
     pub class: String,
     pub terminal: bool,
     pub icon: Option<PathBuf>,
+    /// The kinds of file it opens, from `MimeType`.
+    pub mimes: Vec<String>,
 }
 
 /// How well `app_id` of a window names this app: lower is better, `None` is not at all.
@@ -121,6 +123,7 @@ fn parse(id: &str, text: &str, find_icon: impl Fn(&str) -> Option<PathBuf>) -> O
         class: get("StartupWMClass").into(),
         terminal: off("Terminal"),
         icon: find_icon(get("Icon")),
+        mimes: get("MimeType").split(';').filter(|m| !m.is_empty()).map(String::from).collect(),
     })
 }
 
@@ -213,12 +216,14 @@ mod tests {
     use super::*;
 
     const FILE: &str = "[Desktop Entry]\nType=Application\nName=Files\nName[de]=Dateien\n\
-        Exec=files --new %U\nIcon=files\nTerminal=false\n\n[Desktop Action x]\nName=Other\n";
+        Exec=files --new %U\nIcon=files\nTerminal=false\nMimeType=inode/directory;text/plain;\n\
+        \n[Desktop Action x]\nName=Other\n";
 
     #[test]
     fn desktop_files_are_read() {
         let app = parse("files.desktop", FILE, |_| None).unwrap();
         assert_eq!((app.name.as_str(), app.command.as_str()), ("Files", "files --new"));
+        assert_eq!(app.mimes, ["inode/directory", "text/plain"]);
         assert!(!app.terminal);
         for hidden in ["NoDisplay=true", "Hidden=true", "OnlyShowIn=KDE;", "NotShowIn=jelly;"] {
             let text = FILE.replace("Terminal=false", hidden);
@@ -237,6 +242,7 @@ mod tests {
             class: class.into(),
             terminal: false,
             icon: None,
+            mimes: Vec::new(),
         }
     }
 
