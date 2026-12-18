@@ -9,12 +9,15 @@ the question expects.** The motion core and the compositor are sound. What
 is missing is at the edges: installing on anything but your laptop, what
 happens when something fails, and a shell that looks the same everywhere.
 
-How this was done: every source file was read (about 30,000 lines), the
-`jelly-core` tests were run (126 pass), and each finding below was opened and
-confirmed in the code. **Nothing was run on real hardware**: this review was
-made on a Mac, where the compositor and shell do not build. Every statement
-about smoothness comes from reading, not from watching. Findings marked
-*unsure* name the one check that settles them.
+How this was done: four reviewers read the code by area (compositor, core
+and glass, shell, screenshot tool), about 30,000 lines; a few files were only
+searched, and they are listed at the end. The 20 numbered findings were then
+each opened and confirmed in the code by hand; the smaller ones in the list
+after them were not all re-checked. The `jelly-core` tests were run (126
+pass). **Nothing was run on real hardware**: this review was made on a Mac,
+where the compositor and shell do not build. Every statement about
+smoothness comes from reading, not from watching. Findings marked *unsure*
+name the one check that settles them.
 
 ## What this repo does
 
@@ -76,7 +79,7 @@ Everything else below is still open.
 3. **The watchdog can kill a healthy session** (`crates/jelly/src/supervisor.rs`, `crates/jelly/src/main.rs`, `start_heartbeat`)
    - **What this is:** A second process ends Jelly when it gives no sign of life for 10 seconds.
    - **Problem:** The 10 seconds started before Jelly could send its first sign: opening the GPU, compiling shaders and setting up every monitor come first. A slow start was killed at login. Also, one lost page flip (the "picture is shown" message from the graphics driver) silences the heartbeat and ends the session without trying to recover.
-   - **Fix:** The first half is done here (60 s until the first sign). Still open: when all screens are stuck for 5 s, reset the card once, as `wake_up` in `tty.rs` already does, before going silent.
+   - **Fix:** The first half is done here (60 s until the first sign; the price is that a start that truly hangs shows a black screen for a minute, not 10 seconds). Still open: when all screens are stuck for 5 s, reset the card once, as `wake_up` in `tty.rs` already does, before going silent.
    - **If we skip it:** Random "it logged me out" reports that nobody can reproduce.
 
 4. **Settings can destroy `config.toml`** (`shell/src/controls.rs`, `load`; `shell/src/settings.rs`, `save`)
@@ -88,7 +91,7 @@ Everything else below is still open.
 5. **Wi-Fi and Bluetooth failures were invisible** (`shell/src/pages.rs`, `shell/src/radio.rs:43`)
    - **What this is:** The panels join networks and connect devices in the background.
    - **Problem:** The error was stored and never drawn. A wrong password looked like 45 seconds of nothing, then the same list.
-   - **Fix:** Done here: "working…" while a job runs, then the error under the title. Still open: rows stay clickable during a job, so a second click starts a second `nmcli`.
+   - **Fix:** Done here: "working…" while a job runs, then the last line of the tool's error under the title. Nobody has seen it on screen yet: a long line may be cut off in the 350-pixel panel. Still open: rows stay clickable during a job, so a second click starts a second `nmcli`.
    - **If we skip it:** Wi-Fi "does not work" for anyone who mistypes once.
 
 6. **The screenshot tool saves something other than what you framed** (`shell/src/shot.rs`, `take`; `crates/jelly/src/capture.rs:182-187, 224-249`)
@@ -110,7 +113,7 @@ Everything else below is still open.
 8. **One bad number froze motion for good** (`crates/jelly-core/src/spring.rs`, `crates/jelly-core/src/config.rs`)
    - **What this is:** Everything that moves follows a spring. Programs can send positions to Jelly through its socket, and `[goo]` in the config tunes the drops.
    - **Problem:** A value that is not a number (JSON `1e39` becomes infinity) stayed in the spring for ever, so the screen redrew every frame until restart. `stagger = 35`, typed as milliseconds, made a drop wait 35 seconds while drawing nonstop.
-   - **Fix:** Done here, with tests. Still open: `Knobs` takes any number of knobs in one message; cap it at 64 (`crates/jelly/src/island.rs`).
+   - **Fix:** Done here, with tests. Still open: the socket itself still accepts such numbers; refuse them in `answer()` (`crates/jelly/src/ipc.rs`). And `Knobs` takes any number of knobs in one message; cap it at 64 (`crates/jelly/src/island.rs`).
    - **If we skip it:** A typo costs a battery.
 
 9. **Nothing checked a change before it reached users** (no `.github/`, `crates/jelly/tests/common/mod.rs:135-139`)
