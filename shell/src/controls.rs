@@ -24,7 +24,6 @@ use crate::{
     Model,
     device::Flash,
     link::News,
-    notices::Closed,
     pages::{self, Act, Line, Pick, Slide, Tail, World},
     radio::Job,
     settings::{self, Doc},
@@ -254,7 +253,7 @@ impl ControlView {
             Panel::Bluetooth => pages::bluetooth(&model.radios),
             Panel::Sound => pages::sound(&model.system),
             Panel::Power => pages::power(&model.system, model.battery),
-            Panel::Notices => pages::notices(&model.past, model.quiet),
+            Panel::Notices => pages::notices(&model.shelf.past, model.quiet),
             Panel::Settings => {
                 let monitor =
                     model.state.monitors.iter().find(|m| m.focused).map(|m| m.name.as_str());
@@ -326,24 +325,22 @@ impl ControlView {
             }
             Act::Change(command) => self.model.update(cx, |model, _| model.change(command)),
             Act::Quiet => self.model.update(cx, |model, cx| {
-                model.quiet = !model.quiet;
+                model.set_quiet(!model.quiet);
                 let text = if model.quiet { "do not disturb" } else { "notices on" };
                 let flash = Flash { icon: icons::BELL, level: None, text: text.into() };
                 model.hear(News::Flash(flash), cx);
                 cx.notify();
             }),
             Act::ClearNotices => self.model.update(cx, |model, cx| {
-                model.past.clear();
-                cx.notify();
+                let told = model.shelf.clear();
+                model.tell_apps(told, cx);
             }),
             Act::Flip(label) => self.save(|doc| doc.flip(label), cx),
             Act::Notice(id) => {
                 self.model.update(cx, |model, cx| {
-                    let notice = model.past.iter().find(|notice| notice.id == id);
-                    let mut keys = notice.into_iter().flat_map(|notice| &notice.actions);
-                    let key = keys.find(|(key, _)| key == "default").map(|(key, _)| key.clone());
-                    model.past.retain(|notice| notice.id != id);
-                    model.close_notice(id, key, Closed::Dismissed, cx);
+                    // Still open: the app hears its `default` action.
+                    let told = model.shelf.click(id);
+                    model.tell_apps(told, cx);
                 });
                 self.close(window);
             }

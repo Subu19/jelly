@@ -9,7 +9,7 @@ use jelly_core::desktop::Action;
 use crate::{
     Model,
     device::{Battery, Flash},
-    notices::{Closed, Notice},
+    notices::{Closed, Icon, Notice, Urgency},
     theme::{PILL_HEIGHT, alarm, color, faint, icon, icons, ink, quiet, wave},
 };
 
@@ -18,6 +18,8 @@ pub const DROP_WIDTH: f32 = 400.0;
 const NOTICE_HEIGHT: f32 = 62.0;
 const LINE: f32 = 18.0;
 const ACTIONS_HEIGHT: f32 = 34.0;
+/// The bar for how far along it is, with its gap.
+const BAR: f32 = 8.0;
 
 pub struct PillView {
     model: Entity<Model>,
@@ -117,12 +119,12 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
         }
     };
     let default = notice.actions.iter().any(|(key, _)| key == "default");
-    let tone = if notice.urgent { alarm() } else { accent };
+    let tone = if notice.urgency == Urgency::Critical { alarm() } else { accent };
     let head = div()
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(icon(icons::BELL, 16.0, tone))
+        .child(picture(notice, 16.0, tone))
         .child(div().text_size(px(12.0)).text_color(quiet()).child(short(&notice.app, 24)));
     let title = div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&notice.title, 60));
     let body = div()
@@ -166,6 +168,7 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
         .child(head)
         .child(title)
         .child(body)
+        .children(progress(notice, tone))
         .when(buttons(notice).next().is_some(), |d| d.child(choices))
         .on_click(move |_, _, cx| click(cx))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx));
@@ -260,7 +263,7 @@ impl Render for PillView {
             return div();
         };
         // The master: the clock, and whatever the moment needs.
-        let peek = model.peek.and_then(|id| model.notices.iter().find(|n| n.id == id));
+        let peek = model.peek.and_then(|id| model.shelf.shown.iter().find(|n| n.id == id));
         let content = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
             flash(now, accent)
         } else if let Some(notice) = peek.filter(|_| monitor.focused) {
@@ -297,9 +300,13 @@ impl Render for PillView {
                     .child(count)
             }));
             // What came and is not dealt with: a bell and how many.
-            let waiting = model.notices.len();
+            let waiting = model.shelf.shown.len();
             let row = row.children((waiting > 0).then(|| {
-                let tone = if model.notices.iter().any(|n| n.urgent) { alarm() } else { accent };
+                let tone = if model.shelf.shown.iter().any(|n| n.urgency == Urgency::Critical) {
+                    alarm()
+                } else {
+                    accent
+                };
                 div()
                     .flex()
                     .items_center()
@@ -382,11 +389,31 @@ impl DropView {
         if !model.covered() {
             return 0.0;
         }
-        if model.notices.is_empty() {
+        if model.shelf.shown.is_empty() {
             return if model.flash.is_some() && model.covered() { PILL_HEIGHT + 10.0 } else { 0.0 };
         }
-        model.notices.iter().map(notice_height).sum()
+        model.shelf.shown.iter().map(notice_height).sum()
     }
+}
+
+/// The app's own picture, or a bell.
+fn picture(notice: &Notice, size: f32, tone: gpui::Hsla) -> gpui::AnyElement {
+    let source: gpui::ImageSource = match &notice.icon {
+        Some(Icon::File(path)) => path.clone().into(),
+        Some(Icon::Pixels(image)) => image.clone().into(),
+        _ => return icon(icons::BELL, size, tone).into_any_element(),
+    };
+    let rounded = px(size / 4.0);
+    let bell = move || icon(icons::BELL, size, tone).into_any_element();
+    let picture = gpui::img(source).size(px(size)).flex_none().rounded(rounded);
+    picture.with_fallback(bell).into_any_element()
+}
+
+/// A thin bar for how far along it is.
+fn progress(notice: &Notice, tone: gpui::Hsla) -> Option<Div> {
+    let done = f32::from(notice.progress?) / 100.0;
+    let bar = div().h(px(3.0)).w(relative(done)).rounded(px(1.5)).bg(tone);
+    Some(div().mt(px(5.0)).h(px(3.0)).w_full().rounded(px(1.5)).bg(faint()).child(bar))
 }
 
 /// The actions that get a button. The one called `default` is the click.
@@ -397,6 +424,7 @@ fn buttons(notice: &Notice) -> impl Iterator<Item = &(String, String)> {
 fn notice_height(notice: &Notice) -> f32 {
     // ponytail: counts letters, about 46 fit. Measure the text if it clips.
     let more = if notice.body.chars().count() > 44 { LINE } else { 0.0 };
+    let more = more + if notice.progress.is_some() { BAR } else { 0.0 };
     NOTICE_HEIGHT + more + if buttons(notice).next().is_some() { ACTIONS_HEIGHT } else { 0.0 }
 }
 
@@ -410,7 +438,7 @@ impl Render for DropView {
             .text_size(px(14.0))
             .line_height(px(20.0))
             .text_color(ink());
-        if model.notices.is_empty() {
+        if model.shelf.shown.is_empty() {
             let now = model.flash.as_ref().map(|now| flash(now, accent));
             return all.flex().justify_center().children(now);
         }
@@ -428,7 +456,7 @@ impl Render for DropView {
             let default = notice.actions.iter().any(|(key, _)| key == "default");
             let click = close(default.then(|| "default".into()));
             let away = close(None);
-            let tone = if notice.urgent { alarm() } else { accent };
+            let tone = if notice.urgency == Urgency::Critical { alarm() } else { accent };
             let head = div().flex().items_baseline().gap(px(8.0)).child(
                 div()
                     .flex_1()
@@ -448,6 +476,7 @@ impl Render for DropView {
             let words = div().flex_1().min_w_0().flex().flex_col().gap(px(1.0));
             let words =
                 words.child(head).child(body.child(SharedString::from(notice.body.clone())));
+            let words = words.children(progress(notice, tone));
             let mut choices = div().flex().gap(px(6.0)).pt(px(6.0));
             let mut any = false;
             for (nth, (key, name)) in buttons(notice).enumerate() {
@@ -479,11 +508,11 @@ impl Render for DropView {
                 .gap(px(12.0))
                 .px(px(18.0))
                 .py(px(10.0))
-                .child(div().pt(px(1.0)).child(icon(icons::BELL, 18.0, tone)))
+                .child(div().pt(px(1.0)).child(picture(notice, 18.0, tone)))
                 .child(words.children(any.then_some(choices)))
                 .on_click(move |_, _, cx| click(cx))
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx))
         };
-        all.flex().flex_col().children(model.notices.iter().enumerate().map(row))
+        all.flex().flex_col().children(model.shelf.shown.iter().enumerate().map(row))
     }
 }
