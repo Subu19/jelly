@@ -1561,9 +1561,12 @@ fn three_fingers_switch_workspaces_and_open_the_overview() {
     let mut app = App::open(&mut s, "one");
     s.act("workspace 4");
     app.window(&mut s, "four");
+    // Fingers take workspaces from where they are, so each swipe starts
+    // from rest.
     let go = |s: &mut Session, dx: f64, dy: f64| {
+        s.rest(&mut []);
         s.swipe(dx, dy);
-        assert_eq!(s.ask(&Request::SwipeEnd), Reply::Ok);
+        s.lift(false, 0);
         s.workspace()
     };
     assert_eq!(go(&mut s, 60.0, 0.0), 4, "too short");
@@ -1592,14 +1595,116 @@ fn swiping_down_on_a_window_in_the_overview_goes_to_it() {
     // 1 and 2 side by side at the top, a fresh one below.
     s.pointer(1200, 250);
     s.swipe(0.0, 300.0);
-    assert_eq!(s.ask(&Request::SwipeEnd), Reply::Ok);
+    s.lift(false, 0);
     assert!(!s.perf().overview);
     assert_eq!((s.workspace(), s.focused().as_str()), (2, "two"), "where the pointer was");
     s.press("super+o");
     s.pointer(1, 450);
     s.swipe(0.0, 300.0);
-    assert_eq!(s.ask(&Request::SwipeEnd), Reply::Ok);
+    s.lift(false, 0);
     assert_eq!(s.workspace(), 2, "on nothing, it goes back where it was");
+}
+
+const GREEN: [u8; 3] = [30, 200, 30];
+
+/// A red window on workspace 1 and a green one on 2, at rest on 1, with time
+/// that only moves when told to.
+fn two_workspaces() -> Option<(Session, App)> {
+    let mut s = Session::start_with("look = 'solid'", &["--manual-time"], &[])?;
+    let mut app = App::open(&mut s, "one");
+    s.act("workspace 2");
+    let two = app.prepare("two");
+    app.set_color(two, GREEN);
+    app.show(&mut s, two, "two");
+    s.act("workspace 1");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.step(2000);
+    Some((s, app))
+}
+
+/// Touchpad reports come about every 10 ms.
+fn slow(dx: f64, steps: usize) -> Vec<(f64, f64, u64)> {
+    vec![(dx, 0.0, 10); steps]
+}
+
+#[test]
+fn a_short_quick_flick_switches_workspaces() {
+    let Some((mut s, _app)) = two_workspaces() else { return };
+    // A fifth of a workspace, slowing down at the end as fingers do.
+    s.fingers(&[
+        (-30.0, 0.0, 8),
+        (-30.0, 0.0, 8),
+        (-25.0, 0.0, 8),
+        (-10.0, 0.0, 8),
+        (-5.0, 0.0, 8),
+    ]);
+    s.lift(false, 8);
+    assert_eq!(s.workspace(), 2);
+}
+
+#[test]
+fn a_slow_drag_goes_by_how_far_it_got() {
+    for (dx, to) in [(-4.32, 1), (-5.76, 2)] {
+        let Some((mut s, _app)) = two_workspaces() else { return };
+        // 45 % or 60 %, then held still before lifting.
+        s.fingers(&slow(dx, 50));
+        s.lift(false, 200);
+        assert_eq!(s.workspace(), to, "{dx}");
+    }
+}
+
+#[test]
+fn a_drag_flicked_back_stays() {
+    let Some((mut s, _app)) = two_workspaces() else { return };
+    // Three quarters, then quickly back to just past half.
+    s.fingers(&slow(-5.0, 72));
+    s.fingers(&[(20.0, 0.0, 8); 5]);
+    s.lift(false, 8);
+    assert_eq!(s.workspace(), 1);
+}
+
+#[test]
+fn a_twitch_at_the_end_of_a_drag_does_not_undo_it() {
+    let Some((mut s, _app)) = two_workspaces() else { return };
+    s.fingers(&slow(-5.0, 60));
+    s.fingers(&[(1.0, 0.0, 10)]);
+    s.lift(false, 10);
+    assert_eq!(s.workspace(), 2);
+}
+
+#[test]
+fn fingers_catch_workspaces_on_their_way() {
+    let Some((mut s, _app)) = two_workspaces() else { return };
+    s.fingers(&slow(-5.0, 60));
+    s.lift(false, 10);
+    assert_eq!(s.workspace(), 2);
+    s.step(80);
+    let edge = |s: &mut Session| {
+        // Somewhat dimmed while it moves.
+        let green = |[r, g, _]: [u8; 3]| g > 150 && r < 100;
+        let shot = s.screenshot();
+        (0..1600).find(|x| green(shot.at(*x, 450))).expect("the green window is in view")
+    };
+    let before = edge(&mut s);
+    assert!(before > 100, "still on its way: {before}");
+    // Just past the slop: what the fingers moved, and no more.
+    s.fingers(&[(-8.0, 0.0, 10)]);
+    let after = edge(&mut s);
+    let moved = f64::from(before - after);
+    let fingers = 8.0 / 480.0 * (1600.0 + 48.0);
+    assert!((moved - fingers).abs() < 6.0, "moved {moved} px for {fingers} px of fingers");
+    s.lift(false, 10);
+}
+
+#[test]
+fn a_cancelled_swipe_changes_nothing() {
+    let Some((mut s, _app)) = two_workspaces() else { return };
+    s.fingers(&slow(-5.0, 72));
+    s.lift(true, 0);
+    assert_eq!(s.workspace(), 1);
+    s.fingers(&[(0.0, -10.0, 10); 25]);
+    s.lift(true, 0);
+    assert!(!s.perf().overview);
 }
 
 // Apps among each other

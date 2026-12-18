@@ -244,9 +244,21 @@ impl Session {
     /// Swipes with three fingers in small steps.
     pub fn swipe(&mut self, dx: f64, dy: f64) {
         for _ in 0..10 {
-            let by = Request::Swipe { dx: dx / 10.0, dy: dy / 10.0 };
+            let by = Request::Swipe { dx: dx / 10.0, dy: dy / 10.0, ms: 0 };
             assert_eq!(self.ask(&by), Reply::Ok);
         }
+    }
+
+    /// Three fingers move by each step, each taking its milliseconds.
+    pub fn fingers(&mut self, steps: &[(f64, f64, u64)]) {
+        for &(dx, dy, ms) in steps {
+            assert_eq!(self.ask(&Request::Swipe { dx, dy, ms }), Reply::Ok);
+        }
+    }
+
+    /// The fingers lift `ms` after their last move.
+    pub fn lift(&mut self, cancelled: bool, ms: u64) {
+        assert_eq!(self.ask(&Request::SwipeEnd { cancelled, ms }), Reply::Ok);
     }
 
     pub fn key(&mut self, code: u32, pressed: bool) {

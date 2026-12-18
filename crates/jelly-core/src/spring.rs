@@ -107,13 +107,13 @@ impl SpringRect {
             | self.size[1].step(target.h, size, dt)
     }
 
-    /// Goes to `rect` at once. `keep` keeps the velocity for when the springs
-    /// take over again.
-    pub fn follow(&mut self, rect: Rect, keep: bool) {
-        let velocity = [self.center[0].velocity, self.center[1].velocity];
-        *self = SpringRect::new(rect);
-        if keep {
-            (self.center[0].velocity, self.center[1].velocity) = (velocity[0], velocity[1]);
+    /// Sets how fast the center and the size change, per second, for
+    /// something let go in motion.
+    pub fn set_velocity(&mut self, center: [f32; 2], size: [f32; 2]) {
+        for (spring, v) in
+            self.center.iter_mut().chain(&mut self.size).zip(center.into_iter().chain(size))
+        {
+            spring.velocity = v;
         }
     }
 
