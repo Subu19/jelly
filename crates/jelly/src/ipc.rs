@@ -185,8 +185,8 @@ impl Jelly {
                 locked: self.lock.is_some(),
             }),
             Request::KeepAwake(who) => {
-                let ended = who.is_empty() && !self.held.0.is_empty();
-                self.held = (who, Instant::now());
+                let ended = who.is_empty() && !self.shell_holds.0.is_empty();
+                self.shell_holds = (who, Instant::now());
                 // Time counts from the end of the film.
                 if ended {
                     self.last_input = Instant::now();

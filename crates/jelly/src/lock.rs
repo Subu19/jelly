@@ -402,7 +402,7 @@ impl Jelly {
     /// A film plays, for example. Only counts while it can be seen.
     fn keeps_awake(&self) -> bool {
         // The shell repeats itself every few seconds while it holds.
-        let told = !self.held.0.is_empty() && self.held.1.elapsed() < HELD_FOR;
+        let told = !self.shell_holds.0.is_empty() && self.shell_holds.1.elapsed() < HELD_FOR;
         self.lock.is_none()
             && (told
                 || self.awake.iter().any(|surface| {
