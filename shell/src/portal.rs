@@ -91,7 +91,7 @@ impl Screenshot {
 
 pub fn serve(requests: Requests) -> Option<Connection> {
     let start = || {
-        let bus = Builder::session()?.serve_at(PATH, Screenshot { requests })?.build()?;
+        let bus = Builder::session()?.serve_at(PATH, Screenshot { requests })?.serve_at(PATH, crate::awake::Inhibit)?.build()?;
         bus.request_name(NAME)?;
         zbus::Result::Ok(bus)
     };

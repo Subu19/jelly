@@ -22,6 +22,10 @@ pub enum Request {
     Knobs(Vec<[f32; 5]>),
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
+    /// From the shell: who holds the screens on (D-Bus apps, the portal, a
+    /// video in full screen). Sent again now and then; an old list is dropped
+    /// so a dead shell cannot keep the screens on for ever.
+    KeepAwake(Vec<String>),
     Windows,
     Outputs,
     Perf,
