@@ -12,6 +12,7 @@ session=/usr/share/wayland-sessions/jelly.desktop
 pam=/etc/pam.d/jelly
 target=/usr/lib/systemd/user/jelly-session.target
 portals=/usr/share/xdg-desktop-portal/jelly-portals.conf
+portal=/usr/share/xdg-desktop-portal/portals/jelly.portal
 
 [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; exit 1; }
 
@@ -41,13 +42,14 @@ install)
         install -Dm644 dist/jelly.pam "$2"
         install -Dm644 dist/jelly-session.target "$3"
         install -Dm644 dist/jelly-portals.conf "$4"
-    ' sh "$session" "$pam" "$target" "$portals"
+        install -Dm644 dist/jelly.portal "$5"
+    ' sh "$session" "$pam" "$target" "$portals" "$portal"
     systemctl --user daemon-reload || true
     echo "Done. Log out and pick Jelly on the login screen."
     ;;
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell \
-        "$session" "$pam" "$target" "$portals"
+        "$session" "$pam" "$target" "$portals" "$portal"
     systemctl --user daemon-reload || true
     ;;
 *)

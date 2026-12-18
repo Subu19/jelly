@@ -89,6 +89,21 @@ clock for search.
 
 Pictures go to `~/Pictures` and the clipboard.
 
+## Clipboard
+
+Super+V lists what you copied, text and pictures, newest first, with a
+preview beside the list. Enter puts it back on the clipboard; Delete forgets
+one, Shift+Delete all. What an app copied stays after the app is closed.
+Passwords from a password manager are never kept, and nothing is written to
+disk.
+
+## Screenshots with drawing
+
+Jelly answers the desktop portal's screenshot requests itself, so Flameshot
+works. `dist/flameshot.ini` dresses it in Jelly's colours; copy it to
+`~/.config/flameshot/` and bind it, for example
+`"Super+Shift+S" = "spawn flameshot gui"` under `[keys]`.
+
 ## The island
 
 The pill at the top is alive, like the island of a phone. A new

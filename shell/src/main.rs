@@ -15,6 +15,7 @@ mod notices;
 mod pages;
 mod panel;
 mod pill;
+mod portal;
 mod radio;
 mod settings;
 mod sum;
@@ -693,6 +694,8 @@ fn main() {
     media::watch(tell.clone());
     let keeper = copies::watch(tell.clone());
     let bus = notices::serve(tell.clone());
+    // Held for as long as the shell runs.
+    let _portal = portal::serve(requests.clone());
     std::thread::spawn({
         let tell = tell.clone();
         move || tell.unbounded_send(News::Apps(apps::load()))
