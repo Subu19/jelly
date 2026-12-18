@@ -120,9 +120,20 @@ Field field(vec2 p) {
     vec3 s = shape(0, p);
     Field f = Field(s.x, s.yz, min(u_box[0].z, u_box[0].w));
     for (int i = 1; i < u_count; i++) {
-        vec3 b = shape(i, p);
         // Each shape may say how far it reaches; 0 means the element's.
         float k = max(u_unbend[i].w > 0.0 ? u_unbend[i].w : FUSE, 0.001);
+        // A plain round shape further than its reach changes nothing here:
+        // its weight below would be exactly 1. Drops and lobes mostly are.
+        vec4 m = u_unbend[i];
+        vec4 c = u_corner[i];
+        if (m.x == 1.0 && m.y == 0.0 && m.z == 1.0 && c.w == 0.0 && c.z == 2.0) {
+            vec2 r = min(c.xy, u_box[i].zw);
+            float near = length(p - u_box[i].xy) - length(u_box[i].zw - r) - r.x;
+            if (near - f.d >= k) {
+                continue;
+            }
+        }
+        vec3 b = shape(i, p);
         float t = clamp(0.5 + 0.5 * (b.x - f.d) / k, 0.0, 1.0);
         f.n = mix(b.yz, f.n, t);
         f.hs = mix(min(u_box[i].z, u_box[i].w), f.hs, t);
