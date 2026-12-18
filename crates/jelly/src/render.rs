@@ -235,9 +235,11 @@ impl Jelly {
             panes |= lock.pane.step(dt);
         }
         let (mut islands, mut landed) = (Vec::new(), false);
+        let hid: Vec<_> =
+            self.islands.keys().filter(|id| self.hides_panels(**id)).copied().collect();
         for (id, island) in &mut self.islands {
             let down = island.centre.shown();
-            let moves = island.step(dt);
+            let moves = island.step(dt, hid.contains(id));
             // The master is home: the pill takes its place again.
             let lands = down != island.centre.shown();
             if moves || lands {

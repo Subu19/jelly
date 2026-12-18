@@ -864,6 +864,22 @@ fn motion_on_one_monitor_leaves_the_other_alone() {
 }
 
 #[test]
+fn input_leaves_a_fullscreen_window_on_the_display() {
+    // Every input wakes the master in the middle, but it is not drawn here.
+    let mut s = session!("centre = true\nlook = 'liquid'");
+    let mut app = App::open(&mut s, "game");
+    s.act("fullscreen");
+    s.rest(&mut [&mut app]);
+    assert!(s.outputs()[0].covered);
+    for x in [300, 600, 900] {
+        s.pointer(x, 400);
+        idle(&mut [&mut app], Duration::from_millis(30));
+    }
+    assert!(!s.perf().moving);
+    assert!(s.outputs()[0].covered);
+}
+
+#[test]
 fn monitors_can_be_scaled() {
     let mut s = session!("[scale]\ntest-1 = 1.5");
     let mut app = App::open(&mut s, "one");
