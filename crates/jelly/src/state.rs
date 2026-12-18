@@ -654,6 +654,7 @@ impl Jelly {
         self.stage.set_style(stage_style(&self.config));
         self.wall.set_path(self.config.wallpaper.clone());
         self.arrange_screens();
+        self.theme_apps();
     }
 
     // Programs
@@ -684,6 +685,12 @@ impl Jelly {
         if let Ok(program) = std::env::current_exe() {
             process.env("JELLY", program);
         }
+        if let Some(dir) =
+            self.yazi_dir().filter(|_| std::env::var_os("YAZI_CONFIG_HOME").is_none())
+        {
+            process.env("YAZI_CONFIG_HOME", dir);
+        }
+        process.env("JELLY_TERMINAL", self.terminal());
         process.env("XDG_CURRENT_DESKTOP", "jelly").env("XDG_SESSION_TYPE", "wayland");
         if let Some(display) = &self.x11_display {
             process.env("DISPLAY", display);

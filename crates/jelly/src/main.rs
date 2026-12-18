@@ -1,5 +1,6 @@
 //! Jelly, a tiling Wayland session.
 
+mod apps;
 mod backend;
 mod blur;
 mod capture;
@@ -154,6 +155,7 @@ fn run(options: Options) -> Res<()> {
     let mut event_loop = EventLoop::<Jelly>::try_new()?;
     let session = if options.tty { Some(tty::session()?) } else { None };
     let mut jelly = Jelly::new(&event_loop, options.clone(), config, "seat0")?;
+    jelly.theme_apps();
     if options.heartbeat {
         // Without the supervisor nobody would notice a hang.
         set_parent_process_death_signal(Some(Signal::TERM))?;

@@ -45,6 +45,7 @@ Some packages make it complete:
 |---|---|
 | Super+D or Super+Space | the launcher: apps, sums like `6*7`, `>` runs a command |
 | Super+Enter, Super+B | terminal, browser |
+| Super+Y, Super+Shift+Y | files in yazi, files in COSMIC Files |
 | Super+W or Super+Shift+Q | close the window |
 | Super+H J K L or arrows | focus. Add Shift to move the window |
 | Super+Ctrl+H J K L, or Super+R | resize |
@@ -65,6 +66,8 @@ Some packages make it complete:
 | Super+Shift+O | lock |
 | Super+Esc | put away what is open. With nothing open: the power menu |
 
+Focus follows the mouse: moving onto a window focuses it.
+
 With the mouse: Super and the left button move a window, the right button
 resizes it from the nearest corner, as in i3.
 
@@ -76,6 +79,18 @@ Minecraft, Lutris, Heroic). Add your own with `float` below. On the touchpad, th
 three fingers up show all of them.
 
 Pictures go to `~/Pictures` and the clipboard.
+
+## Apps
+
+Jelly writes Alacritty and yazi colors from your accent next to its config
+(`alacritty.toml`, `yazi/theme.toml`) and rewrites them when the accent
+changes. Super+Enter starts Alacritty with them; your own Alacritty file is
+read first, so your font and keys stay. Apps with a see-through background
+that ask for blur, as Alacritty does here, get frosted glass behind them in
+the liquid look.
+
+yazi and COSMIC Files are not installed by Jelly:
+`sudo pacman -S yazi cosmic-files`.
 
 ## Settings
 

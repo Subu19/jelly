@@ -9,3 +9,4 @@ pub mod ipc;
 pub mod spring;
 pub mod stack;
 pub mod stage;
+pub mod theme;

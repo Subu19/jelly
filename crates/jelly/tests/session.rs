@@ -150,6 +150,20 @@ fn no_glass_behind_apps_without_the_liquid_look() {
 }
 
 #[test]
+fn apps_get_jelly_colors() {
+    let s = session!("accent = '#40c0a0'");
+    let file = s.dir.join("alacritty.toml");
+    wait(&mut [], || file.exists());
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("cursor = \"#40c0a0\""), "{text}");
+    let yazi = std::fs::read_to_string(s.dir.join("yazi/theme.toml")).unwrap();
+    assert!(yazi.contains("#40c0a0"));
+    // A new accent is written again.
+    std::fs::write(s.dir.join("config.toml"), "look = 'minimal'\naccent = '#ff0000'\n").unwrap();
+    wait(&mut [], || std::fs::read_to_string(&file).unwrap().contains("#ff0000"));
+}
+
+#[test]
 fn focus_follows_the_pointer() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "one");

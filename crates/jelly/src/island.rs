@@ -447,7 +447,7 @@ impl Jelly {
             windows: self.windows.iter().map(name).collect(),
             deck: self.desktop.deck().len(),
             accent: self.config.accent,
-            terminal: self.config.terminal.clone(),
+            terminal: self.terminal(),
         };
         if self.told.as_ref() != Some(&state) {
             self.tell(&Event::State(state.clone()));

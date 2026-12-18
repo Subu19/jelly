@@ -329,6 +329,8 @@ esac"#;
 
 pub const DEFAULT_KEYS: &str = "\
 Super+Return = terminal
+Super+Y = spawn $JELLY_TERMINAL -e yazi
+Super+Shift+Y = spawn cosmic-files
 Super+D = launcher
 Super+Space = launcher
 Super+B = spawn xdg-open http://

@@ -421,7 +421,7 @@ impl Jelly {
                 info!("quitting");
                 return self.signal.stop();
             }
-            Action::Terminal => return self.spawn(&self.config.terminal),
+            Action::Terminal => return self.spawn(&self.terminal()),
             // The same key closes them again.
             Action::Launcher
             | Action::Power
