@@ -34,7 +34,7 @@ impl Visualizer {
     pub fn amount(self) -> f32 {
         match self {
             Visualizer::Lively => 1.0,
-            Visualizer::Calm => 0.45,
+            Visualizer::Calm => 0.5,
             Visualizer::Off => 0.0,
         }
     }

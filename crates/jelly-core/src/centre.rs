@@ -23,8 +23,8 @@ const FOLLOW: Tuning = Tuning { response: 0.12, damping: 1.0 };
 /// How far the music moves the master at full level: the bass swells it by
 /// this share, the mids stretch it by this share, the treble ripples its
 /// outline by these pixels.
-const BASS_SWELL: f32 = 0.08;
-const MID_SLOSH: f32 = 0.06;
+const BASS_SWELL: f32 = 0.14;
+const MID_SLOSH: f32 = 0.12;
 const TREBLE_RIPPLE: f32 = 2.0;
 /// Seconds without a beat after which the music counts as stopped. The shell
 /// sends one about every 33 ms, so this is long enough to miss none.
@@ -34,13 +34,13 @@ const SILENT: f32 = 0.35;
 /// far they melt into it are shares of its radius; at rest a lobe sits in
 /// its middle, where the union is the master exactly.
 const LOBES: usize = 3;
-const LOBE_SIZE: f32 = 0.55;
+const LOBE_SIZE: f32 = 0.58;
 const LOBE_FUSE: f32 = 0.4;
 /// A lobe at full drive reaches this share past the master's outline.
-const LOBE_REACH: f32 = 0.4;
+const LOBE_REACH: f32 = 0.75;
 /// How much of a lobe's push is its own band, and how much slow wander with
 /// the loudness of the whole song: quiet passages breathe, loud ones dance.
-const LIFT: f32 = 0.7;
+const LIFT: f32 = 1.0;
 const ROAM: f32 = 0.5;
 /// Automatic gain: the bands are read against the loudest of late, which
 /// sinks back over this many seconds, and never below the floor, so near
@@ -58,7 +58,10 @@ const REFRACTORY: f32 = 0.15;
 const KICK: f32 = 5.0;
 const PUNCH: Tuning = Tuning { response: 0.3, damping: 0.45 };
 /// How far a punch flings the drops, per share of swell, in radii.
-const FLING: f32 = 1.6;
+const FLING: f32 = 2.4;
+/// A kick stretches the master along its lean by this much per share of
+/// swell, and the recoil squashes it the other way.
+const SQUASH: f32 = 0.6;
 /// How fast the lobes turn at rest and with the mids, radians a second.
 const SPIN: f32 = 0.15;
 const SPIN_MID: f32 = 0.8;
@@ -350,14 +353,14 @@ impl Centre {
         let breath = 1.0 + (0.035 * (t * 1.3).sin() + BASS_SWELL * bass) * self.out + punch;
         master.half = master.half.map(|h| h * breath);
         master.radius *= breath;
-        let slosh = MID_SLOSH * (low + high) / 2.0 * self.out;
+        let slosh = MID_SLOSH * (low + high) / 2.0 * self.out + SQUASH * punch;
         master.stretch[0] += self.spin.cos() * slosh;
         master.stretch[1] += self.spin.sin() * slosh;
         master.wobble += TREBLE_RIPPLE * treble * self.out;
         let r = master.half[0].min(master.half[1]);
         let [x, y] = master.center;
         // Nothing reaches up into the pill.
-        let room = (y - self.home.y - self.home.h - ROOM).max(r);
+        let room = (y - self.home.y - self.home.h - ROOM).min(2.8 * r).max(r);
         let mut shapes = Vec::with_capacity(1 + LOBES + DROPS);
         shapes.push(master);
         let drives: [f32; LOBES] = std::array::from_fn(|i| {
@@ -655,12 +658,14 @@ mod tests {
             let (a, b) = (loud.shapes(), calm.shapes());
             assert!(a[0].half[0] <= b[0].half[0] + MIDDLE.w / 2.0 * (BASS_SWELL + 0.2) + 0.01);
             let stretch = a[0].stretch[0].hypot(a[0].stretch[1]);
-            assert!(stretch <= MID_SLOSH + 0.01 && a[0].wobble <= TREBLE_RIPPLE + 0.01);
+            assert!(
+                stretch <= MID_SLOSH + SQUASH * 0.2 + 0.01 && a[0].wobble <= TREBLE_RIPPLE + 0.01
+            );
             moved = moved.max((a[0].half[0] - b[0].half[0]).abs()).max(stretch);
             for drop in &a[a.len() - DROPS..] {
                 let [x, y] = drop.center;
                 let [cx, cy] = a[0].center;
-                assert!((x - cx).hypot(y - cy) < 340.0 && drop.half[0] < 2.0 * DROP_RADIUS);
+                assert!((x - cx).hypot(y - cy) < 380.0 && drop.half[0] < 2.0 * DROP_RADIUS);
             }
         }
         assert!(moved > 5.0, "the music shows: {moved}");
@@ -849,14 +854,14 @@ mod tests {
             for s in &shapes {
                 let [x, y] = s.center;
                 let far = (x - cx).hypot(y - cy) + s.half[0].max(s.half[1]);
-                assert!(far.is_finite() && far < 2.7 * r, "reaches {far}");
+                assert!(far.is_finite() && far < 3.1 * r, "reaches {far}");
                 assert!(y - s.half[1] > PILL.y + PILL.h, "covers the pill: {s:?}");
             }
             // The clock sits on the middle, which always stays glass.
             let master = shapes[0];
             assert_eq!(master.center, [cx, cy]);
             let squeeze = 1.0 + master.stretch[0].hypot(master.stretch[1]);
-            assert!(master.half[0] / squeeze > 0.85 * r, "{master:?}");
+            assert!(master.half[0] / squeeze > 0.8 * r, "{master:?}");
             for i in 0..16 {
                 let a = i as f32 * TAU / 16.0;
                 let p = [cx + a.cos() * 0.8 * r, cy + a.sin() * 0.8 * r];
@@ -922,7 +927,7 @@ mod tests {
                     last = now;
                 },
             );
-            assert!(most < 2.5, "{beats:?}: the outline moved {most} px in a millisecond");
+            assert!(most < 4.0, "{beats:?}: the outline moved {most} px in a millisecond");
         }
     }
 
