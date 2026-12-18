@@ -981,6 +981,51 @@ fn typing_on_an_empty_workspace_searches() {
 }
 
 #[test]
+fn typing_into_a_clicked_panel_stays_there() {
+    let mut s = session!("centre = true");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    let mut app = App::connect(&s);
+    let panel = app.on_demand_panel();
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.pointer(800, 30);
+    s.button(LEFT, true);
+    s.button(LEFT, false);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.has_keyboard(panel));
+    s.press("a");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    shell.get_ref().set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let mut line = String::new();
+    while shell.read_line(&mut line).is_ok_and(|n| n > 0) {
+        assert!(!line.contains("Open"), "{line}");
+        line.clear();
+    }
+}
+
+#[test]
+fn the_minimal_look_keeps_the_master_still() {
+    let mut s = session!("centre = true");
+    s.rest(&mut []);
+    s.pointer(300, 300);
+    s.rest(&mut []);
+}
+
+#[test]
+fn a_drag_into_the_corner_stays_a_drag() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.press("super+o");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.pointer(400, 450);
+    s.button(LEFT, true);
+    s.pointer(200, 200);
+    s.pointer(0, 0);
+    assert!(s.perf().overview, "the corner waits while a window is held");
+    s.button(LEFT, false);
+}
+
+#[test]
 fn typing_into_a_window_stays_there() {
     let mut s = session!("centre = true");
     let mut shell = subscribe(&s);
@@ -1408,6 +1453,11 @@ fn the_top_left_corner_opens_the_overview() {
     s.pointer(400, 400);
     s.pointer(0, 0);
     assert!(!s.perf().overview, "again closes it");
+    // The corner where two monitors meet is no corner.
+    s.monitor("test-2", Some((1600, 900)));
+    s.pointer(1700, 400);
+    s.pointer(1600, 0);
+    assert!(!s.perf().overview);
     let mut off = session!("hot_corner = false");
     off.pointer(400, 400);
     off.pointer(0, 0);

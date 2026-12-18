@@ -61,7 +61,9 @@ pub fn profiles(list: &str) -> Vec<(String, bool)> {
             Some(name) => (true, name),
             None => (false, name.trim_start()),
         };
-        (!name.contains(char::is_whitespace)).then(|| (name.to_string(), active))
+        // It goes into a command: only plain names.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        (!name.is_empty() && name.chars().all(plain)).then(|| (name.to_string(), active))
     });
     named.collect()
 }
@@ -160,5 +162,7 @@ Video
                 ("power-saver".into(), false)
             ]
         );
+        let bad = ":\n* :\n  evil;rm -rf ~:\n  $(x):\n";
+        assert!(profiles(bad).is_empty(), "only plain names");
     }
 }

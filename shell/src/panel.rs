@@ -81,6 +81,7 @@ impl PanelView {
         // Called while the model is being changed, so it reads it later.
         let view = cx.entity();
         cx.defer(move |cx| view.update(cx, |view, cx| view.search(cx)));
+        cx.notify();
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {

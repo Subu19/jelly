@@ -77,8 +77,21 @@ impl Centre {
         slept
     }
 
-    pub fn press(&mut self, down: bool) {
-        self.master.press(down);
+    /// True if it changed.
+    pub fn press(&mut self, down: bool) -> bool {
+        self.shown && self.master.press(down)
+    }
+
+    /// Where it should be, at once and still: for when nothing animates.
+    pub fn settle(&mut self) {
+        if !self.shown {
+            return;
+        }
+        self.master.settle();
+        (self.out, self.life, self.awake) = (1.0, 0.0, 0.0);
+        if self.place.is_none() {
+            self.shown = false;
+        }
     }
 
     /// Where it rests, when it does.

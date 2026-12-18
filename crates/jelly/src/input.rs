@@ -123,7 +123,8 @@ fn overview_key(modifiers: &ModifiersState, key: Keysym) -> Option<Action> {
 impl Jelly {
     pub fn on_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         let mut slept = false;
-        for island in self.islands.values_mut() {
+        let animates = self.animates();
+        for island in self.islands.values_mut().filter(|_| animates) {
             slept |= island.centre.poke();
         }
         if slept {
@@ -197,6 +198,7 @@ impl Jelly {
                 }
             }
             InputEvent::GesturePinchBegin { event } => {
+                self.pinch = None;
                 let (time, fingers) = (Event::time(&event), event.fingers());
                 let event = GesturePinchBeginEvent { serial, time, fingers };
                 pointer.gesture_pinch_begin(self, &event);
@@ -295,7 +297,8 @@ impl Jelly {
                     && !in_overview
                     && jelly.empty_here() =>
                 {
-                    jelly.open_panel(jelly_core::ipc::Panel::Launcher, None);
+                    let launcher = Some(jelly.config.launcher.clone());
+                    jelly.open_panel(jelly_core::ipc::Panel::Launcher, launcher);
                     jelly.keep_key(code, *modifiers);
                     jelly.held.push((code, None));
                     return FilterResult::Intercept(());
@@ -666,19 +669,31 @@ impl Jelly {
     /// The pointer pushed into the top left corner of a monitor opens or
     /// closes the overview, once until it leaves.
     fn hot_corner(&mut self, at: Point<f64, Logical>) {
+        // Only a corner of the whole desktop: no monitor to its left or above.
+        let open =
+            |x: f64, y: f64| !self.screens.iter().any(|s| s.area().to_f64().contains((x, y)));
         let near = |reach: f64| {
-            self.screens.iter().any(|screen| {
+            self.screens.iter().find(|screen| {
                 let corner = screen.area().loc.to_f64();
                 at.x - corner.x < reach
                     && at.y - corner.y < reach
                     && at.x >= corner.x
                     && at.y >= corner.y
+                    && open(corner.x - 1.0, corner.y)
+                    && open(corner.x, corner.y - 1.0)
             })
         };
-        if !near(24.0) {
+        if near(24.0).is_none() {
             self.in_corner = false;
-        } else if near(1.0) && !std::mem::replace(&mut self.in_corner, true) {
-            let calm = !self.pointer.is_grabbed() && self.lock.is_none();
+        } else if let Some(screen) = near(1.0).map(|screen| screen.id)
+            && !std::mem::replace(&mut self.in_corner, true)
+        {
+            // Never while something is held, picked or played fullscreen.
+            let calm = !self.pointer.is_grabbed()
+                && self.lock.is_none()
+                && self.drag.is_none()
+                && self.picking.is_none()
+                && !self.hides_panels(screen);
             if self.config.hot_corner && calm {
                 self.set_overview(!self.stage.overview());
             }

@@ -552,7 +552,18 @@ impl App {
     }
 
     pub fn exclusive_panel_named(&mut self, name: &str) -> usize {
-        use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+        use zwlr_layer_surface_v1::KeyboardInteractivity;
+        self.panel(name, KeyboardInteractivity::Exclusive)
+    }
+
+    /// A panel that takes the keys only when clicked, like a dropdown terminal.
+    pub fn on_demand_panel(&mut self) -> usize {
+        use zwlr_layer_surface_v1::KeyboardInteractivity;
+        self.panel("dropdown", KeyboardInteractivity::OnDemand)
+    }
+
+    fn panel(&mut self, name: &str, keys: zwlr_layer_surface_v1::KeyboardInteractivity) -> usize {
+        use zwlr_layer_surface_v1::Anchor;
         let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
             self.globals.bind(&self.qh, 1..=4, ()).unwrap();
         let surface = self.data.compositor.create_surface(&self.qh, ());
@@ -562,7 +573,7 @@ impl App {
         layer.set_size(500, 60);
         layer.set_anchor(Anchor::Top);
         layer.set_exclusive_zone(60);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.set_keyboard_interactivity(keys);
         surface.commit();
         self.add(surface, None, Some(layer));
         index

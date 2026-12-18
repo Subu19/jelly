@@ -302,10 +302,10 @@ impl Model {
                 return;
             }
         }
-        self.panel_anchor = anchor;
         if std::mem::replace(&mut self.panel_opens, true) {
             return;
         }
+        self.panel_anchor = anchor;
         let model = cx.entity();
         let surface = Surface {
             name: jelly_core::ipc::PANEL,

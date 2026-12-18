@@ -131,17 +131,14 @@ impl Island {
         let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
         let mut any = false;
         let mut push = |pane: &mut Pane| {
-            let hit = !down || pane.shown() && inside(pane.place());
-            if hit {
-                pane.press(down);
+            if !down || pane.shown() && inside(pane.place()) {
+                any |= pane.press(down);
             }
-            any |= hit;
         };
         push(&mut self.pane);
         self.sats.iter_mut().for_each(|(_, pane)| push(pane));
         if !down || self.centre.place().is_some_and(inside) {
-            self.centre.press(down);
-            any = true;
+            any |= self.centre.press(down);
         }
         any
     }
@@ -150,6 +147,7 @@ impl Island {
         self.pane.settle();
         self.lens.settle();
         self.panel.settle();
+        self.centre.settle();
         self.drops.retain(|(layer, _)| layer.alive() && has_picture(layer.wl_surface()));
         self.drops.iter_mut().for_each(|(_, pane)| pane.settle());
         self.sats.iter_mut().for_each(|(_, pane)| pane.settle());
@@ -169,15 +167,16 @@ impl Island {
         let panel = Some(&self.panel).filter(|pane| pane.shown());
         let opacity = island.into_iter().chain(panel).map(Pane::opacity).reduce(f32::max);
         let opacity = opacity.unwrap_or(1.0);
-        let island = island.into_iter().chain(panel);
-        let drops = self.drops.iter().map(|(_, pane)| pane.shape());
-        // They sit apart from the pill and never flow into it.
+        let panel = panel.map(Pane::shape);
+        // They sit apart from the pill and never flow into it. Before the
+        // drops, so that they always fit.
         let sats = self.sats.iter().filter(|_| !covered).map(|(_, pane)| pane.shape());
-        let drops = drops.chain(sats.map(|shape| GlassShape { fuse: 0.5, ..shape }));
+        let sats = sats.map(|shape| GlassShape { fuse: 0.5, ..shape });
+        let drops = sats.chain(self.drops.iter().map(|(_, pane)| pane.shape()));
         let shapes: Vec<_> = match &self.goo {
             // Its master stands in for the pill.
-            Some(goo) => goo.shapes().into_iter().chain(drops).collect(),
-            None => island.map(Pane::shape).chain(drops).collect(),
+            Some(goo) => goo.shapes().into_iter().chain(panel).chain(drops).collect(),
+            None => island.map(Pane::shape).into_iter().chain(panel).chain(drops).collect(),
         };
         let shapes: Vec<_> =
             shapes.into_iter().take(8).map(|shape| on_output(shape, corner, scale)).collect();
@@ -481,6 +480,8 @@ impl Jelly {
         self.config.centre
             && self.lock.is_none()
             && self.desktop.focused().is_none()
+            && self.layer_focus.is_none()
+            && !self.keyboard.is_grabbed()
             && !self.placements.iter().any(|place| place.output == id)
     }
 

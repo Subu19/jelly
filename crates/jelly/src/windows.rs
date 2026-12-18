@@ -390,8 +390,13 @@ impl Jelly {
         let full = self.hides_panels(screen.id);
         let map = layer_map_for_output(&screen.output);
         let corner = screen.output.current_location();
+        // The clock in the middle takes clicks only while it shows.
+        let centre_shows = self.islands.get(&screen.id).is_some_and(|i| i.centre.text() > 0.0);
         let on_layers = |kind| {
             map.layers_on(kind).rev().find_map(|layer| {
+                if layer.namespace().starts_with(jelly_core::ipc::CENTRE) && !centre_shows {
+                    return None;
+                }
                 let origin = corner + map.layer_geometry(layer)?.loc;
                 let hit = layer.surface_under(at - origin.to_f64(), WindowSurfaceType::ALL);
                 let (surface, offset) = hit?;

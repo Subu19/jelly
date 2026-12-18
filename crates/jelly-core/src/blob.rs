@@ -77,8 +77,9 @@ impl Blob {
     }
 
     /// Held down, it gives a little; let go, it springs back.
-    pub fn press(&mut self, down: bool) {
-        self.pressed = down;
+    /// True if it changed.
+    pub fn press(&mut self, down: bool) -> bool {
+        std::mem::replace(&mut self.pressed, down) != down
     }
 
     pub fn retarget(&mut self, rect: Rect, radius: f32) {
@@ -160,7 +161,8 @@ mod tests {
     #[test]
     fn a_press_dents_it_and_it_springs_back() {
         let mut blob = Blob::new(PILL, 22.0, 1.0);
-        blob.press(true);
+        assert!(!blob.press(false), "letting go of nothing changes nothing");
+        assert!(blob.press(true));
         for _ in 0..50 {
             blob.step(DT);
         }
