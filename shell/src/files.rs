@@ -765,7 +765,7 @@ impl Render for FilesView {
             .text_color(ink())
             // Smoke over the glass, so names read on any wallpaper, and
             // without glass (the plain look) on any window behind.
-            .bg(gpui::rgb(0x0f1113).opacity(0.5))
+            .bg(gpui::Hsla::from(gpui::rgb(0x0f1113)).opacity(0.5))
             .child(self.path_bar(cx))
             .child(list)
             .child(self.status())
