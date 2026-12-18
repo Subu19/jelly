@@ -60,6 +60,10 @@ const MAX_STARTS: usize = 3;
 const PANEL_RADIUS: f32 = 26.0;
 /// Shapes closer than this flow into each other.
 const FUSE: f32 = 16.0;
+/// A pill taller than this has grown to show something.
+const BUSY: f32 = 40.0;
+/// The corners of a grown pill, like the island of a phone.
+const GROWN_RADIUS: f32 = 28.0;
 /// The master in the middle of an empty workspace.
 const CENTRE_SIZE: f32 = 250.0;
 /// The glass behind the active workspace.
@@ -83,6 +87,8 @@ pub struct Island {
     /// inside it until it flows back.
     from_centre: bool,
     drops: Vec<(LayerSurface, Pane)>,
+    /// The drops still joined to the pill; tearing off shakes it.
+    joined: Vec<LayerSurface>,
     /// The workspaces and the status icons, each its own piece of glass.
     sats: Vec<(LayerSurface, Pane)>,
     /// Where the shell says the active workspace is in the pill.
@@ -137,6 +143,33 @@ impl Island {
             if goo.is_empty() {
                 self.goo = None;
             }
+        }
+        // A drop that leaves the pill's reach tears off: the pill wobbles.
+        let pill = self.pane.place();
+        let apart = |r: Rect| {
+            let gap_x = (r.x - (pill.x + pill.w)).max(pill.x - (r.x + r.w));
+            let gap_y = (r.y - (pill.y + pill.h)).max(pill.y - (r.y + r.h));
+            gap_x.max(gap_y) > FUSE
+        };
+        let mut torn = false;
+        self.joined.retain(|layer| {
+            let drop = self.drops.iter().find(|(known, _)| known == layer);
+            let off = drop.is_none_or(|(_, pane)| {
+                let s = pane.shape();
+                let r = Rect {
+                    x: s.center[0] - s.half[0],
+                    y: s.center[1] - s.half[1],
+                    w: 2.0 * s.half[0],
+                    h: 2.0 * s.half[1],
+                };
+                apart(r)
+            });
+            torn |= off && drop.is_some();
+            !off
+        });
+        if torn && self.pane.shown() {
+            self.pane.jolt();
+            moving = true;
         }
         self.drops.retain_mut(|(layer, pane)| {
             let moves = pane.step(dt);
@@ -442,6 +475,7 @@ impl Jelly {
                 let (open, centre, centre_id) = (false, Centre::new(), Id::new());
                 let (knobs, knob_panes) = (Vec::new(), Vec::new());
                 Island {
+                    joined: Vec::new(),
                     panel_at: None,
                     jelly,
                     from_centre: false,
@@ -496,6 +530,16 @@ impl Jelly {
                         island.from_centre = down && centred;
                         let (from, radius) = source(centred);
                         island.panel.start_from(from, radius, jelly);
+                        // What it pours out of stretches after it.
+                        let ([fx, fy], [tx, ty]) = (from.center(), place.center());
+                        let toward = [tx - fx, ty - fy];
+                        if island.from_centre {
+                            island.centre.tug([0.0, -1.0]);
+                        } else if down {
+                            island.centre.tug(toward);
+                        } else {
+                            island.pane.tug(toward);
+                        }
                     }
                     island.from_centre &= centred && down;
                     island.panel.set(Some(place), PANEL_RADIUS, jelly);
@@ -522,6 +566,10 @@ impl Jelly {
                         h: home.h - 8.0,
                     };
                     pane.start_from(inside, home.h / 2.0 - 4.0, jelly);
+                    // Pulled out of the pill, which stretches after it.
+                    let ([px, py], [dx, dy]) = (home.center(), place.center());
+                    island.pane.tug([dx - px, dy - py]);
+                    island.joined.push(layer.clone());
                     island.drops.push((layer.clone(), pane));
                     island.drops.len() - 1
                 });
@@ -542,11 +590,14 @@ impl Jelly {
             island.place_knobs();
             let workspaces = find(&|name| name.starts_with(WORKSPACES));
             // It stays down while a panel is open: one master, never two.
-            island.centre.set(bare.then_some(middle), island.home, jelly);
+            // A pill grown for a notice calls it up; it goes down after.
+            let busy = pill.is_some_and(|pill| pill.h > BUSY);
+            island.centre.set((bare && !busy).then_some(middle), island.home, jelly);
             // There is one master: while it is down in the middle, the bar
             // has no pill. It comes back when the master is home again.
             let down = island.centre.shown();
-            island.pane.set(pill.filter(|_| !down), island.home.h / 2.0, jelly);
+            let round = (island.home.h / 2.0).min(GROWN_RADIUS);
+            island.pane.set(pill.filter(|_| !down), round, jelly);
             let home = island.home;
             for (layer, pane) in &mut island.drops {
                 if !layer.alive()

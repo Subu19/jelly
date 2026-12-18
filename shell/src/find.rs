@@ -252,7 +252,10 @@ mod tests {
     #[test]
     fn the_best_match_comes_first() {
         assert_eq!(titles(Panel::Launcher, "")[0], "Files", "used most");
-        assert_eq!(titles(Panel::Launcher, "fi"), ["Files", "Firefox", "Files", "Profiler", "Settings"]);
+        assert_eq!(
+            titles(Panel::Launcher, "fi"),
+            ["Files", "Firefox", "Files", "Profiler", "Settings"]
+        );
         assert_eq!(titles(Panel::Launcher, "vsc")[0], "Visual Studio Code");
         assert_eq!(
             titles(Panel::Launcher, "settings")[0],

@@ -92,6 +92,14 @@ impl Centre {
         self.beat.iter().any(|b| *b > 0.03)
     }
 
+    /// Something is pulled out of it toward `toward`.
+    pub fn tug(&mut self, toward: [f32; 2]) {
+        if self.shown {
+            self.master.tug(toward);
+            self.poke();
+        }
+    }
+
     /// True if it changed.
     pub fn press(&mut self, down: bool) -> bool {
         self.shown && self.master.press(down)
@@ -157,6 +165,7 @@ impl Centre {
         let r = master.half[0].min(master.half[1]);
         let mut shapes = vec![master];
         let ease = self.out * self.out * (3.0 - 2.0 * self.out);
+        let mut reach_most = shapes[0].stretch[0].hypot(shapes[0].stretch[1]);
         for i in 0..DROPS {
             let i = i as f32;
             let angle = t * 0.32 + i * TAU / DROPS as f32;
@@ -168,6 +177,12 @@ impl Centre {
             let size =
                 DROP_RADIUS * (0.4 + 0.6 * ease) * (1.0 + 0.12 * (t * 2.1 + i).sin() + 0.35 * band);
             let [x, y] = master.center;
+            // The master reaches out to a drop that comes close, like jelly.
+            let near = (1.0 - (reach - r - size) / 30.0).clamp(0.0, 1.0) * ease;
+            let pull = [angle.cos() * 0.1 * near, angle.sin() * 0.1 * near];
+            if pull[0].hypot(pull[1]) > reach_most {
+                (reach_most, shapes[0].stretch) = (pull[0].hypot(pull[1]), pull);
+            }
             shapes.push(GlassShape {
                 center: [x + angle.cos() * reach, y + angle.sin() * reach],
                 half: [size, size],
@@ -287,6 +302,20 @@ mod tests {
         }
         assert!(near < DROP_FUSE * 0.5, "fuses with it: {near}");
         assert!(far > DROP_FUSE, "and lets go: {far}");
+    }
+
+    #[test]
+    fn the_master_reaches_for_a_drop_that_comes_close() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        let mut most = 0f32;
+        for _ in 0..2000 {
+            centre.step(1.0 / 60.0);
+            let shapes = centre.shapes();
+            most = most.max(shapes[0].stretch[0].hypot(shapes[0].stretch[1]));
+        }
+        assert!(most > 0.05, "it stretches toward a drop now and then: {most}");
     }
 
     #[test]

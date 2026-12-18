@@ -28,6 +28,8 @@ pub struct ContentTransform {
 }
 
 const MAX_STRETCH: f32 = 0.06;
+/// The most it ever stretches, as when something is pulled out of it.
+const MOST_STRETCH: f32 = 0.18;
 const MAX_WOBBLE: f32 = 2.0;
 /// Speed in pixels per second at which the stretch reaches its limit.
 const FULL_STRETCH_SPEED: f32 = 4000.0;
@@ -38,6 +40,10 @@ const WOBBLE: Tuning = Tuning { response: 0.28, damping: 0.5 };
 /// invisible error: stretch in percent, ripple in steps of 20 pixels.
 const STRETCH_UNIT: f32 = 0.01;
 const WOBBLE_UNIT: f32 = 20.0;
+/// How hard something pulled out of it stretches it, and tearing off
+/// shakes it.
+const TUG: f32 = 3.4;
+const JOLT: f32 = 3.0;
 /// The most a press takes off each side, in pixels.
 const DENT: f32 = 6.0;
 
@@ -82,6 +88,23 @@ impl Blob {
         std::mem::replace(&mut self.pressed, down) != down
     }
 
+    /// Something is pulled out of it toward `toward` (a direction): it
+    /// stretches that way, then springs back.
+    pub fn tug(&mut self, toward: [f32; 2]) {
+        let length = toward[0].hypot(toward[1]);
+        if length < 1e-3 {
+            return;
+        }
+        for (spring, d) in self.stretch.iter_mut().zip(toward) {
+            spring.velocity += d / length * TUG * self.jelly / STRETCH_UNIT;
+        }
+    }
+
+    /// Something tore off it: it wobbles.
+    pub fn jolt(&mut self) {
+        self.wobble.velocity += JOLT * self.jelly;
+    }
+
     pub fn retarget(&mut self, rect: Rect, radius: f32) {
         self.target = rect;
         self.target_radius = radius;
@@ -115,9 +138,12 @@ impl Blob {
         let dent = Tuning { response: 0.3, damping: 0.45 }.with_jelly(self.jelly);
         moving |= self.dent.step(f32::from(u8::from(self.pressed)), dent, dt);
 
+        // Moving stretches it a little; a tug can pull it further.
         let pull = MAX_STRETCH / FULL_STRETCH_SPEED * self.jelly / STRETCH_UNIT;
+        let fast = velocity[0].hypot(velocity[1]) * pull * STRETCH_UNIT;
+        let calm = (MAX_STRETCH / fast.max(MAX_STRETCH)).min(1.0);
         for (spring, v) in self.stretch.iter_mut().zip(velocity) {
-            moving |= spring.step(v * pull, Tuning::PRESS, dt);
+            moving |= spring.step(v * pull * calm, Tuning::PRESS, dt);
         }
         moving
     }
@@ -145,7 +171,7 @@ impl Blob {
 
     fn stretch(&self) -> [f32; 2] {
         let s = self.stretch.map(|s| s.value * STRETCH_UNIT);
-        let scale = (MAX_STRETCH / s[0].hypot(s[1]).max(MAX_STRETCH)).min(1.0);
+        let scale = (MOST_STRETCH / s[0].hypot(s[1]).max(MOST_STRETCH)).min(1.0);
         s.map(|s| s * scale)
     }
 }
@@ -176,6 +202,36 @@ mod tests {
         }
         assert!(widest > PILL.h / 2.0, "it bounces back past its size");
         assert_eq!(blob.shape().half, [PILL.w / 2.0, PILL.h / 2.0]);
+    }
+
+    #[test]
+    fn a_tug_stretches_it_toward_the_drop_and_it_springs_back() {
+        let mut blob = Blob::new(PILL, 22.0, 1.0);
+        blob.tug([0.0, 1.0]);
+        let mut most = 0f32;
+        while blob.step(DT) {
+            let [sx, sy] = blob.shape().stretch;
+            assert!(sx.abs() < 1e-3, "only along the pull: {sx}");
+            most = most.max(sy.abs());
+        }
+        assert!(most > 0.08 && most <= 0.18, "it stretches a lot, within reason: {most}");
+        assert_eq!(blob.shape().stretch, [0.0, 0.0], "and rests");
+        assert_eq!(blob.shape().half, [PILL.w / 2.0, PILL.h / 2.0]);
+    }
+
+    #[test]
+    fn a_jolt_wobbles_it_and_calm_jelly_does_neither() {
+        let mut blob = Blob::new(PILL, 22.0, 1.0);
+        blob.jolt();
+        let mut most = 0f32;
+        while blob.step(DT) {
+            most = most.max(blob.shape().wobble.abs());
+        }
+        assert!(most > 1.0, "it wobbles: {most}");
+        let mut calm = Blob::new(PILL, 22.0, 0.0);
+        calm.tug([1.0, 0.0]);
+        calm.jolt();
+        assert!(!calm.step(DT), "no jelly, no motion");
     }
 
     /// Moves a blob to `to` and returns every frame until it rests.

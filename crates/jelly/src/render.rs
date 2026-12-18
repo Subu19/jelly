@@ -231,8 +231,16 @@ impl Jelly {
         if let Some(lock) = &mut self.lock {
             self.moving |= lock.pane.step(dt);
         }
+        let mut landed = false;
         for island in self.islands.values_mut() {
+            let down = island.centre.shown();
             self.moving |= island.step(dt);
+            // The master is home: the pill takes its place again.
+            landed |= down != island.centre.shown();
+        }
+        if landed {
+            self.place_islands();
+            self.moving = true;
         }
         if !self.moving {
             self.last_step = None;

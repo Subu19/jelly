@@ -48,6 +48,8 @@ use crate::{
     theme::{PILL_HEIGHT, TOP},
 };
 
+/// How long the pill shows a new notice.
+const PEEK: Duration = Duration::from_secs(6);
 /// How long sound and light stay in the pill.
 const FLASH: Duration = Duration::from_millis(1400);
 const COPIES: usize = 50;
@@ -61,6 +63,8 @@ pub struct Model {
     pub clock: SharedString,
     pub battery: Option<Battery>,
     pub flash: Option<Flash>,
+    /// The notice the pill has grown to show, for a few seconds.
+    pub peek: Option<u32>,
     /// Counts them, so an old timer does not end a new one.
     flashes: u64,
     pub track: Option<Track>,
@@ -433,7 +437,7 @@ impl Model {
         });
     }
 
-    fn adjust(&mut self, what: Adjust) {
+    pub fn adjust(&mut self, what: Adjust) {
         let (tell, track) = (self.tell.clone(), self.track.clone());
         std::thread::spawn(move || match what {
             Adjust::PlayPause | Adjust::NextTrack | Adjust::PreviousTrack => {
@@ -469,6 +473,18 @@ impl Model {
             .detach();
         }
         self.notices.insert(0, notice);
+        // The pill grows to show it, then shrinks back into a bell.
+        self.peek = Some(id);
+        cx.spawn(async move |model, cx| {
+            cx.background_executor().timer(PEEK).await;
+            let _ = model.update(cx, |model, cx| {
+                if model.peek == Some(id) {
+                    model.peek = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         while self.notices.len() > NOTICES {
             // Urgent ones give way last.
             let at = self.notices.iter().rposition(|n| !n.urgent).unwrap_or(NOTICES);
@@ -487,6 +503,9 @@ impl Model {
     ) {
         let before = self.notices.len();
         self.notices.retain(|notice| notice.id != id);
+        if self.peek == Some(id) {
+            self.peek = None;
+        }
         if before == self.notices.len() && action.is_none() {
             return;
         }
@@ -602,6 +621,7 @@ fn main() {
             clock: SharedString::default(),
             battery: None,
             flash: None,
+            peek: None,
             flashes: 0,
             track: None,
             notices: Vec::new(),

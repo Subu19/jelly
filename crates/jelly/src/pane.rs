@@ -128,6 +128,16 @@ impl Pane {
         self.show.snap();
     }
 
+    /// Something is pulled out of it toward `toward`: it stretches that way.
+    pub fn tug(&mut self, toward: [f32; 2]) {
+        self.blob.tug(toward);
+    }
+
+    /// Something tore off it: it wobbles.
+    pub fn jolt(&mut self) {
+        self.blob.jolt();
+    }
+
     /// True if it changed.
     pub fn press(&mut self, down: bool) -> bool {
         self.blob.press(down)

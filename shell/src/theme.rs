@@ -115,6 +115,10 @@ pub mod icons {
         CHARGE = r#"<path d="M11 2.500L5.500 11H10l-1 6.500L14.500 9H10z"/>"#;
         FOLDER = r#"<path d="M2.500 6.500a2 2 0 0 1 2-2h3l2 2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"/>"#;
         FILE = r#"<path d="M5 2.500h6l4 4v11H5z"/><path d="M11 2.500v4h4"/>"#;
+        PLAY = r#"<path d="M6.500 4.500v11l9-5.500z"/>"#;
+        PAUSE = r#"<path d="M7 4.500v11M13 4.500v11"/>"#;
+        PREVIOUS = r#"<path d="M15 5v10l-7-5zM5 5v10"/>"#;
+        NEXT = r#"<path d="M5 5v10l7-5zM15 5v10"/>"#;
         SETTINGS = r#"<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>"#;
     }
 }
