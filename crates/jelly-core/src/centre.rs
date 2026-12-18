@@ -370,6 +370,7 @@ mod tests {
         assert!(!centre.step(DT), "asleep");
         let still = centre.shapes();
         assert!(centre.hear([1.0, 0.8, 0.6, 0.4]), "the music wakes it");
+        run(&mut centre, 0.3);
         assert!(centre.step(DT));
         let loud = centre.shapes();
         assert!(loud[0].half[0] > still[0].half[0] * 1.05, "the master swells");
@@ -379,7 +380,11 @@ mod tests {
             ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
         };
         assert!(dist(&loud, 1) > dist(&still, 1), "the drops are thrown out");
-        run(&mut centre, 30.0);
+        for _ in 0..900 {
+            // The shell keeps sending while it plays.
+            centre.hear([1.0, 0.8, 0.6, 0.4]);
+            run(&mut centre, 1.0 / 30.0);
+        }
         assert!(centre.step(DT), "it stays awake while it plays");
         centre.hear([0.0; 4]);
         run(&mut centre, 30.0);
@@ -396,13 +401,20 @@ mod tests {
 
     #[test]
     fn a_beat_does_not_make_the_shape_jump() {
-        let mut centre = asleep();
-        let still = centre.shapes()[0].half[0];
-        centre.hear([1.0; 4]);
-        centre.step(DT);
-        let first = centre.shapes()[0].half[0] - still;
-        run(&mut centre, 1.0);
-        let full = centre.shapes()[0].half[0] - still;
+        // The same centre awake without music tells the swell from the breathing.
+        let (mut loud, mut calm) = (asleep(), asleep());
+        loud.hear([1.0; 4]);
+        calm.poke();
+        let swell =
+            |loud: &Centre, calm: &Centre| loud.shapes()[0].half[0] - calm.shapes()[0].half[0];
+        loud.step(DT);
+        calm.step(DT);
+        let first = swell(&loud, &calm);
+        for _ in 0..(1.0 / DT) as usize {
+            loud.step(DT);
+            calm.step(DT);
+        }
+        let full = swell(&loud, &calm);
         assert!(full > 5.0, "it does swell: {full}");
         assert!(first < full * 0.1, "one frame moved {first} of {full}");
     }
