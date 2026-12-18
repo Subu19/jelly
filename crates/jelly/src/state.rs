@@ -967,6 +967,16 @@ impl Jelly {
                 process.env("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL);
             }
         }
+        // Apps start at the usual priority, not at the compositor's raised
+        // one (see dist/jelly.rules) nor at a login screen's lowered one
+        // where the system lets us.
+        // SAFETY: setpriority is async-signal-safe and touches no memory.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(process, || {
+                libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+                Ok(())
+            });
+        }
         // The supervisor listens on our stdout.
         process.stdin(Stdio::null()).stdout(Stdio::null());
     }

@@ -15,6 +15,7 @@ portals=/usr/share/xdg-desktop-portal/jelly-portals.conf
 portal=/usr/share/xdg-desktop-portal/portals/jelly.portal
 # Files, offered for folders. Being offered does not make it the default.
 files=/usr/share/applications/jelly-files.desktop
+ananicy=/etc/ananicy.d/jelly.rules
 
 [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; exit 1; }
 
@@ -51,7 +52,10 @@ install)
         install -Dm644 dist/jelly-portals.conf "$4"
         install -Dm644 dist/jelly.portal "$5"
         install -Dm644 dist/jelly-files.desktop "$6"
-    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files"
+        # ananicy (CachyOS) runs the login screen, and so every session, at
+        # nice 16: this puts the compositor first again.
+        [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
+    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy"
     # What jelly-update compares the repository with.
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
     mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
@@ -60,7 +64,7 @@ install)
     ;;
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
-        "$session" "$pam" "$target" "$portals" "$portal" "$files"
+        "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy"
     systemctl --user daemon-reload || true
     ;;
 *)
