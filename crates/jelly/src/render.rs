@@ -72,11 +72,12 @@ impl Perf {
         if self.gpu_ms.len() > 512 {
             self.gpu_ms.pop_front();
         }
-        // One slow frame says nothing, and flickering between two kinds of
-        // glass would be worse than either.
+        // One slow frame says nothing. Once slow it stays so until the
+        // motion ends: the time measured depends on the glass it picks, so
+        // it would flicker between two kinds of glass.
         let last: Vec<f32> = self.gpu_ms.iter().rev().take(6).copied().collect();
         let usual = share_of(last, 0.5) / (frame.as_secs_f32() * 1000.0);
-        self.slow = usual > if self.slow { 0.3 } else { 0.6 };
+        self.slow |= usual > 0.6;
     }
 
     pub fn is_slow(&self) -> bool {
@@ -144,7 +145,7 @@ impl Jelly {
         let scene = self.scene(renderer, at, true);
         let id = self.screens[at].id;
         let covered = self.lock.is_none()
-            && !self.screens[at].moving
+            && !self.screens[at].shifting
             && self.stage.overview_shown() == 0.0
             && self.hides_panels(id);
         if std::mem::replace(&mut self.screens[at].covered, covered) != covered {
@@ -257,8 +258,9 @@ impl Jelly {
         let current = self.desktop.current_output();
         for screen in &mut self.screens {
             let id = screen.id;
-            screen.moving =
-                self.stage.moving_on(id) || panes && current == Some(id) || islands.contains(&id);
+            let others = panes && current == Some(id) || islands.contains(&id);
+            screen.moving = self.stage.moving_on(id) || others;
+            screen.shifting = self.stage.shifting_on(id) || others;
             // It may have started while another monitor was drawn.
             if screen.moving && screen.redraw == Redraw::Idle {
                 screen.redraw = Redraw::Queued;
@@ -267,6 +269,7 @@ impl Jelly {
         self.moving = stage || panes || !islands.is_empty();
         if !self.moving {
             self.last_step = None;
+            self.perf.slow = false;
         }
         let stage = &self.stage;
         self.ghosts.retain(|ghost| stage.closing().any(|id| id == ghost.id));
