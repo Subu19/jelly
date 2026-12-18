@@ -226,6 +226,9 @@ pub struct PerfInfo {
     pub frames: u64,
     /// Frames that came later than the next refresh while drawing nonstop.
     pub missed: u64,
+    /// Times the whole layout was redone.
+    #[serde(default)]
+    pub refreshes: u64,
     /// Those of them that came while something of Jelly's own moved. The
     /// rest came while only apps drew, under the best glass.
     #[serde(default)]

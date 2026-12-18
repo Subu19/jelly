@@ -69,7 +69,7 @@ use smithay::{
             wlr_data_control::DataControlState,
         },
         shell::{
-            wlr_layer::WlrLayerShellState,
+            wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
             xdg::{XdgShellState, decoration::XdgDecorationState},
         },
         shm::ShmState,
@@ -192,6 +192,11 @@ pub enum KeyList {
     Open,
 }
 
+/// Where a panel is, how much it reserves, which layer it is on, what it
+/// wants of the keyboard and whether it shows a picture.
+pub type LayerSeen =
+    (Option<Rectangle<i32, Logical>>, Rectangle<i32, Logical>, Layer, KeyboardInteractivity, bool);
+
 pub struct Jelly {
     pub handle: LoopHandle<'static, Jelly>,
     pub signal: LoopSignal,
@@ -274,6 +279,9 @@ pub struct Jelly {
     pub gpu_timer: Option<GpuTimer>,
     /// A panel that took focus by a click.
     pub layer_focus: Option<LayerSurface>,
+    /// What each panel looked like at its last commit, to tell a new picture
+    /// from a change that needs the layout redone.
+    pub layers_seen: HashMap<WlSurface, LayerSeen>,
     pub focus: Option<WlSurface>,
 
     pub seat: Seat<Jelly>,
@@ -457,6 +465,7 @@ impl Jelly {
             screens: Vec::new(),
             popups: PopupManager::default(),
             layer_focus: None,
+            layers_seen: HashMap::new(),
             focus: None,
             seat,
             keyboard,

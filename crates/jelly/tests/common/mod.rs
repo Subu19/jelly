@@ -583,6 +583,14 @@ impl App {
         index
     }
 
+    /// Changes how much edge a panel reserves, and commits.
+    pub fn set_exclusive_zone(&mut self, index: usize, zone: i32) {
+        let window = &self.data.windows[index];
+        window.layer.as_ref().unwrap().set_exclusive_zone(zone);
+        window.surface.commit();
+        self.run();
+    }
+
     pub fn has_keyboard(&self, index: usize) -> bool {
         self.data.keyboard_on.as_ref() == Some(&self.data.windows[index].surface)
     }

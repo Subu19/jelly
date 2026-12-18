@@ -172,6 +172,7 @@ impl Jelly {
             Request::Perf => Reply::Perf(PerfInfo {
                 frames: self.perf.frames,
                 missed: self.perf.missed,
+                refreshes: self.perf.refreshes,
                 missed_moving: self.perf.missed_moving,
                 stalls: self.perf.stalls,
                 cpu_ms_p50: self.perf.cpu(0.5),

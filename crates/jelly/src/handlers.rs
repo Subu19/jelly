@@ -190,7 +190,18 @@ impl Jelly {
         };
         let found = self.screens.iter().find_map(|s| Some((s.output.clone(), of(&s.output)?)));
         let Some((output, layer)) = found else { return };
-        layer_map_for_output(&output).arrange();
+        let seen = {
+            let mut map = layer_map_for_output(&output);
+            map.arrange();
+            let state = layer.cached_state();
+            (
+                map.layer_geometry(&layer),
+                map.non_exclusive_zone(),
+                state.layer,
+                state.keyboard_interactivity,
+                has_picture(surface),
+            )
+        };
         let greeted = with_states(surface, |states| {
             let data = states.data_map.get::<LayerSurfaceData>();
             data.is_some_and(|data| data.lock().unwrap().initial_configure_sent)
@@ -198,7 +209,13 @@ impl Jelly {
         if !greeted {
             layer.layer_surface().send_configure();
         }
-        self.refresh();
+        // A bar that only draws a new picture changes nothing the layout or
+        // the focus depend on, and the commit already queued the redraw. The
+        // keys still go: a panel that answers a new request by drawing again
+        // is what tells Jelly the shell is alive.
+        if self.layers_seen.insert(surface.clone(), seen) != Some(seen) {
+            self.refresh();
+        }
         self.replay_keys();
     }
 
@@ -409,6 +426,7 @@ impl WlrLayerShellHandler for Jelly {
             }
         }
         self.layer_focus = self.layer_focus.take().filter(|l| *l.layer_surface() != surface);
+        self.layers_seen.remove(surface.wl_surface());
         self.refresh();
     }
 }
