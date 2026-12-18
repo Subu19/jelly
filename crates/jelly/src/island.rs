@@ -132,9 +132,12 @@ impl Island {
         self.panel_at = None;
     }
 
-    /// How much the pill's content shows: 0 while it is hidden.
-    pub fn pane_text(&self) -> f32 {
-        self.pane.text()
+    /// The pill is meant to be on the bar, not hidden while the master is
+    /// in the middle. Not how far its glass has come: the pill grows under
+    /// the pointer, and judged by its glass it would let go of the pointer
+    /// that grew it, shrink back, take it again, and flap.
+    pub fn pill_wanted(&self) -> bool {
+        self.pane.wanted()
     }
 
     /// True while anything that is drawn moves. `covered`: a fullscreen
@@ -485,6 +488,10 @@ impl Jelly {
     // Glass
 
     fn is_shell(&self, layer: &LayerSurface) -> bool {
+        // A session under test has no shell: a test's pill stands in for it.
+        if self.options.test && layer.namespace().starts_with(PILL) {
+            return true;
+        }
         let client = layer.wl_surface().client();
         client.is_some_and(|c| c.get_data::<ClientState>().is_some_and(|data| data.shell))
     }

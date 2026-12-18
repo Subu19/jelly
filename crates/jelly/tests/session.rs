@@ -872,6 +872,40 @@ fn a_dead_app_fades_out_too() {
     assert!(s.screenshot().at(800, 450) != half);
 }
 
+/// Over what plays, the pill grows under the pointer, and its glass takes a
+/// moment to follow. The pointer must stay on it all along: let go while
+/// the glass is on its way, the pill shrank back, took the pointer again
+/// and grew, over and over.
+#[test]
+fn the_pill_keeps_the_pointer_that_grows_it() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    app.watch_pointer();
+    // Top middle of 1600 wide: 650..950 across, 0..36 down.
+    let pill = app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(2000);
+    // Near its lower edge, where the hand rests on the border.
+    s.pointer(800, 33);
+    idle(&mut [&mut app], Duration::from_millis(30));
+    assert_eq!(app.data.pointer_enters, 1, "the pointer came onto the pill");
+    // What the shell does on hover while something plays.
+    app.resize_panel(pill, (380, 120));
+    idle(&mut [&mut app], Duration::from_millis(30));
+    for frame in 0..40 {
+        s.step(16);
+        // A hand on a mouse is never quite still.
+        if frame % 4 == 0 {
+            s.pointer(800 + frame % 8 / 4, 33);
+        }
+        idle(&mut [&mut app], Duration::from_millis(5));
+    }
+    let seen = (app.data.pointer_enters, app.data.pointer_leaves);
+    assert_eq!(seen, (1, 0), "entered once and never left");
+}
+
 #[test]
 fn the_first_picture_comes_by_itself() {
     let mut s = session!("");
