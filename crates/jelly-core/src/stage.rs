@@ -441,7 +441,11 @@ impl Stage {
 
     fn enter(&self, desktop: &Desktop, place: &Placement, home: Home) -> Actor {
         let target = real(place.rect);
+        // Fullscreen from the start, like a screenshot tool's frozen screen:
+        // it is there at once, or the whole screen seems to come in again.
+        let at_once = place.role == Role::Fullscreen;
         let from = match home {
+            _ if at_once => target,
             Home::Workspace(_) => scaled(target, SMALL),
             Home::Deck => {
                 let top = desktop.areas(place.output).map_or(target.y, |(a, _)| a.y as f32);
@@ -456,8 +460,8 @@ impl Stage {
             role: place.role,
             rect: SpringRect::new(from),
             target,
-            radius: Spring::new(self.style.radius),
-            alpha: Fade::new(0.0, 1.0),
+            radius: Spring::new(if at_once { 0.0 } else { self.style.radius }),
+            alpha: if at_once { Fade::new(1.0, 1.0) } else { Fade::new(0.0, 1.0) },
             content: Fade::new(1.0, 1.0),
             focus: Fade::new(0.0, 0.0),
             closing: false,
@@ -828,6 +832,27 @@ mod tests {
         assert!(start.rect.w < target.w as f32 * 0.95 && start.alpha < 0.5, "{start:?}");
         play.rest();
         play.check();
+    }
+
+    #[test]
+    fn a_window_opening_fullscreen_is_there_at_once() {
+        // Like a screenshot tool showing the frozen screen: zooming it in
+        // would look like the whole screen coming in again.
+        let mut play = Play::new(1);
+        play.desktop.open(NewWindow {
+            id: WindowId(2),
+            parent: None,
+            size_hint: None,
+            dialog: false,
+            float: false,
+        });
+        play.desktop.set_fullscreen(WindowId(2), true);
+        play.sync();
+        play.stage.step(DT);
+        let target = play.desktop.placements().iter().find(|p| p.window.0 == 2).unwrap().rect;
+        let now = play.find(2).unwrap();
+        assert_eq!(now.rect, real(target));
+        assert_eq!(now.alpha, 1.0);
     }
 
     #[test]
