@@ -122,6 +122,7 @@ impl Jelly {
             parent: parent.map(|win| win.id),
             size_hint: Some((size.w, size.h)),
             dialog: parent.is_some() || fixed,
+            float: self.config.floats(&crate::ipc::names(window).0),
         }
     }
 

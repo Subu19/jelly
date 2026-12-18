@@ -634,7 +634,13 @@ mod tests {
 
         fn open(&mut self, id: u64) {
             let id = WindowId(id);
-            self.desktop.open(NewWindow { id, parent: None, size_hint: None, dialog: false });
+            self.desktop.open(NewWindow {
+                id,
+                parent: None,
+                size_hint: None,
+                dialog: false,
+                float: false,
+            });
             self.sync();
         }
 

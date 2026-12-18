@@ -106,6 +106,36 @@ fn minutes(time: f32) -> Option<Duration> {
     (time > 0.0).then(|| Duration::from_secs_f32(time.min(10_080.0) * 60.0))
 }
 
+/// Games, and launchers of games, float: they pick their own size.
+pub const GAMES: &[&str] = &[
+    "steam_app_*",
+    "gamescope",
+    "*.exe",
+    "java",
+    "minecraft*",
+    "modrinth-app",
+    "lutris",
+    "heroic",
+    "net.lutris.lutris",
+    "com.heroicgameslauncher.hgl",
+    "float-me",
+];
+
+/// Matches with `*` for any text, case ignored.
+fn matches(pattern: &str, text: &str) -> bool {
+    let (pattern, text) = (pattern.to_lowercase(), text.to_lowercase());
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = text.strip_prefix(first) else { return false };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else { return rest.is_empty() };
+    for part in middle {
+        let Some(at) = rest.find(part) else { return false };
+        rest = &rest[at + part.len()..];
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub look: Look,
@@ -126,6 +156,8 @@ pub struct Config {
     pub shell: bool,
     /// Commands that run when the session starts.
     pub startup: Vec<String>,
+    /// Apps that float, by app id, with `*` for any text. Added to [`GAMES`].
+    pub float: Vec<String>,
     /// The display device to use instead of the panel's, like
     /// `/dev/dri/card1`.
     pub gpu: Option<PathBuf>,
@@ -159,6 +191,7 @@ struct File {
     power_menu: String,
     shell: bool,
     startup: Vec<String>,
+    float: Vec<String>,
     gpu: Option<PathBuf>,
     keyboard: Keyboard,
     touchpad: Touchpad,
@@ -183,6 +216,7 @@ impl Default for File {
             power_menu: POWER_MENU.into(),
             shell: true,
             startup: Vec::new(),
+            float: Vec::new(),
             gpu: None,
             keyboard: Keyboard::default(),
             touchpad: Touchpad::default(),
@@ -346,6 +380,12 @@ XF86AudioNext = media next
 XF86AudioPrev = media previous";
 
 impl Config {
+    /// Whether an app with this id opens floating.
+    pub fn floats(&self, app_id: &str) -> bool {
+        let mut patterns = GAMES.iter().copied().chain(self.float.iter().map(String::as_str));
+        !app_id.is_empty() && patterns.any(|pattern| matches(pattern, app_id))
+    }
+
     /// Reads a config file. Settings left out keep their defaults, and keys
     /// are added to the default ones. See [`Chord::parse`] for `names`.
     pub fn parse(text: &str, names: impl Fn(&str) -> Option<u32>) -> Result<Config, ConfigError> {
@@ -385,6 +425,7 @@ impl Config {
             power_menu: file.power_menu,
             shell: file.shell,
             startup: file.startup,
+            float: file.float,
             gpu: file.gpu,
             keyboard: Keyboard {
                 repeat_rate: repeat_rate.clamp(1, 200),
@@ -818,6 +859,18 @@ mod tests {
     #[test]
     fn no_default_key_is_used_twice() {
         assert_eq!(parse("").unwrap().keys.len(), DEFAULT_KEYS.lines().count());
+    }
+
+    #[test]
+    fn games_and_named_apps_float() {
+        let config = parse("float = ['Foo*', 'a*b*c']").unwrap();
+        for id in ["foobar", "FOO", "steam_app_1234", "Game.exe", "gamescope", "float-me", "abxbc"]
+        {
+            assert!(config.floats(id), "{id}");
+        }
+        for id in ["", "alacritty", "barfoo", "steam", "game.exe.log", "abx", "ac"] {
+            assert!(!config.floats(id), "{id}");
+        }
     }
 
     #[test]

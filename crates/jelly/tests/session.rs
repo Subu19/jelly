@@ -1124,6 +1124,35 @@ fn super_and_the_mouse_move_and_resize() {
 }
 
 #[test]
+fn a_lone_window_floats_and_moves() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.act("float");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let [x, y, w, h] = s.window("one").rect.unwrap();
+    assert_eq!((w * 9 / 16 - h).abs() <= 1, true, "16:9: {w}x{h}");
+    assert!(w < 1600 * 6 / 10, "smaller than the screen: {w}");
+    s.key(SUPER, true);
+    s.drag(LEFT, (x + 50, y + 50), (x - 150, y - 50));
+    assert_eq!(s.window("one").rect.unwrap(), [x - 200, y - 100, w, h]);
+    // The right button resizes from the nearest corner, as in i3.
+    let (x, y) = (x - 200, y - 100);
+    s.drag(RIGHT, (x + w - 10, y + h - 10), (x + w + 90, y + h + 40));
+    assert_eq!(s.window("one").rect.unwrap(), [x, y, w + 100, h + 50]);
+    s.key(SUPER, false);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(s.window("one").size, [w + 100, h + 50]);
+}
+
+#[test]
+fn games_open_floating() {
+    let mut s = session!("float = ['tes*']");
+    let mut app = App::open(&mut s, "game");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(s.window("game").role, "float");
+}
+
+#[test]
 fn closing_a_dragged_window_moves_nothing_else() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "one");

@@ -136,6 +136,8 @@ pub struct NewWindow {
     pub size_hint: Option<(i32, i32)>,
     /// Dialogs float and stay with their parent.
     pub dialog: bool,
+    /// A rule says it floats, like games.
+    pub float: bool,
 }
 
 /// Height of the title strip of a stacked window.
@@ -152,6 +154,8 @@ const NO_SCREEN: IRect = IRect { x: 0, y: 0, w: 1920, h: 1080 };
 struct Window {
     parent: Option<WindowId>,
     size_hint: Option<(i32, i32)>,
+    /// Dialogs know their size. Other windows get ours when they float.
+    own_size: bool,
     /// Where it floats, relative to the usable area. `None`: the default.
     rect: Option<IRect>,
 }
@@ -273,6 +277,17 @@ fn fit(rect: IRect, area: IRect) -> IRect {
         y: area.y + rect.y.clamp(0, (area.h - h).max(0)),
         w,
         h,
+    }
+}
+
+/// 16:9, a little over half the screen wide, as in a film.
+fn float_size(usable: IRect) -> (i32, i32) {
+    let w = usable.w * 55 / 100;
+    if w * 9 / 16 <= usable.h * 8 / 10 {
+        (w, w * 9 / 16)
+    } else {
+        let h = usable.h * 8 / 10;
+        (h * 16 / 9, h)
     }
 }
 
@@ -468,13 +483,13 @@ impl Desktop {
     // Windows
 
     pub fn open(&mut self, window: NewWindow) {
-        let NewWindow { id, parent, size_hint, dialog } = window;
+        let NewWindow { id, parent, size_hint, dialog, float } = window;
         if self.windows.contains_key(&id) {
             return;
         }
         let parent = parent.filter(|p| self.windows.contains_key(p));
         let size_hint = size_hint.filter(|(w, h)| *w > 0 && *h > 0);
-        self.windows.insert(id, Window { parent, size_hint, rect: None });
+        self.windows.insert(id, Window { parent, size_hint, own_size: dialog, rect: None });
         if dialog && parent.is_some_and(|p| self.deck_history.contains(&p)) {
             self.deck_history.push(id);
             return;
@@ -484,7 +499,7 @@ impl Desktop {
         if self.workspaces[at].at.is_none() || self.on_screen(at) {
             self.deck_open = false;
         }
-        self.attach(at, id, dialog);
+        self.attach(at, id, dialog || float);
     }
 
     pub fn close(&mut self, id: WindowId) {
@@ -555,7 +570,7 @@ impl Desktop {
             _ => return false,
         };
         let fits = |(w, h)| w <= usable.w && h <= usable.h;
-        window.rect.is_none() && window.size_hint.is_none_or(fits)
+        window.own_size && window.rect.is_none() && window.size_hint.is_none_or(fits)
     }
 
     /// The window that gets the keys.
@@ -1096,8 +1111,8 @@ impl Desktop {
 
     fn float_rect(&self, id: WindowId, usable: IRect) -> IRect {
         let window = &self.windows[&id];
-        let size = window.size_hint.unwrap_or((usable.w / 2, usable.h * 3 / 5));
-        fit(window.rect.unwrap_or(centered(size, usable)), usable)
+        let hint = window.size_hint.filter(|_| window.own_size);
+        fit(window.rect.unwrap_or(centered(hint.unwrap_or(float_size(usable)), usable)), usable)
     }
 
     /// Cards leave room above for the strips of the cards behind.
@@ -1209,7 +1224,7 @@ mod tests {
     }
 
     fn new(id: u64) -> NewWindow {
-        NewWindow { id: w(id), parent: None, size_hint: None, dialog: false }
+        NewWindow { id: w(id), parent: None, size_hint: None, dialog: false, float: false }
     }
 
     /// One monitor with windows 1 to `n`, the last one focused.
@@ -1540,6 +1555,35 @@ mod tests {
     }
 
     #[test]
+    fn floats_are_16_by_9_and_smaller() {
+        let mut d = desktop(1);
+        d.set_size_hint(w(1), (2560, 1440));
+        assert!(d.apply(&Action::Float));
+        assert!(!d.picks_own_size(w(1)), "it was a tile, its size says nothing");
+        let rect = place(&d, 1).unwrap().rect;
+        assert_eq!(rect, IRect { x: 576, y: 324, w: 1408, h: 792 });
+        // And it moves.
+        assert!(d.place_focused(IRect { x: 700, y: 400, ..rect }));
+        assert_eq!(place(&d, 1).unwrap().rect, IRect { x: 700, y: 400, ..rect });
+        // On a tall screen it is held to its height.
+        let mut d = Desktop::new(8);
+        d.output_added(A, "tall", IRect { x: 0, y: 0, w: 1000, h: 300 });
+        d.open(NewWindow { float: true, ..new(1) });
+        let rect = place(&d, 1).unwrap().rect;
+        assert_eq!((rect.w, rect.h), (426, 240));
+    }
+
+    #[test]
+    fn some_windows_float_from_the_start() {
+        let mut d = desktop(1);
+        d.open(NewWindow { float: true, size_hint: Some((800, 600)), ..new(2) });
+        let place = place(&d, 2).unwrap();
+        assert_eq!(place.role, Role::Float);
+        assert_eq!((place.rect.w, place.rect.h), (1408, 792));
+        assert_eq!(d.focused(), Some(w(2)));
+    }
+
+    #[test]
     fn dialogs_follow_the_size_the_app_picks() {
         let mut d = desktop(1);
         d.open(NewWindow {
@@ -1678,7 +1722,13 @@ mod tests {
                         .then(|| w(alive[next(alive.len() as u64) as usize]));
                     let size_hint =
                         (next(3) == 0).then(|| (next(4000) as i32 - 10, next(3000) as i32 - 10));
-                    d.open(NewWindow { id: w(last), parent, size_hint, dialog: parent.is_some() });
+                    d.open(NewWindow {
+                        id: w(last),
+                        parent,
+                        size_hint,
+                        dialog: parent.is_some(),
+                        float: false,
+                    });
                     alive.push(last);
                 }
                 5..=7 if !alive.is_empty() => {
