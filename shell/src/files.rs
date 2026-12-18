@@ -599,7 +599,7 @@ impl FilesView {
             .into_any_element()
     }
 
-    fn path_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn path_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let way = segments(&self.folder.dir, &self.home);
         let last = way.len() - 1;
         let mut bar = div().flex().items_center().gap(px(2.0)).min_w_0().overflow_hidden();
@@ -624,7 +624,7 @@ impl FilesView {
                     })),
             );
         }
-        bar
+        bar.into_any_element()
     }
 
     fn status(&self) -> impl IntoElement {
@@ -667,7 +667,7 @@ impl FilesView {
             )
     }
 
-    fn menu(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn menu(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let item = |id: &'static str, words: &'static str| {
             div()
                 .id(id)
@@ -712,6 +712,7 @@ impl FilesView {
                     cx.notify();
                 },
             )))
+            .into_any_element()
     }
 }
 
