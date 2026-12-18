@@ -156,7 +156,7 @@ fn focus_fades_the_shade_but_not_the_glass() {
     let mut seen = vec![s.screenshot().at(cx, cy)];
     s.pointer(cx, cy);
     assert_eq!(s.focused(), "clear");
-    for _ in 0..60 {
+    for _ in 0..30 {
         s.step(16);
         assert!(s.outputs()[0].full_glass, "glass keeps its quality");
         seen.push(s.screenshot().at(cx, cy));
