@@ -122,6 +122,13 @@ impl SpringRect {
         Rect { x: self.center[0].value - w * 0.5, y: self.center[1].value - h * 0.5, w, h }
     }
 
+    /// Rests at `target`: [`SpringRect::step`] would not move it.
+    pub fn is_at(&self, target: Rect) -> bool {
+        let [x, y] = target.center();
+        let springs = self.center.iter().chain(&self.size);
+        springs.zip([x, y, target.w, target.h]).all(|(spring, value)| *spring == Spring::new(value))
+    }
+
     /// Velocity of the center, in pixels per second.
     pub fn velocity(&self) -> [f32; 2] {
         self.center.map(|s| s.velocity)

@@ -153,6 +153,8 @@ pub struct Screen {
     pub covered: bool,
     /// Something drawn on it moves, as of the last step.
     pub moving: bool,
+    /// More than the shade of focus changes: glass may take less care.
+    pub shifting: bool,
     /// What apps should draw to so this monitor can show it directly.
     pub near: Option<DmabufFeedback>,
 }
@@ -568,6 +570,7 @@ impl Jelly {
             failing_since: None,
             covered: false,
             moving: false,
+            shifting: false,
             near: None,
         });
         let area = rect(self.screens.last().expect("just added").area());

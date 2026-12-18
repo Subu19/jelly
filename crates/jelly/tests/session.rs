@@ -137,6 +137,40 @@ fn see_through_apps_get_glass_behind_them() {
 }
 
 #[test]
+fn focus_fades_the_shade_but_not_the_glass() {
+    // Time stands still, so each screenshot is one frame of the fade.
+    let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::open(&mut s, "clear");
+    app.frost(0, true);
+    app.window(&mut s, "plain");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    s.step(2000);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let [x, y, w, h] = s.window("plain").rect.unwrap();
+    s.pointer(x + w / 2, y + h / 2);
+    s.step(2000);
+    let [x, y, w, h] = s.window("clear").rect.unwrap();
+    let (cx, cy) = (x + w / 2, y + h / 2);
+    let mut seen = vec![s.screenshot().at(cx, cy)];
+    s.pointer(cx, cy);
+    assert_eq!(s.focused(), "clear");
+    for _ in 0..30 {
+        s.step(16);
+        assert!(s.outputs()[0].full_glass, "glass keeps its quality");
+        seen.push(s.screenshot().at(cx, cy));
+    }
+    let light = |c: &[u8; 3]| c.iter().map(|v| u32::from(*v)).sum::<u32>();
+    let (dim, lit) = (light(&seen[0]), light(seen.last().unwrap()));
+    assert!(lit > dim + 4, "focus lifts the shade: {seen:?}");
+    // Only the shade fades: no other change on the way, in either direction.
+    for pair in seen.windows(2) {
+        assert!(light(&pair[1]) + 2 >= light(&pair[0]), "one way only: {seen:?}");
+    }
+}
+
+#[test]
 fn no_glass_behind_apps_without_the_liquid_look() {
     let mut s = session!("look = 'solid'");
     let mut app = App::open(&mut s, "clear");
