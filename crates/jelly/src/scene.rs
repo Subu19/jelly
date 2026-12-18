@@ -1,5 +1,6 @@
 //! Everything on a monitor, from front to back.
 
+use jelly_core::blob::GlassShape;
 use jelly_core::{
     config::Look,
     desktop::{Action, OutputId, Role},
@@ -7,7 +8,7 @@ use jelly_core::{
     geom::Rect,
     stage::{Home, Shown},
 };
-use jelly_glass::Rung;
+use jelly_glass::{GlassStyle, Rung};
 use smithay::{
     backend::renderer::{
         element::{
@@ -30,8 +31,10 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
+    blur,
     label::{Label, Labels},
     paint::{Fitted, FrameLook, Scene, Shaders, Still},
+    pane::{glass, on_output},
     state::{Jelly, KeyList, area},
 };
 
@@ -294,6 +297,7 @@ impl Jelly {
         }
         let clip = p.rect(s.rect);
         let radius = s.radius * p.scale as f32;
+        let frosted = self.config.look == Look::Liquid;
 
         let label = s.alpha * (1.0 - s.content);
         if label > 0.004 {
@@ -334,6 +338,24 @@ impl Jelly {
                     } else if let Some(part) = p.fitted(part, clip, by) {
                         p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
                     }
+                }
+                // A see-through app that asks for it gets frosted glass behind.
+                let wants =
+                    frosted && s.role != Role::Fullscreen && blur::wants_glass(win.surface());
+                if wants && !s.at_rest {
+                    // Glass under something moving would capture all behind
+                    // it every frame; plain smoke is near free.
+                    let fill = [0.06, 0.065, 0.075, 1.0];
+                    let haze = FrameLook { fill, alpha: 0.55 * alpha, ..FrameLook::default() };
+                    p.frame(&win.haze, s.rect, s.radius, haze);
+                } else if wants {
+                    let shape = backdrop_shape(s.rect, s.radius);
+                    let shape = on_output(shape, p.corner, p.scale as f32);
+                    let style = backdrop_style(p.scale as f32, alpha);
+                    let id = win.backdrop.clone();
+                    p.scene.push(
+                        glass(p.shaders, id, vec![shape], 0.0, style, Rung::SingleSample).into(),
+                    );
                 }
             } else if let Some(ghost) = ghost.map(|at| &self.ghosts[at]) {
                 for part in &ghost.parts {
@@ -638,4 +660,40 @@ impl Jelly {
             p.scene.extend(icon);
         }
     }
+}
+
+fn backdrop_shape(rect: Rect, radius: f32) -> GlassShape {
+    let (w, h) = (rect.w / 2.0, rect.h / 2.0);
+    GlassShape {
+        center: [rect.x + w, rect.y + h],
+        half: [w, h],
+        radius,
+        stretch: [0.0; 2],
+        wobble: 0.0,
+    }
+}
+
+/// Glass behind an app: heavy frost so its text stays readable, a soft bend
+/// at the rim only, and no rim light or shadow, which the frame draws.
+fn backdrop_style(scale: f32, opacity: f32) -> GlassStyle {
+    GlassStyle {
+        refraction: 14.0,
+        depth: 18.0,
+        outer_refraction: 0.0,
+        dispersion: 0.08,
+        blur: 8.0,
+        range: (0.10, 0.95),
+        saturation: 1.6,
+        rim: 0.0,
+        rim_base: 0.0,
+        dark_edge: 0.0,
+        light_spill: 0.0,
+        inner_glow: 0.04,
+        inner_shadow: 0.0,
+        shadow: 0.0,
+        tint: [0.02, 0.03, 0.04, 0.12],
+        opacity,
+        ..GlassStyle::liquid()
+    }
+    .scaled(scale)
 }

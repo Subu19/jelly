@@ -1,6 +1,7 @@
 //! Jelly, a tiling Wayland session.
 
 mod backend;
+mod blur;
 mod capture;
 mod cursor;
 mod environment;

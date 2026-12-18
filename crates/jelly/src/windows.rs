@@ -161,10 +161,22 @@ impl Jelly {
         if window.toplevel().is_some_and(wants_fullscreen) {
             self.desktop.set_fullscreen(id, true);
         }
-        let (strip, halo, veil, backdrop) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (strip, halo, veil) = (Id::new(), Id::new(), Id::new());
+        let (backdrop, haze) = (Id::new(), Id::new());
         let last = Vec::new();
         let urgent = false;
-        self.windows.push(Win { id, window, urgent, frames: 0, strip, halo, veil, backdrop, last });
+        self.windows.push(Win {
+            id,
+            window,
+            urgent,
+            frames: 0,
+            strip,
+            halo,
+            veil,
+            backdrop,
+            haze,
+            last,
+        });
         self.refresh();
     }
 

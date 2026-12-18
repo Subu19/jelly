@@ -115,6 +115,8 @@ pub struct Win {
     pub veil: Id,
     /// The same for the glass behind it, when it asks for one.
     pub backdrop: Id,
+    /// The same for the plain smoke that stands in for it while it moves.
+    pub haze: Id,
     /// What it showed last, for fading out.
     pub last: Vec<Still>,
 }
@@ -365,6 +367,7 @@ impl Jelly {
             DataControlState::new::<Jelly, _>(&dh, Some(&primary_selection_state), trusted);
         CursorShapeManagerState::new::<Jelly>(&dh);
         FixesState::new::<Jelly>(&dh);
+        crate::blur::init(&dh);
         FractionalScaleManagerState::new::<Jelly>(&dh);
         IdleInhibitManagerState::new::<Jelly>(&dh);
         InputMethodManagerState::new::<Jelly, _>(&dh, trusted);

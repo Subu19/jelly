@@ -118,6 +118,38 @@ fn a_window_can_hide_and_come_back() {
 }
 
 #[test]
+fn see_through_apps_get_glass_behind_them() {
+    let mut s = session!("look = 'liquid'");
+    let mut app = App::open(&mut s, "clear");
+    app.frost(0, false);
+    s.rest(&mut [&mut app]);
+    let [x, y, w, h] = s.window("clear").rect.unwrap();
+    let (cx, cy) = (x + w / 2, y + h / 2);
+    let plain = s.screenshot();
+    app.frost(0, true);
+    s.rest(&mut [&mut app]);
+    let frosted = s.screenshot();
+    let differs = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 4);
+    assert!(differs(plain.at(cx, cy), frosted.at(cx, cy)), "glass behind: {:?}", plain.at(cx, cy));
+    app.frost(0, false);
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.screenshot().at(cx, cy), plain.at(cx, cy), "gone when it stops asking");
+}
+
+#[test]
+fn no_glass_behind_apps_without_the_liquid_look() {
+    let mut s = session!("look = 'solid'");
+    let mut app = App::open(&mut s, "clear");
+    app.frost(0, false);
+    s.rest(&mut [&mut app]);
+    let [x, y, w, h] = s.window("clear").rect.unwrap();
+    let plain = s.screenshot().at(x + w / 2, y + h / 2);
+    app.frost(0, true);
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.screenshot().at(x + w / 2, y + h / 2), plain);
+}
+
+#[test]
 fn focus_follows_the_pointer() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "one");

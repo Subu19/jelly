@@ -344,6 +344,8 @@ pub struct TestWindow {
     xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
     layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     color: [u8; 3],
+    /// Draws nothing but clear pixels.
+    see_through: bool,
     asked: (i32, i32),
     /// What it draws when it may choose.
     own_size: (i32, i32),
@@ -483,6 +485,7 @@ impl App {
             xdg,
             layer,
             color: [200, 60, 60],
+            see_through: false,
             asked: (0, 0),
             own_size: (400, 300),
             animate: false,
@@ -502,6 +505,21 @@ impl App {
 
     pub fn set_color(&mut self, index: usize, color: [u8; 3]) {
         self.data.windows[index].color = color;
+    }
+
+    /// Makes it clear and asks for the desktop behind it to be frosted, or
+    /// stops asking.
+    pub fn frost(&mut self, index: usize, on: bool) {
+        use wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager;
+        let manager: OrgKdeKwinBlurManager = self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let surface = self.data.windows[index].surface.clone();
+        self.data.windows[index].see_through = true;
+        if on {
+            manager.create(&surface, &self.qh, ()).commit();
+        } else {
+            manager.unset(&surface);
+        }
+        self.redraw(index);
     }
 
     pub fn set_own_size(&mut self, index: usize, size: (i32, i32)) {
@@ -780,7 +798,8 @@ impl Data {
         let mut file =
             File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
         std::fs::remove_file(path).unwrap();
-        file.write_all(&[b, g, r, 255].repeat((w * h) as usize)).unwrap();
+        let pixel = if window.see_through { [0; 4] } else { [b, g, r, 255] };
+        file.write_all(&pixel.repeat((w * h) as usize)).unwrap();
         let pool = self.shm.create_pool(file.as_fd(), w * h * 4, qh, ());
         let buffer = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ());
         pool.destroy();
@@ -1045,6 +1064,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Data {
 }
 
 delegate_noop!(Data: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
+delegate_noop!(Data: wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager);
+delegate_noop!(Data: wayland_protocols_plasma::blur::client::org_kde_kwin_blur::OrgKdeKwinBlur);
 delegate_noop!(Data: ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1);
 delegate_noop!(Data: ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(Data: ignore zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1);
