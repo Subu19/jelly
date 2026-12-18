@@ -59,7 +59,8 @@ pub fn read(dir: &Path) -> std::io::Result<Vec<Entry>> {
             // link is still listed.
             let meta = std::fs::metadata(e.path()).or_else(|_| e.metadata()).ok();
             let dir = meta.as_ref().is_some_and(|m| m.is_dir());
-            let size = meta.as_ref().map_or(0, |m| m.len());
+            // A folder's own size is its listing's, which says nothing.
+            let size = meta.as_ref().filter(|_| !dir).map_or(0, |m| m.len());
             let modified = meta.and_then(|m| m.modified().ok());
             Entry {
                 low: name.to_lowercase(),
@@ -237,7 +238,7 @@ impl Folder {
     }
 
     fn job(&mut self, read: bool, keep: Option<String>) -> Job {
-        self.asked += 1;
+        (self.asked, self.trouble) = (self.asked + 1, None);
         self.reading = read;
         Job {
             asked: self.asked,
@@ -685,6 +686,8 @@ impl FilesView {
             .top(at.y)
             .w(px(200.0))
             .p(px(5.0))
+            // Or the window's own press closes the menu before an item hears it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .rounded(px(14.0))
             .bg(gpui::black().opacity(0.72))
             .border_1()
@@ -760,6 +763,9 @@ impl Render for FilesView {
             .gap(px(6.0))
             .text_size(px(14.0))
             .text_color(ink())
+            // Smoke over the glass, so names read on any wallpaper, and
+            // without glass (the plain look) on any window behind.
+            .bg(gpui::rgb(0x0f1113).opacity(0.5))
             .child(self.path_bar(cx))
             .child(list)
             .child(self.status())
@@ -800,18 +806,18 @@ mod tests {
     #[test]
     fn folders_come_first_then_the_sort_then_the_name() {
         let all = [
-            entry("b.txt", false, 10, 5),
-            entry("A.txt", false, 300, 1),
-            entry("zdir", true, 0, 9),
+            entry("b.txt", false, 300, 5),
+            entry("A.txt", false, 10, 2),
+            entry("zdir", true, 0, 1),
             entry(".hid", false, 1, 0),
-            entry("adir", true, 0, 2),
+            entry("adir", true, 0, 9),
         ];
         let by = |sort, hidden| names(&all, &arrange(&all, sort, hidden, ""));
         assert_eq!(by(Sort::Name, false), ["adir", "zdir", "A.txt", "b.txt"]);
         assert_eq!(by(Sort::Name, true), ["adir", "zdir", ".hid", "A.txt", "b.txt"]);
-        assert_eq!(by(Sort::Size, false), ["adir", "zdir", "A.txt", "b.txt"]);
-        assert_eq!(by(Sort::Date, false), ["adir", "zdir", "A.txt", "b.txt"]);
-        assert_eq!(by(Sort::Date, true), ["adir", "zdir", ".hid", "A.txt", "b.txt"]);
+        assert_eq!(by(Sort::Size, false), ["adir", "zdir", "b.txt", "A.txt"], "biggest first");
+        assert_eq!(by(Sort::Date, false), ["zdir", "adir", "A.txt", "b.txt"], "newest first");
+        assert_eq!(by(Sort::Date, true), ["zdir", "adir", ".hid", "A.txt", "b.txt"]);
     }
 
     #[test]
