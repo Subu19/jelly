@@ -137,6 +137,40 @@ fn see_through_apps_get_glass_behind_them() {
 }
 
 #[test]
+fn focus_fades_the_shade_but_not_the_glass() {
+    // Time stands still, so each screenshot is one frame of the fade.
+    let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::open(&mut s, "clear");
+    app.frost(0, true);
+    app.window(&mut s, "plain");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    s.step(2000);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let [x, y, w, h] = s.window("plain").rect.unwrap();
+    s.pointer(x + w / 2, y + h / 2);
+    s.step(2000);
+    let [x, y, w, h] = s.window("clear").rect.unwrap();
+    let (cx, cy) = (x + w / 2, y + h / 2);
+    let mut seen = vec![s.screenshot().at(cx, cy)];
+    s.pointer(cx, cy);
+    assert_eq!(s.focused(), "clear");
+    for _ in 0..30 {
+        s.step(16);
+        assert!(s.outputs()[0].full_glass, "glass keeps its quality");
+        seen.push(s.screenshot().at(cx, cy));
+    }
+    let light = |c: &[u8; 3]| c.iter().map(|v| u32::from(*v)).sum::<u32>();
+    let (dim, lit) = (light(&seen[0]), light(seen.last().unwrap()));
+    assert!(lit > dim + 4, "focus lifts the shade: {seen:?}");
+    // Only the shade fades: no other change on the way, in either direction.
+    for pair in seen.windows(2) {
+        assert!(light(&pair[1]) + 2 >= light(&pair[0]), "one way only: {seen:?}");
+    }
+}
+
+#[test]
 fn no_glass_behind_apps_without_the_liquid_look() {
     let mut s = session!("look = 'solid'");
     let mut app = App::open(&mut s, "clear");
@@ -221,6 +255,106 @@ fn deck_shows_and_goes() {
     s.act("dismiss");
     assert_eq!(s.focused(), "tile");
     assert_eq!(s.screenshot().at(middle.0, middle.1), [30, 30, 200]);
+}
+
+#[test]
+fn the_open_deck_dims_what_is_under_it() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    for title in ["left", "right", "card"] {
+        app.window(&mut s, title);
+    }
+    s.act("deck-move");
+    s.act("focus left");
+    s.act("focus right");
+    s.rest(&mut [&mut app]);
+    // Without focus before and after, so only the deck can change it.
+    let [x, y, _, h] = s.window("left").rect.unwrap();
+    let (x, y) = (x + 40, y + h / 2);
+    let before = s.screenshot().at(x, y);
+    s.act("deck");
+    s.rest(&mut [&mut app]);
+    let card = s.window("card").rect.unwrap();
+    assert!(x < card[0], "the point is beside the card: {card:?}");
+    let dimmed = s.screenshot().at(x, y);
+    assert!((0..3).all(|c| dimmed[c] < before[c]) && dimmed[0] > 60, "{before:?} {dimmed:?}");
+    s.act("dismiss");
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.focused(), "right");
+    assert_eq!(s.screenshot().at(x, y), before);
+}
+
+#[test]
+fn a_see_through_card_never_shows_the_card_behind_it() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    for (index, title) in ["solid", "clear"].into_iter().enumerate() {
+        app.prepare(title);
+        if title == "clear" {
+            app.set_color(index, [30, 30, 200]);
+            app.set_alpha(index, 128);
+        }
+        app.show(&mut s, index, title);
+        s.act("deck-move");
+    }
+    let settle = |s: &mut Session, app: &mut App| {
+        idle(&mut [app], Duration::from_millis(60));
+        // Twice: some motion only starts once another has ended.
+        s.step(2000);
+        s.step(2000);
+        idle(&mut [app], Duration::from_millis(60));
+    };
+    s.act("deck");
+    if s.focused() != "solid" {
+        s.act("deck");
+    }
+    settle(&mut s, &mut app);
+    let [x, y, w, h] = s.window("solid").rect.unwrap();
+    let (x, y) = (x + w / 2, y + h / 2);
+    let before = s.screenshot().at(x, y);
+    s.act("deck");
+    assert_eq!(s.focused(), "clear");
+    let mut seen = Vec::new();
+    for ms in (16..=800).step_by(16) {
+        idle(&mut [&mut app], Duration::from_millis(5));
+        s.step(16);
+        seen.push((ms, s.screenshot().at(x, y)));
+    }
+    settle(&mut s, &mut app);
+    let rest = s.screenshot().at(x, y);
+    assert!(rest[2] > rest[0] + 40, "the clear card is in front: {rest:?}");
+    // The solid card fades out in front of the clear one, so the color goes
+    // from the one towards the other and never past it: what is past it
+    // came through the clear card from behind.
+    for (ms, color) in seen {
+        let past = (0..3).any(|c| color[c].abs_diff(before[c]) > rest[c].abs_diff(before[c]) + 4);
+        assert!(!past, "{ms} ms: {color:?}, from {before:?} to {rest:?}");
+    }
+}
+
+#[test]
+fn a_closed_deck_comes_to_rest() {
+    for look in ["liquid", "solid"] {
+        let mut s = session!(&format!("look = '{look}'"));
+        let mut app = App::open(&mut s, "tile");
+        for title in ["one", "two", "three"] {
+            app.window(&mut s, title);
+            s.act("deck-move");
+        }
+        s.act("deck");
+        s.act("deck");
+        s.act("deck");
+        idle(&mut [&mut app], Duration::from_millis(50));
+        s.act("dismiss");
+        s.rest(&mut [&mut app]);
+        idle(&mut [&mut app], Duration::from_millis(100));
+        let frames = s.perf().frames;
+        idle(&mut [&mut app], Duration::from_millis(500));
+        assert_eq!(s.perf().frames, frames, "{look}: the screen rests");
+        assert_eq!(s.focused(), "tile");
+    }
 }
 
 #[test]
@@ -872,6 +1006,40 @@ fn a_dead_app_fades_out_too() {
     assert!(s.screenshot().at(800, 450) != half);
 }
 
+/// Over what plays, the pill grows under the pointer, and its glass takes a
+/// moment to follow. The pointer must stay on it all along: let go while
+/// the glass is on its way, the pill shrank back, took the pointer again
+/// and grew, over and over.
+#[test]
+fn the_pill_keeps_the_pointer_that_grows_it() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    app.watch_pointer();
+    // Top middle of 1600 wide: 650..950 across, 0..36 down.
+    let pill = app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(2000);
+    // Near its lower edge, where the hand rests on the border.
+    s.pointer(800, 33);
+    idle(&mut [&mut app], Duration::from_millis(30));
+    assert_eq!(app.data.pointer_enters, 1, "the pointer came onto the pill");
+    // What the shell does on hover while something plays.
+    app.resize_panel(pill, (380, 120));
+    idle(&mut [&mut app], Duration::from_millis(30));
+    for frame in 0..40 {
+        s.step(16);
+        // A hand on a mouse is never quite still.
+        if frame % 4 == 0 {
+            s.pointer(800 + frame % 8 / 4, 33);
+        }
+        idle(&mut [&mut app], Duration::from_millis(5));
+    }
+    let seen = (app.data.pointer_enters, app.data.pointer_leaves);
+    assert_eq!(seen, (1, 0), "entered once and never left");
+}
+
 #[test]
 fn the_first_picture_comes_by_itself() {
     let mut s = session!("");
@@ -985,6 +1153,9 @@ fn the_shell_hears_what_changes() {
     assert_eq!((state.monitors[0].workspace, &state.monitors[0].workspaces[..]), (3, &[1, 3][..]));
     s.press("super+v");
     assert_eq!(event(&mut shell), Event::Open(Panel::Clipboard));
+    // Files is a window of the shell's, not a panel: no panel to close.
+    s.press("super+y");
+    assert_eq!(event(&mut shell), Event::Files);
     s.act("volume up");
     assert_eq!(event(&mut shell), Event::Adjust(Adjust::Louder));
     // It picks a window by its number.
@@ -1020,6 +1191,52 @@ fn another_panel_key_switches_the_panel() {
     s.press("super+ctrl+b");
     idle(&mut [&mut app], Duration::from_millis(50));
     assert!(app.data.windows[panel].close_asked, "its own key closes it");
+}
+
+/// A panel that grows, as when Bluetooth turns on and its devices come, or
+/// the pointer moves to the next status icon, keeps showing what it shows
+/// and its knobs while the glass grows after it: it never blinks.
+#[test]
+fn a_panel_that_changes_size_never_blinks() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    const GREEN: [u8; 3] = [30, 200, 30];
+    let mut app = App::connect(&s);
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    app.set_color(panel, GREEN);
+    app.set_layer_size(panel, (500, 160));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    // A switch's thumb, where the shell drew it in the panel.
+    let knob = [20.0, 20.0, 28.0, 22.0, 0.0];
+    assert_eq!(s.ask(&Request::Knobs(vec![knob])), Reply::Ok);
+    s.step(2000);
+    // In the middle at the top: 550 from the left.
+    let (content, thumb) = ((800, 120), (584, 31));
+    let shot = s.screenshot();
+    assert_eq!(shot.at(content.0, content.1), GREEN, "it opened");
+    assert!(shot.at(thumb.0, thumb.1)[0] > 150, "a white thumb: {:?}", shot.at(thumb.0, thumb.1));
+    // Much taller than the glass, which follows on a spring, and the
+    // switch flipped at the same time: its thumb slides 14 to the right.
+    app.set_layer_size(panel, (500, 300));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let flipped = [34.0, 20.0, 28.0, 22.0, 0.0];
+    assert_eq!(s.ask(&Request::Knobs(vec![flipped])), Reply::Ok);
+    // Covered by the thumb before and after; only after.
+    let (both, after) = ((thumb.0 + 7, thumb.1), (thumb.0 + 24, thumb.1));
+    for frame in 0..40 {
+        s.step(8);
+        let shot = s.screenshot();
+        let (seen, knob) = (shot.at(content.0, content.1), shot.at(both.0, both.1));
+        assert_eq!(seen, GREEN, "frame {frame}: the content faded");
+        assert!(knob[0] > 150, "frame {frame}: the thumb went: {knob:?}");
+        if frame == 0 {
+            let ahead = shot.at(after.0, after.1);
+            assert!(ahead[0] < 150, "the thumb slides, it does not jump: {ahead:?}");
+        }
+    }
+    assert!(s.screenshot().at(after.0, after.1)[0] > 150, "and gets there");
+    assert_eq!(s.screenshot().at(800, 280), GREEN, "the new row shows");
 }
 
 #[test]
@@ -1251,6 +1468,47 @@ fn a_crashing_shell_is_given_up() {
     assert!(seen.lines().all(|line| line.parse::<u32>().is_ok()), "{seen}");
     assert_eq!(s.windows(), [], "and the session goes on");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The real shell opens Files as a window of its own, and lives on. Needs a
+/// built `jelly-shell`, named by `JELLY_TEST_SHELL`; skipped without one.
+#[test]
+fn the_real_shell_opens_files_as_a_window() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        // Never the live session's bus: its notices and portal stay its own.
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+    ];
+    // Before the shell listens, the key falls back to a terminal: a harmless one.
+    let Some(mut s) = Session::start_with("terminal = 'true'", &[], &env) else { return };
+    let files = |s: &mut Session| {
+        s.windows().into_iter().filter(|w| w.app_id == "jelly-files").collect::<Vec<_>>()
+    };
+    let started = Instant::now();
+    while files(&mut s).is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files window\n{}", s.log());
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let window = &files(&mut s)[0];
+    assert_eq!((window.role.as_str(), window.focused), ("float", true), "{window:?}");
+    // Asked again, the same one comes forward.
+    let mut app = App::open(&mut s, "other");
+    wait(&mut [&mut app], || s.focused() == "other");
+    s.act("files");
+    wait(&mut [&mut app], || files(&mut s).first().is_some_and(|w| w.focused));
+    assert_eq!(files(&mut s).len(), 1);
+    // It closes like any window, and the shell goes on.
+    s.act("close");
+    wait(&mut [&mut app], || files(&mut s).is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+    s.act("files");
+    wait(&mut [&mut app], || !files(&mut s).is_empty());
 }
 
 // Lock and idle

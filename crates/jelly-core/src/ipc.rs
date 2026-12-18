@@ -126,6 +126,9 @@ pub struct OutputInfo {
     /// A fullscreen window that rests may go straight to the display.
     #[serde(default)]
     pub covered: bool,
+    /// Glass on it is drawn at its best right now.
+    #[serde(default)]
+    pub full_glass: bool,
 }
 
 /// What the shell shows and does.
@@ -133,6 +136,8 @@ pub struct OutputInfo {
 pub enum Event {
     State(State),
     Open(Panel),
+    /// Opens the Files window, or brings the open one forward.
+    Files,
     Adjust(Adjust),
     /// A screenshot is in the pictures and the clipboard.
     PictureSaved,
@@ -156,7 +161,6 @@ pub enum Panel {
     Bluetooth,
     Sound,
     Settings,
-    Files,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -167,6 +167,11 @@ impl Pane {
         self.show.get() > 0.004
     }
 
+    /// Asked to show, wherever its glass still is on the way.
+    pub fn wanted(&self) -> bool {
+        self.show.target > 0.0
+    }
+
     pub fn place(&self) -> Rect {
         self.place
     }

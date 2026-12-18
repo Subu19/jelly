@@ -111,6 +111,10 @@ pub struct Island {
     knob_panes: Vec<(Pane, u8)>,
     /// Where the open panel's surface is.
     panel_at: Option<Rect>,
+    /// The open panel's content has come, and the panel only changes size
+    /// where it hangs, as when a row comes or the next panel swaps in: the
+    /// content and the knobs stay while the glass follows.
+    steady: bool,
     jelly: f32,
 }
 
@@ -122,6 +126,16 @@ pub struct Opening {
 
 /// How far a knob moves before it counts as another knob, not a slide.
 const JUMP: f32 = 40.0;
+
+/// A knob that lands on another thing is there at once: glass never morphs
+/// from one control into another. Small moves, a switch sliding or a thumb
+/// dragged, still spring, and so does a knob of the same size along its
+/// row: a choice changing.
+fn jumps(was: Rect, to: Rect) -> bool {
+    let ([ax, ay], [bx, by]) = (was.center(), to.center());
+    let along = (ay - by).abs() < 0.5 && (was.w - to.w).abs() < 0.5;
+    (ax - bx).hypot(ay - by) > JUMP && !along
+}
 
 impl Island {
     /// The open panel goes at once, glass and knobs: the screenshot tool
@@ -142,9 +156,12 @@ impl Island {
         ghost.map_or_else(Vec::new, |(at, parts)| parts.iter().map(|p| p.at(*at, alpha)).collect())
     }
 
-    /// How much the pill's content shows: 0 while it is hidden.
-    pub fn pane_text(&self) -> f32 {
-        self.pane.text()
+    /// The pill is meant to be on the bar, not hidden while the master is
+    /// in the middle. Not how far its glass has come: the pill grows under
+    /// the pointer, and judged by its glass it would let go of the pointer
+    /// that grew it, shrink back, take it again, and flap.
+    pub fn pill_wanted(&self) -> bool {
+        self.pane.wanted()
     }
 
     /// True while anything that is drawn moves. `covered`: a fullscreen
@@ -305,9 +322,9 @@ impl Island {
     fn place_knobs(&mut self) {
         let glass = self.panel.shape();
         let (cx, cy, hw, hh) = (glass.center[0], glass.center[1], glass.half[0], glass.half[1]);
-        let on = self
-            .panel_at
-            .filter(|at| self.panel.shown() && 2.0 * hw > at.w * 0.85 && 2.0 * hh > at.h * 0.85);
+        let on = self.panel_at.filter(|at| {
+            self.panel.shown() && (self.steady || 2.0 * hw > at.w * 0.85 && 2.0 * hh > at.h * 0.85)
+        });
         let knobs: Vec<(Rect, u8)> = on
             .map(|at| {
                 // Where the shell drew them: the panel's words are there
@@ -344,19 +361,15 @@ impl Island {
             let knob = knobs.get(at).copied();
             *kind = knob.map_or(*kind, |(_, k)| k);
             let place = knob.map(|(rect, _)| rect);
-            // A knob that lands on another thing is there at once: glass
-            // never morphs from one control into another. Small moves, a
-            // switch sliding or a thumb dragged, still spring.
-            if let Some(rect) = place.filter(|_| pane.shown()) {
-                let ([ax, ay], [bx, by]) = (pane.place().center(), rect.center());
-                if (ax - bx).hypot(ay - by) > JUMP {
-                    pane.start_from(rect, rect.h.min(rect.w) / 2.0, self.jelly);
-                }
+            if let Some(rect) = place.filter(|rect| pane.shown() && jumps(pane.place(), *rect)) {
+                pane.start_from(rect, rect.h.min(rect.w) / 2.0, self.jelly);
             }
             match place {
                 // While the panel still moves, its knobs ride on it exactly:
                 // springs of their own would trail behind, as if sliding in.
-                Some(rect) if riding => {
+                // A panel that only changes size stays put: a switch flipped
+                // as it does still slides.
+                Some(rect) if riding && !self.steady => {
                     pane.set(Some(rect), rect.h.min(rect.w) / 2.0, self.jelly);
                     pane.settle();
                 }
@@ -509,9 +522,10 @@ impl Jelly {
     // Glass
 
     pub fn is_shell(&self, layer: &LayerSurface) -> bool {
-        // Test runs have no shell: a test client stands in for it with
-        // surfaces named like its own.
-        if self.options.test && layer.namespace().starts_with("jelly-") {
+        // A session under test has no shell: a test's pill or panel stands
+        // in for it.
+        let name = layer.namespace();
+        if self.options.test && (name.starts_with(PILL) || name == PANEL) {
             return true;
         }
         let client = layer.wl_surface().client();
@@ -529,7 +543,7 @@ impl Jelly {
             return sats.find(|(sat, _)| sat == layer).map_or(1.0, |(_, pane)| pane.text());
         }
         if name == PANEL {
-            return island.panel.text();
+            return if island.steady { island.panel.opacity() } else { island.panel.text() };
         }
         if name.starts_with(CENTRE) {
             return island.centre.text();
@@ -574,6 +588,7 @@ impl Jelly {
                 Island {
                     joined: Vec::new(),
                     panel_at: None,
+                    steady: false,
                     jelly,
                     ghost: None,
                     from_icons: false,
@@ -666,9 +681,21 @@ impl Jelly {
                     if !(centred && down) {
                         island.centre.take(island.panel.blob());
                     }
+                    // Same top, and the side it hangs from: it only changed size.
+                    let was = island.panel_at.filter(|_| island.panel.shown());
+                    let in_place = was.is_some_and(|was| {
+                        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+                        let middle = |r: Rect| r.x + r.w / 2.0;
+                        near(was.y, place.y)
+                            && (near(was.x, place.x)
+                                || near(was.x + was.w, place.x + place.w)
+                                || near(middle(was), middle(place)))
+                    });
+                    island.steady = in_place && (island.steady || island.panel.text() > 0.99);
                     island.panel.set(Some(place), PANEL_RADIUS, jelly);
                 }
                 None => {
+                    island.steady = false;
                     let (to, radius) = source(island.centre.held(), island.from_icons);
                     island.panel.swallow(to, radius);
                 }
@@ -963,5 +990,22 @@ impl Jelly {
             self.tell(&Event::State(state.clone()));
             self.told = Some(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knobs_slide_within_a_control_and_jump_to_another() {
+        let thumb = |x: f32, y: f32| Rect { x, y, w: 28.0, h: 22.0 };
+        assert!(!jumps(thumb(10.0, 20.0), thumb(24.0, 20.0)), "a switch flipped slides");
+        assert!(!jumps(thumb(10.0, 20.0), thumb(10.0, 58.0)), "a row came above: it slides");
+        assert!(jumps(thumb(10.0, 20.0), thumb(10.0, 120.0)), "another row's: there at once");
+        let part = |x: f32| Rect { x, y: 200.0, w: 100.0, h: 30.0 };
+        assert!(!jumps(part(0.0), part(200.0)), "a choice slides along its row");
+        let wider = Rect { w: 140.0, ..part(200.0) };
+        assert!(jumps(part(0.0), wider), "another choice: there at once");
     }
 }
