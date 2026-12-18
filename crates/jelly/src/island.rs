@@ -279,6 +279,12 @@ impl Island {
                 self.knobs.iter().map(place).collect()
             })
             .unwrap_or_default();
+        let riding = on.is_some_and(|at| {
+            let [ax, ay] = at.center();
+            (2.0 * hw - at.w).abs() > 0.5
+                || (2.0 * hh - at.h).abs() > 0.5
+                || (cx - ax).hypot(cy - ay) > 0.5
+        });
         if self.knob_panes.len() < knobs.len() {
             self.knob_panes.resize_with(knobs.len(), || (Pane::new(), 0));
         }
@@ -296,6 +302,12 @@ impl Island {
                 }
             }
             match place {
+                // While the panel still moves, its knobs ride on it exactly:
+                // springs of their own would trail behind, as if sliding in.
+                Some(rect) if riding => {
+                    pane.set(Some(rect), rect.h.min(rect.w) / 2.0, self.jelly);
+                    pane.settle();
+                }
                 Some(rect) => pane.set(Some(rect), rect.h.min(rect.w) / 2.0, self.jelly),
                 // Gone from the panel: gone at once, never fading over the
                 // next page's controls.
