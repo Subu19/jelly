@@ -291,6 +291,7 @@ impl Jelly {
                 rect: [area.x, area.y, area.w, area.h],
                 on: !self.dark,
                 refresh: screen.output.current_mode().map_or(0, |mode| mode.refresh),
+                covered: screen.covered,
             }
         };
         self.screens.iter().map(info).collect()

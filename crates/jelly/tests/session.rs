@@ -856,6 +856,7 @@ fn motion_on_one_monitor_leaves_the_other_alone() {
     s.step(16);
     idle(&mut [&mut app], Duration::from_millis(100));
     assert!(s.perf().moving);
+    assert!(s.outputs()[0].covered, "the game may still go straight to the display");
     let (game, there) = (s.window("game").frames, s.window("there").frames);
     idle(&mut [&mut app], Duration::from_millis(300));
     assert!(s.window("there").frames > there + 5, "the desk draws its motion");

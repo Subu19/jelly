@@ -110,6 +110,9 @@ pub struct OutputInfo {
     pub on: bool,
     /// In thousandths of a hertz.
     pub refresh: i32,
+    /// A fullscreen window that rests may go straight to the display.
+    #[serde(default)]
+    pub covered: bool,
 }
 
 /// What the shell shows and does.

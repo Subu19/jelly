@@ -253,6 +253,10 @@ impl Jelly {
             let id = screen.id;
             screen.moving =
                 self.stage.moving_on(id) || panes && current == Some(id) || islands.contains(&id);
+            // It may have started while another monitor was drawn.
+            if screen.moving && screen.redraw == Redraw::Idle {
+                screen.redraw = Redraw::Queued;
+            }
         }
         self.moving = stage || panes || !islands.is_empty();
         if !self.moving {
