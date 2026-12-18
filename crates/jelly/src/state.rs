@@ -69,7 +69,7 @@ use smithay::{
             wlr_data_control::DataControlState,
         },
         shell::{
-            wlr_layer::WlrLayerShellState,
+            wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
             xdg::{XdgShellState, decoration::XdgDecorationState},
         },
         shm::ShmState,
