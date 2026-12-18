@@ -2880,7 +2880,8 @@ fn the_master_dances_to_music_and_rests_after() {
     let before = s.screenshot();
     play(&mut s, 0, 25);
     let loud = s.screenshot().changed(&before);
-    assert!(loud > 3 * calm + 2000, "the music shows: {loud} pixels against {calm}");
+    // Kicks push half as hard since blob-alive 26cfb66: twice, not three times.
+    assert!(loud > 2 * calm + 2000, "the music shows: {loud} pixels against {calm}");
     comes_to_rest(&mut s);
 }
 
