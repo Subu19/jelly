@@ -53,7 +53,8 @@ impl GlassElement {
         debug_assert!((1..=MAX_SHAPES).contains(&shapes.len()), "{} glass shapes", shapes.len());
         shapes.truncate(MAX_SHAPES);
         // The smooth union swells by up to a quarter of `fuse`.
-        let swell = fuse.max(0.0) * 0.25 + 2.0;
+        let widest = shapes.iter().map(|s| s.fuse).fold(fuse, f32::max);
+        let swell = widest.max(0.0) * 0.25 + 2.0;
         let shadow =
             if style.shadow > 0.0 { style.shadow_radius * 2.0 + style.shadow_y.abs() } else { 0.0 };
         // Light spills in from `depth * 0.8 + 6` away, looked up softly.
@@ -399,7 +400,7 @@ impl RenderElement<GlesRenderer> for GlassElement {
             let m = stretch_matrix(shape.stretch, true);
             boxes[i] = [shape.center[0], shape.center[1], half[0], half[1]];
             corners[i] = [radius, radius, exponent, shape.wobble];
-            unbend[i] = [m[0], m[1], m[2], 0.0];
+            unbend[i] = [m[0], m[1], m[2], shape.fuse];
         }
         let count = self.shapes.len() as GLint;
         let settings = self.settings();

@@ -68,6 +68,7 @@ fn panel() -> GlassShape {
         radius: 36.0,
         stretch: [0.0; 2],
         wobble: 0.0,
+        fuse: 0.0,
     }
 }
 
@@ -264,6 +265,25 @@ fn drops_fuse() {
     };
     assert!(between(&mut r, 24.0) > 100, "close drops stay apart");
     assert_eq!(between(&mut r, 0.0), 0, "drops join without fuse");
+}
+
+#[test]
+fn each_drop_has_its_own_neck() {
+    let Some((mut r, p)) = rig() else { return };
+    let drop = |x: f32, fuse: f32| GlassShape {
+        center: [x, 300.0],
+        half: [60.0, 45.0],
+        radius: 20.0,
+        fuse,
+        ..panel()
+    };
+    let black = backdrop(&mut r, |_, _| [0; 3]);
+    let red = GlassStyle { tint: [1.0, 0.0, 0.0, 1.0], ..bare() };
+    let between = |r: &mut GlesRenderer, shapes: &[GlassShape]| {
+        render(r, &[glass(&p, shapes, 0.0, red, Rung::Full).into(), place(&black)]).at(400, 300)[0]
+    };
+    assert!(between(&mut r, &[drop(335.0, 0.0), drop(465.0, 24.0)]) > 100, "a wide neck joins");
+    assert_eq!(between(&mut r, &[drop(335.0, 0.0), drop(465.0, 0.0)]), 0, "none stays apart");
 }
 
 #[test]

@@ -210,6 +210,11 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
+            Request::Goo(count) => {
+                self.goo(count);
+                self.queue_redraw();
+                Reply::Ok
+            }
             Request::Step(ms) if testing => {
                 self.step(Duration::from_millis(ms));
                 self.queue_redraw();
@@ -272,6 +277,7 @@ pub fn send(words: &[String]) -> Res<()> {
         Some("outputs") => Request::Outputs,
         Some("perf") => Request::Perf,
         Some("version") => Request::Version,
+        Some("goo") if words.len() == 2 => Request::Goo(words[1].parse()?),
         Some("screenshot") if words.len() == 2 => {
             Request::Screenshot(std::path::absolute(&words[1])?)
         }

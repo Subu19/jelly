@@ -54,6 +54,9 @@ pub enum Request {
         monitor: String,
         at: Option<(f32, f32)>,
     },
+    /// Splits this many test drops out of the island, or takes them back
+    /// with 0. A place to feel and tune the goo.
+    Goo(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

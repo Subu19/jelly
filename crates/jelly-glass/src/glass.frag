@@ -105,7 +105,8 @@ Field field(vec2 p) {
     Field f = Field(s.x, s.yz, min(u_box[0].z, u_box[0].w));
     for (int i = 1; i < u_count; i++) {
         vec3 b = shape(i, p);
-        float k = max(FUSE, 0.001);
+        // Each shape may say how far it reaches; 0 means the element's.
+        float k = max(u_unbend[i].w > 0.0 ? u_unbend[i].w : FUSE, 0.001);
         float t = clamp(0.5 + 0.5 * (b.x - f.d) / k, 0.0, 1.0);
         f.n = mix(b.yz, f.n, t);
         f.hs = mix(min(u_box[i].z, u_box[i].w), f.hs, t);

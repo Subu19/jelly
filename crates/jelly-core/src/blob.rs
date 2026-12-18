@@ -14,6 +14,9 @@ pub struct GlassShape {
     pub stretch: [f32; 2],
     /// Height of the ripple in the outline, in pixels.
     pub wobble: f32,
+    /// How far it reaches to merge with the shapes before it, in pixels:
+    /// the width of the neck between drops. 0 uses the element's own.
+    pub fuse: f32,
 }
 
 /// How text and icons on the glass move with it. They never ripple, so they
@@ -114,6 +117,7 @@ impl Blob {
             radius: self.radius.value.clamp(0.0, short),
             stretch: self.stretch(),
             wobble: (self.wobble.value * WOBBLE_UNIT).clamp(-most, most),
+            fuse: 0.0,
         }
     }
 

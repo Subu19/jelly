@@ -916,6 +916,20 @@ fn the_shell_says_where_the_workspace_is() {
 }
 
 #[test]
+fn drops_split_out_of_the_island_and_back() {
+    let mut s = session!("look = 'liquid'");
+    s.rest(&mut []);
+    let before = s.screenshot();
+    assert_eq!(s.ask(&Request::Goo(3)), Reply::Ok);
+    s.rest(&mut []);
+    let out = s.screenshot();
+    assert!(out.changed(&before) > 2000, "no drops came out");
+    assert_eq!(s.ask(&Request::Goo(0)), Reply::Ok);
+    s.rest(&mut []);
+    assert_eq!(s.screenshot().changed(&before), 0, "they went back in");
+}
+
+#[test]
 fn keys_typed_before_the_launcher_opens_are_kept() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "one");

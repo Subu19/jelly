@@ -201,6 +201,8 @@ pub struct Config {
     pub touchpad: Touchpad,
     pub display: Display,
     pub idle: Idle,
+    /// The feel of the drops that come out of the island.
+    pub goo: crate::goo::GooTuning,
     scale: BTreeMap<String, f64>,
     keys: BTreeMap<Chord, Binding>,
 }
@@ -233,6 +235,7 @@ struct File {
     touchpad: Touchpad,
     display: Display,
     idle: Idle,
+    goo: crate::goo::GooTuning,
     /// By the name of the monitor.
     scale: BTreeMap<String, f64>,
     keys: BTreeMap<Spanned<String>, Spanned<String>>,
@@ -258,6 +261,7 @@ impl Default for File {
             touchpad: Touchpad::default(),
             display: Display::default(),
             idle: Idle::default(),
+            goo: Default::default(),
             scale: BTreeMap::new(),
             keys: BTreeMap::new(),
         }
@@ -480,6 +484,7 @@ impl Config {
             touchpad: file.touchpad,
             display: file.display,
             idle: file.idle,
+            goo: file.goo,
             scale: file.scale,
             keys,
         })

@@ -5,6 +5,7 @@ pub mod config;
 pub mod desktop;
 pub mod dwindle;
 pub mod geom;
+pub mod goo;
 pub mod ipc;
 pub mod spring;
 pub mod stack;

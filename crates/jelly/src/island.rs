@@ -14,6 +14,7 @@ use jelly_core::{
     config::Look,
     desktop::OutputId,
     geom::Rect,
+    goo::Goo,
     ipc::{DROP, Event, MonitorState, PANEL, PILL, Panel, State, WindowName},
 };
 use jelly_glass::{GlassElement, GlassStyle, Rung};
@@ -74,6 +75,8 @@ pub struct Island {
     pub selector: Option<(f32, f32)>,
     /// The glass behind it, which slides from number to number.
     lens: Pane,
+    /// Test drops, for feeling and tuning the goo.
+    goo: Option<Goo>,
 }
 
 /// The shell opens something that takes the keys.
@@ -85,6 +88,16 @@ pub struct Opening {
 impl Island {
     pub fn step(&mut self, dt: f32) -> bool {
         let mut moving = self.pane.step(dt) | self.lens.step(dt);
+        if let Some(goo) = &mut self.goo {
+            let pill = self.pane.shape();
+            let [x, y] = pill.center;
+            let [w, h] = pill.half;
+            goo.set_master(Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h }, pill.radius);
+            moving |= goo.step(dt);
+            if goo.is_empty() {
+                self.goo = None;
+            }
+        }
         self.drops.retain_mut(|(layer, pane)| {
             let moves = pane.step(dt);
             moving |= moves;
@@ -113,9 +126,14 @@ impl Island {
         // A fullscreen window covers the pill, but not what opens over it.
         let island = (!covered || self.open).then_some(&self.pane).filter(|pane| pane.shown());
         let opacity = island.map_or(1.0, Pane::opacity);
-        let panes = island.into_iter().chain(self.drops.iter().map(|(_, pane)| pane));
+        let drops = self.drops.iter().map(|(_, pane)| pane.shape());
+        let shapes: Vec<_> = match &self.goo {
+            // Its master stands in for the pill.
+            Some(goo) => goo.shapes().into_iter().chain(drops).collect(),
+            None => island.map(Pane::shape).into_iter().chain(drops).collect(),
+        };
         let shapes: Vec<_> =
-            panes.take(8).map(|pane| on_output(pane.shape(), corner, scale)).collect();
+            shapes.into_iter().take(8).map(|shape| on_output(shape, corner, scale)).collect();
         let style = GlassStyle { opacity, ..style(look, scale) };
         (!shapes.is_empty())
             .then(|| glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
@@ -252,7 +270,8 @@ impl Jelly {
                 let home = Rect { x: x - 60.0, y: area.loc.y as f32 - 40.0, w: 120.0, h: 36.0 };
                 let (pane, drops) = (Pane::new(), Vec::new());
                 let (selector, lens) = (None, Pane::new());
-                Island { id: Id::new(), pane, home, open: false, drops, selector, lens }
+                let goo = None;
+                Island { id: Id::new(), pane, home, open: false, drops, selector, lens, goo }
             });
             island.home = pill.unwrap_or(island.home);
             island.open = panel.is_some();
@@ -306,6 +325,30 @@ impl Jelly {
             }
         }
         self.islands = islands;
+    }
+
+    /// Splits `count` test drops out of the island of the monitor in use,
+    /// in a row below it, or takes them all back with 0.
+    pub fn goo(&mut self, count: u32) {
+        let tuning = self.config.goo;
+        let Some(id) = self.desktop.current_output() else { return };
+        let Some(island) = self.islands.get_mut(&id) else { return };
+        let pill = island.pane.shape();
+        let [x, y] = pill.center;
+        let [w, h] = pill.half;
+        let master = Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h };
+        let goo = island.goo.get_or_insert_with(|| Goo::new(master, pill.radius, tuning));
+        goo.set_tuning(tuning);
+        for i in 0..8 {
+            goo.close(i);
+        }
+        let (size, space) = (56.0, 14.0);
+        let row = count as f32 * size + count.saturating_sub(1) as f32 * space;
+        for i in 0..count.min(7) {
+            let left = x - row / 2.0 + i as f32 * (size + space);
+            let drop = Rect { x: left, y: master.y + master.h + 16.0, w: size, h: size };
+            goo.open(i, drop, size / 2.0);
+        }
     }
 
     // Messages

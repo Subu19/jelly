@@ -670,6 +670,7 @@ fn backdrop_shape(rect: Rect, radius: f32) -> GlassShape {
         radius,
         stretch: [0.0; 2],
         wobble: 0.0,
+        fuse: 0.0,
     }
 }
 

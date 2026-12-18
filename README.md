@@ -82,6 +82,23 @@ three fingers up show all of them.
 
 Pictures go to `~/Pictures` and the clipboard.
 
+## Goo lab
+
+The island is becoming the master blob that every menu and control splits
+out of. To feel the drops now: `jelly msg goo 4` splits four out of the
+island, `jelly msg goo 0` takes them back. Tune them in `config.toml`; each
+save applies at once:
+
+```toml
+[goo]
+response = 0.38   # seconds a drop takes to get there, about
+damping = 0.72    # 1 never overshoots, lower wobbles more
+neck = 36.0       # how far the neck reaches, in pixels
+snap = 0.9        # the neck snaps when the gap is this many necks wide
+stagger = 0.035   # seconds between drops that leave together
+shake = 3.0       # how much a snap shakes
+```
+
 ## Apps
 
 Jelly writes Alacritty and yazi colors from your accent next to its config

@@ -47,6 +47,7 @@ pub fn on_output(shape: GlassShape, corner: Point<i32, Logical>, scale: f32) -> 
         radius: shape.radius * scale,
         stretch: shape.stretch,
         wobble: shape.wobble * scale,
+        fuse: shape.fuse * scale,
     }
 }
 
@@ -164,8 +165,8 @@ pub fn glass(
     rung: Rung,
 ) -> GlassElement {
     let numbers = |s: &GlassShape| {
-        let GlassShape { center: [x, y], half: [w, h], radius, stretch: [a, b], wobble } = *s;
-        [x, y, w, h, radius, a, b, wobble]
+        let GlassShape { center: [x, y], half: [w, h], radius, stretch: [a, b], wobble, fuse } = *s;
+        [x, y, w, h, radius, a, b, wobble, fuse]
     };
     let tint = style.tint;
     let values = shapes.iter().flat_map(numbers).chain(tint);
