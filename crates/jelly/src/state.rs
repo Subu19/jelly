@@ -17,7 +17,7 @@ use jelly_core::{
     dwindle::WindowId,
     geom::IRect,
     ipc::MonitorDetails,
-    outputs::{self, ModeInfo},
+    outputs::{self, ModeInfo, OutputConfig, Placing},
     stage::{Stage, Style},
 };
 use jelly_glass::GpuTimer;
@@ -161,6 +161,8 @@ pub struct Screen {
     pub near: Option<DmabufFeedback>,
     /// Its refresh rate can follow a fullscreen app.
     pub vrr_supported: bool,
+    /// And it may.
+    pub vrr: bool,
 }
 
 impl Screen {
@@ -171,16 +173,10 @@ impl Screen {
     }
 
     /// What it is and how it is set, as told to `jelly msg` and the shell.
-    pub fn details(&self, config: &Config, primary: bool) -> MonitorDetails {
+    pub fn details(&self, primary: bool) -> MonitorDetails {
         let properties = self.output.physical_properties();
         let known = |text: String| if text == "Unknown" { String::new() } else { text };
-        let preferred = self.output.preferred_mode();
-        let info = |mode: smithay::output::Mode| ModeInfo {
-            width: mode.size.w,
-            height: mode.size.h,
-            refresh: mode.refresh,
-            preferred: Some(mode) == preferred,
-        };
+        let info = |mode| mode_info(&self.output, mode);
         let place = self.output.current_location();
         MonitorDetails {
             make: known(properties.make),
@@ -193,7 +189,7 @@ impl Screen {
             transform: from_transform(self.output.current_transform()),
             position: [place.x, place.y],
             vrr_supported: self.vrr_supported,
-            vrr: self.vrr_supported && config.display.vrr,
+            vrr: self.vrr_supported && self.vrr,
             enabled: true,
             builtin: ["eDP-", "LVDS-", "DSI-"].iter().any(|p| self.output.name().starts_with(p)),
             primary,
@@ -392,6 +388,25 @@ pub fn from_transform(transform: Transform) -> outputs::Transform {
         Transform::Flipped90 => T::Flipped90,
         Transform::Flipped180 => T::Flipped180,
         Transform::Flipped270 => T::Flipped270,
+    }
+}
+
+pub fn mode_info(output: &Output, mode: smithay::output::Mode) -> ModeInfo {
+    let preferred = output.preferred_mode() == Some(mode);
+    ModeInfo { width: mode.size.w, height: mode.size.h, refresh: mode.refresh, preferred }
+}
+
+pub fn to_transform(transform: outputs::Transform) -> Transform {
+    use outputs::Transform as T;
+    match transform {
+        T::Normal => Transform::Normal,
+        T::R90 => Transform::_90,
+        T::R180 => Transform::_180,
+        T::R270 => Transform::_270,
+        T::Flipped => Transform::Flipped,
+        T::Flipped90 => Transform::Flipped90,
+        T::Flipped180 => Transform::Flipped180,
+        T::Flipped270 => Transform::Flipped270,
     }
 }
 
@@ -598,21 +613,17 @@ impl Jelly {
     // Monitors
 
     /// The monitor the bar and island are meant for when only one has them:
-    /// the first one.
+    /// the first the config calls primary, else the first.
     pub fn is_primary(&self, id: OutputId) -> bool {
-        self.screens.first().is_some_and(|screen| screen.id == id)
+        let marked = self.screens.iter().find(|screen| self.wanted(&screen.output).primary);
+        marked.or(self.screens.first()).is_some_and(|screen| screen.id == id)
     }
 
     pub fn add_screen(&mut self, output: Output) -> OutputId {
         self.next_id += 1;
         let id = OutputId(self.next_id);
         let global = output.create_global::<Jelly>(&self.dh);
-        let x = self.screens.iter().map(|s| s.area()).map(|a| a.loc.x + a.size.w).max();
-        let name = output.name();
-        let scale = Scale::Fractional(self.config.scale(&name));
-        let place = (x.unwrap_or(0), 0).into();
-        output.change_current_state(None, None, Some(scale), Some(place));
-        info!("monitor {name} connected");
+        info!("monitor {} connected", output.name());
         let redraw = Redraw::Idle;
         self.screens.push(Screen {
             id,
@@ -627,14 +638,14 @@ impl Jelly {
             shifting: false,
             near: None,
             vrr_supported: false,
+            vrr: false,
         });
-        let area = rect(self.screens.last().expect("just added").area());
-        self.desktop.output_added(id, &name, area);
-        if self.screens.len() == 1 {
+        self.arrange_screens();
+        if let [screen] = &self.screens[..] {
+            let area = rect(screen.area());
             let middle = (area.x + area.w / 2, area.y + area.h / 2);
             self.pointer.set_location(Point::from(middle).to_f64());
         }
-        self.refresh();
         id
     }
 
@@ -667,15 +678,34 @@ impl Jelly {
         self.arrange_screens();
     }
 
-    /// Puts the monitors side by side and tells the desktop.
+    /// What the config says about a monitor.
+    pub fn wanted(&self, output: &Output) -> OutputConfig {
+        let made = output.physical_properties();
+        self.config.output(&made.make, &made.model, &made.serial_number, &output.name())
+    }
+
+    /// Sets the monitors as the config says, puts them where it says or
+    /// side by side, and tells the desktop.
     pub fn arrange_screens(&mut self) {
-        let mut x = 0;
-        for screen in &self.screens {
-            let scale = Scale::Fractional(self.config.scale(&screen.output.name()));
-            screen.output.change_current_state(None, None, Some(scale), Some((x, 0).into()));
+        let wanted: Vec<_> = self.screens.iter().map(|s| self.wanted(&s.output)).collect();
+        // A window of another desktop is drawn upside down and stays so.
+        let turns = !matches!(self.backend, Backend::Window(_));
+        for (screen, wanted) in self.screens.iter_mut().zip(&wanted) {
+            let scale = Scale::Fractional(wanted.scale.unwrap_or(1.0));
+            let transform = turns.then(|| to_transform(wanted.transform.unwrap_or_default()));
+            screen.output.change_current_state(None, transform, Some(scale), None);
+            screen.vrr = wanted.vrr.unwrap_or(self.config.display.vrr);
+        }
+        let placing = self.screens.iter().zip(&wanted).map(|(screen, wanted)| {
+            let size = screen.area().size;
+            Placing { size: [size.w, size.h], position: wanted.position, enabled: true }
+        });
+        let places = outputs::arrange(&placing.collect::<Vec<_>>());
+        for (screen, place) in self.screens.iter().zip(places) {
+            let [x, y] = place.unwrap_or_default();
+            screen.output.change_current_state(None, None, None, Some((x, y).into()));
             layer_map_for_output(&screen.output).arrange();
-            x += screen.area().size.w;
-            self.desktop.output_changed(screen.id, rect(screen.area()));
+            self.desktop.output_added(screen.id, &screen.output.name(), rect(screen.area()));
         }
         let sizes: Vec<_> = self.screens.iter().filter_map(|s| s.output.current_mode()).collect();
         self.wall.keep_only(&sizes.iter().map(|mode| mode.size).collect::<Vec<_>>());

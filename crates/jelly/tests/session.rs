@@ -1121,6 +1121,33 @@ fn monitors_can_be_scaled() {
 }
 
 #[test]
+fn the_config_places_turns_and_scales_each_monitor() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", Some((1600, 900)));
+    assert_eq!(s.outputs()[1].rect, [1600, 0, 1600, 900]);
+    // The desk stands on end above the laptop, which is twice as large.
+    let config = "look = 'minimal'\n[output.desk]\nposition = [0, -1600]\ntransform = '90'\n\
+        primary = true\n[output.'Jelly test-1']\nscale = 2\n";
+    std::fs::write(s.dir.join("config.toml"), config).unwrap();
+    wait(&mut [&mut app], || s.outputs()[1].rect == [0, 0, 900, 1600]);
+    let outputs = s.outputs();
+    assert_eq!(outputs[0].rect, [0, 1600, 800, 450]);
+    assert_eq!(outputs[1].details.transform, Transform::R90);
+    assert!(outputs[1].details.primary && !outputs[0].details.primary);
+    // Its window went along.
+    wait(&mut [&mut app], || s.window("one").rect.unwrap()[1] >= 1600);
+    // The pointer finds each window where its monitor now is.
+    s.act("focus up");
+    app.window(&mut s, "two");
+    wait(&mut [&mut app], || s.window("two").rect.is_some_and(|r| r[1] < 1600));
+    s.pointer(400, 1800);
+    assert_eq!(s.focused(), "one");
+    s.pointer(450, 800);
+    assert_eq!(s.focused(), "two");
+}
+
+#[test]
 fn monitors_say_what_they_are_and_how_they_are_set() {
     let mut s = session!("");
     let mut shell = subscribe(&s);

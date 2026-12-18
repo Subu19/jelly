@@ -259,6 +259,16 @@ natural_scroll = true
 [scale]                # by the name of the monitor, see `jelly msg outputs`
 # "eDP-1" = 1.5
 
+# One monitor, by "make model serial", "make model" or its name, the most
+# exact first. See `jelly msg outputs` for what each one says it is.
+# [output."eDP-1"]
+# mode = "2560x1440@165"   # or "2560x1440" for the fastest, or "preferred"
+# scale = 1.5
+# position = [0, 0]        # left out: to the right of the others
+# transform = "normal"     # 90, 180, 270, flipped, flipped-90, ...
+# vrr = true
+# primary = true           # where the bar goes when only one has it
+
 [display]              # turn one off if the graphics driver acts up
 direct = true
 vrr = true

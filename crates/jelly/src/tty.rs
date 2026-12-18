@@ -62,7 +62,7 @@ use crate::{
     backend::{Backend, Drawn, Feedback},
     paint::Scene,
     render::{BACKGROUND, Redraw, refresh_time},
-    state::{Jelly, Screen},
+    state::{Jelly, Screen, mode_info},
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -290,7 +290,7 @@ impl Tty {
         if covered && self.display.direct {
             flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT;
         }
-        let vrr = covered && self.display.vrr && monitor.vrr;
+        let vrr = covered && screen.vrr && monitor.vrr;
         let switched = monitor.drm.with_compositor(|drm| {
             if drm.vrr_enabled() == vrr { Ok(()) } else { drm.use_vrr(vrr) }
         });
@@ -555,6 +555,7 @@ impl Jelly {
     }
 
     fn connect(&mut self, node: DrmNode, info: &connector::Info, crtc: crtc::Handle) -> Res<()> {
+        let config = self.config.clone();
         let tty = self.tty().ok_or("not on a display")?;
         let card = tty.cards.get_mut(&node).ok_or("the card is gone")?;
         let preferred = |mode: &&_| {
@@ -569,7 +570,7 @@ impl Jelly {
         });
         let refresh = |mode: &&_| Mode::from(**mode).refresh;
         let fastest = usable.max_by_key(refresh).filter(|mode| refresh(mode) > refresh(&first));
-        let choices: Vec<_> = fastest.into_iter().chain([first]).copied().collect();
+        let mut choices: Vec<_> = fastest.into_iter().chain([first]).copied().collect();
 
         let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
         let details = display_info::for_connector(card.manager.device(), info.handle());
@@ -582,11 +583,19 @@ impl Jelly {
             model: detail(details.as_ref().and_then(|d| d.model())),
             serial_number: detail(details.as_ref().and_then(|d| d.serial())),
         };
+        let made = &properties;
+        let wanted = config.output(&made.make, &made.model, &made.serial_number, &name);
         let output = Output::new(name.clone(), properties);
-        for mode in modes.iter().filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE)) {
-            output.add_mode(Mode::from(*mode));
-        }
+        let progressive = modes.iter().filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE));
+        progressive.clone().for_each(|mode| output.add_mode(Mode::from(*mode)));
         output.set_preferred(Mode::from(*first));
+        // The config's mode first, if the monitor has it.
+        let infos: Vec<_> =
+            output.modes().into_iter().map(|mode| mode_info(&output, mode)).collect();
+        if let Some(wanted) = wanted.mode.and_then(|mode| mode.pick(&infos)) {
+            let same = |mode: &&_| mode_info(&output, Mode::from(**mode)) == wanted;
+            choices.splice(0..0, progressive.clone().find(same).copied());
+        }
         let mut attempt = Err("no mode was tried".to_string());
         for drm_mode in choices {
             let mode = Mode::from(drm_mode);
