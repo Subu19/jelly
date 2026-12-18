@@ -7,5 +7,10 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+# Tests run unoptimised otherwise, and the glass shader's CPU side and the
+# screenshot readback are slow that way; dependencies are built once.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = "thin"

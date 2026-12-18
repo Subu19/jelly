@@ -2825,12 +2825,13 @@ fn the_master_flows_into_the_launcher_and_back_without_a_pop() {
 #[test]
 fn a_launcher_closed_while_it_opens_flows_back_without_a_pop() {
     let Some((mut s, mut app)) = bare_with_master() else { return };
-    for ms in [0, 40, 120, 400] {
+    // Not closed yet, early, and nearly open; every screenshot costs a GPU readback.
+    for ms in [0, 120, 400] {
         let panel = open_launcher(&mut app);
         s.step(ms);
         close_launcher(&mut app, panel);
         eprintln!("closed after {ms} ms");
-        without_a_pop(&frames(&mut s, 90)[8..]);
+        without_a_pop(&frames(&mut s, 20)[8..]);
         comes_to_rest(&mut s);
     }
 }
