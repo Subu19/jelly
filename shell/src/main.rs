@@ -2,6 +2,7 @@
 //! below is the compositor's work, which also decides what is where.
 
 mod apps;
+mod bar;
 mod copies;
 mod device;
 mod find;
@@ -27,11 +28,12 @@ use gpui::{
 };
 use jelly_core::{
     desktop::Adjust,
-    ipc::{DROP, PILL, Panel, State},
+    ipc::{DROP, PILL, Panel, STATUS, State, WORKSPACES},
 };
 
 use crate::{
     apps::AppEntry,
+    bar::{StatusView, WorkspacesView},
     device::{Battery, Flash},
     link::{News, Requests},
     media::Track,
@@ -69,6 +71,8 @@ pub struct Model {
     tell: link::Teller,
     /// `None` while they open.
     pills: HashMap<String, Option<WindowHandle<PillView>>>,
+    workspaces: HashMap<String, Option<WindowHandle<WorkspacesView>>>,
+    statuses: HashMap<String, Option<WindowHandle<StatusView>>>,
     panel: Option<WindowHandle<PanelView>>,
     drop: Option<WindowHandle<DropView>>,
     panel_opens: bool,
@@ -85,6 +89,9 @@ pub struct Surface<'a> {
     pub keys: bool,
     /// Room that tiles leave for it.
     pub room: Option<f32>,
+    /// Which edges it holds on to, and how far from the side ones.
+    pub anchor: Anchor,
+    pub side: f32,
 }
 
 pub fn open<V: Render + 'static>(
@@ -109,9 +116,9 @@ pub fn open<V: Render + 'static>(
             kind: WindowKind::LayerShell(LayerShellOptions {
                 namespace: surface.name.into(),
                 layer: surface.layer,
-                anchor: Anchor::TOP,
+                anchor: surface.anchor,
                 exclusive_zone: Some(px(surface.room.unwrap_or(-1.0))),
-                margin: Some((px(surface.below), px(0.0), px(0.0), px(0.0))),
+                margin: Some((px(surface.below), px(surface.side), px(0.0), px(surface.side))),
                 keyboard_interactivity: keyboard,
                 ..LayerShellOptions::default()
             }),
@@ -189,10 +196,28 @@ impl Model {
         cx.notify();
     }
 
-    /// One pill for every monitor.
+    /// The bar of every monitor: workspaces, pill and status icons.
     fn keep_pills(&mut self, cx: &mut Context<Self>) {
+        let pill = (Anchor::TOP, Some(PILL_HEIGHT), 180.0);
+        self.keep(cx, |m| &mut m.pills, PILL, pill, PillView::new);
+        let left = (Anchor::TOP | Anchor::LEFT, None, 120.0);
+        self.keep(cx, |m| &mut m.workspaces, WORKSPACES, left, WorkspacesView::new);
+        let right = (Anchor::TOP | Anchor::RIGHT, None, 200.0);
+        self.keep(cx, |m| &mut m.statuses, STATUS, right, StatusView::new);
+    }
+
+    /// Keeps one surface of a kind for every monitor, and none for monitors
+    /// that went away.
+    fn keep<V: Render + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        pick: fn(&mut Model) -> &mut HashMap<String, Option<WindowHandle<V>>>,
+        prefix: &'static str,
+        (anchor, room, width): (Anchor, Option<f32>, f32),
+        make: fn(Entity<Model>, String, &mut Context<V>) -> V,
+    ) {
         let names: Vec<String> = self.state.monitors.iter().map(|m| m.name.clone()).collect();
-        self.pills.retain(|name, window| {
+        pick(self).retain(|name, window| {
             let stays = names.contains(name);
             if let Some(window) = window.filter(|_| !stays) {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -200,25 +225,28 @@ impl Model {
             stays
         });
         for name in names {
-            let known = self.pills.get(&name);
-            let mut alive = |pill: &WindowHandle<_>| pill.update(cx, |_, _, _| ()).is_ok();
-            if known.is_some_and(|pill| pill.as_ref().is_none_or(&mut alive)) {
+            let known = pick(self).get(&name).copied();
+            let mut alive = |window: &WindowHandle<V>| window.update(cx, |_, _, _| ()).is_ok();
+            if known.is_some_and(|window| window.as_ref().is_none_or(&mut alive)) {
                 continue;
             }
-            self.pills.insert(name.clone(), None);
+            pick(self).insert(name.clone(), None);
             let (model, of) = (cx.entity(), name.clone());
             let keeper = model.clone();
+            let side = if anchor == Anchor::TOP { 0.0 } else { 12.0 };
             let surface = Surface {
-                name: &format!("{PILL}{name}"),
-                size: (180.0, PILL_HEIGHT),
+                name: &format!("{prefix}{name}"),
+                size: (width, PILL_HEIGHT),
                 below: TOP,
                 layer: Layer::Top,
                 keys: false,
-                room: Some(PILL_HEIGHT),
+                room,
+                anchor,
+                side,
             };
-            let view = move |_: &mut Window, cx: &mut Context<_>| PillView::new(model, of, cx);
-            open(surface, cx, view, move |pill, cx| {
-                keeper.update(cx, |model, _| model.pills.insert(name, Some(pill)));
+            let view = move |_: &mut Window, cx: &mut Context<V>| make(model, of, cx);
+            open(surface, cx, view, move |window, cx| {
+                keeper.update(cx, |model, _| pick(model).insert(name, Some(window)));
             });
         }
     }
@@ -250,6 +278,8 @@ impl Model {
             layer: Layer::Overlay,
             keys: true,
             room: None,
+            anchor: Anchor::TOP,
+            side: 0.0,
         };
         let view = {
             let model = model.clone();
@@ -360,6 +390,8 @@ impl Model {
             layer: Layer::Overlay,
             keys: false,
             room: None,
+            anchor: Anchor::TOP,
+            side: 0.0,
         };
         let view = {
             let model = model.clone();
@@ -441,6 +473,8 @@ fn main() {
             bus,
             tell,
             pills: HashMap::new(),
+            workspaces: HashMap::new(),
+            statuses: HashMap::new(),
             panel: None,
             drop: None,
             drop_opens: false,

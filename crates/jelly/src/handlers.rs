@@ -2,7 +2,7 @@
 
 use std::{os::fd::OwnedFd, sync::Arc};
 
-use jelly_core::ipc::PILL;
+use jelly_core::ipc::monitor_of;
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -375,8 +375,8 @@ impl WlrLayerShellHandler for Jelly {
     ) {
         let focused = self.screens.iter().find(|s| Some(s.id) == self.desktop.current_output());
         let mut wanted = output.as_ref().and_then(Output::from_resource);
-        // The shell has a pill for every monitor and names it.
-        if let Some(name) = namespace.strip_prefix(PILL) {
+        // The shell has a bar for every monitor and names its pieces after it.
+        if let Some(name) = monitor_of(&namespace) {
             let mut screens = self.screens.iter();
             wanted = screens.find(|s| s.output.name() == name).map(|s| s.output.clone());
         }

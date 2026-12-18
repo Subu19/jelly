@@ -11,11 +11,14 @@ use std::{
 };
 
 use jelly_core::{
+    blob::GlassShape,
     config::Look,
     desktop::OutputId,
     geom::Rect,
     goo::Goo,
-    ipc::{DROP, Event, MonitorState, PANEL, PILL, Panel, State, WindowName},
+    ipc::{
+        DROP, Event, MonitorState, PANEL, PILL, Panel, State, WORKSPACES, WindowName, is_beside,
+    },
 };
 use jelly_glass::{GlassElement, GlassStyle, Rung};
 use smithay::{
@@ -71,6 +74,8 @@ pub struct Island {
     /// Its place now belongs to a panel.
     open: bool,
     drops: Vec<(LayerSurface, Pane)>,
+    /// The workspaces and the status icons, each its own piece of glass.
+    sats: Vec<(LayerSurface, Pane)>,
     /// Where the shell says the active workspace is in the pill.
     pub selector: Option<(f32, f32)>,
     /// The glass behind it, which slides from number to number.
@@ -88,6 +93,9 @@ pub struct Opening {
 impl Island {
     pub fn step(&mut self, dt: f32) -> bool {
         let mut moving = self.pane.step(dt) | self.lens.step(dt);
+        for (_, pane) in &mut self.sats {
+            moving |= pane.step(dt);
+        }
         if let Some(goo) = &mut self.goo {
             let pill = self.pane.shape();
             let [x, y] = pill.center;
@@ -112,6 +120,7 @@ impl Island {
         self.lens.settle();
         self.drops.retain(|(layer, _)| layer.alive() && has_picture(layer.wl_surface()));
         self.drops.iter_mut().for_each(|(_, pane)| pane.settle());
+        self.sats.iter_mut().for_each(|(_, pane)| pane.settle());
     }
 
     pub fn glass(
@@ -127,6 +136,9 @@ impl Island {
         let island = (!covered || self.open).then_some(&self.pane).filter(|pane| pane.shown());
         let opacity = island.map_or(1.0, Pane::opacity);
         let drops = self.drops.iter().map(|(_, pane)| pane.shape());
+        // They sit apart from the pill and never flow into it.
+        let sats = self.sats.iter().filter(|_| !covered).map(|(_, pane)| pane.shape());
+        let drops = drops.chain(sats.map(|shape| GlassShape { fuse: 0.5, ..shape }));
         let shapes: Vec<_> = match &self.goo {
             // Its master stands in for the pill.
             Some(goo) => goo.shapes().into_iter().chain(drops).collect(),
@@ -235,6 +247,10 @@ impl Jelly {
             return 1.0;
         };
         let name = layer.namespace();
+        if is_beside(name) {
+            let mut sats = island.sats.iter();
+            return sats.find(|(sat, _)| sat == layer).map_or(1.0, |(_, pane)| pane.text());
+        }
         if name.starts_with(PILL) || name == PANEL {
             let has_it = island.open == (name == PANEL);
             return if has_it { island.pane.text() } else { 0.0 };
@@ -270,8 +286,8 @@ impl Jelly {
                 let home = Rect { x: x - 60.0, y: area.loc.y as f32 - 40.0, w: 120.0, h: 36.0 };
                 let (pane, drops) = (Pane::new(), Vec::new());
                 let (selector, lens) = (None, Pane::new());
-                let goo = None;
-                Island { id: Id::new(), pane, home, open: false, drops, selector, lens, goo }
+                let (goo, sats) = (None, Vec::new());
+                Island { id: Id::new(), pane, home, open: false, drops, sats, selector, lens, goo }
             });
             island.home = pill.unwrap_or(island.home);
             island.open = panel.is_some();
@@ -296,6 +312,17 @@ impl Jelly {
                 });
                 island.drops[at].1.set(Some(place), radius, jelly);
             }
+            island.sats.retain(|(layer, _)| layer.alive() && has_picture(layer.wl_surface()));
+            for layer in map.layers().filter(shown).filter(|l| is_beside(l.namespace())) {
+                let Some(place) = place(layer) else { continue };
+                let at = island.sats.iter().position(|(known, _)| known == layer);
+                let at = at.unwrap_or_else(|| {
+                    island.sats.push((layer.clone(), Pane::new()));
+                    island.sats.len() - 1
+                });
+                island.sats[at].1.set(Some(place), place.h / 2.0, jelly);
+            }
+            let workspaces = find(&|name| name.starts_with(WORKSPACES));
             let home = island.home;
             for (layer, pane) in &mut island.drops {
                 if !layer.alive()
@@ -312,7 +339,7 @@ impl Jelly {
                 }
             }
             // Only on the pill at rest, where the numbers are.
-            let lens = island.selector.zip(pill).filter(|_| panel.is_none());
+            let lens = island.selector.zip(workspaces.or(pill)).filter(|_| panel.is_none());
             let lens = lens.map(|((x, w), pill)| {
                 // A pill around the number, never a tight circle.
                 let wide = (w + 12.0).max(LENS_HEIGHT + 10.0);

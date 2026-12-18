@@ -157,8 +157,21 @@ pub fn socket_path(display: &std::ffi::OsStr) -> Option<PathBuf> {
 /// Surfaces of the shell are named after what they are. The pill of a
 /// monitor has the monitor's name behind it.
 pub const PILL: &str = "jelly-pill:";
+/// Left of the bar, and right of it, beside the pill.
+pub const WORKSPACES: &str = "jelly-workspaces:";
+pub const STATUS: &str = "jelly-status:";
 pub const PANEL: &str = "jelly-panel";
 pub const DROP: &str = "jelly-drop";
+
+/// The monitor a piece of the bar belongs to, from its name.
+pub fn monitor_of(namespace: &str) -> Option<&str> {
+    [PILL, WORKSPACES, STATUS].iter().find_map(|prefix| namespace.strip_prefix(prefix))
+}
+
+/// Whether a surface is one of the small pieces beside the pill.
+pub fn is_beside(namespace: &str) -> bool {
+    namespace.starts_with(WORKSPACES) || namespace.starts_with(STATUS)
+}
 
 /// Counters since the start, and times over the last few hundred frames.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -181,6 +194,15 @@ pub struct PerfInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_pieces_name_their_monitor() {
+        assert_eq!(monitor_of("jelly-pill:eDP-1"), Some("eDP-1"));
+        assert_eq!(monitor_of("jelly-workspaces:HDMI-A-1"), Some("HDMI-A-1"));
+        assert_eq!(monitor_of("jelly-status:eDP-1"), Some("eDP-1"));
+        assert_eq!(monitor_of("jelly-panel"), None);
+        assert!(is_beside("jelly-status:x") && !is_beside("jelly-pill:x"));
+    }
     use crate::dwindle::Direction;
 
     #[test]
