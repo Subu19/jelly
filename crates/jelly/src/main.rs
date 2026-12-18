@@ -192,6 +192,7 @@ fn run(options: Options) -> Res<()> {
     // The first picture must not wait until something happens.
     jelly.finish_turn();
     let ended = event_loop.run(None, &mut jelly, Jelly::finish_turn);
+    jelly.plain_gamma();
     x11::tidy(&jelly);
     Ok(ended?)
 }

@@ -42,9 +42,35 @@ type Knobs = Rc<RefCell<Vec<[f32; 5]>>>;
 /// Puts a knob where `at` says, from the bounds of what it sits in.
 fn spot(knobs: &Knobs, at: impl Fn(Bounds<Pixels>) -> [f32; 5] + 'static) -> impl IntoElement {
     let knobs = knobs.clone();
-    canvas(move |bounds, _, _| knobs.borrow_mut().push(at(bounds)), |_, _, _, _| {})
-        .absolute()
-        .size_full()
+    canvas(
+        move |bounds, window, _| {
+            let [x, y, w, h, kind] = at(bounds);
+            if let Some([x, y, w, h]) = clip([x, y, w, h], seen(window)) {
+                knobs.borrow_mut().push([x, y, w, h, kind]);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// What of the window is not scrolled away, around what is drawn now.
+pub fn seen(window: &Window) -> [f32; 4] {
+    let (x, y, w, h) = edges(window.content_mask().bounds);
+    [x, y, w, h]
+}
+
+/// A knob only where it can be seen: gone once its middle is scrolled out
+/// of sight, and cut to the edge before that.
+pub fn clip([x, y, w, h]: [f32; 4], [sx, sy, sw, sh]: [f32; 4]) -> Option<[f32; 4]> {
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    if mx < sx || mx > sx + sw || my < sy || my > sy + sh {
+        return None;
+    }
+    let (left, top) = (x.max(sx), y.max(sy));
+    let (right, bottom) = ((x + w).min(sx + sw), (y + h).min(sy + sh));
+    Some([left, top, right - left, bottom - top])
 }
 
 fn edges(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
@@ -1050,5 +1076,19 @@ impl Render for ControlView {
             .child(bridge)
             .child(div().px(px(8.0)).text_size(px(12.0)).text_color(quiet()).child(hint))
             .child(flush)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_knob_scrolled_out_of_sight_is_dropped_and_one_half_seen_is_cut() {
+        let seen = [0.0, 100.0, 300.0, 200.0];
+        assert_eq!(clip([10.0, 120.0, 40.0, 20.0], seen), Some([10.0, 120.0, 40.0, 20.0]));
+        assert_eq!(clip([10.0, 400.0, 40.0, 20.0], seen), None);
+        assert_eq!(clip([10.0, 290.0, 40.0, 20.0], seen), Some([10.0, 290.0, 40.0, 10.0]));
+        assert_eq!(clip([10.0, 296.0, 40.0, 20.0], seen), None);
     }
 }

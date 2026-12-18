@@ -39,7 +39,7 @@ fn battery() -> Option<Battery> {
 /// Tells the time and the battery whenever they change.
 pub fn watch(tell: Teller) {
     std::thread::spawn(move || {
-        let (mut clock, mut power, mut heard) = (String::new(), None, false);
+        let (mut clock, mut power) = (String::new(), None);
         loop {
             let now = Local::now();
             let time = now.format("%H:%M").to_string();
@@ -54,19 +54,52 @@ pub fn watch(tell: Teller) {
                 power = battery;
                 let _ = battery.map(|battery| tell.unbounded_send(News::Battery(battery)));
             }
-            // Something listens to the microphone: the pill shows a dot.
-            let listening =
-                output("pactl list short source-outputs").is_some_and(|t| !t.trim().is_empty());
-            if listening != heard {
-                heard = listening;
-                let _ = tell.unbounded_send(News::Listening(heard));
-            }
-            // Short enough to be right soon after the laptop slept, and to
-            // show the microphone dot within a moment.
+            // Short enough to be right soon after the laptop slept.
             let rest = 60 - u64::from(now.second().min(59));
-            std::thread::sleep(Duration::from_secs(rest.min(3)));
+            std::thread::sleep(Duration::from_secs(rest.min(10)));
         }
     });
+}
+
+/// Watches who records from a microphone, for the dot in the pill. Asks
+/// again only when the sound server says a recording came or went.
+pub fn watch_microphone(tell: Teller) {
+    std::thread::spawn(move || {
+        let ask = || output("pactl -f json list source-outputs").is_some_and(|t| listening(&t));
+        let mut heard = ask();
+        let _ = tell.unbounded_send(News::Listening(heard));
+        let Ok(mut events) =
+            Command::new("pactl").arg("subscribe").stdout(std::process::Stdio::piped()).spawn()
+        else {
+            return;
+        };
+        let Some(lines) = events.stdout.take() else { return };
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(lines).lines() {
+            let Ok(line) = line else { break };
+            if !line.contains("source-output") {
+                continue;
+            }
+            let now = ask();
+            if now != heard {
+                heard = now;
+                if tell.unbounded_send(News::Listening(heard)).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = events.kill();
+    });
+}
+
+/// Whether an app records from a microphone: not our own beat listener,
+/// nor anything that only listens to what plays.
+fn listening(json: &str) -> bool {
+    let Ok(serde_json::Value::Array(all)) = serde_json::from_str(json) else { return false };
+    all.iter().any(|stream| {
+        let props = &stream["properties"];
+        props["application.name"] != "jelly" && props["stream.capture.sink"] != "true"
+    })
 }
 
 fn output(command: &str) -> Option<String> {
@@ -211,5 +244,16 @@ mod tests {
         assert_eq!(text, Some("power saver".into()));
         assert_eq!(switched(&on("balanced"), &on("balanced")), None);
         assert_eq!(switched(&System::default(), &on("balanced")), None);
+    }
+
+    #[test]
+    fn only_another_app_recording_counts_as_listening() {
+        let ours = r#"{"properties":{"application.name":"jelly","stream.capture.sink":"true"}}"#;
+        let call = r#"{"properties":{"application.name":"Firefox"}}"#;
+        let cava = r#"{"properties":{"application.name":"cava","stream.capture.sink":"true"}}"#;
+        assert!(!listening(&format!("[{ours}]")));
+        assert!(!listening(&format!("[{cava}]")));
+        assert!(listening(&format!("[{ours},{call}]")));
+        assert!(!listening("[]") && !listening("garbage"));
     }
 }

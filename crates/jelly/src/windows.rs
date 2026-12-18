@@ -391,10 +391,16 @@ impl Jelly {
         let map = layer_map_for_output(&screen.output);
         let corner = screen.output.current_location();
         // The clock in the middle takes clicks only while it shows.
-        let centre_shows = self.islands.get(&screen.id).is_some_and(|i| i.centre.text() > 0.0);
+        let island = self.islands.get(&screen.id);
+        let centre_shows = island.is_some_and(|i| i.centre.text() > 0.0);
+        // Nor the pill, while the master is down in the middle instead.
+        let pill_shows = island.is_none_or(|i| i.pane_text() > 0.0);
         let on_layers = |kind| {
             map.layers_on(kind).rev().find_map(|layer| {
-                if layer.namespace().starts_with(jelly_core::ipc::CENTRE) && !centre_shows {
+                let name = layer.namespace();
+                if name.starts_with(jelly_core::ipc::CENTRE) && !centre_shows
+                    || name.starts_with(jelly_core::ipc::PILL) && !pill_shows
+                {
                     return None;
                 }
                 let origin = corner + map.layer_geometry(layer)?.loc;

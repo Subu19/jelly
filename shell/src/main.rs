@@ -65,6 +65,7 @@ pub struct Model {
     pub flash: Option<Flash>,
     /// The notice the pill has grown to show, for a few seconds.
     pub peek: Option<u32>,
+    peeks: u32,
     /// Counts them, so an old timer does not end a new one.
     flashes: u64,
     pub track: Option<Track>,
@@ -537,11 +538,15 @@ impl Model {
         }
         self.notices.insert(0, notice);
         // The pill grows to show it, then shrinks back into a bell.
+        // A notice replaced by a newer one keeps its number: only the
+        // newest peek's timer may end it.
         self.peek = Some(id);
+        self.peeks += 1;
+        let count = self.peeks;
         cx.spawn(async move |model, cx| {
             cx.background_executor().timer(PEEK).await;
             let _ = model.update(cx, |model, cx| {
-                if model.peek == Some(id) {
+                if model.peeks == count {
                     model.peek = None;
                     model.keep_bubble(cx);
                     cx.notify();
@@ -669,6 +674,7 @@ fn main() {
         }
     };
     device::watch(tell.clone());
+    device::watch_microphone(tell.clone());
     media::watch(tell.clone());
     copies::watch(tell.clone());
     let bus = notices::serve(tell.clone());
@@ -687,6 +693,7 @@ fn main() {
             battery: None,
             flash: None,
             peek: None,
+            peeks: 0,
             flashes: 0,
             track: None,
             notices: Vec::new(),

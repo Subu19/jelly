@@ -155,6 +155,25 @@ pub fn session() -> Res<(LibSeatSession, smithay::backend::session::libseat::Lib
 }
 
 impl Tty {
+    /// Sets warm or plain colours on every screen. False if any refused.
+    fn set_gamma(&self, warm: bool) -> bool {
+        use smithay::reexports::drm::control::Device as _;
+        let mut all = true;
+        for card in self.cards.values() {
+            let device = card.manager.device();
+            for crtc in card.monitors.keys() {
+                let len = device.get_crtc(*crtc).map(|info| info.gamma_length() as usize);
+                let Ok(len @ 1..) = len else { continue };
+                let [r, g, b] = jelly_core::night::ramp(len, warm);
+                if let Err(error) = device.set_gamma(*crtc, &r, &g, &b) {
+                    warn!("night light: {error}");
+                    all = false;
+                }
+            }
+        }
+        all
+    }
+
     pub fn start(
         event_loop: &EventLoop<'static, Jelly>,
         jelly: &mut Jelly,
@@ -388,6 +407,7 @@ impl Jelly {
     }
 
     fn fall_asleep(&mut self) {
+        self.plain_gamma();
         if let Some(tty) = self.tty() {
             tty.asleep = true;
             tty.cards.values_mut().for_each(|card| card.manager.pause());
@@ -404,23 +424,21 @@ impl Jelly {
     /// `again`: also when it seems set already, as after a new monitor.
     pub fn update_night(&mut self, again: bool) {
         use jelly_core::night;
-        use smithay::reexports::drm::control::Device as _;
         let warm = self.config.night_light && night::is_night(crate::lock::minutes_now());
         let Some(tty) = self.tty() else { return };
         if !again && tty.night == Some(warm) {
             return;
         }
-        tty.night = Some(warm);
-        for card in tty.cards.values() {
-            let device = card.manager.device();
-            for crtc in card.monitors.keys() {
-                let len = device.get_crtc(*crtc).map(|info| info.gamma_length() as usize);
-                let Ok(len @ 1..) = len else { continue };
-                let [r, g, b] = night::ramp(len, warm);
-                if let Err(error) = device.set_gamma(*crtc, &r, &g, &b) {
-                    warn!("night light: {error}");
-                }
-            }
+        // Remembered only once it took, so a failure is tried again.
+        tty.night = tty.set_gamma(warm).then_some(warm);
+    }
+
+    /// Plain colours again for whoever has the screens next: on leaving,
+    /// and when another session takes the display.
+    pub fn plain_gamma(&mut self) {
+        if let Some(tty) = self.tty().filter(|tty| tty.night == Some(true)) {
+            tty.set_gamma(false);
+            tty.night = None;
         }
     }
 

@@ -61,6 +61,19 @@ pub fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
 }
 
+/// Reads again the folder that held what is gone, and closes what was
+/// opened beside it.
+fn gone(columns: &mut Vec<Column>, path: &Path, hidden: bool) {
+    let Some(at) = columns.iter().position(|c| Some(c.dir.as_path()) == path.parent()) else {
+        return;
+    };
+    let chosen = columns[at].chosen;
+    columns[at] = Column::new(columns[at].dir.clone(), hidden);
+    let last = columns[at].entries.len().saturating_sub(1);
+    columns[at].chosen = chosen.min(last);
+    columns.truncate(at + 1);
+}
+
 struct Column {
     dir: PathBuf,
     entries: Vec<Entry>,
@@ -246,10 +259,13 @@ impl FilesView {
                 // The chosen file sits under a drop of clear glass.
                 line = line.bg(gpui::white().opacity(if keys { 0.08 } else { 0.04 })).child(
                     canvas(
-                        move |b: Bounds<Pixels>, _, _| {
+                        move |b: Bounds<Pixels>, window: &mut Window, _| {
                             let (x, y) = (f32::from(b.left()), f32::from(b.top()));
                             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                            knobs.borrow_mut().push([x, y, w, h, 2.0]);
+                            let seen = crate::controls::seen(window);
+                            if let Some([x, y, w, h]) = crate::controls::clip([x, y, w, h], seen) {
+                                knobs.borrow_mut().push([x, y, w, h, 2.0]);
+                            }
                         },
                         |_, _, _, _| {},
                     )
@@ -321,11 +337,11 @@ impl FilesView {
                 cx.notify();
             })))
             .child(item("trash", "Move to trash").on_click(cx.listener(move |view, _, _, cx| {
-                // The trash keeps it: it can be put back.
-                view.requests.act(Action::Spawn(format!("gio trash {}", quote(&p4))));
-                if let Some(column) = view.columns.iter_mut().find(|c| p4.starts_with(&c.dir)) {
-                    let name = p4.file_name().map(|n| n.to_string_lossy().into_owned());
-                    column.entries.retain(|e| Some(&e.name) != name.as_ref());
+                // The trash keeps it: it can be put back. The list changes
+                // only once it is really gone.
+                let trashed = std::process::Command::new("gio").arg("trash").arg(&p4).status();
+                if trashed.is_ok_and(|status| status.success()) {
+                    gone(&mut view.columns, &p4, view.hidden);
                 }
                 view.menu = None;
                 cx.notify();
@@ -414,6 +430,27 @@ mod tests {
         let names = |hidden| read(&dir, hidden).into_iter().map(|e| e.name).collect::<Vec<_>>();
         assert_eq!(names(false), ["b-dir", "a.txt"]);
         assert_eq!(names(true), ["b-dir", ".secret", "a.txt"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_went_to_the_trash_leaves_its_own_folder_only() {
+        let dir = std::env::temp_dir().join(format!("jelly-trash-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/deeper")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        std::fs::write(dir.join("a/notes.txt"), "").unwrap();
+        let mut columns = vec![
+            Column::new(dir.clone(), false),
+            Column::new(dir.join("a"), false),
+            Column::new(dir.join("a/deeper"), false),
+        ];
+        std::fs::remove_file(dir.join("a/notes.txt")).unwrap();
+        gone(&mut columns, &dir.join("a/notes.txt"), false);
+        let names = |c: &Column| c.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&columns[0]), ["a", "notes.txt"]);
+        assert_eq!(names(&columns[1]), ["deeper"]);
+        // What was opened beside it may have been what went.
+        assert_eq!(columns.len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -118,6 +118,11 @@ pub struct Opening {
 }
 
 impl Island {
+    /// How much the pill's content shows: 0 while it is hidden.
+    pub fn pane_text(&self) -> f32 {
+        self.pane.text()
+    }
+
     pub fn step(&mut self, dt: f32) -> bool {
         let mut moving = self.pane.step(dt) | self.lens.step(dt) | self.panel.step(dt);
         moving |= self.centre.step(dt);
@@ -602,6 +607,11 @@ impl Jelly {
             // A pill grown for a notice calls it up; it goes down after.
             let busy = pill.is_some_and(|pill| pill.h > BUSY);
             island.centre.set((bare && !busy).then_some(middle), island.home, jelly);
+            // Without motion it is where it goes at once, so the pill must
+            // know now whether the master is home.
+            if still {
+                island.centre.settle();
+            }
             // There is one master: while it is down in the middle, the bar
             // has no pill. It comes back when the master is home again.
             let down = island.centre.shown();
