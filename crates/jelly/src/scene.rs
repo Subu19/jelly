@@ -6,7 +6,7 @@ use jelly_core::{
     desktop::{Action, OutputId, Role},
     dwindle::WindowId,
     geom::Rect,
-    ipc::SHOT,
+    ipc::{PANEL, SHOT},
     stage::{Home, Shown},
 };
 use jelly_glass::{GlassStyle, Rung};
@@ -72,6 +72,9 @@ struct Painter<'a> {
     corner: Point<i32, Logical>,
     size: Size<i32, Logical>,
     scale: f64,
+    /// The shell's open panel, and what it showed as drawn here.
+    keep: Option<LayerSurface>,
+    kept: Option<(Point<i32, Physical>, Vec<Still>)>,
 }
 
 impl Painter<'_> {
@@ -122,6 +125,10 @@ impl Painter<'_> {
             self.popups(layer.wl_surface(), at);
             let at = self.point(at.to_f64());
             let parts = self.surfaces(layer.wl_surface(), at, alpha(layer));
+            if self.keep.as_ref() == Some(layer) {
+                let still = |part| Still::of_surface(part, at, self.scale);
+                self.kept = Some((at, parts.iter().filter_map(still).collect()));
+            }
             self.scene.extend(parts.into_iter().map(Scene::from));
         }
     }
@@ -208,7 +215,12 @@ impl Jelly {
         let screen = &self.screens[at];
         let (id, output) = (screen.id, screen.output.clone());
         let place = screen.area();
+        let map = layer_map_for_output(&output);
+        let keep = map.layers().find(|l| l.namespace() == PANEL && self.is_shell(l)).cloned();
+        drop(map);
         let mut p = Painter {
+            keep,
+            kept: None,
             renderer,
             shaders: &shaders,
             labels: &mut labels,
@@ -259,7 +271,12 @@ impl Jelly {
             p.layers(&output, Layer::Top, |layer| self.island_text(id, layer));
         }
         let (look, rung, scale) = (self.config.look, self.rung(id), p.scale as f32);
-        if let Some(island) = self.islands.get(&id) {
+        if let Some(island) = self.islands.get_mut(&id) {
+            // A closed panel's content fades on its shrinking glass.
+            if p.kept.is_some() {
+                island.ghost = p.kept.take();
+            }
+            p.scene.extend(island.ghost().into_iter().map(Scene::from));
             let accent = self.config.accent;
             if !hides {
                 let knobs = island.knobs(p.shaders, look, p.corner, scale, false);

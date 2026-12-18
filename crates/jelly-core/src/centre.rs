@@ -38,6 +38,9 @@ pub struct Centre {
     /// How much it moves, 0 asleep to 1 awake.
     life: f32,
     shown: bool,
+    /// A panel swelled out of it and holds its glass: only its drops show,
+    /// fading into the panel.
+    held: bool,
     handed: Option<GlassShape>,
     /// What the shell last said plays: bass to treble, 0 to 1.
     beat: [f32; 4],
@@ -59,6 +62,7 @@ impl Centre {
             awake: AWAKE,
             life: 1.0,
             shown: false,
+            held: false,
             handed: None,
             beat: [0.0; 4],
             level: [Spring::default(); 4],
@@ -78,6 +82,8 @@ impl Centre {
                 self.poke();
             }
             Some(place) if self.place != Some(place) => self.master.retarget(place, place.w / 2.0),
+            // Its glass is the panel's, which flows to the pill itself.
+            None if self.held => (self.shown, self.held) = (false, false),
             None if self.place.is_some() => {
                 self.master.retarget(home, home.h / 2.0);
                 self.poke();
@@ -126,7 +132,7 @@ impl Centre {
 
     /// Something is pulled out of it toward `toward`.
     pub fn tug(&mut self, toward: [f32; 2]) {
-        if self.shown {
+        if self.shown && !self.held {
             self.master.tug(toward);
             self.poke();
         }
@@ -134,7 +140,7 @@ impl Centre {
 
     /// True if it changed.
     pub fn press(&mut self, down: bool) -> bool {
-        self.shown && self.master.press(down)
+        self.shown && !self.held && self.master.press(down)
     }
 
     /// Where it should be, at once and still: for when nothing animates.
@@ -143,7 +149,8 @@ impl Centre {
             return;
         }
         self.master.settle();
-        (self.out, self.life, self.awake) = (1.0, 0.0, 0.0);
+        self.out = if self.held { 0.0 } else { 1.0 };
+        (self.life, self.awake) = (0.0, 0.0);
         if self.place.is_none() {
             self.shown = false;
         }
@@ -156,6 +163,39 @@ impl Centre {
 
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// A panel swells out of it: the panel's glass is its glass now.
+    pub fn hold(&mut self) {
+        if self.shown {
+            self.held = true;
+            self.poke();
+        }
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// The glass of the panel that held it, which has flowed back onto it or
+    /// stopped standing for it: it goes on from that glass as it is, and the
+    /// drops and the breathing start over from rest. True if it took it.
+    pub fn take(&mut self, glass: Blob) -> bool {
+        let Some(place) = self.place.filter(|_| self.held && self.shown) else {
+            self.held = false;
+            return false;
+        };
+        self.held = false;
+        self.master = glass;
+        self.master.retarget(place, place.w / 2.0);
+        (self.out, self.time) = (0.0, 0.0);
+        self.poke();
+        true
+    }
+
+    /// The master as it is drawn, unless a panel holds its glass.
+    pub fn master(&self) -> Option<GlassShape> {
+        self.shapes().first().copied().filter(|_| !self.held)
     }
 
     /// Its last shape once it went home, taken once: the pill goes on from
@@ -171,10 +211,16 @@ impl Centre {
             return false;
         }
         let mut moving = self.master.step(dt);
-        // The drops come out once it has landed, and go in before it leaves.
-        let goal = if self.place.is_some() && !moving { 1.0 } else { 0.0 };
+        // The drops come out once it has landed, and go in before it leaves
+        // or while a panel holds its glass.
+        let goal = if self.place.is_some() && !moving && !self.held { 1.0 } else { 0.0 };
         let was = self.out;
         self.out = approach(self.out, goal, dt * 2.2);
+        if self.held {
+            // Nothing of it is drawn but the drops, until they are in.
+            self.time += dt * self.life;
+            return self.out != was;
+        }
         moving |= self.out != was;
         // Home is reached when it is there, not when its wobble has died
         // down: the pill takes over from it at once.
@@ -197,8 +243,9 @@ impl Centre {
         moving || self.life != was || self.life > 0.0 && self.out > 0.0 || heard || self.playing()
     }
 
+    /// The master and its drops; only the drops while a panel holds it.
     pub fn shapes(&self) -> Vec<GlassShape> {
-        if !self.shown {
+        if !self.shown || self.held && self.out == 0.0 {
             return Vec::new();
         }
         let mut master = self.master.shape();
@@ -231,6 +278,9 @@ impl Centre {
                 fuse: DROP_FUSE,
             });
         }
+        if self.held {
+            shapes.remove(0);
+        }
         shapes
     }
 
@@ -241,7 +291,9 @@ impl Centre {
         }
         let Some(place) = self.place else { return 0.0 };
         let [w, _] = self.master.shape().half;
-        ((w * 2.0 / place.w - 0.75) / 0.2).clamp(0.0, 1.0)
+        // It comes and goes with the drops, never at once.
+        let out = self.out * self.out * (3.0 - 2.0 * self.out);
+        ((w * 2.0 / place.w - 0.75) / 0.2).clamp(0.0, 1.0) * out
     }
 }
 
@@ -360,6 +412,50 @@ mod tests {
         let [hx, hy] = PILL.center();
         assert!((x - hx).hypot(y - hy) < 8.0, "it is at home: {x},{y}");
         assert!(centre.handoff().is_none(), "handed over once");
+    }
+
+    #[test]
+    fn a_panel_holds_its_glass_and_it_starts_over_from_what_comes_back() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        let open = centre.master().expect("it is down");
+        centre.hold();
+        assert!(centre.master().is_none(), "the panel holds its glass");
+        assert_eq!(centre.shapes().len(), DROPS, "the drops still fade into it");
+        run(&mut centre, 1.0);
+        assert!(centre.shapes().is_empty(), "they are in");
+        assert_eq!(centre.text(), 0.0);
+        assert!(!centre.step(DT), "nothing of it to draw");
+        // The panel's glass comes back a little off the circle, still moving.
+        let mut glass = Blob::new(Rect { x: 1150.0, ..MIDDLE }, 125.0, 1.0);
+        glass.retarget(MIDDLE, 125.0);
+        glass.step(DT);
+        assert!(centre.take(glass));
+        assert!(!centre.held());
+        assert_eq!(centre.master(), Some(glass.shape()), "it goes on from it as it is");
+        assert_eq!((centre.out, centre.time), (0.0, 0.0), "from rest");
+        assert!(centre.step(DT), "it moves on");
+        run(&mut centre, 1.5);
+        assert!(centre.out > 0.0, "and grows back");
+        run(&mut centre, 3.0);
+        let [x, y] = centre.master().unwrap().center;
+        assert!((x - open.center[0]).abs() < 1.0 && (y - open.center[1]).abs() < 1.0);
+        assert_eq!(centre.text(), 1.0);
+        assert!(!centre.take(glass), "taken once");
+    }
+
+    #[test]
+    fn sent_home_while_a_panel_holds_it_it_leaves_no_glass() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        centre.hold();
+        centre.set(None, PILL, 1.0);
+        assert!(!centre.shown() && !centre.held());
+        assert!(centre.shapes().is_empty());
+        assert!(centre.handoff().is_none(), "the panel goes to the pill itself");
+        assert!(!centre.take(Blob::new(MIDDLE, 125.0, 1.0)));
     }
 
     #[test]
