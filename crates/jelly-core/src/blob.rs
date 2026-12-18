@@ -76,8 +76,16 @@ impl Blob {
         let speed = |v: [f32; 2]| v[0].hypot(v[1]);
         // Like the island of a phone: it moves with a soft settle, and its
         // size never dips below what it holds.
-        let center = Tuning { response: 0.40, damping: 0.92 }.with_jelly(self.jelly);
-        let size = Tuning { response: 0.40, damping: 1.0 };
+        // Opening is a quick spring with a little overshoot; closing is a
+        // shorter ease that never dips below what it holds.
+        let now = self.rect.rect();
+        let grows = self.target.w * self.target.h > now.w * now.h;
+        let (center, size) = if grows {
+            let open = Tuning { response: 0.34, damping: 0.78 }.with_jelly(self.jelly);
+            (open, open)
+        } else {
+            (Tuning { response: 0.22, damping: 1.0 }, Tuning { response: 0.22, damping: 1.0 })
+        };
 
         let before = speed(self.rect.velocity());
         let mut moving = self.rect.step(self.target, center, size, dt);
@@ -199,6 +207,23 @@ mod tests {
             assert!(f.half[0] >= PILL.w / 2.0 - 0.5, "too narrow: {f:?}");
             assert!(f.half[1] >= PILL.h / 2.0 - 0.5, "too low: {f:?}");
         }
+    }
+
+    #[test]
+    fn opens_with_a_spring_and_closes_smoothly() {
+        let (open, _) = run(PILL, LAUNCHER, 1.0);
+        let widest = open.iter().map(|f| f.half[0] * 2.0).fold(0.0, f32::max);
+        let over = widest - LAUNCHER.w;
+        assert!(over > 2.0 && over < LAUNCHER.w * 0.04, "a small overshoot: {over}");
+        let (close, _) = run(LAUNCHER, PILL, 1.0);
+        // When it looks done: within a pixel of its size.
+        let done = |frames: &[GlassShape], to: Rect| {
+            let near = |f: &GlassShape| (f.half[0] * 2.0 - to.w).abs() < 1.0;
+            frames.iter().rposition(|f| !near(f)).map_or(0, |at| at + 1) as f32 / 165.0
+        };
+        let (opened, closed) = (done(&open, LAUNCHER), done(&close, PILL));
+        assert!(closed < opened, "closing is quicker: {closed} {opened}");
+        assert!(closed < 0.3 && opened < 0.5, "and short: {closed} {opened}");
     }
 
     #[test]
