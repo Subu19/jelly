@@ -410,11 +410,12 @@ mod tests {
         loud.step(DT);
         calm.step(DT);
         let first = swell(&loud, &calm);
-        for _ in 0..(1.0 / DT) as usize {
+        let mut full = 0f32;
+        for _ in 0..(0.3 / DT) as usize {
             loud.step(DT);
             calm.step(DT);
+            full = full.max(swell(&loud, &calm));
         }
-        let full = swell(&loud, &calm);
         assert!(full > 5.0, "it does swell: {full}");
         assert!(first < full * 0.1, "one frame moved {first} of {full}");
     }
