@@ -174,12 +174,31 @@ fn crop(pixels: &[u8], (w, _): (i32, i32), part: IRect) -> Vec<u8> {
 impl Jelly {
     /// Saves the focused monitor as a PNG.
     pub fn save_screenshot(&mut self, path: PathBuf) {
-        self.take_picture(Some(path), None);
+        self.take_picture(Aim::File(path), None);
     }
 
-    /// The whole screen, or a part in layout pixels. Without a path it goes
-    /// to the pictures and the clipboard.
-    fn take_picture(&mut self, path: Option<PathBuf>, part: Option<IRect>) {
+    /// A part of the focused monitor, in its own logical pixels, for the
+    /// pictures and the clipboard.
+    pub fn screenshot_part(&mut self, [x, y, w, h]: [i32; 4]) {
+        let current = self.desktop.current_output();
+        let Some(screen) = self.screens.iter().find(|s| Some(s.id) == current) else { return };
+        let corner = screen.area().loc;
+        self.take_picture(Aim::Keep, Some(IRect { x: corner.x + x, y: corner.y + y, w, h }));
+    }
+
+    /// Super+Shift+S: the shell's screenshot tool gets the screen frozen;
+    /// without the shell, the plain picker.
+    pub fn screenshot_tool(&mut self) {
+        if self.shell_pid.is_none() {
+            return self.start_picking();
+        }
+        let dir =
+            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        self.take_picture(Aim::Freeze(dir.join("jelly-frozen.png")), None);
+    }
+
+    /// The whole screen, or a part in layout pixels.
+    fn take_picture(&mut self, aim: Aim, part: Option<IRect>) {
         let current = self.desktop.current_output();
         let Some(at) = self.screens.iter().position(|s| Some(s.id) == current) else { return };
         let mut backend = std::mem::replace(&mut self.backend, Backend::None);
@@ -205,11 +224,15 @@ impl Jelly {
         if part.is_some_and(|part| part.w < 1 || part.h < 1) {
             return;
         }
-        let (tell, done) = channel::channel::<Arc<Vec<u8>>>();
+        let (tell, done) = channel::channel::<Saved>();
         // Packing the picture takes too long for the main loop.
+        let freeze = matches!(aim, Aim::Freeze(_));
         std::thread::spawn(move || {
-            let own = path.is_none();
-            let path = path.unwrap_or_else(new_name);
+            let (own, path) = match aim {
+                Aim::Keep => (true, new_name()),
+                Aim::File(path) => (false, path),
+                Aim::Freeze(path) => (false, path),
+            };
             let file = match part {
                 Some(part) => encode(&crop(&pixels, size, part), (part.w, part.h)),
                 None => encode(&pixels, size),
@@ -218,18 +241,24 @@ impl Jelly {
                 Ok(file) => {
                     info!("screenshot saved as {}", path.display());
                     if own {
-                        let _ = tell.send(Arc::new(file));
+                        let _ = tell.send(Saved::Keep(Arc::new(file)));
+                    } else if freeze {
+                        let _ = tell.send(Saved::Frozen(path));
                     }
                 }
                 Err(error) => warn!("could not save {}: {error}", path.display()),
             }
         });
-        let added = self.handle.insert_source(done, |event, _, jelly| {
-            if let Event::Msg(file) = event {
+        let added = self.handle.insert_source(done, |event, _, jelly| match event {
+            Event::Msg(Saved::Keep(file)) => {
                 let kinds = vec!["image/png".into()];
                 set_data_device_selection(&jelly.dh, &jelly.seat, kinds, file);
                 jelly.tell(&Told::PictureSaved);
             }
+            Event::Msg(Saved::Frozen(path)) => {
+                jelly.tell(&Told::Frozen(path));
+            }
+            Event::Closed => {}
         });
         if let Err(error) = added {
             warn!("the screenshot will not be in the clipboard: {error}");
@@ -238,7 +267,7 @@ impl Jelly {
 
     pub fn screenshot_of_all(&mut self) {
         self.stop_picking();
-        self.take_picture(None, None);
+        self.take_picture(Aim::Keep, None);
     }
 
     pub fn screenshot_of_window(&mut self) {
@@ -246,7 +275,7 @@ impl Jelly {
         let focused = self.desktop.focused();
         let place = self.placements.iter().find(|place| Some(place.window) == focused);
         if let Some(rect) = place.map(|place| place.rect) {
-            self.take_picture(None, Some(rect));
+            self.take_picture(Aim::Keep, Some(rect));
         }
     }
 
@@ -292,7 +321,7 @@ impl Jelly {
             (Some(Picking { from: Some(_), .. }), false) => {
                 let part = self.picked();
                 self.stop_picking();
-                self.take_picture(None, part);
+                self.take_picture(Aim::Keep, part);
             }
             _ => {}
         }
@@ -379,6 +408,21 @@ impl Jelly {
         let dma = dma.map(|node| DmabufConstraints { node, formats });
         Some(BufferConstraints { size: (mode.size.w, mode.size.h).into(), shm, dma })
     }
+}
+
+/// Where a picture goes.
+enum Aim {
+    /// The pictures folder and the clipboard.
+    Keep,
+    /// A file someone asked for.
+    File(PathBuf),
+    /// A file for the screenshot tool, which is told when it is there.
+    Freeze(PathBuf),
+}
+
+enum Saved {
+    Keep(Arc<Vec<u8>>),
+    Frozen(PathBuf),
 }
 
 fn new_name() -> PathBuf {

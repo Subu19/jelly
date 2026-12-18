@@ -27,6 +27,9 @@ pub enum Request {
     Version,
     /// Saves a picture of the focused monitor. The file appears when done.
     Screenshot(PathBuf),
+    /// A part of the focused monitor as it is drawn now, in its logical
+    /// pixels: x, y, width, height. Goes to the pictures and the clipboard.
+    ScreenshotPart([i32; 4]),
     /// Connects (`Some`, with its size) or disconnects a pretend monitor.
     /// Only works in test runs.
     Monitor {
@@ -119,6 +122,9 @@ pub enum Event {
     PictureSaved,
     /// Caps Lock went on or off.
     CapsLock(bool),
+    /// The focused monitor was pictured for the screenshot tool: show it,
+    /// frozen, from this file.
+    Frozen(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +166,8 @@ pub struct MonitorState {
     /// Wide, in logical pixels: where beside the pill is.
     #[serde(default)]
     pub width: f32,
+    #[serde(default)]
+    pub height: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -187,17 +195,20 @@ pub const CENTRE: &str = "jelly-centre:";
 pub const BUBBLE: &str = "jelly-bubble:";
 pub const PANEL: &str = "jelly-panel";
 pub const DROP: &str = "jelly-drop";
+/// The screenshot tool: the frozen screen, and the glass toolbar over it.
+pub const SHOT: &str = "jelly-shot:";
+pub const TOOLS: &str = "jelly-tools:";
 
 /// The monitor a piece of the bar belongs to, from its name.
 pub fn monitor_of(namespace: &str) -> Option<&str> {
-    [PILL, WORKSPACES, STATUS, CENTRE, BUBBLE]
+    [PILL, WORKSPACES, STATUS, CENTRE, BUBBLE, SHOT, TOOLS]
         .iter()
         .find_map(|prefix| namespace.strip_prefix(prefix))
 }
 
 /// Whether a surface is one of the small pieces beside the pill.
 pub fn is_beside(namespace: &str) -> bool {
-    [WORKSPACES, STATUS, BUBBLE].iter().any(|prefix| namespace.starts_with(prefix))
+    [WORKSPACES, STATUS, BUBBLE, TOOLS].iter().any(|prefix| namespace.starts_with(prefix))
 }
 
 /// Counters since the start, and times over the last few hundred frames.
@@ -232,6 +243,11 @@ mod tests {
         // A second activity floats beside the pill as a round drop.
         assert!(is_beside("jelly-bubble:eDP-1"));
         assert_eq!(monitor_of("jelly-bubble:eDP-1"), Some("eDP-1"));
+        // The screenshot tool: the frozen screen on its monitor, and its
+        // glass toolbar, which buds like the pieces beside the pill.
+        assert_eq!(monitor_of("jelly-shot:eDP-1"), Some("eDP-1"));
+        assert!(is_beside("jelly-tools:eDP-1") && !is_beside("jelly-shot:eDP-1"));
+        assert_eq!(monitor_of("jelly-tools:eDP-1"), Some("eDP-1"));
     }
     use crate::dwindle::Direction;
 
@@ -242,6 +258,7 @@ mod tests {
             Request::Action(Action::Spawn("echo 'a\nb'".into())),
             Request::Windows,
             Request::Key { code: 30, pressed: true },
+            Request::ScreenshotPart([10, 20, 300, 200]),
         ];
         for request in requests {
             let line = serde_json::to_string(&request).unwrap();
@@ -252,5 +269,8 @@ mod tests {
         let line = serde_json::to_string(&reply).unwrap();
         assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
         assert!(serde_json::from_str::<Request>("{\"Action\":\"fly\"}").is_err());
+        let frozen = Event::Frozen("/run/user/1000/jelly-frozen.png".into());
+        let line = serde_json::to_string(&frozen).unwrap();
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), frozen);
     }
 }

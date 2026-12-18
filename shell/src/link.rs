@@ -37,6 +37,8 @@ pub enum News {
     Radio(crate::radio::Radios),
     System(crate::system::System),
     Audio(crate::audio::Levels),
+    /// The screen is frozen in this picture for the screenshot tool.
+    Frozen(std::path::PathBuf),
 }
 
 pub type Teller = UnboundedSender<News>;
@@ -68,6 +70,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
         for line in BufReader::new(events).lines() {
             let news = match line.map(|line| serde_json::from_str(&line)) {
                 Ok(Ok(Event::State(state))) => News::State(state),
+                Ok(Ok(Event::Frozen(path))) => News::Frozen(path),
                 Ok(Ok(Event::Open(panel))) => News::Open(panel),
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
                 Ok(Ok(Event::PictureSaved)) => News::Flash(Flash {

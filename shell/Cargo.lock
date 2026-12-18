@@ -2608,6 +2608,7 @@ dependencies = [
  "jelly-core",
  "libc",
  "log",
+ "png",
  "serde_json",
  "toml_edit 0.25.22+spec-1.1.0",
  "wayland-client",

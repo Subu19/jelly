@@ -18,6 +18,7 @@ mod pill;
 mod portal;
 mod radio;
 mod settings;
+mod shot;
 mod sum;
 mod system;
 mod theme;
@@ -37,7 +38,9 @@ use gpui::{
 };
 use jelly_core::{
     desktop::Adjust,
-    ipc::{BUBBLE, CENTRE, DROP, PILL, Panel, STATUS, State, WORKSPACES},
+    ipc::{
+        BUBBLE, CENTRE, DROP, MonitorState, PILL, Panel, SHOT, STATUS, State, TOOLS, WORKSPACES,
+    },
 };
 
 use crate::{
@@ -109,6 +112,8 @@ pub struct Model {
     /// A second activity beside the grown pill: what plays.
     bubble: Option<WindowHandle<pill::BubbleView>>,
     bubble_opens: bool,
+    /// The screenshot tool, while it is up.
+    shot: Option<Entity<shot::Shot>>,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -252,6 +257,7 @@ impl Model {
                     cx.notify();
                 });
             }
+            News::Frozen(path) => return self.start_shot(path, cx),
             News::Notice(notice) => self.add_notice(notice, cx),
             News::CloseNotice(id) => self.close_notice(id, None, Closed::Asked, cx),
             News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
@@ -274,6 +280,78 @@ impl Model {
         }
         self.keep_bubble(cx);
         cx.notify();
+    }
+
+    /// Jelly froze the screen for the screenshot tool. Asked again while it
+    /// is up, it leaves instead.
+    fn start_shot(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        if let Some(shot) = self.shot.take() {
+            if shot.read(cx).phase != shot::Phase::Gone {
+                let _ = std::fs::remove_file(&path);
+                return shot.update(cx, |shot, cx| shot.close(false, cx));
+            }
+        }
+        let Some(monitor) = self.state.monitors.iter().find(|m| m.focused).cloned() else {
+            return;
+        };
+        let requests = self.requests.clone();
+        cx.spawn(async move |model, cx| {
+            let frozen = cx.background_executor().spawn(async move { shot::load(&path) }).await;
+            let Some(frozen) = frozen else {
+                return log::warn!("the frozen screen could not be read");
+            };
+            let _ = model.update(cx, |model, cx| {
+                let screen = [monitor.width, monitor.height];
+                let shot = cx.new(|_| shot::Shot::new(frozen, screen, requests));
+                model.shot = Some(shot.clone());
+                model.open_shot(shot, &monitor, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_shot(
+        &mut self,
+        shot: Entity<shot::Shot>,
+        monitor: &MonitorState,
+        cx: &mut Context<Self>,
+    ) {
+        let name = format!("{SHOT}{}", monitor.name);
+        let surface = Surface {
+            name: &name,
+            size: (monitor.width, monitor.height),
+            below: 0.0,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+            anchor: Anchor::TOP | Anchor::LEFT,
+            side: 0.0,
+        };
+        let (tools_name, (w, h)) = (format!("{TOOLS}{}", monitor.name), shot::TOOLS_SIZE);
+        let (width, height) = (monitor.width, monitor.height);
+        let view = {
+            let shot = shot.clone();
+            move |window: &mut Window, cx: &mut Context<shot::ShotView>| {
+                shot::ShotView::new(shot, window, cx)
+            }
+        };
+        open(surface, cx, view, move |_, cx| {
+            // The toolbar comes after, so it lies on top.
+            let surface = Surface {
+                name: &tools_name,
+                size: (w, h),
+                below: height - h - shot::TOOLS_BELOW,
+                layer: Layer::Overlay,
+                keys: false,
+                room: None,
+                anchor: Anchor::TOP | Anchor::LEFT,
+                side: (width - w) / 2.0,
+            };
+            let view = move |window: &mut Window, cx: &mut Context<shot::ToolsView>| {
+                shot::ToolsView::new(shot, window, cx)
+            };
+            open(surface, cx, view, |_, _| {});
+        });
     }
 
     /// Music beside the pill while the pill shows a notice: two activities
@@ -746,6 +824,7 @@ fn main() {
             drop_opens: false,
             bubble: None,
             bubble_opens: false,
+            shot: None,
             panel_opens: false,
             settings_page: 0,
         });

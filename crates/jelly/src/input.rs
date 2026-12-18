@@ -500,7 +500,7 @@ impl Jelly {
             }
             Action::Spawn(command) => return self.spawn(command),
             Action::Screenshot => return self.screenshot_of_all(),
-            Action::ScreenshotArea => return self.start_picking(),
+            Action::ScreenshotArea => return self.screenshot_tool(),
             Action::ScreenshotWindow => return self.screenshot_of_window(),
             Action::Lock => return self.lock(),
             Action::Close => {

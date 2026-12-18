@@ -6,6 +6,7 @@ use jelly_core::{
     desktop::{Action, OutputId, Role},
     dwindle::WindowId,
     geom::Rect,
+    ipc::SHOT,
     stage::{Home, Shown},
 };
 use jelly_glass::{GlassStyle, Rung};
@@ -103,8 +104,19 @@ impl Painter<'_> {
     }
 
     fn layers(&mut self, output: &Output, kind: Layer, alpha: impl Fn(&LayerSurface) -> f32) {
+        // The screenshot tool's frozen screen lies under the glass instead.
+        self.layers_where(output, kind, |l| !l.namespace().starts_with(SHOT), alpha);
+    }
+
+    fn layers_where(
+        &mut self,
+        output: &Output,
+        kind: Layer,
+        keep: impl Fn(&LayerSurface) -> bool,
+        alpha: impl Fn(&LayerSurface) -> f32,
+    ) {
         let map = layer_map_for_output(output);
-        for layer in map.layers_on(kind).rev() {
+        for layer in map.layers_on(kind).rev().filter(|l| keep(l)) {
             let Some(place) = map.layer_geometry(layer) else { continue };
             let at = self.corner + place.loc;
             self.popups(layer.wl_surface(), at);
@@ -225,11 +237,16 @@ impl Jelly {
             let part = Rect { x, y, w: part.w.max(1) as f32, h: part.h.max(1) as f32 };
             p.frame(&picking.id.clone(), part, 2.0, look);
         }
+        // The screenshot tool shows the frozen screen with the bar in it:
+        // the live bar would be drawn twice.
+        let shooting =
+            layer_map_for_output(&output).layers().any(|layer| layer.namespace().starts_with(SHOT));
         let current = self.desktop.current_output() == Some(id);
-        if current {
+        // Hints and key lists are in the frozen picture already.
+        if current && !shooting {
             self.add_panes(&mut p);
         }
-        let hides = self.hides_panels(id);
+        let hides = self.hides_panels(id) || shooting;
         // The knobs of a panel lie on it, in front of what it draws.
         if let Some(island) = self.islands.get(&id).filter(|_| !hides) {
             let (look, scale) = (self.config.look, p.scale as f32);
@@ -252,6 +269,10 @@ impl Jelly {
             let glass = island.glass(p.shaders, look, rung, p.corner, scale, hides);
             p.scene.extend(glass.map(Scene::from));
         }
+        // The frozen screen of the screenshot tool: over the windows, under
+        // the glass of its toolbar, which bends it.
+        let shot = |l: &LayerSurface| l.namespace().starts_with(SHOT);
+        p.layers_where(&output, Layer::Overlay, shot, |_| 1.0);
         let shown = self.stage.picture(&self.desktop, id);
         self.visible.retain(|(on, _)| *on != id);
         self.visible.extend(shown.iter().filter(|s| s.content > 0.0).map(|s| (id, s.window)));

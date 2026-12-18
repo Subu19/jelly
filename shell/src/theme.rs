@@ -120,5 +120,17 @@ pub mod icons {
         PREVIOUS = r#"<path d="M15 5v10l-7-5zM5 5v10"/>"#;
         NEXT = r#"<path d="M5 5v10l7-5zM15 5v10"/>"#;
         SETTINGS = r#"<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>"#;
+        // The screenshot tool.
+        CROP = r#"<path d="M5 2.500V13a2 2 0 0 0 2 2h10.500M2.500 5H13a2 2 0 0 1 2 2v10.500"/>"#;
+        PEN = r#"<path d="M3 17l1-4L13.500 3.500a2.100 2.100 0 0 1 3 3L7 16z"/><path d="M12 5l3 3"/>"#;
+        ARROW = r#"<path d="M4 16L16 4M8 4h8v8"/>"#;
+        BOX = r#"<rect x="3" y="4.500" width="14" height="11" rx="2.500"/>"#;
+        MARKER = r#"<path d="M3 15c3-1 5-6 8-6s2 5 6 3"/><path d="M3 15c3-1 5-6 8-6s2 5 6 3" stroke-width="4.500" stroke-opacity=".35"/>"#;
+        TEXT = r#"<path d="M4 5V3.500h12V5M10 3.500v13M7.500 16.500h5"/>"#;
+        PIXELS = r#"<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/><path d="M11 6h6M6 11v6"/>"#;
+        UNDO = r#"<path d="M7 5L3.500 8.500 7 12"/><path d="M3.500 8.500h9a4 4 0 0 1 0 8H9"/>"#;
+        REDO = r#"<path d="M13 5l3.500 3.500L13 12"/><path d="M16.500 8.500h-9a4 4 0 0 0 0 8H11"/>"#;
+        SAVE = r#"<path d="M10 3v9M6 8.500l4 4 4-4"/><path d="M3.500 13.500v1A2.500 2.500 0 0 0 6 17h8a2.500 2.500 0 0 0 2.500-2.500v-1"/>"#;
+        CLOSE = r#"<path d="M5 5l10 10M15 5L5 15"/>"#;
     }
 }

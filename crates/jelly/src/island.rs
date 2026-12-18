@@ -18,8 +18,8 @@ use jelly_core::{
     geom::Rect,
     goo::Goo,
     ipc::{
-        BUBBLE, CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, WORKSPACES,
-        WindowName, is_beside,
+        BUBBLE, CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, TOOLS,
+        WORKSPACES, WindowName, is_beside,
     },
 };
 use jelly_glass::{GlassElement, GlassStyle, Rung};
@@ -237,7 +237,9 @@ impl Island {
         let panel = panel.map(Pane::shape);
         // They sit apart from the pill and never flow into it. Before the
         // drops, so that they always fit.
-        let sats = self.sats.iter().filter(|_| !covered).map(|(_, pane)| pane.shape());
+        // The screenshot tool's toolbar shows over its frozen screen.
+        let kept = |layer: &LayerSurface| !covered || layer.namespace().starts_with(TOOLS);
+        let sats = self.sats.iter().filter(|(layer, _)| kept(layer)).map(|(_, pane)| pane.shape());
         let sats = sats.map(|shape| GlassShape { fuse: 0.5, ..shape });
         let drops = sats.chain(self.drops.iter().map(|(_, pane)| pane.shape()));
         let shapes: Vec<_> = match &self.goo {
@@ -631,6 +633,12 @@ impl Jelly {
                 let at = island.sats.iter().position(|(known, _)| known == layer);
                 let at = at.unwrap_or_else(|| {
                     let mut pane = Pane::new();
+                    // The screenshot toolbar swells out of a drop.
+                    if layer.namespace().starts_with(TOOLS) {
+                        let [x, y] = place.center();
+                        let drop = Rect { x: x - place.h / 2.0, y: y - place.h / 2.0, ..place };
+                        pane.start_from(Rect { w: place.h, ..drop }, place.h / 2.0, jelly);
+                    }
                     // A second activity buds off the pill's side.
                     if layer.namespace().starts_with(BUBBLE) && island.pane.shown() {
                         let pill = island.pane.place();
@@ -875,6 +883,7 @@ impl Jelly {
             workspaces: self.desktop.numbers(screen.id),
             bare: self.bare(screen.id),
             width: screen.area().size.w as f32,
+            height: screen.area().size.h as f32,
         };
         let name = |win: &crate::state::Win| {
             let (app_id, title) = names(&win.window);

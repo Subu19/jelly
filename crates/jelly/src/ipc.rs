@@ -185,6 +185,10 @@ impl Jelly {
                 self.save_screenshot(path);
                 Reply::Ok
             }
+            Request::ScreenshotPart(part) => {
+                self.screenshot_part(part);
+                Reply::Ok
+            }
             Request::Key { code, pressed } if testing => {
                 let state = if pressed { KeyState::Pressed } else { KeyState::Released };
                 // xkb counts from 8.

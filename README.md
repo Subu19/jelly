@@ -107,10 +107,17 @@ page of the settings has an "Update Jelly" row that runs it.
 
 ## Screenshots with drawing
 
-Jelly answers the desktop portal's screenshot requests itself, so Flameshot
-works. `dist/flameshot.ini` dresses it in Jelly's colours; copy it to
-`~/.config/flameshot/` and bind it, for example
-`"Super+Shift+S" = "spawn flameshot gui"` under `[keys]`.
+Super+Shift+S freezes the screen. Drag to choose a part (a click takes
+the whole screen), then move it or pull its corners. A glass toolbar swells
+up at the bottom with a pen, arrow, box, marker, text and pixelate, five
+inks and undo. Keys: `v p a r m t x` pick the tools, `1`–`5` the ink,
+Ctrl+Z and Ctrl+Shift+Z undo and redo. Enter (or Ctrl+C, Ctrl+S, the save
+button) saves it to `~/Pictures` and copies it; Esc or Super+Shift+S again
+leaves. Print still takes the whole screen at once.
+
+Jelly also answers the desktop portal's screenshot requests, so other tools
+such as Flameshot work too; `dist/flameshot.ini` dresses it in Jelly's
+colours.
 
 ## The island
 
