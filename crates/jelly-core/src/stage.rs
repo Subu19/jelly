@@ -82,9 +82,9 @@ struct Actor {
     focus: Fade,
     /// Its window is gone and it only fades out.
     closing: bool,
-    /// A card going to the back: how far it had to go. It stays in front
-    /// for the first half.
-    lift: Option<f32>,
+    /// A card going to the back first dives down here, in front of the
+    /// deck; only then does it tuck in behind.
+    via: Option<Rect>,
 }
 
 #[derive(Clone, Debug)]
@@ -299,12 +299,18 @@ impl Stage {
                 self.rehome(desktop, &mut actor, place.output, home);
             }
             if actor.role == Role::DeckCard && matches!(place.role, Role::DeckEdge { .. }) {
-                actor.lift = Some(distance(actor.rect.rect(), real(place.rect)));
+                let r = actor.rect.rect();
+                let (w, h) = (r.w * 0.88, r.h * 0.88);
+                actor.via = Some(Rect { x: r.x + (r.w - w) / 2.0, y: r.y + r.h * 0.26, w, h });
+            } else if place.drawn_in_full() {
+                // Called to the front while still on its way back.
+                actor.via = None;
             }
             actor.role = place.role;
             actor.target = real(place.rect);
             actor.alpha.target = 1.0;
-            actor.content.target = f32::from(u8::from(place.drawn_in_full()));
+            let whole = place.drawn_in_full() || actor.via.is_some();
+            actor.content.target = f32::from(u8::from(whole));
             actor.focus.target = f32::from(u8::from(focused == Some(place.window)));
             self.actors.push(actor);
         }
@@ -455,7 +461,7 @@ impl Stage {
             content: Fade::new(1.0, 1.0),
             focus: Fade::new(0.0, 0.0),
             closing: false,
-            lift: None,
+            via: None,
         }
     }
 
@@ -529,15 +535,17 @@ impl Stage {
             let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
             let held = self.held.is_some_and(|(window, _)| window == actor.window);
             let center = if held { HELD } else { center };
-            if let Some(trip) = actor.lift {
-                // Whole while in front, a strip once behind.
-                let left = distance(actor.rect.rect(), actor.target) / trip.max(1.0);
-                actor.content.target = if left > 0.5 { 1.0 } else { 0.0 };
-            }
-            let moves = actor.rect.step(actor.target, center, size, dt);
-            if !moves {
-                actor.lift = None;
-            }
+            // Whole while it dives in front, a strip once tucked behind.
+            let goal = match actor.via {
+                Some(via) if distance(actor.rect.rect(), via) > 40.0 => via,
+                Some(_) => {
+                    actor.via = None;
+                    actor.content.target = 0.0;
+                    actor.target
+                }
+                None => actor.target,
+            };
+            let moves = actor.rect.step(goal, center, size, dt) || actor.via.is_some();
             moving |= moves
                 | actor.radius.step(radius, FADE, dt)
                 | actor.alpha.step(dt)
@@ -569,7 +577,7 @@ impl Stage {
             actor.radius = Spring::new(radius);
             actor.alpha.snap();
             actor.content.snap();
-            actor.lift = None;
+            actor.via = None;
             actor.focus.snap();
         }
         self.drop_faded();
@@ -615,9 +623,7 @@ impl Stage {
         let held = self.held();
         let lifting = |window: WindowId| {
             let actor = self.actors.iter().find(|a| a.window == window && !a.closing);
-            actor
-                .and_then(|a| a.lift.map(|trip| distance(a.rect.rect(), a.target) / trip.max(1.0)))
-                .is_some_and(|left| left > 0.5)
+            actor.is_some_and(|a| a.via.is_some())
         };
         shown.sort_by_key(|s| (s.home == Home::Deck, lifting(s.window), held == Some(s.window)));
         shown
@@ -974,6 +980,25 @@ mod tests {
         assert!(front.content > 0.9, "and whole, not yet a strip: {}", front.content);
         play.rest();
         assert_ne!(play.shown().last().unwrap().window, top);
+        play.check();
+    }
+
+    #[test]
+    fn cycling_the_deck_quickly_never_leaves_a_blank_card() {
+        let mut play = Play::new(3);
+        for _ in 0..3 {
+            play.act(Action::DeckMove);
+        }
+        play.act(Action::Deck);
+        play.rest();
+        // Faster than the cards can travel: each goes round more than once.
+        for _ in 0..7 {
+            play.act(Action::Deck);
+            play.stage.step(DT * 6.0);
+        }
+        play.rest();
+        let front = *play.shown().last().unwrap();
+        assert_eq!(front.content, 1.0, "the card in front shows its window: {front:?}");
         play.check();
     }
 

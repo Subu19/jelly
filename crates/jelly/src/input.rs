@@ -84,8 +84,6 @@ fn closes_list(modifiers: &ModifiersState, key: Keysym, jelly: &Jelly) -> bool {
 /// How long a panel has to close when asked to.
 const GRACE: Duration = Duration::from_millis(500);
 
-/// How long Super is held alone until the list of keys shows.
-const SUPER_HOLD: Duration = Duration::from_millis(400);
 
 /// What a key does while resizing. `Some(None)`: it ends that.
 fn resize_key(modifiers: &ModifiersState, key: Keysym) -> Option<Option<Direction>> {
@@ -358,29 +356,10 @@ impl Jelly {
     /// Shows or hides the list of keys. Returns what was shown before.
     fn key_list_on_key(&mut self, key: Option<Keysym>, state: KeyState) -> KeyList {
         let before = self.key_list;
-        let is_super =
-            key.is_some_and(|key| matches!(key.raw(), keysyms::KEY_Super_L | keysyms::KEY_Super_R));
         let pressed = state == KeyState::Pressed;
-        if pressed || is_super {
-            self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
-        }
-        let hides = match before {
-            KeyList::Hidden => false,
-            KeyList::WhileHeld => pressed || is_super,
-            KeyList::Open => pressed && !key.is_some_and(Keysym::is_modifier_key),
-        };
+        let hides = before == KeyList::Open && pressed && !key.is_some_and(Keysym::is_modifier_key);
         if hides {
             self.show_key_list(KeyList::Hidden);
-        }
-        let inhibited = self.inhibitor().is_some_and(|i| i.is_active());
-        if is_super && pressed && before == KeyList::Hidden && !inhibited {
-            let hold = Timer::from_duration(SUPER_HOLD);
-            let added = self.handle.insert_source(hold, |_, _, jelly| {
-                jelly.super_timer = None;
-                jelly.show_key_list(KeyList::WhileHeld);
-                TimeoutAction::Drop
-            });
-            self.super_timer = added.ok();
         }
         before
     }
@@ -439,7 +418,6 @@ impl Jelly {
             self.swipe_ended(true);
             self.refresh();
         }
-        self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
         self.show_key_list(KeyList::Hidden);
     }
 
@@ -629,10 +607,6 @@ impl Jelly {
         if pressed {
             self.queue_redraw();
         }
-        if self.key_list == KeyList::WhileHeld {
-            self.show_key_list(KeyList::Hidden);
-        }
-        self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
         if self.picking.is_some() {
             return self.pick(state == ButtonState::Pressed);
         }

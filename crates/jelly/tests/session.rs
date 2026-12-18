@@ -714,7 +714,7 @@ fn resize_mode_takes_plain_keys_until_enter() {
 }
 
 #[test]
-fn holding_super_shows_the_keys() {
+fn super_slash_shows_the_keys_and_holding_super_does_not() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "tile");
     let mut look = |s: &mut Session| {
@@ -723,20 +723,8 @@ fn holding_super_shows_the_keys() {
     };
     let plain = look(&mut s);
     s.key(common::SUPER, true);
-    assert_eq!(look(&mut s).changed(&plain), 0, "not at once");
     std::thread::sleep(Duration::from_millis(600));
-    assert!(look(&mut s).changed(&plain) > 50_000);
-    s.key(common::SUPER, false);
-    assert_eq!(look(&mut s).changed(&plain), 0);
-
-    // A shortcut is not held up by it, and brings up no list later.
-    s.key(common::SUPER, true);
-    s.key(code("2"), true);
-    assert_eq!(s.outputs()[0].workspace, 2);
-    s.key(code("2"), false);
-    s.press("1");
-    std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(look(&mut s).changed(&plain), 0);
+    assert_eq!(look(&mut s).changed(&plain), 0, "holding Super shows nothing");
     s.key(common::SUPER, false);
 
     // Super+/ keeps it open. Esc closes it and goes no further.

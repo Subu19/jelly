@@ -186,8 +186,6 @@ impl ClientData for ClientState {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyList {
     Hidden,
-    /// For as long as Super is down.
-    WhileHeld,
     /// Until the next key.
     Open,
 }
@@ -289,7 +287,6 @@ pub struct Jelly {
     pub swiping: bool,
     pub key_list: KeyList,
     /// Runs while Super is held alone, before the list of keys shows.
-    pub super_timer: Option<RegistrationToken>,
     pub cursor: CursorImageStatus,
     pub cursors: Cursors,
     /// What apps last heard about the pointer: the surface under it and where
@@ -466,7 +463,6 @@ impl Jelly {
             fingers: None,
             swiping: false,
             key_list: KeyList::Hidden,
-            super_timer: None,
             cursor: CursorImageStatus::default_named(),
             cursors: Cursors::new(),
             under_pointer: None,

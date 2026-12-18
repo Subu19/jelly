@@ -39,7 +39,7 @@ Some packages make it complete:
 
 ## Keys
 
-**Hold Super** to see all keys on screen. `Super+/` keeps the list open.
+**Super+/** shows all keys on screen; any key closes the list.
 
 | Keys | What they do |
 |---|---|
