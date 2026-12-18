@@ -123,6 +123,15 @@ pub struct Opening {
 const JUMP: f32 = 40.0;
 
 impl Island {
+    /// The open panel goes at once, glass and knobs: the screenshot tool
+    /// froze it into its picture, which it must not be drawn over.
+    pub fn drop_panel(&mut self) {
+        self.panel = Pane::new();
+        self.knobs.clear();
+        self.knob_panes.clear();
+        self.panel_at = None;
+    }
+
     /// How much the pill's content shows: 0 while it is hidden.
     pub fn pane_text(&self) -> f32 {
         self.pane.text()

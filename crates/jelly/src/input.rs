@@ -551,7 +551,7 @@ impl Jelly {
 
     /// Takes a panel off the screen at once. Some, like rofi, ignore being
     /// told to close or open again right away, so they get disconnected.
-    fn dismiss_layer(&mut self, layer: &LayerSurface) {
+    pub fn dismiss_layer(&mut self, layer: &LayerSurface) {
         layer.layer_surface().send_close();
         for screen in &self.screens {
             layer_map_for_output(&screen.output).unmap_layer(layer);

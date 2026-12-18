@@ -256,6 +256,13 @@ impl Jelly {
                 jelly.tell(&Told::PictureSaved);
             }
             Event::Msg(Saved::Frozen(path)) => {
+                // An open panel is in the picture now: the live one goes at
+                // once, before a click outside it is spent closing it.
+                let panel = jelly.exclusive_layer();
+                if let Some(panel) = panel.filter(|l| l.namespace() == jelly_core::ipc::PANEL) {
+                    jelly.dismiss_layer(&panel);
+                }
+                jelly.islands.values_mut().for_each(crate::island::Island::drop_panel);
                 jelly.tell(&Told::Frozen(path));
             }
             Event::Closed => {}
