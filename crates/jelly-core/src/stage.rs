@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    desktop::{Desktop, OutputId, Placement, Role},
+    desktop::{Desktop, OutputId, Placement, Role, card_behind},
     dwindle::WindowId,
     geom::{IRect, Rect},
     spring::{Spring, SpringRect, Tuning},
@@ -25,6 +25,11 @@ const HINTS: i32 = 56;
 
 const CENTER: Tuning = Tuning { response: 0.30, damping: 0.92 };
 const SIZE: Tuning = Tuning { response: 0.32, damping: 0.90 };
+/// Cards in the deck: a little life in where they go, none in their size.
+const DECK_CENTER: Tuning = Tuning { response: 0.34, damping: 0.80 };
+const DECK_SIZE: Tuning = Tuning { response: 0.34, damping: 1.0 };
+/// The deck opens from just under the bar, and closes there.
+const DECK_SMALL: f32 = 0.9;
 const VIEW: Tuning = Tuning { response: 0.34, damping: 0.97 };
 /// A window under the pointer trails it a little.
 const HELD: Tuning = Tuning { response: 0.09, damping: 1.0 };
@@ -81,14 +86,15 @@ struct Actor {
     target: Rect,
     radius: Spring,
     alpha: Fade,
-    /// 1: its content, 0: its title strip.
+    /// 1: its content, 0: its title strip. Cards in the deck are always
+    /// whole.
     content: Fade,
     /// 1 while it has the keys.
     focus: Fade,
     /// Its window is gone and it only fades out.
     closing: bool,
-    /// A card going to the back first dives down here, in front of the
-    /// deck; only then does it tuck in behind.
+    /// A card going to the back first falls here in front of the deck,
+    /// fading out; once unseen it comes in at the back.
     via: Option<Rect>,
 }
 
@@ -114,6 +120,9 @@ pub struct Shown {
     pub size: (f32, f32),
     pub alpha: f32,
     pub content: f32,
+    /// A card behind the one in front is drawn only above this line, where
+    /// it shows.
+    pub above: Option<f32>,
     pub focus: f32,
     /// Neither the window nor what it stands on moves.
     pub at_rest: bool,
@@ -135,6 +144,9 @@ pub struct Stage {
     held: Option<(WindowId, Rect)>,
     /// How far the overview has come.
     over: Fade,
+    /// How far the deck is open, and on which monitor it is or was last.
+    deck: Fade,
+    deck_on: Option<OutputId>,
     style: Style,
     moving: bool,
     /// The monitors something moves on, as of the last step.
@@ -173,11 +185,15 @@ fn scaled(rect: Rect, by: f32) -> Rect {
     Rect { x: x - w / 2.0, y: y - h / 2.0, w, h }
 }
 
-/// How far apart two rectangles are, in place and size.
-fn distance(a: Rect, b: Rect) -> f32 {
-    let [ax, ay] = a.center();
-    let [bx, by] = b.center();
-    (ax - bx).hypot(ay - by) + (a.w - b.w).abs() + (a.h - b.h).abs()
+/// `rect`, smaller by `by`, its top just under the bar.
+fn under_bar(desktop: &Desktop, output: OutputId, rect: Rect, by: f32) -> Rect {
+    let top = desktop.areas(output).map_or(rect.y, |(_, usable)| usable.y as f32);
+    Rect { y: top, ..scaled(rect, by) }
+}
+
+/// Where a card that leaves the front of the deck falls to.
+fn fall(rect: Rect) -> Rect {
+    Rect { y: rect.y + rect.h * 0.3, ..scaled(rect, 0.94) }
 }
 
 fn between(a: Rect, b: Rect, t: f32) -> Rect {
@@ -272,6 +288,8 @@ impl Stage {
             fling: None,
             held: None,
             over: Fade::new(0.0, 0.0),
+            deck: Fade::new(0.0, 0.0),
+            deck_on: None,
             style,
             moving: false,
             moving_on: HashSet::new(),
@@ -366,23 +384,32 @@ impl Stage {
         let known: HashSet<WindowId> = wanted.iter().map(|(p, _)| p.window).collect();
         let deck = desktop.placements().into_iter().filter(|p| !known.contains(&p.window));
         wanted.extend(deck.map(|p| (p, Home::Deck)));
+        if let Some((place, _)) = wanted.iter().find(|(_, home)| *home == Home::Deck) {
+            self.deck_on = Some(place.output);
+        }
 
         let focused = desktop.focused();
         let mut old = std::mem::take(&mut self.actors);
         let order: Vec<WindowId> = old.iter().map(|actor| actor.window).collect();
+        // While the deck stays open, cards come and go one place further
+        // down than shows.
+        let open = old.iter().any(|a| a.home == Home::Deck && a.alpha.target > 0.0);
+        let front = wanted.iter().find(|(p, _)| p.role == Role::DeckCard);
+        let back = front.filter(|_| open).map(|(p, _)| card_behind(real(p.rect), 3.0));
         for (place, home) in wanted {
             let found = old.iter().position(|a| a.window == place.window && !a.closing);
             let mut actor = match found {
                 Some(at) => old.remove(at),
-                None => self.enter(desktop, &place, home),
+                None => {
+                    let behind = matches!(place.role, Role::DeckEdge { .. });
+                    self.enter(desktop, &place, home, back.filter(|_| behind))
+                }
             };
             if (actor.output, actor.home) != (place.output, home) {
                 self.rehome(desktop, &mut actor, place.output, home);
             }
             if actor.role == Role::DeckCard && matches!(place.role, Role::DeckEdge { .. }) {
-                let r = actor.rect.rect();
-                let (w, h) = (r.w * 0.88, r.h * 0.88);
-                actor.via = Some(Rect { x: r.x + (r.w - w) / 2.0, y: r.y + r.h * 0.26, w, h });
+                actor.via = Some(fall(actor.rect.rect()));
             } else if place.drawn_in_full() {
                 // Called to the front while still on its way back.
                 actor.via = None;
@@ -390,7 +417,7 @@ impl Stage {
             actor.role = place.role;
             actor.target = real(place.rect);
             actor.alpha.target = 1.0;
-            let whole = place.drawn_in_full() || actor.via.is_some();
+            let whole = place.drawn_in_full() || home == Home::Deck;
             actor.content.target = f32::from(u8::from(whole));
             actor.focus.target = f32::from(u8::from(focused == Some(place.window)));
             self.actors.push(actor);
@@ -401,14 +428,24 @@ impl Stage {
             if !outputs.contains(&actor.output) {
                 continue;
             }
+            let leaves = actor.alpha.target > 0.0;
             actor.alpha.target = 0.0;
             actor.focus.target = 0.0;
-            if actor.home == Home::Deck && !actor.closing {
-                // Back into the bar, where the deck lives.
-                let area = desktop.areas(actor.output);
-                let area = area.map_or(actor.target, |(area, _)| real(area));
-                let (w, h) = (actor.target.w * 0.5, actor.target.h * 0.5);
-                actor.target = Rect { x: area.center()[0] - w / 2.0, y: area.y - h, w, h };
+            let deeper = back.filter(|_| desktop.deck().contains(actor.window));
+            if !leaves || actor.home != Home::Deck || actor.closing {
+                // Fades where it is.
+            } else if let Some(back) = deeper {
+                // Further down than shows: the card in front falls away,
+                // one behind fades out where the next would be.
+                let front = actor.role == Role::DeckCard;
+                actor.target = if front { fall(actor.rect.rect()) } else { back };
+            } else {
+                // Back up under the bar, where the deck lives.
+                actor.target = under_bar(desktop, actor.output, actor.target, DECK_SMALL);
+            }
+            if leaves && actor.home != Home::Deck && desktop.deck().contains(actor.window) {
+                // Put into the deck: it goes the way the deck does.
+                actor.target = under_bar(desktop, actor.output, actor.target, 0.6);
             }
             let was = order.iter().position(|w| *w == actor.window).unwrap_or(0);
             let below = order[..was]
@@ -437,6 +474,7 @@ impl Stage {
             // The dimming goes with the fingers, like the windows.
             self.over.snap();
         }
+        self.deck.target = f32::from(u8::from(desktop.deck_open()));
         if let Some(Swipe::Zoom(rate)) = self.fling.take() {
             self.over.fling(rate);
         }
@@ -446,6 +484,11 @@ impl Stage {
         if self.style.still {
             self.settle();
         }
+    }
+
+    /// From 0, nothing, to 1, the deck open on this monitor.
+    pub fn deck_shown(&self, output: OutputId) -> f32 {
+        if self.deck_on == Some(output) { self.deck.get() } else { 0.0 }
     }
 
     /// From 0, the normal picture, to 1, the overview.
@@ -558,19 +601,23 @@ impl Stage {
         });
     }
 
-    fn enter(&self, desktop: &Desktop, place: &Placement, home: Home) -> Actor {
+    /// `behind`: where a card that was further down comes from.
+    fn enter(
+        &self,
+        desktop: &Desktop,
+        place: &Placement,
+        home: Home,
+        behind: Option<Rect>,
+    ) -> Actor {
         let target = real(place.rect);
         // Fullscreen from the start, like a screenshot tool's frozen screen:
         // it is there at once, or the whole screen seems to come in again.
         let at_once = place.role == Role::Fullscreen;
-        let from = match home {
+        let from = match (home, behind) {
             _ if at_once => target,
-            Home::Workspace(_) => scaled(target, SMALL),
-            Home::Deck => {
-                let top = desktop.areas(place.output).map_or(target.y, |(a, _)| a.y as f32);
-                let small = scaled(target, 0.5);
-                Rect { y: top - small.h, ..small }
-            }
+            (_, Some(behind)) => behind,
+            (Home::Workspace(_), _) => scaled(target, SMALL),
+            (Home::Deck, None) => under_bar(desktop, place.output, target, DECK_SMALL),
         };
         Actor {
             window: place.window,
@@ -653,6 +700,7 @@ impl Stage {
         let rest = self.style.radius;
         let (center, size) =
             (CENTER.with_jelly(self.style.jelly), SIZE.with_jelly(self.style.jelly));
+        let deck_center = DECK_CENTER.with_jelly(self.style.jelly);
         for ((output, _), view) in &mut self.views {
             let tuning = VIEW.with_jelly(self.style.jelly);
             if view.rect.step(view.target, tuning, tuning, dt) {
@@ -663,22 +711,28 @@ impl Stage {
         for actor in &mut self.actors {
             let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
             let held = self.held.is_some_and(|(window, _)| window == actor.window);
-            let center = if held { HELD } else { center };
-            // Whole while it dives in front, a strip once tucked behind.
-            let goal = match actor.via {
-                Some(via) if distance(actor.rect.rect(), via) > 40.0 => via,
-                Some(_) => {
-                    actor.via = None;
-                    actor.content.target = 0.0;
-                    actor.target
-                }
-                None => actor.target,
+            let (center, size) = match actor.home {
+                _ if held => (HELD, size),
+                Home::Deck => (deck_center, DECK_SIZE),
+                Home::Workspace(_) => (center, size),
             };
+            if actor.via.is_some() && actor.alpha.get() < 0.02 {
+                // Unseen now, so it can go to the back and come in there.
+                actor.via = None;
+                actor.rect = SpringRect::new(actor.target);
+                actor.alpha = Fade::new(0.0, actor.alpha.target);
+            }
+            // Falling, it fades out whatever it shows after.
+            let shows = actor.alpha.target;
+            if actor.via.is_some() {
+                actor.alpha.target = 0.0;
+            }
+            let fades = actor.alpha.step(dt);
+            actor.alpha.target = shows;
+            let goal = actor.via.unwrap_or(actor.target);
             let moves = actor.rect.step(goal, center, size, dt) || actor.via.is_some();
-            let shifts = moves
-                | actor.radius.step(radius, FADE, dt)
-                | actor.alpha.step(dt)
-                | actor.content.step(dt);
+            let shifts =
+                moves | actor.radius.step(radius, FADE, dt) | fades | actor.content.step(dt);
             let shades = actor.focus.step(dt);
             if shifts {
                 self.shifting_on.insert(actor.output);
@@ -686,6 +740,11 @@ impl Stage {
             if shifts || shades {
                 self.moving_on.insert(actor.output);
             }
+        }
+        if self.deck.step(dt)
+            && let Some(output) = self.deck_on
+        {
+            self.moving_on.insert(output);
         }
         moving |= !self.moving_on.is_empty();
         self.drop_faded();
@@ -704,6 +763,7 @@ impl Stage {
 
     fn settle(&mut self) {
         self.over.snap();
+        self.deck.snap();
         for view in self.views.values_mut() {
             view.rect = SpringRect::new(view.target);
         }
@@ -730,6 +790,11 @@ impl Stage {
         let Some((area, _)) = desktop.areas(output) else { return Vec::new() };
         let area = real(area);
         let here = self.actors.iter().filter(|actor| actor.output == output);
+        // The card in front, as it is now; one that is put away still
+        // covers the others on its way.
+        let cards = here.clone().filter(|a| a.role == Role::DeckCard && !a.closing);
+        let front = cards.clone().rfind(|a| a.alpha.target > 0.0).or(cards.last());
+        let front = front.map(|a| a.rect.rect().y);
         let mut shown: Vec<Shown> = here
             .filter_map(|actor| {
                 let view = self.view(output, actor.home, area);
@@ -756,6 +821,9 @@ impl Stage {
                     size: (actor.target.w, actor.target.h),
                     alpha,
                     content: actor.content.get(),
+                    above: front.filter(|_| {
+                        matches!(actor.role, Role::DeckEdge { .. }) && actor.via.is_none()
+                    }),
                     focus: actor.focus.get(),
                     // Its own place only: a fade elsewhere, or of its shade,
                     // must not change how it is drawn.
@@ -1214,22 +1282,113 @@ mod tests {
         assert_eq!(play.stage.overview_shown(), 1.0);
     }
 
+    /// The deck opens from just under the bar, on screen, not through it.
     #[test]
-    fn the_deck_comes_from_above_and_returns() {
+    fn the_deck_comes_from_under_the_bar_and_returns() {
         let mut play = Play::new(3);
+        let bar = 40.0;
+        play.desktop.set_usable(A, IRect { y: bar as i32, h: SCREEN.h - bar as i32, ..SCREEN });
         play.act(Action::DeckMove);
         play.rest();
         assert!(play.find(3).is_none());
         play.act(Action::Deck);
+        let target = front_target(&play);
         play.stage.step(DT);
-        let card = play.shown().last().copied();
-        assert!(card.is_none_or(|c| c.rect.y < 0.0), "{card:?}");
+        let card = play.find(3).unwrap();
+        assert!(card.rect.y >= bar && card.rect.y < target.y, "{card:?} {target:?}");
+        assert!((card.rect.w / target.w - DECK_SMALL).abs() < 0.02, "{card:?}");
+        assert!(card.alpha < 0.5, "it fades in: {card:?}");
         play.rest();
         play.check();
         assert_eq!(play.shown().last().unwrap().window, WindowId(3));
         play.act(Action::Dismiss);
+        let mut last = target.y;
+        for _ in 0..20 {
+            play.stage.step(DT);
+            let Some(card) = play.find(3) else { break };
+            assert!(card.rect.y <= last + 0.01 && card.rect.y >= bar, "{card:?}");
+            last = card.rect.y;
+        }
         play.rest();
         play.check();
+    }
+
+    #[test]
+    fn deck_cards_move_with_a_little_life_and_grow_without_bouncing() {
+        let mut play = Play::new(2);
+        play.act(Action::DeckMove);
+        play.rest();
+        play.act(Action::Deck);
+        let target = front_target(&play);
+        play.stage.step(DT);
+        let start = play.find(2).unwrap().rect;
+        let travel = target.center()[1] - start.center()[1];
+        let (mut past, mut grew) = (0.0f32, 0.0f32);
+        while play.stage.step(DT) {
+            let now = play.find(2).unwrap().rect;
+            past = past.max(now.center()[1] - target.center()[1]);
+            grew = grew.max(now.w - target.w);
+        }
+        let past = past / travel;
+        assert!((0.005..0.04).contains(&past), "passed its place by {past} of the way");
+        assert!(grew <= 0.01, "grew {grew} px past its size");
+    }
+
+    #[test]
+    fn a_window_put_into_the_deck_goes_up_towards_it() {
+        let mut play = Play::new(2);
+        let was = play.find(2).unwrap().rect;
+        play.act(Action::DeckMove);
+        for _ in 0..10 {
+            play.stage.step(DT);
+        }
+        let now = play.find(2).unwrap();
+        assert!(now.rect.center()[1] < was.center()[1] - 10.0 && now.rect.w < was.w, "{now:?}");
+        play.rest();
+        assert!(play.find(2).is_none());
+    }
+
+    #[test]
+    fn the_deck_dims_its_monitor_in_and_out() {
+        let mut play = Play::new(2);
+        play.desktop.output_added(B, "two", IRect { x: SCREEN.w, ..SCREEN });
+        play.outputs.push(B);
+        play.act(Action::DeckMove);
+        play.rest();
+        play.act(Action::Deck);
+        play.stage.step(DT);
+        let early = play.stage.deck_shown(A);
+        assert!(early > 0.0 && early < 0.5, "it fades in: {early}");
+        assert!(play.stage.moving_on(A) && !play.stage.moving_on(B));
+        assert_eq!(play.stage.deck_shown(B), 0.0);
+        play.rest();
+        assert_eq!(play.stage.deck_shown(A), 1.0);
+        play.act(Action::Dismiss);
+        play.stage.step(DT);
+        assert!(play.stage.deck_shown(A) > 0.5, "and out");
+        play.rest();
+        assert_eq!(play.stage.deck_shown(A), 0.0);
+        assert!(!play.stage.moving_on(A));
+    }
+
+    #[test]
+    fn cards_behind_are_whole_and_show_above_the_front_one() {
+        let mut play = Play::new(3);
+        for _ in 0..3 {
+            play.act(Action::DeckMove);
+        }
+        play.act(Action::Deck);
+        play.rest();
+        let shown = play.shown();
+        let front = *shown.last().unwrap();
+        assert_eq!((front.role, front.above), (Role::DeckCard, None));
+        let behind: Vec<_> = shown.iter().filter(|s| s.home == Home::Deck).collect();
+        assert_eq!(behind.len(), 3);
+        for s in &behind[..2] {
+            assert!(matches!(s.role, Role::DeckEdge { .. }));
+            assert_eq!((s.content, s.above), (1.0, Some(front.rect.y)), "{s:?}");
+            assert!(s.rect.y < front.rect.y);
+        }
     }
 
     #[test]
@@ -1245,7 +1404,9 @@ mod tests {
         play.stage.step(DT * 4.0);
         let front = *play.shown().last().unwrap();
         assert_eq!(front.window, top, "still in front");
-        assert!(front.content > 0.9, "and whole, not yet a strip: {}", front.content);
+        // It fades as it falls, rather than turning into a strip.
+        assert!(front.content == 1.0 && front.alpha < 0.9, "{front:?}");
+        assert_eq!(front.above, None, "not cut off behind the next card");
         play.rest();
         assert_ne!(play.shown().last().unwrap().window, top);
         play.check();
@@ -1267,7 +1428,88 @@ mod tests {
         play.rest();
         let front = *play.shown().last().unwrap();
         assert_eq!(front.content, 1.0, "the card in front shows its window: {front:?}");
+        assert_eq!(front.alpha, 1.0, "{front:?}");
         play.check();
+    }
+
+    /// A deck of cards 1 to `cards`, open and at rest.
+    fn deck(cards: u64) -> Play {
+        let mut play = Play::new(cards);
+        for _ in 0..cards {
+            play.act(Action::DeckMove);
+        }
+        play.act(Action::Deck);
+        play.rest();
+        play
+    }
+
+    fn front_target(play: &Play) -> Rect {
+        let places = play.desktop.placements();
+        real(places.iter().find(|p| p.role == Role::DeckCard).unwrap().rect)
+    }
+
+    #[test]
+    fn cycling_never_squashes_or_shows_a_card_through_another() {
+        for cards in [2, 3, 5] {
+            let mut play = deck(cards);
+            let old = play.shown().last().unwrap().window;
+            play.act(Action::Deck);
+            let front = front_target(&play);
+            let new = play.desktop.focused().unwrap();
+            let shape = front.w / front.h;
+            let (mut behind, mut steps) = (false, 0);
+            while play.stage.step(DT) {
+                steps += 1;
+                assert!(steps < 400, "{cards}: never comes to rest");
+                for s in play.shown() {
+                    let off = (s.rect.w / s.rect.h / shape - 1.0).abs();
+                    assert!(off < 0.01, "{cards}: {s:?} has another shape");
+                }
+                let rect = play.find(new.0).unwrap().rect;
+                assert!(rect.w <= front.w + 0.5 && rect.h <= front.h + 0.5, "{cards}: {rect:?}");
+                // The old card is in front until it is gone, then behind.
+                let Some(s) = play.find(old.0) else { continue };
+                if s.above.is_some() && !behind {
+                    behind = true;
+                    assert!(s.alpha < 0.1, "{cards}: it comes in behind unseen: {s:?}");
+                }
+                if s.above.is_none() {
+                    assert!(!behind, "{cards}: back in front: {s:?}");
+                    let last = play.shown().last().unwrap().window;
+                    assert_eq!(last, old, "{cards}: falling in front");
+                }
+            }
+            assert_eq!(behind, cards <= 3, "{cards}: it shows at the back if there is room");
+            play.check();
+        }
+    }
+
+    #[test]
+    fn cards_from_further_down_fade_in_at_the_back() {
+        let mut play = deck(5);
+        let front = front_target(&play);
+        play.act(Action::Deck);
+        play.stage.step(DT);
+        let behind = play.desktop.deck().iter().nth(2).unwrap();
+        let s = play.find(behind.0).unwrap();
+        let from = card_behind(front, 3.0);
+        assert!(s.alpha < 0.2 && (s.rect.y - from.y).abs() < 6.0, "{s:?} {from:?}");
+        play.rest();
+        play.check();
+    }
+
+    #[test]
+    fn something_else_changing_does_not_stop_a_falling_card() {
+        let mut play = deck(3);
+        let old = play.shown().last().unwrap().window;
+        play.act(Action::Deck);
+        play.stage.step(DT * 3.0);
+        let before = play.find(old.0).unwrap();
+        play.sync();
+        play.stage.step(DT * 3.0);
+        let after = play.find(old.0).unwrap();
+        assert!(after.alpha < before.alpha && after.rect.y > before.rect.y, "{after:?}");
+        assert_eq!(after.above, None);
     }
 
     #[test]

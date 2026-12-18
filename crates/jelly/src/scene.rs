@@ -3,7 +3,7 @@
 use jelly_core::blob::GlassShape;
 use jelly_core::{
     config::Look,
-    desktop::{Action, OutputId, Role},
+    desktop::{Action, EDGE, OutputId, Role},
     dwindle::WindowId,
     geom::Rect,
     ipc::SHOT,
@@ -170,15 +170,17 @@ impl Painter<'_> {
         self.scene.push(self.shaders.frame(id.clone(), rect, radius * scale, look).into());
     }
 
-    /// Cuts a part of a window to where the window is, stretched by `by`.
+    /// Stretches a part of a window by `by` from the corner of where the
+    /// window is, and cuts it to `crop`.
     fn fitted<E: smithay::backend::renderer::element::Element>(
         &self,
         part: E,
         clip: Rectangle<f64, Physical>,
+        crop: Rectangle<f64, Physical>,
         by: Scale<f64>,
     ) -> Option<Fitted<E>> {
         let part = RescaleRenderElement::from_element(part, clip.loc.to_i32_round(), by);
-        CropRenderElement::from_element(part, self.scale, clip.to_i32_round())
+        CropRenderElement::from_element(part, self.scale, crop.to_i32_round())
     }
 }
 
@@ -297,6 +299,7 @@ impl Jelly {
         for s in shown.iter().rev().filter(|s| s.home == Home::Deck) {
             self.add_window(&mut p, s);
         }
+        self.add_dim(&mut p, &output, id);
         if over > 0.0 {
             self.add_cells(&mut p, id, &shown);
         } else {
@@ -317,13 +320,17 @@ impl Jelly {
     }
 
     fn add_window(&mut self, p: &mut Painter, s: &Shown) {
+        if s.above.is_some_and(|line| line <= s.rect.y) {
+            return;
+        }
         let minimal = self.config.look == Look::Minimal;
         let (strip, halo, title, size, urgent);
         let found = self.windows.iter().position(|win| win.id == s.window);
         let ghost = self.ghosts.iter().position(|ghost| ghost.id == s.window);
         if let Some(win) = found.map(|at| &self.windows[at]) {
             (strip, halo, urgent) = (win.strip.clone(), win.halo.clone(), win.urgent);
-            title = if s.content < 1.0 { title_of(&win.window) } else { String::new() };
+            let named = s.content < 1.0 || s.above.is_some();
+            title = if named { title_of(&win.window) } else { String::new() };
             size = win.natural_size((s.size.0 as i32, s.size.1 as i32).into());
         } else if let Some(ghost) = ghost.map(|at| &self.ghosts[at]) {
             (strip, halo, urgent) = (ghost.strip.clone(), ghost.halo.clone(), false);
@@ -334,6 +341,14 @@ impl Jelly {
         let clip = p.rect(s.rect);
         let radius = s.radius * p.scale as f32;
         let frosted = self.config.look == Look::Liquid;
+        // A card behind shows only above the one in front, and a little
+        // under it so its round corners stay hidden.
+        let shows = s.above.map_or(s.rect, |line| Rect {
+            h: (line - s.rect.y + s.radius).min(s.rect.h),
+            ..s.rect
+        });
+        let crop = p.rect(shows);
+        let card = matches!(s.role, Role::DeckCard | Role::DeckEdge { .. });
 
         let label = s.alpha * (1.0 - s.content);
         if label > 0.004 {
@@ -342,24 +357,39 @@ impl Jelly {
             let look = FrameLook { fill: STRIP, alpha: label, ..FrameLook::default() };
             p.frame(&strip, s.rect, s.radius.min(s.rect.h / 2.0), look);
         }
+        if s.above.is_some() && shows.h - s.radius >= 18.0 {
+            // Which card it is, on the part that shows.
+            let middle = s.rect.y + (shows.h - s.radius).min(EDGE as f32) / 2.0;
+            let width = s.rect.w as i32 - 28;
+            p.text(&title, 13.0, TEXT, (s.rect.x + 14.0, middle), width, s.alpha * 0.9);
+        }
         let alpha = s.alpha * s.content;
         if alpha > 0.004 {
-            let by = Scale::from((
+            let mut by = Scale::from((
                 f64::from(s.rect.w) / f64::from(size.w.max(1)),
                 f64::from(s.rect.h) / f64::from(size.h.max(1)),
             ));
+            if card {
+                // Never squashed: a card that was a tile still has its shape.
+                by.y = by.x;
+            }
             let origin: Point<i32, Physical> = clip.loc.to_i32_round();
             if let Some(win) = found.map(|at| &mut self.windows[at]) {
-                // Windows without focus sit back in a little shade.
-                // Not in the overview, where all are small pictures.
-                let shade = if s.zoom < 1.0 { 0.0 } else { 0.16 * (1.0 - s.focus) * alpha };
+                // Windows without focus sit back in a little shade, cards
+                // the more the further down they are. Not in the overview,
+                // where all are small pictures.
+                let shade = match s.above {
+                    Some(line) => 0.12 * ((line - s.rect.y) / EDGE as f32).min(3.0) * alpha,
+                    None if s.zoom < 1.0 => 0.0,
+                    None => 0.16 * (1.0 - s.focus) * alpha,
+                };
                 if shade > 0.004 && s.role != Role::Fullscreen {
                     let veil = FrameLook {
                         fill: [0.0, 0.0, 0.0, 1.0],
                         alpha: shade,
                         ..FrameLook::default()
                     };
-                    p.frame(&win.veil, s.rect, s.radius, veil);
+                    p.frame(&win.veil, shows, s.radius, veil);
                 }
                 let inset = win.window.geometry().loc.to_physical_precise_round(p.scale);
                 let parts = p.surfaces(win.surface(), origin - inset, alpha);
@@ -371,21 +401,24 @@ impl Jelly {
                 for part in parts {
                     if plain && covers && win.window.geometry().loc == Point::default() {
                         p.scene.push(Scene::Surface(part));
-                    } else if let Some(part) = p.fitted(part, clip, by) {
+                    } else if let Some(part) = p.fitted(part, clip, crop, by) {
                         p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
                     }
                 }
                 // A see-through app that asks for it gets frosted glass behind.
-                let wants =
-                    frosted && s.role != Role::Fullscreen && blur::wants_glass(win.surface());
-                if wants && !s.at_rest {
+                // A card always does: the cards behind it must not show
+                // through a see-through terminal.
+                let wants = card
+                    || frosted && s.role != Role::Fullscreen && blur::wants_glass(win.surface());
+                if wants && (!s.at_rest || !frosted) {
                     // Glass under something moving would capture all behind
                     // it every frame; plain smoke is near free.
                     let fill = [0.06, 0.065, 0.075, 1.0];
-                    let haze = FrameLook { fill, alpha: 0.55 * alpha, ..FrameLook::default() };
-                    p.frame(&win.haze, s.rect, s.radius, haze);
+                    let thick = if card { 0.9 } else { 0.55 };
+                    let haze = FrameLook { fill, alpha: thick * alpha, ..FrameLook::default() };
+                    p.frame(&win.haze, shows, s.radius, haze);
                 } else if wants {
-                    let shape = backdrop_shape(s.rect, s.radius);
+                    let shape = backdrop_shape(shows, s.radius);
                     let shape = on_output(shape, p.corner, p.scale as f32);
                     let style = backdrop_style(p.scale as f32, alpha);
                     let id = win.backdrop.clone();
@@ -395,7 +428,7 @@ impl Jelly {
                 }
             } else if let Some(ghost) = ghost.map(|at| &self.ghosts[at]) {
                 for part in &ghost.parts {
-                    if let Some(part) = p.fitted(part.at(origin, alpha), clip, by) {
+                    if let Some(part) = p.fitted(part.at(origin, alpha), clip, crop, by) {
                         p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
                     }
                 }
@@ -405,11 +438,13 @@ impl Jelly {
             return;
         }
         let floats = !matches!(s.role, Role::Tile | Role::StackEdge { .. });
+        // A card behind lies close on the one in front.
+        let (lift, reach) = if s.above.is_some() { (0.25, 12.0) } else { (0.55, 40.0) };
         // Focus shows as lift, not as a line: the focused window casts a
         // deeper shadow and its hairline is a touch brighter.
         let line = if minimal { 0.06 + 0.10 * s.focus } else { 0.10 + 0.08 * s.focus };
         let edge = if urgent { URGENT } else { [1.0, 1.0, 1.0, line] };
-        let lift = if floats { 0.55 } else { 0.22 + 0.30 * s.focus };
+        let lift = if floats { lift } else { 0.22 + 0.30 * s.focus };
         let look = FrameLook {
             fill: [0.0; 4],
             edge,
@@ -418,13 +453,13 @@ impl Jelly {
             reach: if minimal {
                 0.0
             } else if floats {
-                40.0
+                reach
             } else {
                 16.0 + 18.0 * s.focus
             } * s.zoom,
             alpha: s.alpha,
         };
-        p.frame(&halo, s.rect, s.radius.min(s.rect.h / 2.0), look);
+        p.frame(&halo, shows, s.radius.min(s.rect.h / 2.0), look);
     }
 
     /// The workspaces as small pictures, side by side.
@@ -457,7 +492,7 @@ impl Jelly {
             let radius = corner * 1.4 * zoom.max(0.4);
             if let Some(wall) = self.wall_texture(p, back, clip) {
                 let by = Scale::from(1.0);
-                if let Some(wall) = p.fitted(wall, clip, by) {
+                if let Some(wall) = p.fitted(wall, clip, clip, by) {
                     let round = radius * p.scale as f32 * over;
                     p.scene.push(p.shaders.round(wall, clip, round, zoom).into());
                 }
@@ -489,6 +524,20 @@ impl Jelly {
                 None
             }
         }
+    }
+
+    /// Shade over everything under the deck, so it reads as a layer above.
+    fn add_dim(&mut self, p: &mut Painter, output: &Output, id: OutputId) {
+        let shown = self.stage.deck_shown(id);
+        let Some(mode) = output.current_mode().filter(|_| shown > 0.0) else { return };
+        // Workspaces are numbered from 1, so this key is free for the deck.
+        let [dim, _] = self.cell_ids.entry((id, u8::MAX)).or_insert_with(|| [Id::new(), Id::new()]);
+        let whole = Rectangle::from_size(output.current_transform().transform_size(mode.size));
+        let version = CommitCounter::from((shown * 1000.0) as usize);
+        let dark = [0.0, 0.0, 0.0, 0.25 * shown];
+        let dim =
+            SolidColorRenderElement::new(dim.clone(), whole, version, dark, Kind::Unspecified);
+        p.scene.push(dim.into());
     }
 
     fn add_wall(&mut self, p: &mut Painter, output: &Output, id: OutputId, over: f32) {

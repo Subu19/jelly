@@ -258,6 +258,106 @@ fn deck_shows_and_goes() {
 }
 
 #[test]
+fn the_open_deck_dims_what_is_under_it() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    for title in ["left", "right", "card"] {
+        app.window(&mut s, title);
+    }
+    s.act("deck-move");
+    s.act("focus left");
+    s.act("focus right");
+    s.rest(&mut [&mut app]);
+    // Without focus before and after, so only the deck can change it.
+    let [x, y, _, h] = s.window("left").rect.unwrap();
+    let (x, y) = (x + 40, y + h / 2);
+    let before = s.screenshot().at(x, y);
+    s.act("deck");
+    s.rest(&mut [&mut app]);
+    let card = s.window("card").rect.unwrap();
+    assert!(x < card[0], "the point is beside the card: {card:?}");
+    let dimmed = s.screenshot().at(x, y);
+    assert!((0..3).all(|c| dimmed[c] < before[c]) && dimmed[0] > 60, "{before:?} {dimmed:?}");
+    s.act("dismiss");
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.focused(), "right");
+    assert_eq!(s.screenshot().at(x, y), before);
+}
+
+#[test]
+fn a_see_through_card_never_shows_the_card_behind_it() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    for (index, title) in ["solid", "clear"].into_iter().enumerate() {
+        app.prepare(title);
+        if title == "clear" {
+            app.set_color(index, [30, 30, 200]);
+            app.set_alpha(index, 128);
+        }
+        app.show(&mut s, index, title);
+        s.act("deck-move");
+    }
+    let settle = |s: &mut Session, app: &mut App| {
+        idle(&mut [app], Duration::from_millis(60));
+        // Twice: some motion only starts once another has ended.
+        s.step(2000);
+        s.step(2000);
+        idle(&mut [app], Duration::from_millis(60));
+    };
+    s.act("deck");
+    if s.focused() != "solid" {
+        s.act("deck");
+    }
+    settle(&mut s, &mut app);
+    let [x, y, w, h] = s.window("solid").rect.unwrap();
+    let (x, y) = (x + w / 2, y + h / 2);
+    let before = s.screenshot().at(x, y);
+    s.act("deck");
+    assert_eq!(s.focused(), "clear");
+    let mut seen = Vec::new();
+    for ms in (16..=800).step_by(16) {
+        idle(&mut [&mut app], Duration::from_millis(5));
+        s.step(16);
+        seen.push((ms, s.screenshot().at(x, y)));
+    }
+    settle(&mut s, &mut app);
+    let rest = s.screenshot().at(x, y);
+    assert!(rest[2] > rest[0] + 40, "the clear card is in front: {rest:?}");
+    // The solid card fades out in front of the clear one, so the color goes
+    // from the one towards the other and never past it: what is past it
+    // came through the clear card from behind.
+    for (ms, color) in seen {
+        let past = (0..3).any(|c| color[c].abs_diff(before[c]) > rest[c].abs_diff(before[c]) + 4);
+        assert!(!past, "{ms} ms: {color:?}, from {before:?} to {rest:?}");
+    }
+}
+
+#[test]
+fn a_closed_deck_comes_to_rest() {
+    for look in ["liquid", "solid"] {
+        let mut s = session!(&format!("look = '{look}'"));
+        let mut app = App::open(&mut s, "tile");
+        for title in ["one", "two", "three"] {
+            app.window(&mut s, title);
+            s.act("deck-move");
+        }
+        s.act("deck");
+        s.act("deck");
+        s.act("deck");
+        idle(&mut [&mut app], Duration::from_millis(50));
+        s.act("dismiss");
+        s.rest(&mut [&mut app]);
+        idle(&mut [&mut app], Duration::from_millis(100));
+        let frames = s.perf().frames;
+        idle(&mut [&mut app], Duration::from_millis(500));
+        assert_eq!(s.perf().frames, frames, "{look}: the screen rests");
+        assert_eq!(s.focused(), "tile");
+    }
+}
+
+#[test]
 fn stuck_app_blocks_nothing() {
     let mut s = session!("");
     let mut good = App::open(&mut s, "good");
