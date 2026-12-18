@@ -218,6 +218,14 @@ pub struct PerfInfo {
     pub frames: u64,
     /// Frames that came later than the next refresh while drawing nonstop.
     pub missed: u64,
+    /// Those of them that came while something of Jelly's own moved. The
+    /// rest came while only apps drew, under the best glass.
+    #[serde(default)]
+    pub missed_moving: u64,
+    /// Times Jelly itself heard of a new frame late: it was busy, or the
+    /// machine gave it no time. No glass is to blame for these.
+    #[serde(default)]
+    pub stalls: u64,
     pub cpu_ms_p50: f32,
     pub cpu_ms_p95: f32,
     pub gpu_ms_p50: f32,
