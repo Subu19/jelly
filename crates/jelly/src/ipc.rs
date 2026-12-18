@@ -13,7 +13,7 @@ use std::{
 use jelly_core::{
     desktop::{Action, Role},
     dwindle::WindowId,
-    ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo, socket_path},
+    ipc::{MonitorDetails, OutputInfo, PerfInfo, Reply, Request, WindowInfo, socket_path},
 };
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
@@ -303,7 +303,12 @@ impl Jelly {
                 details: screen.details(self.is_primary(screen.id)),
             }
         };
-        self.screens.iter().map(info).collect()
+        let off = |screen| {
+            let info = info(screen);
+            let details = MonitorDetails { enabled: false, ..info.details };
+            OutputInfo { focused: false, on: false, details, ..info }
+        };
+        self.screens.iter().map(info).chain(self.off.iter().map(off)).collect()
     }
 }
 

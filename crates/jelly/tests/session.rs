@@ -1175,6 +1175,45 @@ fn monitors_say_what_they_are_and_how_they_are_set() {
     }
 }
 
+#[test]
+fn monitors_change_mode_and_turn_off_and_on_as_the_config_says() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", Some((1600, 900)));
+    s.act("focus right");
+    app.window(&mut s, "two");
+    let write = |s: &Session, text: &str| {
+        std::fs::write(s.dir.join("config.toml"), format!("look = 'minimal'\n{text}")).unwrap()
+    };
+    // A smaller mode: the laptop and its window shrink, the desk moves up.
+    write(&s, "[output.test-1]\nmode = '800x450@30'\n");
+    wait(&mut [&mut app], || s.outputs()[0].rect == [0, 0, 800, 450]);
+    let outputs = s.outputs();
+    assert_eq!((outputs[0].refresh, outputs[1].rect), (30_000, [800, 0, 1600, 900]));
+    wait(&mut [&mut app], || s.window("one").rect.unwrap()[2] <= 800);
+    s.act("focus left");
+    assert_eq!(s.screenshot().w, 800, "drawn at the new size");
+    // The desk off: it is still listed, and its window comes over.
+    write(&s, "[output.desk]\nenabled = false\n");
+    wait(&mut [&mut app], || !s.outputs()[1].details.enabled);
+    let outputs = s.outputs();
+    assert_eq!(outputs[0].rect, [0, 0, 1600, 900], "back to its own mode");
+    assert!(outputs[0].details.enabled && !outputs[1].on);
+    wait(&mut [&mut app], || s.window("two").rect.is_none_or(|r| r[0] < 1600));
+    // And back on, with its window.
+    write(&s, "");
+    wait(&mut [&mut app], || s.outputs()[1].details.enabled);
+    wait(&mut [&mut app], || s.window("two").rect.is_some_and(|r| r[0] >= 1600));
+}
+
+#[test]
+fn the_last_monitor_on_is_never_turned_off() {
+    let mut s = session!("[output.test-1]\nenabled = false\n");
+    let outputs = s.outputs();
+    assert!(outputs.len() == 1 && outputs[0].details.enabled);
+    assert!(s.log().contains("test-1 stays on"), "{}", s.log());
+}
+
 // The shell
 
 /// Listens like the shell does.

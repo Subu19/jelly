@@ -149,12 +149,7 @@ pub struct Placing {
 /// reach; the others go left to right. At least one monitor stays on, and
 /// the top left of them all is 0, 0.
 pub fn arrange(screens: &[Placing]) -> Vec<Option<[i32; 2]>> {
-    let mut on: Vec<bool> = screens.iter().map(|s| s.enabled).collect();
-    if !on.contains(&true)
-        && let Some(first) = on.first_mut()
-    {
-        *first = true;
-    }
+    let on = kept_on(&screens.iter().map(|s| s.enabled).collect::<Vec<_>>());
     let at =
         |i: usize, [x, y]: [i32; 2]| IRect { x, y, w: screens[i].size[0], h: screens[i].size[1] };
     let mut placed: Vec<(usize, IRect)> = Vec::new();
@@ -198,6 +193,12 @@ pub fn arrange(screens: &[Placing]) -> Vec<Option<[i32; 2]>> {
         out[i] = Some([rect.x - left, rect.y - top]);
     }
     out
+}
+
+/// Which monitors are on: those wanted on, and the first if none is.
+pub fn kept_on(wanted: &[bool]) -> Vec<bool> {
+    let none = !wanted.contains(&true);
+    wanted.iter().enumerate().map(|(i, on)| *on || none && i == 0).collect()
 }
 
 fn overlaps(a: IRect, b: IRect) -> bool {

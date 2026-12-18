@@ -96,6 +96,29 @@ impl Backend {
         }
     }
 
+    /// Drives a monitor in another mode. `old` is the one it has now.
+    pub fn use_mode(&mut self, id: OutputId, mode: Mode, old: Option<Mode>) -> Res<()> {
+        match self {
+            Backend::None => Err("nothing to drive".into()),
+            Backend::Headless(headless) => {
+                // Drawn anew at the new size.
+                headless.targets.remove(&id);
+                Ok(())
+            }
+            Backend::Window(_) => Err("a window has the size it is given".into()),
+            Backend::Tty(tty) => tty.use_mode(id, mode, old),
+        }
+    }
+
+    /// Turns one monitor off, or on again with its next picture.
+    pub fn set_on(&mut self, id: OutputId, on: bool) {
+        match self {
+            Backend::Headless(headless) => drop(headless.targets.remove(&id)),
+            Backend::Tty(tty) => tty.set_on(id, on),
+            _ => {}
+        }
+    }
+
     pub fn set_touchpad(&mut self, touchpad: &Touchpad) {
         if let Backend::Tty(tty) = self {
             tty.set_touchpad(touchpad);

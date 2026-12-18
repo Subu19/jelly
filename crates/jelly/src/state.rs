@@ -163,6 +163,9 @@ pub struct Screen {
     pub vrr_supported: bool,
     /// And it may.
     pub vrr: bool,
+    /// The mode last set for it, so one that did not take is not tried again
+    /// and again.
+    pub asked: Option<ModeInfo>,
 }
 
 impl Screen {
@@ -252,6 +255,8 @@ pub struct Jelly {
     pub float_plans: Vec<(WlSurface, bool)>,
     pub next_id: u64,
     pub screens: Vec<Screen>,
+    /// Monitors turned off by the config, in the order they came.
+    pub off: Vec<Screen>,
     pub popups: PopupManager,
     /// Where everything is drawn, on its way to where it belongs.
     pub stage: Stage,
@@ -528,6 +533,7 @@ impl Jelly {
             float_plans: Vec::new(),
             next_id: 0,
             screens: Vec::new(),
+            off: Vec::new(),
             popups: PopupManager::default(),
             layer_focus: None,
             layers_seen: HashMap::new(),
@@ -625,6 +631,7 @@ impl Jelly {
         let global = output.create_global::<Jelly>(&self.dh);
         info!("monitor {} connected", output.name());
         let redraw = Redraw::Idle;
+        let asked = output.current_mode().map(|mode| mode_info(&output, mode));
         self.screens.push(Screen {
             id,
             output,
@@ -639,6 +646,7 @@ impl Jelly {
             near: None,
             vrr_supported: false,
             vrr: false,
+            asked,
         });
         self.arrange_screens();
         if let [screen] = &self.screens[..] {
@@ -650,12 +658,20 @@ impl Jelly {
     }
 
     pub fn remove_screen(&mut self, id: OutputId) {
-        let Some(at) = self.screens.iter().position(|s| s.id == id) else { return };
-        let screen = self.screens.remove(at);
+        let off = self.off.iter().position(|s| s.id == id).map(|at| self.off.remove(at));
+        let Some(screen) = off.or_else(|| self.take_screen(id)) else { return };
         info!("monitor {} disconnected", screen.output.name());
-        if let Some(timer) = screen.timer {
+        self.arrange_screens();
+    }
+
+    /// Takes a monitor out of use: apps, panels and windows leave it.
+    fn take_screen(&mut self, id: OutputId) -> Option<Screen> {
+        let at = self.screens.iter().position(|s| s.id == id)?;
+        let mut screen = self.screens.remove(at);
+        if let Some(timer) = screen.timer.take() {
             self.handle.remove(timer);
         }
+        (screen.redraw, screen.flip_since, screen.failing_since) = (Redraw::Idle, None, None);
         for layer in layer_map_for_output(&screen.output).layers() {
             layer.layer_surface().send_close();
         }
@@ -664,10 +680,11 @@ impl Jelly {
         self.layer_focus = None;
         // Apps may not have heard yet and still ask for it, which would be a
         // deadly mistake if it were gone.
-        self.dh.disable_global::<Jelly>(screen.global.clone());
+        let global = screen.global.clone();
+        self.dh.disable_global::<Jelly>(global.clone());
         let later = Timer::from_duration(Duration::from_secs(10));
         let added = self.handle.insert_source(later, move |_, _, jelly| {
-            jelly.dh.remove_global::<Jelly>(screen.global.clone());
+            jelly.dh.remove_global::<Jelly>(global.clone());
             TimeoutAction::Drop
         });
         if let Err(error) = added {
@@ -675,7 +692,62 @@ impl Jelly {
         }
         self.desktop.output_removed(id);
         self.cell_ids.retain(|(output, _), _| *output != id);
-        self.arrange_screens();
+        Some(screen)
+    }
+
+    /// Turns monitors on and off as the config says, but never the last.
+    fn switch_screens(&mut self) {
+        let mut all: Vec<_> =
+            self.screens.iter().chain(&self.off).map(|s| (s.id, s.output.clone())).collect();
+        all.sort_by_key(|(id, _)| id.0);
+        let wanted: Vec<bool> =
+            all.iter().map(|(_, output)| self.wanted(output).enabled.unwrap_or(true)).collect();
+        for (((id, output), wanted), on) in
+            all.into_iter().zip(&wanted).zip(outputs::kept_on(&wanted))
+        {
+            let name = output.name();
+            if on && !wanted {
+                warn!("monitor {name} stays on: no other monitor is");
+            }
+            if let Some(at) = self.off.iter().position(|s| s.id == id).filter(|_| on) {
+                let mut screen = self.off.remove(at);
+                screen.global = output.create_global::<Jelly>(&self.dh);
+                self.backend.set_on(id, true);
+                info!("monitor {name} turned on");
+                self.screens.push(screen);
+            } else if !on && let Some(screen) = self.take_screen(id) {
+                self.backend.set_on(id, false);
+                info!("monitor {name} turned off");
+                self.off.push(screen);
+            }
+        }
+        self.screens.sort_by_key(|s| s.id.0);
+    }
+
+    /// Drives a monitor another way, or leaves it as it was if that fails.
+    fn set_mode(&mut self, at: usize, wanted: ModeInfo) {
+        let screen = &mut self.screens[at];
+        let output = screen.output.clone();
+        if std::mem::replace(&mut screen.asked, Some(wanted)) == Some(wanted) {
+            return;
+        }
+        let (old, modes) = (output.current_mode(), output.modes());
+        let Some(new) = modes.into_iter().find(|mode| mode_info(&output, *mode) == wanted) else {
+            return;
+        };
+        if old == Some(new) {
+            return;
+        }
+        let hertz = new.refresh as f32 / 1000.0;
+        match self.backend.use_mode(screen.id, new, old) {
+            Ok(()) => {
+                info!("{}: {}x{} at {hertz} Hz", output.name(), new.size.w, new.size.h);
+                output.change_current_state(Some(new), None, None, None);
+                // A new mode may come with plain colours.
+                self.update_night(true);
+            }
+            Err(error) => warn!("{} stays as it was, {hertz} Hz refused: {error}", output.name()),
+        }
     }
 
     /// What the config says about a monitor.
@@ -687,7 +759,15 @@ impl Jelly {
     /// Sets the monitors as the config says, puts them where it says or
     /// side by side, and tells the desktop.
     pub fn arrange_screens(&mut self) {
+        self.switch_screens();
         let wanted: Vec<_> = self.screens.iter().map(|s| self.wanted(&s.output)).collect();
+        for (at, wanted) in wanted.iter().enumerate() {
+            let output = &self.screens[at].output;
+            let modes: Vec<_> = output.modes().into_iter().map(|m| mode_info(output, m)).collect();
+            if let Some(mode) = wanted.mode.unwrap_or_default().pick(&modes) {
+                self.set_mode(at, mode);
+            }
+        }
         // A window of another desktop is drawn upside down and stays so.
         let turns = !matches!(self.backend, Backend::Window(_));
         for (screen, wanted) in self.screens.iter_mut().zip(&wanted) {

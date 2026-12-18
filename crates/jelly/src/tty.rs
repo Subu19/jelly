@@ -37,7 +37,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties},
     reexports::{
         calloop::{EventLoop, RegistrationToken},
-        drm::control::{ModeFlags, ModeTypeFlags, connector, crtc},
+        drm::control::{Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
         input::{Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::{
@@ -91,6 +91,8 @@ struct Monitor {
     vrr: bool,
     /// Its card was reset because of this monitor. Once has to be enough.
     reset: bool,
+    /// The ways it can be driven, as the card knows them.
+    modes: Vec<DrmMode>,
 }
 
 pub struct Tty {
@@ -345,6 +347,36 @@ impl Tty {
         // This also makes every monitor draw all of its next picture.
         if let Err(error) = reset.and_then(|()| card.manager.lock().activate(false)) {
             warn!("could not reset a card: {error}");
+        }
+    }
+
+    pub fn use_mode(&mut self, id: OutputId, mode: Mode, old: Option<Mode>) -> Res<()> {
+        let Tty { cards, renderer, .. } = self;
+        let mut found = cards.values_mut().flat_map(|card| card.monitors.values_mut());
+        let monitor = found.find(|monitor| monitor.id == id).ok_or("no such monitor")?;
+        let drm_mode = |mode: Mode| monitor.modes.iter().copied().find(|m| Mode::from(*m) == mode);
+        let (new, old) = (drm_mode(mode).ok_or("no such mode")?, old.and_then(drm_mode));
+        let elements = DrmOutputRenderElements::<GlesRenderer, Scene>::default();
+        if let Err(error) = monitor.drm.use_mode(new, renderer, &elements) {
+            // In case it got half way.
+            if let Some(old) = old {
+                let _ = monitor.drm.use_mode(old, renderer, &elements);
+            }
+            return Err(error.to_string().into());
+        }
+        // What was on its way was for the old mode.
+        let _ = monitor.drm.frame_submitted();
+        monitor.drm.reset_buffers();
+        Ok(())
+    }
+
+    pub fn set_on(&mut self, id: OutputId, on: bool) {
+        let Some(monitor) = self.monitor(id) else { return };
+        if on {
+            let _ = monitor.drm.frame_submitted();
+            monitor.drm.reset_buffers();
+        } else if let Err(error) = monitor.drm.with_compositor(|drm| drm.clear()) {
+            warn!("a monitor stays on: {error}");
         }
     }
 
@@ -637,12 +669,18 @@ impl Jelly {
         });
         info!("{name}: {} refresh rate", if vrr { "variable" } else { "fixed" });
         let id = self.add_screen(output);
-        if let Some(screen) = self.screens.iter_mut().find(|screen| screen.id == id) {
+        if let Some(screen) = self.screens.iter_mut().chain(&mut self.off).find(|s| s.id == id) {
             screen.near = near;
             screen.vrr_supported = vrr;
         }
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
-            card.monitors.insert(crtc, Monitor { id, drm, vrr, reset: false });
+            let modes = progressive.copied().collect();
+            let monitor = Monitor { id, drm, vrr, reset: false, modes };
+            card.monitors.insert(crtc, monitor);
+        }
+        // The config may want it off: it was not there to turn off before.
+        if self.off.iter().any(|screen| screen.id == id) {
+            self.backend.set_on(id, false);
         }
         if self.dark {
             // It joins the others, until someone is there.
