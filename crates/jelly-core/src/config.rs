@@ -11,6 +11,7 @@ use toml::Spanned;
 
 use crate::desktop::{Action, Adjust};
 use crate::dwindle::Direction;
+use crate::outputs::{Lid, OutputConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -223,6 +224,11 @@ pub struct Config {
     pub hot_corner: bool,
     /// Warmer colours in the evening and at night.
     pub night_light: bool,
+    /// When night starts and ends, in minutes after midnight.
+    pub night_from: u32,
+    pub night_to: u32,
+    /// How warm the night is, in kelvin.
+    pub night_kelvin: u32,
     /// Commands that run when the session starts.
     pub startup: Vec<String>,
     /// Apps that float, by app id or title, with `*` for any text. Added to
@@ -235,9 +241,12 @@ pub struct Config {
     pub touchpad: Touchpad,
     pub display: Display,
     pub idle: Idle,
+    /// What closing the laptop's lid does.
+    pub lid: Lid,
     /// The feel of the drops that come out of the island.
     pub goo: crate::goo::GooTuning,
     scale: BTreeMap<String, f64>,
+    output: BTreeMap<String, OutputConfig>,
     keys: BTreeMap<Chord, Binding>,
 }
 
@@ -265,6 +274,10 @@ struct File {
     centre: bool,
     hot_corner: bool,
     night_light: bool,
+    /// Like "20:00".
+    night_light_from: String,
+    night_light_to: String,
+    night_light_kelvin: u32,
     startup: Vec<String>,
     float: Vec<String>,
     gpu: Option<PathBuf>,
@@ -272,9 +285,12 @@ struct File {
     touchpad: Touchpad,
     display: Display,
     idle: Idle,
+    lid: Lid,
     goo: crate::goo::GooTuning,
     /// By the name of the monitor.
     scale: BTreeMap<String, f64>,
+    /// By make, model and serial, or make and model, or the name.
+    output: BTreeMap<String, OutputConfig>,
     keys: BTreeMap<Spanned<String>, Spanned<String>>,
 }
 
@@ -294,6 +310,9 @@ impl Default for File {
             centre: true,
             hot_corner: true,
             night_light: false,
+            night_light_from: "20:00".into(),
+            night_light_to: "07:00".into(),
+            night_light_kelvin: 3400,
             startup: Vec::new(),
             float: Vec::new(),
             gpu: None,
@@ -301,8 +320,10 @@ impl Default for File {
             touchpad: Touchpad::default(),
             display: Display::default(),
             idle: Idle::default(),
+            lid: Lid::default(),
             goo: Default::default(),
             scale: BTreeMap::new(),
+            output: BTreeMap::new(),
             keys: BTreeMap::new(),
         }
     }
@@ -516,6 +537,9 @@ impl Config {
             centre: file.centre,
             hot_corner: file.hot_corner,
             night_light: file.night_light,
+            night_from: time(&file.night_light_from)?,
+            night_to: time(&file.night_light_to)?,
+            night_kelvin: file.night_light_kelvin.clamp(1000, crate::night::PLAIN),
             startup: file.startup,
             float: file.float,
             gpu: file.gpu,
@@ -527,17 +551,26 @@ impl Config {
             touchpad: file.touchpad,
             display: file.display,
             idle: file.idle,
+            lid: file.lid,
             goo: file.goo.clamped(),
             scale: file.scale,
+            output: file.output,
             keys,
         })
     }
 
-    /// How much larger everything is on a monitor.
+    /// How much larger everything is on a monitor, by `[scale]` alone.
     pub fn scale(&self, monitor: &str) -> f64 {
-        let scale = self.scale.get(monitor).copied().unwrap_or(1.0);
-        // Apps count in 120ths.
-        if scale.is_finite() { (scale.clamp(0.5, 4.0) * 120.0).round() / 120.0 } else { 1.0 }
+        clamp_scale(self.scale.get(monitor).copied().unwrap_or(1.0))
+    }
+
+    /// The `[output]` section for a monitor, by the most exact key there is,
+    /// with its scale from `[scale]` if it has none.
+    pub fn output(&self, make: &str, model: &str, serial: &str, connector: &str) -> OutputConfig {
+        let keys = crate::outputs::keys(make, model, serial, connector);
+        let found = keys.iter().find_map(|key| self.output.get(key)).cloned().unwrap_or_default();
+        let scale = found.scale.map_or_else(|| self.scale(connector), clamp_scale);
+        OutputConfig { scale: Some(scale), ..found }
     }
 
     pub fn action(&self, chord: Chord) -> Option<&Action> {
@@ -622,6 +655,17 @@ impl Config {
         list.push(("Ctrl+Alt+F1".into(), "back to another session"));
         list
     }
+}
+
+fn time(text: &str) -> Result<u32, ConfigError> {
+    crate::night::parse_time(text)
+        .ok_or_else(|| ConfigError(format!("`{text}` is not a time like 20:00")))
+}
+
+/// A scale apps can use: 0.5 to 4, in 120ths.
+pub fn clamp_scale(scale: f64) -> f64 {
+    // Apps count in 120ths.
+    if scale.is_finite() { (scale.clamp(0.5, 4.0) * 120.0).round() / 120.0 } else { 1.0 }
 }
 
 fn color(text: &str) -> Option<[u8; 3]> {
@@ -873,6 +917,45 @@ mod tests {
         assert_eq!(config.scale("eDP-1"), 1.25);
         assert_eq!((config.scale("DP-1"), config.scale("bad")), (1.0, 1.0));
         assert_eq!(config.scale("huge"), 4.0);
+    }
+
+    #[test]
+    fn night_light_has_its_hours_and_warmth() {
+        let config = parse("").unwrap();
+        assert_eq!((config.night_from, config.night_to, config.night_kelvin), (1200, 420, 3400));
+        let config = parse("night_light_from = '22:30'\nnight_light_kelvin = 500\n").unwrap();
+        assert_eq!((config.night_from, config.night_kelvin), (1350, 1000));
+        assert!(parse("night_light_to = 'dawn'").unwrap_err().to_string().contains("not a time"));
+    }
+
+    #[test]
+    fn monitors_are_set_by_their_most_exact_name() {
+        let text = "[scale]\neDP-1 = 1.5\n\
+            [output.'Dell U2720Q']\nmode = '3840x2160@60'\n\
+            [output.'Dell U2720Q ABC']\nposition = [0, -1080]\ntransform = '90'\n\
+            [output.DP-2]\nenabled = false\nscale = 2\n[output.eDP-1]\nprimary = true\n";
+        let config = parse(text).unwrap();
+        let by_serial = config.output("Dell", "U2720Q", "ABC", "DP-2");
+        assert_eq!(by_serial.position, Some([0, -1080]));
+        assert_eq!(by_serial.transform, Some(crate::outputs::Transform::R90));
+        assert_eq!((by_serial.mode, by_serial.enabled), (None, None), "sections do not mix");
+        let by_model = config.output("Dell", "U2720Q", "XYZ", "DP-2");
+        assert!(matches!(
+            by_model.mode,
+            Some(crate::outputs::WantedMode::Size { width: 3840, .. })
+        ));
+        let by_name = config.output("Other", "Thing", "", "DP-2");
+        assert_eq!((by_name.enabled, by_name.scale), (Some(false), Some(2.0)));
+        // [scale] still counts where [output] says nothing of it.
+        let panel = config.output("Unknown", "Unknown", "Unknown", "eDP-1");
+        assert_eq!((panel.scale, panel.primary), (Some(1.5), true));
+        assert_eq!(
+            config.output("", "", "", "HDMI-A-1"),
+            OutputConfig { scale: Some(1.0), ..OutputConfig::default() }
+        );
+        let error = parse("[output.x]\nmode = 'fast'\n").unwrap_err().to_string();
+        assert!(error.contains("not a mode"), "{error}");
+        assert!(parse("[output.x]\nrotate = 90\n").is_err());
     }
 
     #[test]

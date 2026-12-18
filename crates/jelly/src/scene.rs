@@ -231,6 +231,11 @@ impl Jelly {
             size: place.size,
             scale: output.current_scale().fractional_scale(),
         };
+        // Over everything, even the lock: settings being tried must be
+        // answerable on whichever monitor still shows something.
+        if let Some(prompt) = self.trial_prompt() {
+            self.add_prompt(&mut p, id, &prompt);
+        }
         if self.lock.is_some() {
             self.add_lock(&mut p, &output, id);
             let scene = p.scene;
@@ -541,6 +546,27 @@ impl Jelly {
                 None
             }
         }
+    }
+
+    /// The question while monitor settings are tried, on a dark band across
+    /// the middle. Plain, so it shows whatever glass can do right now.
+    fn add_prompt(&mut self, p: &mut Painter, id: OutputId, text: &str) {
+        let (w, h) = (p.size.w as f32, p.size.h as f32);
+        let width = (p.width(text, KEY_TEXT) as f32).min(w - 48.0);
+        let x = p.corner.x as f32 + (w - width) / 2.0;
+        let y = p.corner.y as f32 + h / 2.0;
+        p.text(text, KEY_TEXT, TEXT, (x, y), width as i32, 1.0);
+        let band = Rect { x: x - 24.0, y: y - 26.0, w: width + 48.0, h: 52.0 };
+        let band = p.rect(band).to_i32_round();
+        // Workspaces are numbered from 1 and the deck has the last key.
+        let [back, _] =
+            self.cell_ids.entry((id, u8::MAX - 1)).or_insert_with(|| [Id::new(), Id::new()]);
+        let version = CommitCounter::from(text.len());
+        let dark = [0.02, 0.03, 0.05, 0.92];
+        p.scene.push(
+            SolidColorRenderElement::new(back.clone(), band, version, dark, Kind::Unspecified)
+                .into(),
+        );
     }
 
     /// Shade over everything under the deck, so it reads as a layer above.

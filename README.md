@@ -166,7 +166,9 @@ find; Ctrl+H shows hidden files.
 ## Night light
 
 On in Settings → Display, or `night_light = true` in `config.toml`: from
-20:00 to 7:00 the screens get warmer.
+20:00 to 7:00 the screens get warmer. `night_light_from`, `night_light_to`
+and `night_light_kelvin` (3400 by default, 6500 is plain) change that; the
+same time for both means never.
 
 ## The master in the middle
 
@@ -239,6 +241,12 @@ launcher = "rofi -show drun"
 startup = []           # commands that run when the session starts
 float = []             # more apps that float, by app id or title, * for any text: ["float-me", "*.exe"]
 # gpu = "/dev/dri/card1"
+night_light = false
+night_light_from = "20:00"
+night_light_to = "07:00"
+night_light_kelvin = 3400
+lid = "suspend"        # the lid closed, alone: "lock", "off" or "nothing" instead.
+                       # Beside another monitor the panel turns off, unless "nothing"
 
 [idle]                 # minutes, 0 is never
 screen_off_after = 10
@@ -258,6 +266,16 @@ natural_scroll = true
 
 [scale]                # by the name of the monitor, see `jelly msg outputs`
 # "eDP-1" = 1.5
+
+# One monitor, by "make model serial", "make model" or its name, the most
+# exact first. See `jelly msg outputs` for what each one says it is.
+# [output."eDP-1"]
+# mode = "2560x1440@165"   # or "2560x1440" for the fastest, or "preferred"
+# scale = 1.5
+# position = [0, 0]        # left out: to the right of the others
+# transform = "normal"     # 90, 180, 270, flipped, flipped-90, ...
+# vrr = true
+# primary = true           # where the bar goes when only one has it
 
 [display]              # turn one off if the graphics driver acts up
 direct = true

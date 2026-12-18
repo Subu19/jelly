@@ -100,6 +100,8 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                     level: None,
                     text: if on { "caps lock on" } else { "caps lock off" }.into(),
                 }),
+                // For the display settings, once they listen.
+                Ok(Ok(Event::OutputsKept(_))) => continue,
                 Ok(Err(error)) => {
                     log::warn!("did not understand the compositor: {error}");
                     continue;
