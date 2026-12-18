@@ -247,21 +247,19 @@ pub const CENTRE_SIZE: f32 = 250.0;
 pub struct CentreView {
     model: Entity<Model>,
     _seen: Subscription,
-    _heard: Subscription,
 }
 
 impl CentreView {
     pub fn new(model: Entity<Model>, _monitor: String, cx: &mut Context<Self>) -> Self {
+        // The music shows in the master's glass itself, not here.
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        let heard = cx.observe(&model.read(cx).audio.clone(), |_, _, cx| cx.notify());
-        CentreView { model, _seen: seen, _heard: heard }
+        CentreView { model, _seen: seen }
     }
 }
 
 impl Render for CentreView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
-        let levels = model.audio.read(cx).0;
         let accent = color(model.state.accent);
         let date = chrono::Local::now().format("%A %-d %B").to_string();
         let requests = model.requests.clone();
@@ -271,15 +269,8 @@ impl Render for CentreView {
             .font_weight(FontWeight::LIGHT)
             .child(model.clock.clone());
         let playing = model.track.as_ref().filter(|track| track.playing).map(|track| {
-            let words =
-                div().max_w(px(150.0)).truncate().child(SharedString::from(track.title.clone()));
-            div()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .text_color(accent)
-                .child(crate::theme::meter(levels, accent, 14.0))
-                .child(words)
+            let title = SharedString::from(track.title.clone());
+            div().max_w(px(150.0)).truncate().text_color(accent).child(title)
         });
         let hint =
             div().text_size(px(12.0)).text_color(quiet().opacity(0.7)).child("type to search");

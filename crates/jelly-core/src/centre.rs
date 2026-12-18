@@ -20,6 +20,12 @@ const DROP_FUSE: f32 = 30.0;
 /// How the shapes follow the music: quick enough to feel every beat, critically
 /// damped so a level never rings, and smooth at any frame rate.
 const FOLLOW: Tuning = Tuning { response: 0.12, damping: 1.0 };
+/// How far the music moves the master at full level: the bass swells it by
+/// this share, the mids stretch it by this share, the treble ripples its
+/// outline by these pixels.
+const BASS_SWELL: f32 = 0.12;
+const MID_SLOSH: f32 = 0.06;
+const TREBLE_RIPPLE: f32 = 2.0;
 /// Seconds without a beat after which the music counts as stopped. The shell
 /// sends one about every 33 ms, so this is long enough to miss none.
 const SILENT: f32 = 0.35;
@@ -250,11 +256,18 @@ impl Centre {
         }
         let mut master = self.master.shape();
         let t = self.time;
-        // Breathing: a slow swell, and the bass pushes it out.
-        let breath =
-            1.0 + (0.035 * (t * 1.3).sin() + 0.12 * self.level[0].value.clamp(0.0, 1.0)) * self.out;
+        // It is the music's picture itself, as liquid: the bass swells it,
+        // the mids slosh it along the way the drops turn, the treble ripples
+        // its outline, and each drop below dances to its own band. All of
+        // it on the springs of `level`, and as far out as the drops are.
+        let [bass, mid, _, treble] = self.level.map(|l| l.value.clamp(0.0, 1.0));
+        let breath = 1.0 + (0.035 * (t * 1.3).sin() + BASS_SWELL * bass) * self.out;
         master.half = master.half.map(|h| h * breath);
         master.radius *= breath;
+        let (slosh, turn) = (MID_SLOSH * mid * self.out, t * 0.32);
+        master.stretch[0] += turn.cos() * slosh;
+        master.stretch[1] += turn.sin() * slosh;
+        master.wobble += TREBLE_RIPPLE * treble * self.out;
         let r = master.half[0].min(master.half[1]);
         let mut shapes = vec![master];
         let ease = self.out * self.out * (3.0 - 2.0 * self.out);
@@ -493,6 +506,45 @@ mod tests {
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 30.0);
         centre
+    }
+
+    #[test]
+    fn the_music_moves_it_within_bounds_and_silence_gives_back_its_idle_shape() {
+        // The same centre without music, poked at the same moments.
+        let (mut loud, mut calm) = (asleep(), asleep());
+        loud.hear([1.0; 4]);
+        calm.poke();
+        let mut moved = 0f32;
+        for _ in 0..(0.5 / DT) as usize {
+            loud.hear([1.0; 4]);
+            loud.step(DT);
+            calm.step(DT);
+            let (a, b) = (loud.shapes(), calm.shapes());
+            assert!(a[0].half[0] <= b[0].half[0] + MIDDLE.w / 2.0 * BASS_SWELL + 0.01);
+            let stretch = a[0].stretch[0].hypot(a[0].stretch[1]);
+            assert!(stretch <= MID_SLOSH + 0.01 && a[0].wobble <= TREBLE_RIPPLE + 0.01);
+            moved = moved.max((a[0].half[0] - b[0].half[0]).abs()).max(stretch);
+            for drop in &a[1..] {
+                let [x, y] = drop.center;
+                let [cx, cy] = a[0].center;
+                assert!((x - cx).hypot(y - cy) < 300.0 && drop.half[0] < 2.0 * DROP_RADIUS);
+            }
+        }
+        assert!(moved > 5.0, "the music shows: {moved}");
+        run(&mut loud, 1.0);
+        run(&mut calm, 1.0);
+        assert_eq!(loud.shapes(), calm.shapes(), "silent, it is its idle self again");
+    }
+
+    #[test]
+    fn music_does_not_move_it_while_a_panel_holds_it() {
+        let mut centre = asleep();
+        centre.hold();
+        run(&mut centre, 1.0);
+        centre.hear([1.0; 4]);
+        run(&mut centre, 0.2);
+        assert!(centre.shapes().is_empty(), "nothing of it shows");
+        assert!(!centre.step(DT), "and nothing to draw");
     }
 
     #[test]
