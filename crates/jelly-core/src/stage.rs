@@ -81,7 +81,8 @@ struct Actor {
     target: Rect,
     radius: Spring,
     alpha: Fade,
-    /// 1: its content, 0: its title strip.
+    /// 1: its content, 0: its title strip. Cards in the deck are always
+    /// whole.
     content: Fade,
     /// 1 while it has the keys.
     focus: Fade,
@@ -114,6 +115,9 @@ pub struct Shown {
     pub size: (f32, f32),
     pub alpha: f32,
     pub content: f32,
+    /// A card behind the one in front is drawn only above this line, where
+    /// it shows.
+    pub above: Option<f32>,
     pub focus: f32,
     /// Neither the window nor what it stands on moves.
     pub at_rest: bool,
@@ -395,7 +399,7 @@ impl Stage {
             actor.role = place.role;
             actor.target = real(place.rect);
             actor.alpha.target = 1.0;
-            let whole = place.drawn_in_full() || actor.via.is_some();
+            let whole = place.drawn_in_full() || home == Home::Deck;
             actor.content.target = f32::from(u8::from(whole));
             actor.focus.target = f32::from(u8::from(focused == Some(place.window)));
             self.actors.push(actor);
@@ -671,7 +675,6 @@ impl Stage {
                 Some(via) if distance(actor.rect.rect(), via) > 40.0 => via,
                 Some(_) => {
                     actor.via = None;
-                    actor.content.target = 0.0;
                     actor.target
                 }
                 None => actor.target,
@@ -735,6 +738,11 @@ impl Stage {
         let Some((area, _)) = desktop.areas(output) else { return Vec::new() };
         let area = real(area);
         let here = self.actors.iter().filter(|actor| actor.output == output);
+        // The card in front, as it is now; one that is put away still
+        // covers the others on its way.
+        let cards = here.clone().filter(|a| a.role == Role::DeckCard && !a.closing);
+        let front = cards.clone().rfind(|a| a.alpha.target > 0.0).or(cards.last());
+        let front = front.map(|a| a.rect.rect().y);
         let mut shown: Vec<Shown> = here
             .filter_map(|actor| {
                 let view = self.view(output, actor.home, area);
@@ -755,6 +763,9 @@ impl Stage {
                     size: (actor.target.w, actor.target.h),
                     alpha,
                     content: actor.content.get(),
+                    above: front.filter(|_| {
+                        matches!(actor.role, Role::DeckEdge { .. }) && actor.via.is_none()
+                    }),
                     focus: actor.focus.get(),
                     at_rest: !self.moving_on(output),
                 })
@@ -1222,6 +1233,26 @@ mod tests {
         play.rest();
         assert_eq!(play.stage.deck_shown(A), 0.0);
         assert!(!play.stage.moving_on(A));
+    }
+
+    #[test]
+    fn cards_behind_are_whole_and_show_above_the_front_one() {
+        let mut play = Play::new(3);
+        for _ in 0..3 {
+            play.act(Action::DeckMove);
+        }
+        play.act(Action::Deck);
+        play.rest();
+        let shown = play.shown();
+        let front = *shown.last().unwrap();
+        assert_eq!((front.role, front.above), (Role::DeckCard, None));
+        let behind: Vec<_> = shown.iter().filter(|s| s.home == Home::Deck).collect();
+        assert_eq!(behind.len(), 3);
+        for s in &behind[..2] {
+            assert!(matches!(s.role, Role::DeckEdge { .. }));
+            assert_eq!((s.content, s.above), (1.0, Some(front.rect.y)), "{s:?}");
+            assert!(s.rect.y < front.rect.y);
+        }
     }
 
     #[test]

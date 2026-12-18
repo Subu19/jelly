@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::dwindle::{Direction, Dwindle, WindowId};
-use crate::geom::IRect;
+use crate::geom::{IRect, Rect};
 use crate::stack::Stack;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -96,7 +96,7 @@ pub enum Role {
     },
     Float,
     DeckCard,
-    /// The title strip of a card further down in the deck.
+    /// A card further down in the deck, see [`card_behind`].
     DeckEdge {
         depth: u8,
     },
@@ -312,6 +312,14 @@ fn edges(top: IRect, behind: Vec<WindowId>) -> impl Iterator<Item = (WindowId, I
         let rect = IRect { x: top.x + (top.w - w) / 2, y: top.y - depth * EDGE, w, h: EDGE };
         (id, rect, depth as u8)
     })
+}
+
+/// Where the card `depth` places down in the deck lies: the card in front,
+/// smaller about its centre, raised so its top shows above that card.
+pub fn card_behind(front: Rect, depth: f32) -> Rect {
+    let by = 1.0 - 0.05 * depth;
+    let (w, h) = (front.w * by, front.h * by);
+    Rect { x: front.x + (front.w - w) / 2.0, y: front.y - depth * EDGE as f32, w, h }
 }
 
 impl Desktop {
@@ -1205,9 +1213,18 @@ impl Desktop {
             out.push(Placement { window, output: output.id, rect, role });
         };
         let rect = self.card_rect(top, output.usable);
-        let behind = self.deck.iter().skip(1).take(MAX_EDGES as usize).collect();
-        for (id, rect, depth) in edges(rect, behind) {
-            add(id, rect, Role::DeckEdge { depth });
+        let front = Rect { x: rect.x as f32, y: rect.y as f32, w: rect.w as f32, h: rect.h as f32 };
+        let behind: Vec<_> = self.deck.iter().skip(1).take(MAX_EDGES as usize).collect();
+        for (at, id) in behind.into_iter().enumerate().rev() {
+            let depth = at as u8 + 1;
+            let r = card_behind(front, depth.into());
+            let r = IRect {
+                x: r.x.round() as i32,
+                y: r.y as i32,
+                w: r.w.round() as i32,
+                h: r.h.round() as i32,
+            };
+            add(id, r, Role::DeckEdge { depth });
         }
         add(top, rect, Role::DeckCard);
         for id in &self.deck_history {
@@ -1288,11 +1305,20 @@ mod tests {
             assert_eq!(d.focused(), Some(w(top)));
             assert_eq!(place(&d, top).unwrap().role, Role::DeckCard);
         }
-        // Two cards peek out behind the top one.
+        // Two whole cards peek out behind the top one, each a little
+        // smaller, with the shape of the top one.
         assert_eq!(place(&d, 3).unwrap().role, Role::DeckEdge { depth: 1 });
         assert_eq!(place(&d, 1).unwrap().role, Role::DeckEdge { depth: 2 });
-        let (top, edge) = (place(&d, 2).unwrap().rect, place(&d, 3).unwrap().rect);
-        assert!(edge.bottom() == top.y && edge.w < top.w && edge.h == EDGE);
+        let top = place(&d, 2).unwrap().rect;
+        for (id, depth) in [(3, 1), (1, 2)] {
+            let edge = place(&d, id).unwrap().rect;
+            assert_eq!(edge.y, top.y - depth * EDGE, "{edge:?}");
+            let by = 1.0 - 0.05 * depth as f32;
+            assert!((edge.w as f32 - top.w as f32 * by).abs() <= 1.0, "{edge:?} {top:?}");
+            assert!((edge.h as f32 - top.h as f32 * by).abs() <= 1.0, "{edge:?} {top:?}");
+            assert!((edge.x + edge.w / 2 - top.x - top.w / 2).abs() <= 1, "centred: {edge:?}");
+            assert!(edge.bottom() < top.bottom(), "only its top shows");
+        }
         // The card is drawn last, above the tiles.
         assert_eq!(d.placements().last().unwrap().window, w(2));
     }
