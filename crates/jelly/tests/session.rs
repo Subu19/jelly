@@ -13,6 +13,7 @@ use common::{App, SUPER, Session, code, idle, read_all, wait};
 use jelly_core::{
     desktop::Adjust,
     ipc::{Event, Panel, Reply, Request},
+    outputs::Transform,
 };
 
 const RED: [u8; 3] = [200, 60, 60];
@@ -1117,6 +1118,34 @@ fn monitors_can_be_scaled() {
     assert_ne!(shot.at(4, 4), RED);
     std::fs::write(s.dir.join("config.toml"), "look = 'minimal'").unwrap();
     wait(&mut [&mut app], || s.window("one").size == [1584, 884]);
+}
+
+#[test]
+fn monitors_say_what_they_are_and_how_they_are_set() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    s.monitor("desk", Some((2560, 1440)));
+    let outputs = s.outputs();
+    let (first, desk) = (&outputs[0].details, &outputs[1].details);
+    assert_eq!(
+        (desk.make.as_str(), desk.model.as_str(), desk.serial.as_str()),
+        ("Jelly", "desk", "")
+    );
+    let sizes: Vec<_> = desk.modes.iter().map(|m| (m.width, m.height, m.refresh)).collect();
+    assert_eq!(sizes, [(2560, 1440, 60_000), (1280, 720, 30_000)]);
+    assert!(desk.modes[0].preferred && !desk.modes[1].preferred);
+    assert_eq!(desk.mode, Some(desk.modes[0]));
+    assert_eq!((desk.position, desk.scale, desk.transform), ([1600, 0], 1.0, Transform::Normal));
+    assert!(desk.enabled && first.enabled && !desk.builtin && !desk.vrr_supported);
+    assert!(first.primary && !desk.primary);
+    // The shell hears the same.
+    loop {
+        let Event::State(state) = event(&mut shell) else { continue };
+        if state.monitors.len() == 2 {
+            assert_eq!(&state.monitors[1].details, desk);
+            break;
+        }
+    }
 }
 
 // The shell

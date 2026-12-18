@@ -16,6 +16,8 @@ use jelly_core::{
     desktop::{Action, Desktop, OutputId, Placement},
     dwindle::WindowId,
     geom::IRect,
+    ipc::MonitorDetails,
+    outputs::{self, ModeInfo},
     stage::{Stage, Style},
 };
 use jelly_glass::GpuTimer;
@@ -44,7 +46,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Clock, Logical, Monotonic, Point, Rectangle, Size},
+    utils::{Clock, Logical, Monotonic, Point, Rectangle, Size, Transform},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
@@ -157,6 +159,8 @@ pub struct Screen {
     pub shifting: bool,
     /// What apps should draw to so this monitor can show it directly.
     pub near: Option<DmabufFeedback>,
+    /// Its refresh rate can follow a fullscreen app.
+    pub vrr_supported: bool,
 }
 
 impl Screen {
@@ -164,6 +168,36 @@ impl Screen {
     pub fn is_stuck(&self) -> bool {
         let since = self.flip_since.or(self.failing_since);
         since.is_some_and(|since| since.elapsed() > Duration::from_secs(5))
+    }
+
+    /// What it is and how it is set, as told to `jelly msg` and the shell.
+    pub fn details(&self, config: &Config, primary: bool) -> MonitorDetails {
+        let properties = self.output.physical_properties();
+        let known = |text: String| if text == "Unknown" { String::new() } else { text };
+        let preferred = self.output.preferred_mode();
+        let info = |mode: smithay::output::Mode| ModeInfo {
+            width: mode.size.w,
+            height: mode.size.h,
+            refresh: mode.refresh,
+            preferred: Some(mode) == preferred,
+        };
+        let place = self.output.current_location();
+        MonitorDetails {
+            make: known(properties.make),
+            model: known(properties.model),
+            serial: known(properties.serial_number),
+            size_mm: [properties.size.w, properties.size.h],
+            modes: self.output.modes().into_iter().map(info).collect(),
+            mode: self.output.current_mode().map(info),
+            scale: self.output.current_scale().fractional_scale(),
+            transform: from_transform(self.output.current_transform()),
+            position: [place.x, place.y],
+            vrr_supported: self.vrr_supported,
+            vrr: self.vrr_supported && config.display.vrr,
+            enabled: true,
+            builtin: ["eDP-", "LVDS-", "DSI-"].iter().any(|p| self.output.name().starts_with(p)),
+            primary,
+        }
     }
 
     pub fn area(&self) -> Rectangle<i32, Logical> {
@@ -345,6 +379,20 @@ pub fn key_number(name: &str) -> Option<u32> {
 /// Not from inside a sandbox.
 fn trusted(client: &Client) -> bool {
     client.get_data::<ClientState>().is_none_or(|state| state.sandbox.is_none())
+}
+
+pub fn from_transform(transform: Transform) -> outputs::Transform {
+    use outputs::Transform as T;
+    match transform {
+        Transform::Normal => T::Normal,
+        Transform::_90 => T::R90,
+        Transform::_180 => T::R180,
+        Transform::_270 => T::R270,
+        Transform::Flipped => T::Flipped,
+        Transform::Flipped90 => T::Flipped90,
+        Transform::Flipped180 => T::Flipped180,
+        Transform::Flipped270 => T::Flipped270,
+    }
 }
 
 pub fn rect(area: Rectangle<i32, Logical>) -> IRect {
@@ -549,6 +597,12 @@ impl Jelly {
 
     // Monitors
 
+    /// The monitor the bar and island are meant for when only one has them:
+    /// the first one.
+    pub fn is_primary(&self, id: OutputId) -> bool {
+        self.screens.first().is_some_and(|screen| screen.id == id)
+    }
+
     pub fn add_screen(&mut self, output: Output) -> OutputId {
         self.next_id += 1;
         let id = OutputId(self.next_id);
@@ -572,6 +626,7 @@ impl Jelly {
             moving: false,
             shifting: false,
             near: None,
+            vrr_supported: false,
         });
         let area = rect(self.screens.last().expect("just added").area());
         self.desktop.output_added(id, &name, area);

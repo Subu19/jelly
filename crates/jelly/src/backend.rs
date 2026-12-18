@@ -143,7 +143,10 @@ impl Headless {
     }
 
     pub fn plug(jelly: &mut Jelly, name: &str, size: (i32, i32)) {
-        jelly.add_screen(output(name, size.into(), Transform::Normal));
+        let output = output(name, size.into(), Transform::Normal);
+        // A second way to drive it, for tests that change modes.
+        output.add_mode(Mode { size: (size.0 / 2, size.1 / 2).into(), refresh: 30_000 });
+        jelly.add_screen(output);
     }
 
     fn draw(&mut self, screen: &Screen, scene: &[Scene], feedback: Feedback) -> Res<Drawn> {

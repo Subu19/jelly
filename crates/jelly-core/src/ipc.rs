@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::{Action, Adjust};
+use crate::outputs::{ModeInfo, Transform};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
@@ -129,6 +130,35 @@ pub struct OutputInfo {
     /// Glass on it is drawn at its best right now.
     #[serde(default)]
     pub full_glass: bool,
+    #[serde(flatten)]
+    pub details: MonitorDetails,
+}
+
+/// What a monitor is and how it is set, for the display settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorDetails {
+    /// From the monitor itself; empty when it does not say.
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    /// Width and height of the picture in millimetres, 0 when unknown.
+    pub size_mm: [i32; 2],
+    pub modes: Vec<ModeInfo>,
+    pub mode: Option<ModeInfo>,
+    pub scale: f64,
+    pub transform: Transform,
+    /// The top left corner, in logical pixels.
+    pub position: [i32; 2],
+    /// Its refresh rate can follow a fullscreen app.
+    pub vrr_supported: bool,
+    /// And it is allowed to.
+    pub vrr: bool,
+    pub enabled: bool,
+    /// The laptop's own panel.
+    pub builtin: bool,
+    /// The one the bar and island are meant for, when only one has them.
+    pub primary: bool,
 }
 
 /// What the shell shows and does.
@@ -190,6 +220,8 @@ pub struct MonitorState {
     pub width: f32,
     #[serde(default)]
     pub height: f32,
+    #[serde(flatten)]
+    pub details: MonitorDetails,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

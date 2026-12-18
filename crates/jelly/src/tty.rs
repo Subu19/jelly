@@ -583,6 +583,9 @@ impl Jelly {
             serial_number: detail(details.as_ref().and_then(|d| d.serial())),
         };
         let output = Output::new(name.clone(), properties);
+        for mode in modes.iter().filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE)) {
+            output.add_mode(Mode::from(*mode));
+        }
         output.set_preferred(Mode::from(*first));
         let mut attempt = Err("no mode was tried".to_string());
         for drm_mode in choices {
@@ -627,6 +630,7 @@ impl Jelly {
         let id = self.add_screen(output);
         if let Some(screen) = self.screens.iter_mut().find(|screen| screen.id == id) {
             screen.near = near;
+            screen.vrr_supported = vrr;
         }
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
             card.monitors.insert(crtc, Monitor { id, drm, vrr, reset: false });

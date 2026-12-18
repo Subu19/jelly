@@ -300,6 +300,7 @@ impl Jelly {
                 refresh: screen.output.current_mode().map_or(0, |mode| mode.refresh),
                 covered: screen.covered,
                 full_glass: self.rung(screen.id) == jelly_glass::Rung::Full,
+                details: screen.details(&self.config, self.is_primary(screen.id)),
             }
         };
         self.screens.iter().map(info).collect()
