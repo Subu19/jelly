@@ -27,7 +27,7 @@ pub enum Act {
     Notice(u32),
     Lock,
     LogOut,
-    /// Opens the settings sheet on this page.
+    /// Opens Settings on this page.
     Settings(usize),
     /// Flips a switch of the settings, by its label.
     Flip(&'static str),
@@ -435,9 +435,9 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(switch(doc, "The master in the middle", "On an empty workspace"));
             lines.push(switch(doc, "Hot corner", "Top left opens the overview"));
         }
-        1 => lines = wifi(world.radios),
-        2 => lines = bluetooth(world.radios),
-        3 => lines = sound(world.system),
+        1 => lines = own(wifi(world.radios)),
+        2 => lines = own(bluetooth(world.radios)),
+        3 => lines = own(sound(world.system)),
         4 => {
             if let Some(level) = world.system.brightness {
                 lines.push(label_line("Brightness"));
@@ -478,7 +478,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         }
         6 => {
             lines.extend(
-                power(world.system, world.battery)
+                own(power(world.system, world.battery))
                     .into_iter()
                     .filter(|l| !matches!(l, Line::Buttons(_))),
             );
@@ -506,6 +506,61 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         }
     }
     lines
+}
+
+/// A panel's lines inside Settings: without the way to Settings.
+fn own(mut lines: Vec<Line>) -> Vec<Line> {
+    lines.retain(|l| !matches!(l, Line::Row { act: Some(Act::Settings(_)), .. }));
+    if lines.last() == Some(&Line::Sep) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Letters and digits only, small: "wifi" finds "Wi-Fi".
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// What the words typed find on every page, each page's name over what it
+/// found there. A label finds the control under it.
+pub fn search<'a>(pages: impl Iterator<Item = (&'a str, Vec<Line>)>, query: &str) -> Vec<Line> {
+    let query = plain(query);
+    let hit = |text: &str| plain(text).contains(&query);
+    let mut found = Vec::new();
+    for (name, lines) in pages {
+        let mut here = Vec::new();
+        let mut at = 0;
+        while at < lines.len() {
+            match &lines[at] {
+                Line::Label(text) if hit(text) => {
+                    here.push(lines[at].clone());
+                    if let Some(next) = lines.get(at + 1).filter(|l| l.stops() > 0) {
+                        here.push(next.clone());
+                        at += 1;
+                    }
+                }
+                Line::Row { title, about, .. } if hit(title) || hit(about) => {
+                    here.push(lines[at].clone())
+                }
+                Line::Head { title, .. } if hit(title) => here.push(lines[at].clone()),
+                _ => {}
+            }
+            at += 1;
+        }
+        if here.is_empty() {
+            continue;
+        }
+        // The page's own heading says its name already.
+        if !matches!(here.first(), Some(Line::Head { title, .. }) if title == name) {
+            found.push(Line::Head { title: name.into(), value: None, switch: None });
+        }
+        found.extend(here);
+    }
+    if found.is_empty() {
+        found.push(Line::Note("Nothing found".into()));
+    }
+    found
 }
 
 fn capital(word: &str) -> String {
@@ -672,6 +727,49 @@ mod tests {
         let update =
             |l: &Line| matches!(l, Line::Row { act: Some(Act::Run(c)), .. } if c == "jelly-update");
         assert!(lines.iter().any(update), "an update row on About");
+    }
+
+    #[test]
+    fn search_finds_settings_on_every_page() {
+        let doc = Doc::parse("").unwrap();
+        let (radios, system) = (Radios::default(), System::default());
+        let world =
+            World { radios: &radios, system: &system, battery: None, monitor: None, about: &[] };
+        let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
+        let found = search(all(), "tap");
+        assert_eq!(found[0], Line::Head { title: "Keyboard".into(), value: None, switch: None });
+        assert!(
+            matches!(&found[1], Line::Row { title, tail: Tail::Switch(_), .. } if title == "Tap to click")
+        );
+        assert_eq!(found.len(), 2, "{found:?}");
+        // A label brings its control, and "wifi" finds "Wi-Fi".
+        let found = search(all(), "accent");
+        assert!(matches!(found[2], Line::Swatches { .. }), "{found:?}");
+        assert!(matches!(&search(all(), "wifi")[0], Line::Head { title, .. } if title == "Wi-Fi"));
+        assert_eq!(search(all(), "zebra"), [Line::Note("Nothing found".into())]);
+    }
+
+    #[test]
+    fn settings_has_no_way_to_itself() {
+        let doc = Doc::parse("").unwrap();
+        let radios = Radios {
+            loaded: true,
+            wifi: Some(Wifi { on: true, networks: vec![] }),
+            ..Default::default()
+        };
+        let system = System { loaded: true, ..Default::default() };
+        let world =
+            World { radios: &radios, system: &system, battery: None, monitor: None, about: &[] };
+        for page in 0..PAGES.len() {
+            let lines = settings(page, &doc, &world);
+            let link = |l: &Line| matches!(l, Line::Row { act: Some(Act::Settings(_)), .. });
+            assert!(!lines.iter().any(link), "{}", PAGES[page].1);
+        }
+        assert!(
+            wifi(&radios)
+                .iter()
+                .any(|l| matches!(l, Line::Row { act: Some(Act::Settings(1)), .. }))
+        );
     }
 
     #[test]

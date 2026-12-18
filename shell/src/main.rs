@@ -105,8 +105,6 @@ pub struct Model {
     panel_anchor: Anchor,
     drop: Option<WindowHandle<DropView>>,
     panel_opens: bool,
-    /// The page the settings sheet opens on.
-    pub settings_page: usize,
     /// What plays, in bands: only the pill and the middle watch it.
     pub audio: Entity<audio::Heard>,
     listener: audio::Listener,
@@ -119,6 +117,9 @@ pub struct Model {
     /// The Files window, and whether it is on its way.
     files: Option<WindowHandle<files::FilesView>>,
     files_opens: bool,
+    /// The Settings window, and whether it is on its way.
+    settings: Option<WindowHandle<ControlView>>,
+    settings_opens: bool,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -139,15 +140,7 @@ impl Open {
 
 /// Panels that are switches and sliders rather than a list to search.
 fn controls(panel: Panel) -> bool {
-    matches!(
-        panel,
-        Panel::Wifi
-            | Panel::Bluetooth
-            | Panel::Sound
-            | Panel::Power
-            | Panel::Notices
-            | Panel::Settings
-    )
+    matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Sound | Panel::Power | Panel::Notices)
 }
 
 /// A transparent surface at the top of the screen.
@@ -215,6 +208,8 @@ impl Model {
                 self.state = state;
                 self.keep_pills(cx);
             }
+            // Settings is a window, like Files.
+            News::Open(Panel::Settings) => return self.open_settings(None, cx),
             News::Open(panel) => return self.open_panel(panel, cx),
             News::Files => return self.open_files(cx),
             News::Adjust(what) => return self.adjust(what),
@@ -551,10 +546,10 @@ impl Model {
             let tell = self.tell.clone();
             std::thread::spawn(move || tell.unbounded_send(News::Apps(apps::load())));
         }
-        if matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Settings) {
+        if matches!(panel, Panel::Wifi | Panel::Bluetooth) {
             self.look_around();
         }
-        if matches!(panel, Panel::Sound | Panel::Power | Panel::Settings) {
+        if matches!(panel, Panel::Sound | Panel::Power) {
             system::refresh(self.tell.clone());
         }
         // Status panels hang below their icons, the rest below the master.
@@ -562,8 +557,6 @@ impl Model {
             Panel::Wifi | Panel::Bluetooth | Panel::Notices | Panel::Power | Panel::Sound => {
                 Anchor::TOP | Anchor::RIGHT
             }
-            // The settings sheet floats in the middle of the screen.
-            Panel::Settings => Anchor::empty(),
             // On an empty workspace the master is in the middle, and the
             // launcher grows out of it there.
             _ if self.state.monitors.iter().any(|m| m.focused && m.bare) => Anchor::empty(),
@@ -578,8 +571,7 @@ impl Model {
                     open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
                 }
                 Open::Controls(open) if controls(panel) => {
-                    let page = std::mem::take(&mut self.settings_page);
-                    open.update(cx, |view, window, cx| view.show(panel, page, window, cx)).is_ok()
+                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
                 }
                 _ => false,
             };
@@ -614,7 +606,7 @@ impl Model {
             let view = {
                 let model = model.clone();
                 move |window: &mut Window, cx: &mut Context<ControlView>| {
-                    ControlView::new(model, panel, window, cx)
+                    ControlView::new(model, panel, 0, window, cx)
                 }
             };
             return open(surface, cx, view, move |window, cx| {
@@ -683,6 +675,62 @@ impl Model {
                         let icon = crate::theme::icons::FOLDER;
                         let flash = Flash { icon, level: None, text: "Files did not open".into() };
                         model.hear(News::Flash(flash), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Settings is a window too, at a page if one is asked for. There is
+    /// one: asked again, it comes to the front.
+    pub fn open_settings(&mut self, page: Option<usize>, cx: &mut Context<Self>) {
+        if self.settings_opens {
+            return;
+        }
+        self.look_around();
+        system::refresh(self.tell.clone());
+        if let Some(window) = self.settings
+            && window.update(cx, |view, _, cx| page.inspect(|page| view.turn_to(*page, cx))).is_ok()
+        {
+            let shown = self.state.windows.iter().find(|w| w.app_id == controls::APP_ID);
+            if let Some(shown) = shown {
+                self.requests.send(Request::FocusWindow(shown.id));
+            }
+            return;
+        }
+        self.settings_opens = true;
+        let (model, (w, h)) = (cx.entity(), controls::SETTINGS_SIZE);
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Settings".into()),
+                    ..TitlebarOptions::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: Size::new(px(w), px(h)),
+                })),
+                kind: WindowKind::Normal,
+                app_id: Some(controls::APP_ID.into()),
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..WindowOptions::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| ControlView::new(model, Panel::Settings, page.unwrap_or(0), window, cx))
+            },
+        );
+        cx.spawn(async move |model, cx| {
+            let opened = opened.await;
+            let _ = model.update(cx, |model, cx| {
+                model.settings_opens = false;
+                match opened {
+                    Ok(window) => model.settings = Some(window),
+                    Err(error) => {
+                        log::error!("could not open Settings: {error}");
+                        let icon = crate::theme::icons::SETTINGS;
+                        let text = "Settings did not open".into();
+                        model.hear(News::Flash(Flash { icon, level: None, text }), cx);
                     }
                 }
             });
@@ -943,7 +991,8 @@ fn main() {
             files_opens: false,
             showing: None,
             panel_opens: false,
-            settings_page: 0,
+            settings: None,
+            settings_opens: false,
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

@@ -31,8 +31,11 @@ use crate::{
 };
 
 const PAD: f32 = 14.0;
-pub const SETTINGS_SIZE: (f32, f32) = (840.0, 600.0);
-const NAV: f32 = 176.0;
+/// The Settings window: a window of its own, which floats, tiles and closes
+/// like any other.
+pub const APP_ID: &str = "jelly-settings";
+pub const SETTINGS_SIZE: (f32, f32) = (880.0, 620.0);
+const NAV: f32 = 196.0;
 const NAV_STEP: f32 = 40.0;
 
 /// Kinds of glass knob, as the compositor reads them.
@@ -44,8 +47,9 @@ const PRESSED: f32 = 3.0;
 const HOVERED: f32 = 4.0;
 const HOVERED_THUMB: f32 = 5.0;
 
-/// Where the knobs of a panel are; the compositor makes them glass.
-type Knobs = Rc<RefCell<Vec<[f32; 5]>>>;
+/// Where the knobs of a panel are; the compositor makes them glass. `None`
+/// in a normal window, which has no glass knobs: there they are drawn here.
+type Knobs = Option<Rc<RefCell<Vec<[f32; 5]>>>>;
 
 /// Puts a knob where `at` says, from the bounds of what it sits in.
 fn spot(knobs: &Knobs, at: impl Fn(Bounds<Pixels>) -> [f32; 5] + 'static) -> impl IntoElement {
@@ -53,14 +57,44 @@ fn spot(knobs: &Knobs, at: impl Fn(Bounds<Pixels>) -> [f32; 5] + 'static) -> imp
     canvas(
         move |bounds, window, _| {
             let [x, y, w, h, kind] = at(bounds);
+            let Some(knobs) = &knobs else { return Some(([x, y, w, h], kind)) };
             if let Some([x, y, w, h]) = clip([x, y, w, h], seen(window)) {
                 knobs.borrow_mut().push([x, y, w, h, kind]);
             }
+            None
         },
-        |_, _, _, _| {},
+        |_, drawn, window, _| {
+            if let Some((rect, kind)) = drawn {
+                window.paint_quad(drawn_knob(rect, kind));
+            }
+        },
     )
     .absolute()
     .size_full()
+}
+
+/// A knob without the compositor's glass: frosted white for thumbs, a clear
+/// lighter capsule for what is chosen, as near the glass as flat paint gets.
+fn drawn_knob([x, y, w, h]: [f32; 4], kind: f32) -> gpui::PaintQuad {
+    // A lifted thumb grows a little, as the glass one does.
+    let grow = if kind == LIFTED { 2.0 } else { 0.0 };
+    let bounds = Bounds::new(
+        point(px(x - grow), px(y - grow)),
+        Size::new(px(w + 2.0 * grow), px(h + 2.0 * grow)),
+    );
+    let (fill, rim) = match kind {
+        k if k == THUMB => (gpui::white().opacity(0.86), gpui::black().opacity(0.14)),
+        k if k == HOVERED_THUMB || k == LIFTED => {
+            (gpui::white().opacity(0.97), gpui::black().opacity(0.14))
+        }
+        k if k == PRESSED => (gpui::white().opacity(0.3), gpui::white().opacity(0.5)),
+        k if k == HOVERED => (gpui::white().opacity(0.2), gpui::white().opacity(0.4)),
+        _ => (gpui::white().opacity(0.16), gpui::white().opacity(0.3)),
+    };
+    gpui::fill(bounds, fill)
+        .corner_radii(px((h + 2.0 * grow) / 2.0))
+        .border_widths(px(1.0))
+        .border_color(rim)
 }
 
 /// What of the window is not scrolled away, around what is drawn now.
@@ -104,9 +138,6 @@ fn height(line: &Line) -> f32 {
 
 /// The width of a status panel, and its height for what it holds.
 pub fn size(panel: Panel, lines: &[Line]) -> (f32, f32) {
-    if panel == Panel::Settings {
-        return SETTINGS_SIZE;
-    }
     let width = if panel == Panel::Notices { 380.0 } else { 350.0 };
     let tall: f32 = lines.iter().map(height).sum();
     (width, (tall + 2.0 * PAD).clamp(100.0, 620.0))
@@ -136,6 +167,12 @@ pub struct ControlView {
     panel: Panel,
     /// The page of the settings.
     page: usize,
+    /// It is the Settings window, not a panel of the island.
+    window: bool,
+    /// In Settings, the keys are on the list of pages, not on a page.
+    side: bool,
+    /// In Settings, words typed to find a setting on any page.
+    query: String,
     doc: Option<Result<Doc, String>>,
     path: Option<PathBuf>,
     /// What went wrong last.
@@ -160,7 +197,7 @@ pub struct ControlView {
     requests: crate::link::Requests,
     knobs: Knobs,
     /// What the compositor was told last.
-    sent: Knobs,
+    sent: Rc<RefCell<Vec<[f32; 5]>>>,
     about: Vec<(String, String)>,
     size: (f32, f32),
     focus: FocusHandle,
@@ -173,6 +210,7 @@ impl ControlView {
     pub fn new(
         model: Entity<Model>,
         panel: Panel,
+        page: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -186,11 +224,14 @@ impl ControlView {
             cx.notify();
         });
         let requests = model.read(cx).requests.clone();
-        let page = model.update(cx, |m, _| std::mem::take(&mut m.settings_page));
+        let own = panel == Panel::Settings;
         let mut view = ControlView {
             model,
             panel,
-            page,
+            page: page % pages::PAGES.len(),
+            window: own,
+            side: true,
+            query: String::new(),
             doc: None,
             path: None,
             note: None,
@@ -204,7 +245,7 @@ impl ControlView {
             hovering: None,
             held: HashMap::new(),
             requests,
-            knobs: Rc::default(),
+            knobs: (!own).then(Rc::default),
             sent: Rc::default(),
             about: Vec::new(),
             size: (0.0, 0.0),
@@ -217,11 +258,8 @@ impl ControlView {
     }
 
     /// Shows another panel in the same place.
-    /// The model gives `page`: this runs while the model is busy, so it
-    /// cannot be asked here.
-    pub fn show(&mut self, panel: Panel, page: usize, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn show(&mut self, panel: Panel, _: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
-        self.page = page;
         (self.stop, self.asking, self.dragging, self.keyed) = (0, None, None, false);
         self.typed.clear();
         self.held.clear();
@@ -232,16 +270,7 @@ impl ControlView {
     fn load(&mut self) {
         if self.panel == Panel::Settings && self.doc.is_none() {
             self.path = settings::config_path();
-            // Only a file that is not there counts as empty: one we cannot
-            // read would be written over by the first change.
-            let text = match self.path.as_ref().map(std::fs::read_to_string) {
-                Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
-                    Err(format!("it cannot be read: {error}"))
-                }
-                Some(Ok(text)) => Ok(text),
-                _ => Ok(String::new()),
-            };
-            self.doc = Some(text.and_then(|text| Doc::parse(&text)));
+            self.doc = Some(read(self.path.as_deref()));
             self.about = pages::about();
         }
     }
@@ -265,6 +294,11 @@ impl ControlView {
                     about: &self.about,
                 };
                 match &self.doc {
+                    Some(Ok(doc)) if !self.query.is_empty() => {
+                        let all = (0..pages::PAGES.len())
+                            .map(|page| (pages::PAGES[page].1, pages::settings(page, doc, &world)));
+                        pages::search(all, &self.query)
+                    }
                     Some(Ok(doc)) => pages::settings(self.page, doc, &world),
                     Some(Err(error)) => {
                         vec![Line::Note(format!("the config has a mistake: {error}"))]
@@ -309,7 +343,13 @@ impl ControlView {
         change: impl FnOnce(&mut Doc) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        let (Some(Ok(doc)), Some(path)) = (&mut self.doc, &self.path) else { return };
+        // Settings stays open: the file may have been edited by hand since,
+        // and that must not be written over.
+        self.doc = Some(read(self.path.as_deref()));
+        let (Some(Ok(doc)), Some(path)) = (&mut self.doc, &self.path) else {
+            self.note = self.doc.as_ref().and_then(|doc| doc.as_ref().err().cloned());
+            return cx.notify();
+        };
         self.note = change(doc).and_then(|()| doc.save(path)).err();
         cx.notify();
     }
@@ -348,17 +388,20 @@ impl ControlView {
             }
             Act::Run(command) => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Spawn(command)));
-                self.close(window);
+                if !self.window {
+                    self.close(window);
+                }
             }
             Act::Lock => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Lock));
-                self.close(window);
+                if !self.window {
+                    self.close(window);
+                }
             }
+            // From a panel: the panel goes, and Settings opens at the page.
             Act::Settings(page) => {
-                self.model.update(cx, |model, _| {
-                    model.settings_page = page;
-                    model.requests.act(Action::Settings);
-                });
+                self.model.update(cx, |model, cx| model.open_settings(Some(page), cx));
+                self.close(window);
             }
             Act::LogOut => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Quit));
@@ -421,6 +464,7 @@ impl ControlView {
         if let Some(stop) = Self::stops(&lines).iter().position(|s| *s == (at, part)) {
             self.stop = stop;
         }
+        self.side = false;
         match line {
             Line::Head { switch: Some((_, act)), .. } | Line::Row { act: Some(act), .. } => {
                 self.act(act, window, cx)
@@ -516,11 +560,27 @@ impl ControlView {
     }
 
     fn page_to(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.page = page % pages::PAGES.len();
-        (self.stop, self.asking) = (0, None);
-        self.held.clear();
+        self.turn_to(page, cx);
         // The radios and the sound are read again when their page opens.
         self.model.update(cx, |model, cx| model.refresh_for(self.page, cx));
+    }
+
+    /// Shows a page, and nothing found. Asks nothing of the model, which
+    /// may be busy: it calls this when Settings is asked for a page.
+    pub fn turn_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.page = page % pages::PAGES.len();
+        (self.stop, self.asking) = (0, None);
+        self.query.clear();
+        self.held.clear();
+        cx.notify();
+    }
+
+    /// Words typed into the search of Settings; empty shows the page again.
+    fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
+        self.query = query;
+        (self.stop, self.asking, self.side) = (0, None, self.query.is_empty() && self.side);
+        self.held.clear();
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
 
@@ -563,12 +623,31 @@ impl ControlView {
         }
         let count = Self::stops(&self.lines(cx)).len().max(1);
         let settings = self.panel == Panel::Settings;
+        if self.window {
+            let typed = event.keystroke.key_char.as_deref().filter(|c| {
+                !held.control && !held.alt && !held.platform && !c.contains(char::is_control)
+            });
+            match settings_key(key, typed, self.side, !self.query.is_empty()) {
+                Key::Type(text) => return self.search_for(self.query.clone() + &text, cx),
+                Key::Erase => {
+                    let mut query = self.query.clone();
+                    query.pop();
+                    return self.search_for(query, cx);
+                }
+                Key::Clear => return self.search_for(String::new(), cx),
+                Key::Side(side) => {
+                    self.side = side;
+                    return cx.notify();
+                }
+                Key::Page(by) => {
+                    let page = (self.page as i32 + by).rem_euclid(pages::PAGES.len() as i32);
+                    return self.page_to(page as usize, cx);
+                }
+                Key::Other => {}
+            }
+        }
         match key {
             "escape" => return self.close(window),
-            "tab" if settings && held.shift => {
-                return self.page_to(self.page + pages::PAGES.len() - 1, cx);
-            }
-            "tab" if settings => return self.page_to(self.page + 1, cx),
             "pagedown" if settings => return self.page_to(self.page + 1, cx),
             "pageup" if settings => return self.page_to(self.page + pages::PAGES.len() - 1, cx),
             "down" | "j" | "tab" => self.stop = (self.stop + 1) % count,
@@ -597,11 +676,12 @@ impl ControlView {
 
     /// Scrolls the rows so the line the keys are on can be seen.
     fn show_stop(&self, cx: &Context<Self>) {
-        if self.panel == Panel::Settings {
-            return;
-        }
         let lines = self.lines(cx);
         let Some(&(at, _)) = Self::stops(&lines).get(self.stop) else { return };
+        if self.window {
+            // The page's name and words come first.
+            return self.scroll.scroll_to_item(at + 2);
+        }
         let shown = self.size.1 - 2.0 * PAD;
         let to = follow(-f32::from(self.scroll.offset().y), span(&lines, at), shown);
         self.scroll.set_offset(point(px(0.0), px(-to)));
@@ -1029,7 +1109,9 @@ impl ControlView {
 
     fn body(&self, lines: &[Line], accent: Hsla, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let stops = Self::stops(lines);
-        let focused = stops.get(self.stop).copied().filter(|_| self.keyed);
+        // On the list of pages, no control on the page is the keys'.
+        let focused =
+            stops.get(self.stop).copied().filter(|_| self.keyed && !(self.window && self.side));
         lines
             .iter()
             .enumerate()
@@ -1041,7 +1123,27 @@ impl ControlView {
     }
 
     fn nav(&self, accent: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = self.page;
+        let (page, searching) = (self.page, !self.query.is_empty());
+        let words: SharedString = match searching {
+            true => self.query.clone().into(),
+            false => "Search".into(),
+        };
+        // Not a field to click into: typing anywhere goes here.
+        let find = div()
+            .h(px(NAV_STEP - 2.0))
+            .mb(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(12.0))
+            .rounded(px(19.0))
+            .bg(gpui::white().opacity(0.08))
+            .border_1()
+            .border_color(if searching { accent.opacity(0.9) } else { gpui::transparent_black() })
+            .child(icon(icons::FIND, 16.0, quiet()))
+            .child(
+                div().truncate().text_color(if searching { ink() } else { quiet() }).child(words),
+            );
         let mut nav = div()
             .relative()
             .w(px(NAV))
@@ -1051,9 +1153,11 @@ impl ControlView {
             .p(px(8.0))
             .gap(px(2.0))
             .rounded(px(26.0))
-            .bg(gpui::white().opacity(0.06));
+            .bg(gpui::white().opacity(0.06))
+            .child(find);
         for (i, (picture, name, _)) in pages::PAGES.iter().enumerate() {
-            let here = i == page;
+            let here = i == page && !searching;
+            let ringed = here && self.side && self.keyed;
             let row = div()
                 .id(("page", i))
                 .relative()
@@ -1064,6 +1168,8 @@ impl ControlView {
                 .px(px(12.0))
                 .rounded(px(19.0))
                 .cursor_pointer()
+                .border_2()
+                .border_color(if ringed { accent.opacity(0.9) } else { gpui::transparent_black() })
                 .when(here, |row| row.bg(accent.opacity(0.22)))
                 .when(!here, |row| {
                     row.hover(|b| b.bg(lit()).text_color(ink())).active(|b| b.bg(pressed()))
@@ -1071,7 +1177,10 @@ impl ControlView {
                 .child(icon(picture, 18.0, if here { ink() } else { quiet() }))
                 .child(SharedString::from(*name))
                 .text_color(if here { ink() } else { quiet() })
-                .on_click(cx.listener(move |view, _, _, cx| view.page_to(i, cx)));
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.side = true;
+                    view.page_to(i, cx)
+                }));
             nav = nav.child(row);
         }
         nav
@@ -1081,7 +1190,9 @@ impl ControlView {
 impl Drop for ControlView {
     fn drop(&mut self) {
         // Its knobs go with it.
-        self.requests.send(Request::Knobs(Vec::new()));
+        if self.knobs.is_some() {
+            self.requests.send(Request::Knobs(Vec::new()));
+        }
     }
 }
 
@@ -1119,6 +1230,61 @@ fn toggle(
         }))
 }
 
+/// The config as it is on disk. Only a file that is not there counts as
+/// empty: one that cannot be read would be written over by the first change.
+fn read(path: Option<&std::path::Path>) -> Result<Doc, String> {
+    let text = match path.map(std::fs::read_to_string) {
+        Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("it cannot be read: {error}"))
+        }
+        Some(Ok(text)) => Ok(text),
+        _ => Ok(String::new()),
+    };
+    text.and_then(|text| Doc::parse(&text))
+}
+
+/// What a key does in Settings before the usual keys.
+#[derive(Debug, PartialEq)]
+enum Key {
+    /// Letters find a setting on any page.
+    Type(String),
+    Erase,
+    Clear,
+    /// The keys go to the list of pages, or to the page.
+    Side(bool),
+    /// The page before or after, on the list of pages.
+    Page(i32),
+    Other,
+}
+
+/// Typing anywhere finds a setting; Tab goes between the list of pages and
+/// the page, Esc back to the list. Until a search begins, h j k l and space
+/// move and press as in every panel.
+fn settings_key(key: &str, typed: Option<&str>, side: bool, searching: bool) -> Key {
+    let listing = side && !searching;
+    match key {
+        "escape" if searching => Key::Clear,
+        "escape" => Key::Side(true),
+        "backspace" if searching => Key::Erase,
+        "tab" => Key::Side(!side),
+        "up" | "pageup" if listing => Key::Page(-1),
+        "down" | "pagedown" if listing => Key::Page(1),
+        "right" | "enter" | "return" | "space" if listing => Key::Side(false),
+        // Nothing on the page moves while the keys are on the list.
+        "left" if listing => Key::Side(true),
+        _ => match typed {
+            Some(text) if searching || !matches!(text, "h" | "j" | "k" | "l" | " ") => {
+                Key::Type(text.into())
+            }
+            _ if listing && matches!(key, "k") => Key::Page(-1),
+            _ if listing && matches!(key, "j") => Key::Page(1),
+            _ if listing && matches!(key, "l") => Key::Side(false),
+            _ if listing && matches!(key, "h") => Key::Side(true),
+            _ => Key::Other,
+        },
+    }
+}
+
 /// Signal as four bars, with a lock in front when it wants a password.
 fn bars(n: u8, lock: bool) -> impl IntoElement {
     let mut row = div().flex().items_end().gap(px(2.0)).h(px(12.0));
@@ -1147,18 +1313,22 @@ impl Render for ControlView {
         if self.stop >= stops {
             self.stop = stops.saturating_sub(1);
         }
+        // A window is sized by the user and the tiles; a panel by what it holds.
         let size = size(self.panel, &lines);
-        if size != self.size {
+        if size != self.size && !self.window {
             self.size = size;
             window.resize(Size::new(px(size.0), px(size.1)));
         }
-        self.knobs.borrow_mut().clear();
+        if let Some(knobs) = &self.knobs {
+            knobs.borrow_mut().clear();
+        }
         let body = self.body(&lines, accent, cx);
         // Painted last: tells the compositor where the knobs are now.
         let (knobs, sent, requests) =
             (self.knobs.clone(), self.sent.clone(), self.requests.clone());
         let flush = canvas(
             move |_, _, _| {
+                let Some(knobs) = &knobs else { return };
                 let now = knobs.borrow().clone();
                 if *sent.borrow() != now {
                     requests.send(Request::Knobs(now.clone()));
@@ -1199,9 +1369,13 @@ impl Render for ControlView {
             return root.relative().flex().flex_col().p(px(PAD)).child(rows).child(flush);
         }
         let (_, name, sub) = pages::PAGES[self.page];
+        let (name, sub) = match self.query.is_empty() {
+            true => (name, sub),
+            false => ("Search", "Found on every page; Esc shows the pages again"),
+        };
         let hint: SharedString = match &self.note {
             Some(note) => note.clone().into(),
-            None => "↑ ↓ choose   ← → change   Tab next page   Esc close".into(),
+            None => "Type to search   ↑ ↓ choose   ← → change   Tab pages / page".into(),
         };
         let card = div()
             .id("card")
@@ -1212,14 +1386,18 @@ impl Render for ControlView {
             .rounded(px(26.0))
             .bg(gpui::white().opacity(0.06))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(div().text_size(px(26.0)).font_weight(gpui::FontWeight::BOLD).child(name))
             .child(div().pb(px(12.0)).text_color(quiet()).child(sub))
-            .children(body);
+            // Each line keeps its height; the card scrolls.
+            .children(body.into_iter().map(|line| div().flex_none().child(line)));
         root.relative()
             .flex()
             .flex_col()
             .p(px(PAD))
             .gap(px(8.0))
+            // Smoke over the glass, as in Files, so words read on any wallpaper.
+            .bg(gpui::Hsla::from(gpui::rgb(0x0f1113)).opacity(0.5))
             .child(
                 div()
                     .flex_1()
@@ -1237,6 +1415,26 @@ impl Render for ControlView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_settings_typing_searches_and_tab_goes_between_pages_and_page() {
+        use Key::*;
+        let key = |k: &str, side, searching| settings_key(k, Some(k), side, searching);
+        assert_eq!(key("j", true, false), Page(1), "j and k go through the pages");
+        assert_eq!(settings_key("up", None, true, false), Page(-1));
+        assert_eq!(key("j", false, false), Other, "on a page j moves as in the panels");
+        assert_eq!(key("w", false, false), Type("w".into()), "other letters search");
+        assert_eq!(key("j", false, true), Type("j".into()), "and once searching, all do");
+        assert_eq!(settings_key("tab", None, true, false), Side(false));
+        assert_eq!(settings_key("tab", None, false, false), Side(true));
+        assert_eq!(settings_key("escape", None, false, true), Clear);
+        assert_eq!(settings_key("escape", None, false, false), Side(true), "never closes it");
+        assert_eq!(settings_key("backspace", None, false, true), Erase);
+        assert_eq!(settings_key("enter", None, true, false), Side(false));
+        assert_eq!(settings_key("left", None, true, false), Side(true), "changes nothing");
+        assert_eq!(key("h", true, false), Side(true));
+        assert_eq!(settings_key("left", None, false, false), Other, "on a page it nudges");
+    }
 
     #[test]
     fn a_knob_scrolled_out_of_sight_is_dropped_and_one_half_seen_is_cut() {

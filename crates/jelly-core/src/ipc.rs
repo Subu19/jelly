@@ -160,6 +160,7 @@ pub enum Panel {
     Wifi,
     Bluetooth,
     Sound,
+    /// A window of the shell's, not a panel: nothing waits for a panel.
     Settings,
 }
 

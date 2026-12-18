@@ -538,6 +538,19 @@ fn a_panel_drawn_again_answers_the_request_for_another() {
     assert!(!s.log().contains("hangs"), "{}", s.log());
 }
 
+/// Settings is a window of the shell's: no panel comes, and none is waited
+/// for, so asking for it never makes Jelly think the shell hangs.
+#[test]
+fn settings_is_a_window_nobody_waits_for() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    s.act("settings");
+    assert_eq!(opened(&mut shell), Panel::Settings);
+    std::thread::sleep(Duration::from_millis(3500));
+    assert!(!s.log().contains("hangs"), "{}", s.log());
+}
+
 /// Rofi asks for all shortcuts while it is open.
 #[test]
 fn the_launcher_key_also_closes_it() {
@@ -1509,6 +1522,27 @@ fn the_real_shell_opens_files_as_a_window() {
     assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
     s.act("files");
     wait(&mut [&mut app], || !files(&mut s).is_empty());
+    // Settings is a window the same way: one, in front, closed like any.
+    let settings = |s: &mut Session| {
+        s.windows().into_iter().filter(|w| w.app_id == "jelly-settings").collect::<Vec<_>>()
+    };
+    s.act("settings");
+    let started = Instant::now();
+    while !settings(&mut s).first().is_some_and(|w| w.focused) {
+        let windows = s.windows();
+        assert!(started.elapsed() < Duration::from_secs(30), "{windows:?}\n{}", s.log());
+        idle(&mut [&mut app], Duration::from_millis(100));
+    }
+    assert_eq!(settings(&mut s)[0].role, "float");
+    s.act("files");
+    wait(&mut [&mut app], || files(&mut s).first().is_some_and(|w| w.focused));
+    s.act("settings");
+    wait(&mut [&mut app], || settings(&mut s).first().is_some_and(|w| w.focused));
+    assert_eq!(settings(&mut s).len(), 1);
+    s.act("close");
+    wait(&mut [&mut app], || settings(&mut s).is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
 }
 
 // Lock and idle
