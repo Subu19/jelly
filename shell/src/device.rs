@@ -215,8 +215,12 @@ mod tests {
             device.map(|name| Device { name: name.into(), connected: true, ..Device::default() });
         Radios {
             loaded: true,
-            wifi: Some(Wifi { on: true, networks: vec![network] }),
-            bluetooth: Some(Bluetooth { on: true, devices: device.into_iter().collect() }),
+            wifi: Some(Wifi { on: true, networks: vec![network], ..Wifi::default() }),
+            bluetooth: Some(Bluetooth {
+                on: true,
+                devices: device.into_iter().collect(),
+                ..Bluetooth::default()
+            }),
             ..Radios::default()
         }
     }

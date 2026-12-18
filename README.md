@@ -43,7 +43,7 @@ Some packages make it complete:
 | `xdg-desktop-portal-wlr`, `xdg-desktop-portal-gtk` | sharing the screen, file dialogs |
 | `polkit-kde-agent` | asking for your password when a program needs more rights |
 | `brightnessctl`, `wireplumber` | the brightness and volume keys |
-| `networkmanager`, `bluez-utils` | the Wi-Fi and Bluetooth panels |
+| `networkmanager`, `bluez` | the Wi-Fi and Bluetooth panels (`bluez-utils` only if the bar is not running) |
 | `pipewire-pulse`, `libpulse` | a volume for each app, the microphone dot, the music meter |
 | `power-profiles-daemon` | the power profiles |
 | `glib2`, `xdg-utils` | the trash and opening files from the files sheet |
@@ -204,8 +204,15 @@ that ask for blur, as Alacritty does here, get frosted glass behind them in
 the liquid look.
 
 Wi-Fi and Bluetooth open from the bar: arrows or J and K choose, Enter
-joins, leaves, connects or switches. A new network asks for its password
-right there. They use NetworkManager and BlueZ.
+joins, leaves, connects or switches, and Right (or the › button) opens the
+details: the address, router and DNS, battery, forget and rename. A new
+network asks for its password right there, and again if it was wrong; a
+hidden one is under "Other network…". The Bluetooth panel looks for devices
+while it is open, and pairs, trusts and connects one with a click; a code to
+confirm or type shows in the panel too. VPNs, the cable, airplane mode and a
+network's sign-in page are there as well. They talk to NetworkManager and
+BlueZ over D-Bus and change as the system does. Company (802.1X) Wi-Fi is not
+supported yet.
 
 Settings (Super+,) changes the look, accent, keyboard, touchpad and idle
 times in `config.toml`, keeping your comments, and Jelly applies them at once.
@@ -294,7 +301,7 @@ Jelly lowers the quality of the glass by itself when the GPU is late.
 
 ## What is missing
 
-- Pairing new Bluetooth devices in Jelly itself (bluetui does it), a tray.
+- A tray. Company (802.1X) Wi-Fi.
 - Dragging files in the files sheet.
 - Sharing a single window. Only whole monitors can be shared.
 - Other lock screens. Jelly has its own.

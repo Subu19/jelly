@@ -24,8 +24,8 @@ use crate::{
     Model,
     device::Flash,
     link::News,
-    pages::{self, Act, Line, Pick, Slide, Tail, World},
-    radio::Job,
+    pages::{self, Act, Detail, Line, Pick, Slide, Tail, World},
+    radio::{Answer, Field, Job, Question, Scan},
     settings::{self, Doc},
     theme::{color, icon, icons, ink, lit, pressed, quiet},
 };
@@ -85,7 +85,7 @@ fn edges(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
     (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height))
 }
 
-fn height(line: &Line) -> f32 {
+pub fn height(line: &Line) -> f32 {
     match line {
         Line::Head { .. } => 38.0,
         Line::Row { about, .. } if !about.is_empty() => 50.0,
@@ -98,7 +98,7 @@ fn height(line: &Line) -> f32 {
         Line::Note(_) => 38.0,
         Line::Sep => 17.0,
         Line::Buttons(_) => 76.0,
-        Line::Ask { .. } => 46.0,
+        Line::Ask { .. } => 84.0,
     }
 }
 
@@ -142,9 +142,15 @@ pub struct ControlView {
     note: Option<String>,
     /// The place the keys are on.
     stop: usize,
-    /// A Wi-Fi password being typed.
-    asking: Option<String>,
+    /// The answer being typed to the radios' question, and that question.
     typed: String,
+    asked: Option<Question>,
+    /// A password shows as typed, not as dots.
+    reveal: bool,
+    /// The details of a network or a device, over the list.
+    detail: Option<Detail>,
+    /// Bluetooth looks for devices while they show.
+    scan: Option<Scan>,
     /// Where each slider is on screen, by line.
     sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     dragging: Option<usize>,
@@ -183,6 +189,7 @@ impl ControlView {
             if view.dragging.is_none() {
                 view.prune(cx);
             }
+            view.follow_question(cx);
             cx.notify();
         });
         let requests = model.read(cx).requests.clone();
@@ -195,8 +202,11 @@ impl ControlView {
             path: None,
             note: None,
             stop: 0,
-            asking: None,
             typed: String::new(),
+            asked: None,
+            reveal: false,
+            detail: None,
+            scan: None,
             sliders: Rc::default(),
             dragging: None,
             keyed: false,
@@ -213,7 +223,44 @@ impl ControlView {
             _seen: seen,
         };
         view.load();
+        view.follow_question(cx);
+        view.look_for_radios(cx);
         view
+    }
+
+    /// A new question starts with an empty field; a new name with the old.
+    fn follow_question(&mut self, cx: &mut Context<Self>) {
+        let question = self.model.read(cx).radios.question.clone();
+        if question != self.asked {
+            self.typed = match &question {
+                Some(Question::Rename { name, .. }) => name.clone(),
+                _ => String::new(),
+            };
+            self.reveal = false;
+            self.asked = question;
+        }
+    }
+
+    /// Bluetooth looks for devices while its list shows; Wi-Fi looks
+    /// around once when its list opens.
+    fn look_for_radios(&mut self, cx: &mut Context<Self>) {
+        let settings = self.panel == Panel::Settings;
+        let bluetooth = self.panel == Panel::Bluetooth || settings && self.page == 2;
+        if bluetooth != self.scan.is_some() {
+            self.scan = if bluetooth { self.model.read(cx).scan() } else { None };
+        }
+        if self.panel == Panel::Wifi || settings && self.page == 1 {
+            self.model.read(cx).look();
+        }
+    }
+
+    /// Answers the radios' question.
+    fn reply(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        self.typed.clear();
+        self.model.update(cx, |model, cx| {
+            model.answer(answer);
+            cx.notify();
+        });
     }
 
     /// Shows another panel in the same place.
@@ -222,10 +269,10 @@ impl ControlView {
     pub fn show(&mut self, panel: Panel, page: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
         self.page = page;
-        (self.stop, self.asking, self.dragging, self.keyed) = (0, None, None, false);
-        self.typed.clear();
+        (self.stop, self.detail, self.dragging, self.keyed) = (0, None, None, false);
         self.held.clear();
         self.load();
+        self.look_for_radios(cx);
         cx.notify();
     }
 
@@ -248,7 +295,15 @@ impl ControlView {
 
     fn lines(&self, cx: &Context<Self>) -> Vec<Line> {
         let model = self.model.read(cx);
+        let radio_page = match self.panel {
+            Panel::Wifi | Panel::Bluetooth => true,
+            Panel::Settings => matches!(self.page, 1 | 2),
+            _ => false,
+        };
         let mut lines = match self.panel {
+            _ if radio_page && self.detail.is_some() => {
+                pages::details(&model.radios, self.detail.as_ref().unwrap())
+            }
             Panel::Wifi => pages::wifi(&model.radios),
             Panel::Bluetooth => pages::bluetooth(&model.radios),
             Panel::Sound => pages::sound(&model.system),
@@ -274,13 +329,6 @@ impl ControlView {
             }
             _ => Vec::new(),
         };
-        // The password goes under its network.
-        if let Some(ssid) = &self.asking {
-            let at =
-                lines.iter().position(|l| matches!(l, Line::Row { title, .. } if title == ssid));
-            let ask = Line::Ask { ssid: ssid.clone(), typed: self.typed.chars().count() };
-            lines.insert(at.map_or(lines.len(), |at| at + 1), ask);
-        }
         for (at, (level, _)) in &self.held {
             match lines.get_mut(*at) {
                 Some(Line::Slider { level: shown, .. }) => *shown = *level,
@@ -316,15 +364,32 @@ impl ControlView {
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
-            Act::Radio(job) => self.model.update(cx, |model, cx| {
-                model.radio(job);
+            Act::Radio(job) => {
+                // What is forgotten has no details left to show.
+                if matches!(job, Job::Remove(_) | Job::Forget(_)) {
+                    self.detail = None;
+                }
+                self.model.update(cx, |model, cx| {
+                    model.radio(job);
+                    cx.notify();
+                })
+            }
+            Act::Ask(question) => self.model.update(cx, |model, cx| {
+                model.ask(question);
                 cx.notify();
             }),
-            Act::Password(ssid) => {
-                self.asking = Some(ssid);
-                self.typed.clear();
+            Act::Details(detail) => {
+                (self.detail, self.stop) = (Some(detail), 0);
                 cx.notify();
             }
+            Act::Back => {
+                (self.detail, self.stop) = (None, 0);
+                cx.notify();
+            }
+            Act::Unnamed => self.model.update(cx, |model, cx| {
+                model.show_unnamed();
+                cx.notify();
+            }),
             Act::Change(command) => self.model.update(cx, |model, _| model.change(command)),
             Act::Quiet => self.model.update(cx, |model, cx| {
                 model.set_quiet(!model.quiet);
@@ -451,7 +516,7 @@ impl ControlView {
     }
 
     /// Left and right.
-    fn nudge(&mut self, by: i32, cx: &mut Context<Self>) {
+    fn nudge(&mut self, by: i32, window: &mut Window, cx: &mut Context<Self>) {
         let lines = self.lines(cx);
         let stops = Self::stops(&lines);
         let Some(&(at, part)) = stops.get(self.stop) else { return };
@@ -473,6 +538,11 @@ impl ControlView {
                 let next = (part as i32 + by).clamp(0, buttons.len() as i32 - 1) as usize;
                 self.stop = stops.iter().position(|s| *s == (at, next)).unwrap_or(self.stop);
                 cx.notify();
+            }
+            // Right opens a row's details.
+            Line::Row { tail: Tail::More(_, more), .. } if by > 0 => {
+                let more = more.clone();
+                self.act(more, window, cx);
             }
             _ => {}
         }
@@ -517,8 +587,9 @@ impl ControlView {
 
     fn page_to(&mut self, page: usize, cx: &mut Context<Self>) {
         self.page = page % pages::PAGES.len();
-        (self.stop, self.asking) = (0, None);
+        (self.stop, self.detail) = (0, None);
         self.held.clear();
+        self.look_for_radios(cx);
         // The radios and the sound are read again when their page opens.
         self.model.update(cx, |model, cx| model.refresh_for(self.page, cx));
         cx.notify();
@@ -541,29 +612,45 @@ impl ControlView {
         self.keyed = true;
         let key = event.keystroke.key.as_str();
         let held = event.keystroke.modifiers;
-        if let Some(ssid) = self.asking.clone() {
-            match key {
-                "escape" => self.asking = None,
-                "enter" | "return" => {
-                    let password = Some(std::mem::take(&mut self.typed));
-                    self.model.update(cx, |model, _| model.radio(Job::Join { ssid, password }));
-                    self.asking = None;
+        // A question takes the keys until it is answered.
+        if let Some(question) = self.model.read(cx).radios.question.clone() {
+            let field = question.field();
+            let answer = match (key, field) {
+                ("escape", _) => Some(Answer::No),
+                ("enter" | "return", Field::Text { .. }) => {
+                    Some(Answer::Text(std::mem::take(&mut self.typed)))
                 }
-                "backspace" => {
+                ("enter" | "return" | "y", Field::YesNo) => Some(Answer::Yes),
+                ("n", Field::YesNo) => Some(Answer::No),
+                ("backspace", Field::Text { .. }) => {
                     self.typed.pop();
+                    None
                 }
-                _ => {
+                ("tab", Field::Text { secret: true }) => {
+                    self.reveal = !self.reveal;
+                    None
+                }
+                (_, Field::Text { .. }) => {
                     let typed = event.keystroke.key_char.as_deref().unwrap_or_default();
                     if !held.control && !typed.contains(char::is_control) {
                         self.typed.push_str(typed);
                     }
+                    None
                 }
+                _ => None,
+            };
+            if let Some(answer) = answer {
+                self.reply(answer, cx);
             }
             return cx.notify();
         }
         let count = Self::stops(&self.lines(cx)).len().max(1);
         let settings = self.panel == Panel::Settings;
         match key {
+            "escape" if self.detail.is_some() => {
+                (self.detail, self.stop) = (None, 0);
+                return cx.notify();
+            }
             "escape" => return self.close(window),
             "tab" if settings && held.shift => {
                 return self.page_to(self.page + pages::PAGES.len() - 1, cx);
@@ -573,8 +660,8 @@ impl ControlView {
             "pageup" if settings => return self.page_to(self.page + pages::PAGES.len() - 1, cx),
             "down" | "j" | "tab" => self.stop = (self.stop + 1) % count,
             "up" | "k" => self.stop = (self.stop + count - 1) % count,
-            "left" | "h" => return self.nudge(-1, cx),
-            "right" | "l" => return self.nudge(1, cx),
+            "left" | "h" => return self.nudge(-1, window, cx),
+            "right" | "l" => return self.nudge(1, window, cx),
             "enter" | "return" | "space" => {
                 let stops = Self::stops(&self.lines(cx));
                 if let Some(&(at, part)) = stops.get(self.stop) {
@@ -674,30 +761,7 @@ impl ControlView {
                     .into_any_element()
             }
             Line::Row { icon: picture, title, about, tail, act } => {
-                let tail: AnyElement = match tail {
-                    Tail::None => div().into_any_element(),
-                    Tail::Check => {
-                        icon(crate::theme::icons::CHECK, 16.0, accent).into_any_element()
-                    }
-                    Tail::Text(text) => div()
-                        .text_size(px(12.5))
-                        .text_color(quiet())
-                        .child(SharedString::from(text.clone()))
-                        .into_any_element(),
-                    Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
-                    Tail::Switch(on) => toggle(
-                        ("row-switch", at),
-                        *on,
-                        false,
-                        self.hovering == Some((at, 101)),
-                        accent,
-                        &self.knobs,
-                    )
-                    .on_hover(
-                        cx.listener(move |view, on: &bool, _, cx| view.hover((at, 101), *on, cx)),
-                    )
-                    .into_any_element(),
-                };
+                let tail = self.tail(at, tail, accent, cx);
                 let words = div()
                     .flex_1()
                     .min_w_0()
@@ -998,33 +1062,171 @@ impl ControlView {
                 }
                 row.into_any_element()
             }
-            Line::Ask { ssid, typed } => {
-                let dots: SharedString = if *typed == 0 {
-                    format!("password for {ssid}").into()
-                } else {
-                    "•".repeat(*typed).into()
-                };
-                div()
-                    .h(px(height(line) - 4.0))
-                    .my(px(2.0))
+            Line::Ask { prompt, field } => self.ask(at, line, prompt, *field, accent, cx),
+        }
+    }
+
+    fn tail(&self, at: usize, tail: &Tail, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        match tail {
+            Tail::None => div().into_any_element(),
+            Tail::Check => icon(crate::theme::icons::CHECK, 16.0, accent).into_any_element(),
+            Tail::Text(text) => div()
+                .text_size(px(12.5))
+                .text_color(quiet())
+                .child(SharedString::from(text.clone()))
+                .into_any_element(),
+            Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
+            Tail::Switch(on) => toggle(
+                ("row-switch", at),
+                *on,
+                false,
+                self.hovering == Some((at, 101)),
+                accent,
+                &self.knobs,
+            )
+            .on_hover(cx.listener(move |view, on: &bool, _, cx| view.hover((at, 101), *on, cx)))
+            .into_any_element(),
+            Tail::More(inner, more) => {
+                let more = more.clone();
+                let button = div()
+                    .id(("more", at))
+                    .size(px(26.0))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .rounded(px(12.0))
-                    .bg(gpui::white().opacity(0.1))
-                    .border_1()
-                    .border_color(accent)
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(if *typed == 0 { quiet() } else { ink() })
-                            .child(dots),
-                    )
-                    .child(div().text_size(px(12.0)).text_color(quiet()).child("Enter joins · Esc"))
+                    .justify_center()
+                    .rounded_full()
+                    .text_color(quiet())
+                    .cursor_pointer()
+                    .hover(|b| b.bg(lit()).text_color(ink()))
+                    .active(|b| b.bg(pressed()))
+                    .child("›")
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        // Not the row's own click as well.
+                        cx.stop_propagation();
+                        view.act(more.clone(), window, cx);
+                    }));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(self.tail(at, inner, accent, cx))
+                    .child(button)
                     .into_any_element()
             }
         }
+    }
+
+    /// A small glass-less button inside a question.
+    fn pill(
+        &self,
+        id: usize,
+        words: &'static str,
+        strong: bool,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(("ask", id))
+            .px(px(12.0))
+            .h(px(28.0))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .text_size(px(13.0))
+            .bg(if strong { accent.opacity(0.55) } else { gpui::white().opacity(0.1) })
+            .cursor_pointer()
+            .hover(|b| b.bg(lit()))
+            .active(|b| b.bg(pressed()))
+            .child(words)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                then(view, cx);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The radios' question: what it asks, the field, and its buttons.
+    fn ask(
+        &self,
+        at: usize,
+        line: &Line,
+        prompt: &str,
+        field: Field,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut buttons = div().flex().items_center().gap(px(6.0));
+        let mut entry = None;
+        match field {
+            Field::Text { secret } => {
+                let shown: SharedString = match () {
+                    _ if self.typed.is_empty() => "type here".into(),
+                    _ if secret && !self.reveal => "•".repeat(self.typed.chars().count()).into(),
+                    _ => self.typed.clone().into(),
+                };
+                entry = Some(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(30.0))
+                        .flex()
+                        .items_center()
+                        .px(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(gpui::white().opacity(0.08))
+                        .border_1()
+                        .border_color(accent)
+                        .truncate()
+                        .text_color(if self.typed.is_empty() { quiet() } else { ink() })
+                        .child(shown),
+                );
+                if secret {
+                    let words = if self.reveal { "Hide" } else { "Show" };
+                    buttons =
+                        buttons.child(self.pill(at * 4, words, false, accent, cx, |view, _| {
+                            view.reveal = !view.reveal;
+                        }));
+                }
+                buttons =
+                    buttons.child(self.pill(at * 4 + 1, "OK", true, accent, cx, |view, cx| {
+                        let typed = std::mem::take(&mut view.typed);
+                        view.reply(Answer::Text(typed), cx);
+                    }));
+            }
+            Field::YesNo => {
+                buttons =
+                    buttons.child(self.pill(at * 4 + 1, "Yes", true, accent, cx, |view, cx| {
+                        view.reply(Answer::Yes, cx)
+                    }));
+            }
+            Field::Shown => {}
+        }
+        let cancel = if field == Field::YesNo { "No" } else { "Cancel" };
+        buttons =
+            buttons.child(self.pill(at * 4 + 2, cancel, false, accent, cx, |view, cx| {
+                view.reply(Answer::No, cx)
+            }));
+        let row = div().flex().items_center().gap(px(8.0)).children(entry).child(buttons);
+        div()
+            .h(px(height(line) - 4.0))
+            .my(px(2.0))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .rounded(px(16.0))
+            .bg(gpui::white().opacity(0.08))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(13.0))
+                    .text_color(ink())
+                    .child(SharedString::from(prompt.to_string())),
+            )
+            .child(row)
+            .into_any_element()
     }
 
     fn body(&self, lines: &[Line], accent: Hsla, cx: &mut Context<Self>) -> Vec<AnyElement> {

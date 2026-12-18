@@ -470,7 +470,7 @@ impl Jelly {
                     // Without the shell, the same in a terminal.
                     Action::Wifi => (Panel::Wifi, Some(format!("{} -e nmtui", self.terminal()))),
                     Action::Bluetooth => {
-                        (Panel::Bluetooth, Some(format!("{} -e bluetui", self.terminal())))
+                        (Panel::Bluetooth, Some(format!("{} -e bluetoothctl", self.terminal())))
                     }
                     Action::Sound => (Panel::Sound, Some("pavucontrol".into())),
                     Action::Settings => (Panel::Settings, None),
