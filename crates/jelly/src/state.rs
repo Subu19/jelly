@@ -111,6 +111,10 @@ pub struct Win {
     pub strip: Id,
     /// The same for its edge and shadow.
     pub halo: Id,
+    /// The same for the shade over it while another window has focus.
+    pub veil: Id,
+    /// The same for the glass behind it, when it asks for one.
+    pub backdrop: Id,
     /// What it showed last, for fading out.
     pub last: Vec<Still>,
 }

@@ -50,7 +50,10 @@ fn tiles_fill_the_output() {
     for window in windows {
         let [x, y, w, h] = window.rect.unwrap();
         for (x, y) in [(x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1)] {
-            assert_eq!(shot.at(x, y), RED, "{} at {x},{y}", window.title);
+            // Windows without focus sit back in a little shade.
+            let [r, g, b] = shot.at(x, y);
+            let red = r > 150 && r <= 200 && g < 70 && b < 70;
+            assert!(red, "{} at {x},{y}: {:?}", window.title, [r, g, b]);
         }
     }
 }
@@ -111,6 +114,21 @@ fn a_window_can_hide_and_come_back() {
     // Hiding makes a window forget its title, so it has to say it again.
     app.toplevel(1).set_title("two".into());
     app.show(&mut s, 1, "two");
+    assert_eq!(s.focused(), "two");
+}
+
+#[test]
+fn focus_follows_the_pointer() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    app.window(&mut s, "two");
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.focused(), "two");
+    let [x, y, w, h] = s.window("one").rect.unwrap();
+    s.pointer(x + w / 2, y + h / 2);
+    assert_eq!(s.focused(), "one", "moving onto a window focuses it");
+    let [x, y, ..] = s.window("two").rect.unwrap();
+    s.pointer(x + 20, y + 20);
     assert_eq!(s.focused(), "two");
 }
 

@@ -588,7 +588,16 @@ impl Jelly {
 
     pub fn move_pointer(&mut self, to: Point<f64, Logical>, time: InputTime) {
         let location = self.clamp_to_screens(to);
-        let under = self.under(location).surface;
+        let found = self.under(location);
+        // Focus follows the pointer, but never reshuffles the deck, takes
+        // the keys from an open menu or launcher, or moves during a drag.
+        let calm = !self.pointer.is_grabbed() && self.layer_focus.is_none();
+        let follow = found.window.filter(|_| calm && !self.desktop.deck_open());
+        if let Some(id) = follow.filter(|id| self.desktop.focused() != Some(*id)) {
+            self.desktop.focus_window(id);
+            self.refresh();
+        }
+        let under = found.surface;
         self.under_pointer = under.clone();
         let (pointer, serial) = (self.pointer.clone(), SERIAL_COUNTER.next_serial());
         pointer.motion(self, under, &MotionEvent { location, serial, time });

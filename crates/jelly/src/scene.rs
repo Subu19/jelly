@@ -173,10 +173,6 @@ fn paint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
     [part(r), part(g), part(b), alpha]
 }
 
-fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
-}
-
 impl Jelly {
     /// How much work glass may take right now.
     pub fn rung(&self) -> Rung {
@@ -314,6 +310,17 @@ impl Jelly {
             ));
             let origin: Point<i32, Physical> = clip.loc.to_i32_round();
             if let Some(win) = found.map(|at| &mut self.windows[at]) {
+                // Windows without focus sit back in a little shade.
+                // Not in the overview, where all are small pictures.
+                let shade = if s.zoom < 1.0 { 0.0 } else { 0.16 * (1.0 - s.focus) * alpha };
+                if shade > 0.004 && s.role != Role::Fullscreen {
+                    let veil = FrameLook {
+                        fill: [0.0, 0.0, 0.0, 1.0],
+                        alpha: shade,
+                        ..FrameLook::default()
+                    };
+                    p.frame(&win.veil, s.rect, s.radius, veil);
+                }
                 let inset = win.window.geometry().loc.to_physical_precise_round(p.scale);
                 let parts = p.surfaces(win.surface(), origin - inset, alpha);
                 let still = |part| Still::of_surface(part, origin, p.scale);
@@ -340,24 +347,22 @@ impl Jelly {
             return;
         }
         let floats = !matches!(s.role, Role::Tile | Role::StackEdge { .. });
-        let edge = if urgent { URGENT } else { [1.0, 1.0, 1.0, if minimal { 0.0 } else { 0.13 }] };
+        // Focus shows as lift, not as a line: the focused window casts a
+        // deeper shadow and its hairline is a touch brighter.
+        let line = if minimal { 0.06 + 0.10 * s.focus } else { 0.10 + 0.08 * s.focus };
+        let edge = if urgent { URGENT } else { [1.0, 1.0, 1.0, line] };
+        let lift = if floats { 0.55 } else { 0.22 + 0.30 * s.focus };
         let look = FrameLook {
             fill: [0.0; 4],
-            edge: mix(edge, paint(self.config.accent, 1.0), s.focus),
-            edge_width: (1.0 + s.focus) * s.zoom.max(0.5),
-            shadow: if minimal {
-                0.0
-            } else if floats {
-                0.55
-            } else {
-                0.34
-            },
+            edge,
+            edge_width: s.zoom.max(0.5),
+            shadow: if minimal { 0.0 } else { lift },
             reach: if minimal {
                 0.0
             } else if floats {
                 40.0
             } else {
-                18.0
+                16.0 + 18.0 * s.focus
             } * s.zoom,
             alpha: s.alpha,
         };
