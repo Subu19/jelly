@@ -2798,3 +2798,114 @@ fn a_window_opening_while_the_glass_flows_back_takes_it_to_the_bar() {
     }
     assert_eq!(s.screenshot().at(800, 450), wall, "no glass in the middle");
 }
+
+// The master hearing music
+
+/// What the shell sends at `at` seconds of a song: a kick at 120 bpm that
+/// jumps up and falls slowly, a sweep through the mids, hats on the eighths.
+fn song(at: f32) -> [f32; 4] {
+    let kick = (-(at % 0.5) / 0.12).exp();
+    let hat = 0.6 * (-(at % 0.25) / 0.05).exp();
+    let sweep = 0.5 + 0.5 * (at * std::f32::consts::TAU / 4.0).sin();
+    [0.25 + 0.75 * kick, 0.2 + 0.6 * sweep, 0.2 + 0.6 * (1.0 - sweep), hat]
+}
+
+/// Plays the song from `at` for `frames` frames of 16 ms, a beat every
+/// other frame, as the shell does about 30 times a second.
+fn play(s: &mut Session, from: usize, frames: usize) {
+    for frame in from..from + frames {
+        if frame % 2 == 0 {
+            assert_eq!(s.ask(&Request::Beat(song(frame as f32 * 0.016))), Reply::Ok);
+        }
+        s.step(16);
+    }
+}
+
+#[test]
+fn the_master_dances_to_music_and_rests_after() {
+    let Some((mut s, _app)) = bare_with_master() else { return };
+    // How much the breathing alone changes in a while.
+    s.pointer(10, 800);
+    let before = s.screenshot();
+    s.step(400);
+    let calm = s.screenshot().changed(&before);
+    let before = s.screenshot();
+    play(&mut s, 0, 25);
+    let loud = s.screenshot().changed(&before);
+    assert!(loud > 3 * calm + 2000, "the music shows: {loud} pixels against {calm}");
+    comes_to_rest(&mut s);
+}
+
+/// The frame time on the GPU with the master idle and with it dancing:
+/// `cargo test --test session blob_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures, prints"]
+fn blob_costs() {
+    for loud in [false, true] {
+        let config = "centre = true\nlook = 'liquid'";
+        let Some(mut s) = Session::start_with(config, &["--manual-time"], &[]) else { return };
+        let mut app = App::connect(&s);
+        s.step(3000);
+        for frame in 0..300 {
+            if loud {
+                play(&mut s, frame, 1);
+            } else {
+                s.pointer(10 + frame as i32 % 2, 800);
+                s.step(16);
+            }
+            let drawn = s.perf().frames;
+            wait(&mut [&mut app], || s.perf().frames > drawn);
+        }
+        let perf = s.perf();
+        eprintln!(
+            "blob {}: gpu p50 {:.3} ms p95 {:.3} ms, cpu p50 {:.3} ms ({} frames)",
+            if loud { "dancing" } else { "idle" },
+            perf.gpu_ms_p50,
+            perf.gpu_ms_p95,
+            perf.cpu_ms_p50,
+            perf.frames
+        );
+    }
+}
+
+/// A contact sheet of the master over four seconds of the song and a
+/// second of silence after, to look at by eye:
+/// `cargo test --test session blob_sheet -- --ignored`, then open
+/// `blob-sheet.png` in the temporary folder (`/tmp/jelly-blob` on Linux).
+#[test]
+#[ignore = "draws a picture to look at"]
+fn blob_sheet() {
+    let config = "centre = true\nlook = 'liquid'";
+    let Some(mut s) = Session::start_with(config, &["--manual-time"], &[]) else { return };
+    s.step(3000);
+    let (cols, rows, cell, crop) = (8usize, 7usize, 320usize, 640usize);
+    let mut sheet = vec![0u8; cols * cell * rows * cell * 4];
+    for i in 0..cols * rows {
+        // A picture every 96 ms: 42 of the song, then silence.
+        if i < 42 {
+            play(&mut s, i * 6, 6);
+        } else {
+            s.step(96);
+        }
+        let shot = s.screenshot();
+        let h = shot.pixels.len() / 4 / shot.w as usize;
+        let (x0, y0) = ((shot.w as usize - crop) / 2, (h - crop) / 2);
+        let (cx, cy) = (i % cols * cell, i / cols * cell);
+        for y in 0..cell {
+            for x in 0..cell {
+                let from = ((y0 + y * 2) * shot.w as usize + x0 + x * 2) * 4;
+                let to = ((cy + y) * cols * cell + cx + x) * 4;
+                sheet[to..to + 4].copy_from_slice(&shot.pixels[from..from + 4]);
+            }
+        }
+    }
+    let dir = std::env::temp_dir().join("jelly-blob");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("blob-sheet.png");
+    let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let mut encoder = png::Encoder::new(file, (cols * cell) as u32, (rows * cell) as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&sheet).unwrap();
+    eprintln!("contact sheet: {}", path.display());
+}

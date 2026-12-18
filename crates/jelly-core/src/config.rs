@@ -21,6 +21,26 @@ pub enum Look {
     Minimal,
 }
 
+/// How much the master in the middle moves to the music.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Visualizer {
+    Lively,
+    Calm,
+    Off,
+}
+
+impl Visualizer {
+    /// As a share of the full motion.
+    pub fn amount(self) -> f32 {
+        match self {
+            Visualizer::Lively => 1.0,
+            Visualizer::Calm => 0.5,
+            Visualizer::Off => 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Keyboard {
@@ -220,6 +240,7 @@ pub struct Config {
     pub shell: bool,
     /// On an empty workspace the master comes down to the middle.
     pub centre: bool,
+    pub visualizer: Visualizer,
     /// The pointer in the top left corner opens the overview.
     pub hot_corner: bool,
     /// Warmer colours in the evening and at night.
@@ -272,6 +293,7 @@ struct File {
     power_menu: String,
     shell: bool,
     centre: bool,
+    visualizer: Visualizer,
     hot_corner: bool,
     night_light: bool,
     /// Like "20:00".
@@ -308,6 +330,7 @@ impl Default for File {
             power_menu: POWER_MENU.into(),
             shell: true,
             centre: true,
+            visualizer: Visualizer::Lively,
             hot_corner: true,
             night_light: false,
             night_light_from: "20:00".into(),
@@ -535,6 +558,7 @@ impl Config {
             power_menu: file.power_menu,
             shell: file.shell,
             centre: file.centre,
+            visualizer: file.visualizer,
             hot_corner: file.hot_corner,
             night_light: file.night_light,
             night_from: time(&file.night_light_from)?,
@@ -896,6 +920,9 @@ mod tests {
         assert_eq!(action(&config, "Super+Escape"), Some(Action::Dismiss));
         assert_eq!(action(&config, "Super+0"), Some(Action::Workspace(10)));
         assert_eq!(action(&config, "Super+Q"), None);
+        assert_eq!(config.visualizer, Visualizer::Lively);
+        assert_eq!(parse("visualizer = 'calm'").unwrap().visualizer, Visualizer::Calm);
+        assert!(parse("visualizer = 'wild'").is_err());
     }
 
     #[test]

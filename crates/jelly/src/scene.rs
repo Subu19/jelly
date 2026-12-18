@@ -331,7 +331,8 @@ impl Jelly {
         }
         p.layers(&output, Layer::Bottom, |layer| self.island_text(id, layer));
         if let Some(island) = self.islands.get(&id) {
-            let glass = island.centre_glass(p.shaders, look, rung, p.corner, scale);
+            let glass =
+                island.centre_glass(p.shaders, look, rung, self.config.accent, p.corner, scale);
             p.scene.extend(glass.map(Scene::from));
         }
         p.layers(&output, Layer::Background, |_| 1.0);
