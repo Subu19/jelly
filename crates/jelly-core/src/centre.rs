@@ -165,7 +165,9 @@ impl Centre {
         let r = master.half[0].min(master.half[1]);
         let mut shapes = vec![master];
         let ease = self.out * self.out * (3.0 - 2.0 * self.out);
-        let mut reach_most = shapes[0].stretch[0].hypot(shapes[0].stretch[1]);
+        // Every drop that comes close pulls a little; the pulls add up, so
+        // the master leans smoothly and never snaps from one to another.
+        let mut pull = [0f32; 2];
         for i in 0..DROPS {
             let i = i as f32;
             let angle = t * 0.32 + i * TAU / DROPS as f32;
@@ -179,10 +181,8 @@ impl Centre {
             let [x, y] = master.center;
             // The master reaches out to a drop that comes close, like jelly.
             let near = (1.0 - (reach - r - size) / 30.0).clamp(0.0, 1.0) * ease;
-            let pull = [angle.cos() * 0.1 * near, angle.sin() * 0.1 * near];
-            if pull[0].hypot(pull[1]) > reach_most {
-                (reach_most, shapes[0].stretch) = (pull[0].hypot(pull[1]), pull);
-            }
+            let near = near * near * (3.0 - 2.0 * near);
+            pull = [pull[0] + angle.cos() * 0.07 * near, pull[1] + angle.sin() * 0.07 * near];
             shapes.push(GlassShape {
                 center: [x + angle.cos() * reach, y + angle.sin() * reach],
                 half: [size, size],
@@ -192,6 +192,10 @@ impl Centre {
                 fuse: DROP_FUSE,
             });
         }
+        let [sx, sy] = [shapes[0].stretch[0] + pull[0], shapes[0].stretch[1] + pull[1]];
+        let length = sx.hypot(sy);
+        let cap = if length > REACH { REACH / length } else { 1.0 };
+        shapes[0].stretch = [sx * cap, sy * cap];
         shapes
     }
 
@@ -211,6 +215,9 @@ impl Default for Centre {
         Centre::new()
     }
 }
+
+/// The most the master leans toward its drops.
+const REACH: f32 = 0.08;
 
 fn approach(value: f32, goal: f32, by: f32) -> f32 {
     if value < goal { (value + by).min(goal) } else { (value - by).max(goal) }
@@ -316,6 +323,25 @@ mod tests {
             most = most.max(shapes[0].stretch[0].hypot(shapes[0].stretch[1]));
         }
         assert!(most > 0.05, "it stretches toward a drop now and then: {most}");
+    }
+
+    #[test]
+    fn the_master_never_jumps_from_one_drop_to_another() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        let dt = 1.0 / 165.0;
+        let mut before = centre.shapes()[0].stretch;
+        let mut worst = 0f32;
+        for _ in 0..(165 * 60) {
+            centre.poke();
+            centre.step(dt);
+            let now = centre.shapes()[0].stretch;
+            worst = worst.max((now[0] - before[0]).hypot(now[1] - before[1]));
+            before = now;
+        }
+        // At 165 frames a second, a smooth reach moves only a little each.
+        assert!(worst < 0.004, "the stretch jumped by {worst} in one frame");
     }
 
     #[test]
