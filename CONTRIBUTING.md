@@ -12,7 +12,7 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 
 `crates/jelly/tests` starts whole sessions without a display. They need a
 GPU and skip themselves without one, so **run them on a real machine before
-you send a change to the compositor**: CI has no GPU and cannot.
+you send a change to the compositor**. There is no CI yet; this is the check.
 
 To try a build without touching the session you use, see "To try it" in the
 README.

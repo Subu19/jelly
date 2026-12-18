@@ -27,21 +27,35 @@ setting gone.
 
 ## Fixed on this branch
 
-These were small, and either tested here or checked by CI. Each is one of
+These were small. Only the `jelly-core` ones were run here; the rest still
+need `cargo test` on the laptop (see the end of this section). Each is one of
 the numbered findings below.
 
 | | Change | Checked by |
 |---|---|---|
 | 1 | `install.sh` installs the lock screen's PAM file only where its include exists | reading; needs one lock on Ubuntu |
 | 2 | README starts the trial session with `exec` | – |
-| 3 | The watchdog allows 60 s for the first sign of life | unit test, CI |
-| 4 | Settings no longer treat an unreadable `config.toml` as empty | CI build |
-| 5 | Wi-Fi and Bluetooth panels show "working…" and what went wrong | unit test, CI |
-| 6 | Esc right after Enter in the screenshot tool no longer saves | CI build |
+| 3 | The watchdog allows 60 s for the first sign of life | unit test, **not yet run** |
+| 4 | Settings no longer treat an unreadable `config.toml` as empty | builds on Linux; **not yet run** |
+| 5 | Wi-Fi and Bluetooth panels show "working…" and what went wrong | unit test, **not yet run** |
+| 6 | Esc right after Enter in the screenshot tool no longer saves | builds on Linux; **not yet run** |
 | 8 | A spring given a non-number recovers; `[goo]` settings are clamped | unit tests, run here |
-| 9 | CI: format, clippy and tests for both workspaces; `rust-toolchain.toml` | CI itself |
+| – | `rust-toolchain.toml` names the Rust version the shell needs | – |
 | – | README: what to install to build, more runtime packages, two wrong sentences, pictures | – |
 | – | `CONTRIBUTING.md`, `SECURITY.md` | – |
+
+To check them on the laptop:
+
+```sh
+cargo test --workspace && (cd shell && cargo test)
+```
+
+One CI run was started and then stopped, by choice: checks are done on the
+laptop for now. Before it stopped it showed that the shell with these
+changes compiles on Linux, and that `cargo clippy -- -D warnings` in `shell`
+fails on 10 older style warnings (`audio.rs:112`, `bar.rs:57`,
+`device.rs:55`, `notices.rs:96`, `panel.rs:169`, `radio.rs:231` and `236`,
+`main.rs:288`, `607` and `788`). The compositor's run did not finish.
 
 Everything else below is still open.
 
@@ -101,8 +115,8 @@ Everything else below is still open.
 
 9. **Nothing checked a change before it reached users** (no `.github/`, `crates/jelly/tests/common/mod.rs:135-139`)
    - **What this is:** There are 88 tests that run whole sessions, and good ones.
-   - **Problem:** There was no CI at all. Now there is, but those 88 tests need a GPU and skip themselves without one, so a green check still says nothing about the compositor.
-   - **Fix:** CI is added here. Next: run the session tests on a machine with a GPU before each release (your laptop is enough: `cargo test --workspace`), and make a skipped session fail when `CI` is set once a runner with a render node exists.
+   - **Problem:** Nothing runs them unless you remember to. They also need a GPU and skip themselves without one, so a hosted CI would show green without testing the compositor.
+   - **Fix:** For now, by hand on the laptop before each push to `main`: `cargo test --workspace && (cd shell && cargo test)`. A git `pre-push` hook makes it hard to forget. Add hosted CI later for format, clippy and the tests that need no GPU.
    - **If we skip it:** A broken login ships because the check was green.
 
 10. **Every push to `main` is a release** (`dist/jelly-update`)
@@ -224,7 +238,7 @@ This is not politeness; these are the reasons the project is worth finishing.
 
 In this order. Each step is small.
 
-1. Merge this branch after CI is green and you have run `cargo test --workspace` on the laptop.
+1. Merge this branch after `cargo test --workspace && (cd shell && cargo test)` passes on the laptop, and one lock and unlock.
 2. Findings 6 and 7 (screenshot truth, scrolling panels). These are what a first user hits in the first hour.
 3. Finding 10: tag `v0.1.0-rc1`, make the updater follow tags and keep the old program.
 4. One install on a machine that is not yours: another distribution, another GPU (AMD is enough). Fix what that shows. This matters more than any item below.
@@ -238,7 +252,6 @@ Housekeeping for the repository:
 - Delete the branches `usable-compositor` and `whole-desktop` if `main` holds them.
 - Turn on GitHub's private vulnerability reporting; `SECURITY.md` points at it.
 - Add `description` and `repository` to the Cargo manifests, and a description and topics to the GitHub page.
-- Protect `main`: require the CI check.
 
 ## Verdict
 
@@ -250,7 +263,7 @@ Lean: about −200 lines possible from the dead and doubled code listed above, 0
 ## Not checked
 
 - Anything on real hardware: frame times, the glass quality switch, variable refresh, sharpness at scale 1.25 and 1.5, the watchdog's timing.
-- Whether the new Rust and library list builds outside CI's Ubuntu image and your Arch.
+- Whether the compositor changes build (they were not compiled anywhere), and whether the library list in the README is complete.
 - `crates/jelly/src/pane.rs` and `paint.rs` were only searched; `glass-bench.rs` was not read; test bodies were sampled.
 - GPUI's own behaviour (picture caches, input methods): its source was not at hand.
 - `nmcli` leaving a saved profile after a failed join; which password managers leave the clipboard hint out.
