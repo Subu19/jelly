@@ -209,12 +209,13 @@ impl Jelly {
         if !greeted {
             layer.layer_surface().send_configure();
         }
-        // A bar that only draws a new picture changes nothing the layout, the
-        // focus or the keys depend on. The commit already queued the redraw.
-        if self.layers_seen.insert(surface.clone(), seen) == Some(seen) {
-            return;
+        // A bar that only draws a new picture changes nothing the layout or
+        // the focus depend on, and the commit already queued the redraw. The
+        // keys still go: a panel that answers a new request by drawing again
+        // is what tells Jelly the shell is alive.
+        if self.layers_seen.insert(surface.clone(), seen) != Some(seen) {
+            self.refresh();
         }
-        self.refresh();
         self.replay_keys();
     }
 

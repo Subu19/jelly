@@ -367,6 +367,24 @@ fn a_panel_that_only_draws_does_not_redo_the_layout() {
     assert!(s.window("below").rect.unwrap()[1] >= y + 50, "the tile made more room");
 }
 
+/// The shell answers a request for another panel by drawing the panel it
+/// already has. That answer must still count, or Jelly kills a healthy shell.
+#[test]
+fn a_panel_drawn_again_answers_the_request_for_another() {
+    use std::{io::Write, os::unix::net::UnixStream};
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "below");
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let mut shell = UnixStream::connect(s.dir.join(format!("jelly-{}.sock", s.display))).unwrap();
+    shell.write_all(b"\"Subscribe\"\n").unwrap();
+    idle(&mut [&mut app], Duration::from_millis(100));
+    s.act("wifi");
+    app.redraw(panel);
+    idle(&mut [&mut app], Duration::from_millis(3500));
+    assert!(!s.log().contains("hangs"), "{}", s.log());
+}
+
 /// Rofi asks for all shortcuts while it is open.
 #[test]
 fn the_launcher_key_also_closes_it() {
