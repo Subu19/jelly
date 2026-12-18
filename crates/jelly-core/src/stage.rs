@@ -23,9 +23,9 @@ const SMALL: f32 = 0.86;
 /// Kept free below the overview, for the line of hints.
 const HINTS: i32 = 56;
 
-const CENTER: Tuning = Tuning { response: 0.28, damping: 0.80 };
-const SIZE: Tuning = Tuning { response: 0.34, damping: 0.70 };
-const VIEW: Tuning = Tuning { response: 0.36, damping: 0.88 };
+const CENTER: Tuning = Tuning { response: 0.30, damping: 0.92 };
+const SIZE: Tuning = Tuning { response: 0.32, damping: 0.90 };
+const VIEW: Tuning = Tuning { response: 0.34, damping: 0.97 };
 /// A window under the pointer trails it a little.
 const HELD: Tuning = Tuning { response: 0.09, damping: 1.0 };
 const FADE: Tuning = Tuning { response: 0.20, damping: 1.0 };
@@ -685,6 +685,38 @@ mod tests {
                 assert_eq!(shown, places);
             }
         }
+    }
+
+    #[test]
+    fn window_motion_barely_overshoots() {
+        let mut play = Play::new(2);
+        let before = play.find(2).unwrap().rect;
+        play.act(Action::Move(Direction::Left));
+        let target =
+            play.desktop.placements().iter().find(|p| p.window == WindowId(2)).unwrap().rect;
+        let target = real(target);
+        assert!((before.x - target.x).abs() > 1000.0, "{before:?} {target:?}");
+        let mut most = 0.0f32;
+        while play.stage.step(DT) {
+            let now = play.find(2).unwrap().rect;
+            most = most.max(target.x - now.x);
+        }
+        assert!(most <= 30.0, "passed its place by {most} px");
+    }
+
+    #[test]
+    fn windows_grow_without_bouncing() {
+        let mut play = Play::new(1);
+        play.open(2);
+        let target =
+            play.desktop.placements().iter().find(|p| p.window == WindowId(2)).unwrap().rect;
+        let target = real(target);
+        let mut most = 0.0f32;
+        while play.stage.step(DT) {
+            most = most.max(play.find(2).unwrap().rect.w - target.w);
+        }
+        let travel = target.w * (1.0 - SMALL);
+        assert!(most <= travel * 0.03, "grew {most} px past its size, of {travel}");
     }
 
     #[test]

@@ -24,13 +24,13 @@ pub struct ContentTransform {
     pub stretch: [f32; 2],
 }
 
-const MAX_STRETCH: f32 = 0.18;
-const MAX_WOBBLE: f32 = 8.0;
+const MAX_STRETCH: f32 = 0.12;
+const MAX_WOBBLE: f32 = 4.0;
 /// Speed in pixels per second at which the stretch reaches its limit.
 const FULL_STRETCH_SPEED: f32 = 4000.0;
 /// Ripple speed gained per unit of speed lost while slowing down.
 const WOBBLE_KICK: f32 = 0.12;
-const WOBBLE: Tuning = Tuning { response: 0.28, damping: 0.32 };
+const WOBBLE: Tuning = Tuning { response: 0.28, damping: 0.5 };
 /// The springs stop within 0.002 of their target. These units make that an
 /// invisible error: stretch in percent, ripple in steps of 20 pixels.
 const STRETCH_UNIT: f32 = 0.01;
@@ -148,8 +148,8 @@ mod tests {
         let far = Rect { x: PILL.x + 2000.0, ..PILL };
         let (frames, _) = run(PILL, far, 1.0);
         let most = frames.iter().map(|f| length(f.stretch)).fold(0.0, f32::max);
-        assert!(most <= 0.18 + 1e-6, "{most}");
-        assert!(most > 0.1, "a fast move should stretch visibly, got {most}");
+        assert!(most <= 0.12 + 1e-6, "{most}");
+        assert!(most > 0.07, "a fast move should stretch visibly, got {most}");
         assert!(frames[20].stretch[0].abs() > frames[20].stretch[1].abs() * 10.0);
     }
 
@@ -159,7 +159,10 @@ mod tests {
         let signs: Vec<bool> =
             frames.iter().filter(|f| f.wobble.abs() > 0.05).map(|f| f.wobble > 0.0).collect();
         let flips = signs.windows(2).filter(|s| s[0] != s[1]).count();
-        assert!(flips >= 2, "{flips} flips");
+        // Once there and back, no longer: more looks like it will not stop.
+        assert!((1..=2).contains(&flips), "{flips} flips");
+        let most = frames.iter().map(|f| f.wobble.abs()).fold(0.0, f32::max);
+        assert!(most <= 4.0, "{most}");
     }
 
     #[test]
