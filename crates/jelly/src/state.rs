@@ -151,6 +151,8 @@ pub struct Screen {
     pub failing_since: Option<Instant>,
     /// By one fullscreen window that rests.
     pub covered: bool,
+    /// Something drawn on it moves, as of the last step.
+    pub moving: bool,
     /// What apps should draw to so this monitor can show it directly.
     pub near: Option<DmabufFeedback>,
 }
@@ -556,6 +558,7 @@ impl Jelly {
             flip_since: None,
             failing_since: None,
             covered: false,
+            moving: false,
             near: None,
         });
         let area = rect(self.screens.last().expect("just added").area());
