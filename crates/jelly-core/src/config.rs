@@ -49,12 +49,39 @@ impl Default for Keyboard {
 pub struct Touchpad {
     pub tap: bool,
     pub natural_scroll: bool,
+    /// How fast the pointer goes, from -1 to 1, as libinput takes it.
+    pub speed: f64,
+    pub acceleration: Acceleration,
+    /// The touchpad is off for a moment after a key is typed.
+    pub disable_while_typing: bool,
+    /// Both buttons pressed together are the middle one.
+    pub middle_click: bool,
+    /// The same for mice.
+    pub mouse_speed: f64,
+    pub mouse_acceleration: Acceleration,
 }
 
 impl Default for Touchpad {
     fn default() -> Self {
-        Touchpad { tap: true, natural_scroll: true }
+        Touchpad {
+            tap: true,
+            natural_scroll: true,
+            speed: 0.0,
+            acceleration: Acceleration::Adaptive,
+            disable_while_typing: true,
+            middle_click: false,
+            mouse_speed: 0.0,
+            mouse_acceleration: Acceleration::Adaptive,
+        }
     }
+}
+
+/// Adaptive goes further the faster it is moved; flat goes as far as moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Acceleration {
+    Adaptive,
+    Flat,
 }
 
 /// Shortcuts to the display. Each can be turned off in case a graphics
@@ -794,6 +821,20 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config, ConfigError> {
         Config::parse(text, names)
+    }
+
+    #[test]
+    fn touchpad_and_mouse_feel_is_read() {
+        let config = parse("").unwrap();
+        assert_eq!((config.touchpad.speed, config.touchpad.disable_while_typing), (0.0, true));
+        let text = "[touchpad]\nspeed = -0.5\nacceleration = 'flat'\nmiddle_click = true\nmouse_speed = 0.3\n";
+        let pad = parse(text).unwrap().touchpad;
+        assert_eq!(
+            (pad.speed, pad.acceleration, pad.middle_click),
+            (-0.5, Acceleration::Flat, true)
+        );
+        assert_eq!((pad.mouse_speed, pad.mouse_acceleration), (0.3, Acceleration::Adaptive));
+        assert!(parse("[touchpad]\nacceleration = 'wild'\n").is_err());
     }
 
     fn action(config: &Config, keys: &str) -> Option<Action> {

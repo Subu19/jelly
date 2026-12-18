@@ -533,6 +533,17 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.extend(keyboards(doc, world.layouts));
             lines.push(switch(doc, "Tap to click", "Touchpad"));
             lines.push(switch(doc, "Natural scrolling", "Content follows the fingers"));
+            lines.push(switch(doc, "Off while typing", "The touchpad rests while keys are typed"));
+            lines.push(switch(doc, "Middle click", "Both buttons together"));
+            for (speed, acceleration) in
+                [("Touchpad speed", "Touchpad acceleration"), ("Mouse speed", "Mouse acceleration")]
+            {
+                lines.extend(slider(doc, speed, icons::RUN, speed));
+                lines.push(label_line(acceleration));
+                let options = ["Adaptive", "Flat"].map(String::from).to_vec();
+                let chosen = doc.choice(acceleration);
+                lines.push(Line::Choice { options, chosen, to: Pick::Setting(acceleration) });
+            }
         }
         6 => {
             lines.extend(

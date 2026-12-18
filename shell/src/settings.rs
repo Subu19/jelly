@@ -38,6 +38,7 @@ enum Current {
 }
 
 const LOOKS: &[&str] = &["liquid", "solid", "minimal"];
+const ACCELERATIONS: &[&str] = &["adaptive", "flat"];
 const ACCENTS: &[&str] =
     &["#ffb570", "#ff7a8a", "#c68be8", "#6aa7e8", "#6ad1d1", "#8fcf8a", "#e8c46a", "#dfe6ea"];
 
@@ -133,6 +134,44 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Natural scrolling",
                 kind: Kind::Toggle,
                 get: |c| Current::Bool(c.touchpad.natural_scroll),
+            },
+            Setting {
+                path: &["touchpad", "disable_while_typing"],
+                label: "Off while typing",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.touchpad.disable_while_typing),
+            },
+            Setting {
+                path: &["touchpad", "middle_click"],
+                label: "Middle click",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.touchpad.middle_click),
+            },
+            Setting {
+                path: &["touchpad", "speed"],
+                label: "Touchpad speed",
+                kind: number(-1.0, 1.0, 0.1, false, ""),
+                get: |c| Current::Number(c.touchpad.speed),
+            },
+            Setting {
+                path: &["touchpad", "acceleration"],
+                label: "Touchpad acceleration",
+                kind: Kind::Choice(ACCELERATIONS),
+                get: |c| Current::Text(format!("{:?}", c.touchpad.acceleration).to_lowercase()),
+            },
+            Setting {
+                path: &["touchpad", "mouse_speed"],
+                label: "Mouse speed",
+                kind: number(-1.0, 1.0, 0.1, false, ""),
+                get: |c| Current::Number(c.touchpad.mouse_speed),
+            },
+            Setting {
+                path: &["touchpad", "mouse_acceleration"],
+                label: "Mouse acceleration",
+                kind: Kind::Choice(ACCELERATIONS),
+                get: |c| {
+                    Current::Text(format!("{:?}", c.touchpad.mouse_acceleration).to_lowercase())
+                },
             },
         ],
     ),
@@ -497,6 +536,10 @@ mod tests {
         assert_eq!(doc.colors("Accent")[0], [0xff, 0xb5, 0x70]);
         doc.set_number("Lock after", 0.0).unwrap();
         assert_eq!(doc.shown_by("Lock after"), "never");
+        doc.set_level("Touchpad speed", 0.75).unwrap();
+        assert_eq!(doc.shown_by("Touchpad speed"), "0.5");
+        doc.set_choice("Mouse acceleration", 1).unwrap();
+        assert!(doc.text().contains("mouse_acceleration = \"flat\""), "{}", doc.text());
     }
 
     #[test]
