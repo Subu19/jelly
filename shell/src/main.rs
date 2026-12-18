@@ -3,6 +3,7 @@
 
 mod apps;
 mod audio;
+mod awake;
 mod bar;
 mod bluez;
 mod controls;
@@ -24,7 +25,6 @@ mod panel;
 mod pill;
 mod polkit;
 mod portal;
-mod awake;
 mod radio;
 mod settings;
 mod shot;

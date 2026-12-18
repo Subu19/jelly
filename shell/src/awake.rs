@@ -228,8 +228,7 @@ fn watch_leavers() -> zbus::Result<()> {
         .member("NameOwnerChanged")?
         .build();
     for signal in MessageIterator::for_match_rule(rule, &bus, None)? {
-        let Ok((name, _old, new)) = signal?.body().deserialize::<(String, String, String)>()
-        else {
+        let Ok((name, _old, new)) = signal?.body().deserialize::<(String, String, String)>() else {
             continue;
         };
         if new.is_empty() && name.starts_with(':') && holds().drop_owner(&name) {
