@@ -4,7 +4,8 @@ use gpui::{
     Context, Div, Entity, FontWeight, MouseButton, SharedString, Size, Subscription, Window, div,
     prelude::*, px, relative,
 };
-use jelly_core::desktop::Action;
+use jelly_core::{desktop::Action, ipc::Request};
+use std::{cell::Cell, rc::Rc};
 
 use crate::{
     Model,
@@ -22,13 +23,15 @@ const ACTIONS_HEIGHT: f32 = 34.0;
 pub struct PillView {
     model: Entity<Model>,
     monitor: String,
+    /// Where the compositor was last told the active workspace is.
+    told: Rc<Cell<Option<Option<(f32, f32)>>>>,
     _seen: Subscription,
 }
 
 impl PillView {
     pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        PillView { model, monitor, _seen: seen }
+        PillView { model, monitor, told: Rc::default(), _seen: seen }
     }
 }
 
@@ -78,7 +81,16 @@ impl Render for PillView {
         let Some(monitor) = model.state.monitors.iter().find(|m| m.name == self.monitor) else {
             return div();
         };
+        let (told, name, requests) =
+            (self.told.clone(), self.monitor.clone(), model.requests.clone());
+        let tell = move |at: Option<(f32, f32)>| {
+            if told.get() != Some(at) {
+                told.set(Some(at));
+                requests.send(Request::Selector { monitor: name.clone(), at });
+            }
+        };
         let content = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
+            tell(None);
             flash(now, accent)
         } else {
             let requests = model.requests.clone();
@@ -88,16 +100,23 @@ impl Render for PillView {
                 let dot = div().id(("workspace", number as usize)).h(px(22.0)).min_w(px(22.0));
                 let dot = dot.flex().items_center().justify_center().rounded(px(11.0));
                 let dot = dot.child(SharedString::from(number.to_string()));
+                // The compositor puts a lens of glass behind it.
                 let dot = if active {
-                    let strong = if monitor.focused { accent } else { quiet() };
-                    dot.px(px(11.0)).bg(strong).text_color(gpui::black().opacity(0.85))
+                    // Light, so it reads on the lens and while the lens comes.
+                    dot.px(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(ink())
                 } else {
                     dot.text_color(quiet()).hover(|dot| dot.bg(faint()))
                 };
                 dot.on_click(move |_, _, _| requests.act(Action::Workspace(number)))
             });
             let row = div().flex().flex_none().h_full().items_center().gap(px(14.0)).px(px(8.0));
-            let row = row.child(div().flex().items_center().gap(px(2.0)).children(workspaces));
+            let active = monitor.workspaces.iter().position(|n| *n == monitor.workspace);
+            let numbers = div().flex().items_center().gap(px(10.0)).children(workspaces);
+            let numbers = numbers.on_children_prepainted(move |dots, _, _| {
+                let dot = active.and_then(|at| dots.get(at));
+                tell(dot.map(|dot| (f32::from(dot.origin.x), f32::from(dot.size.width))));
+            });
+            let row = row.child(numbers);
             let playing = model.track.as_ref().filter(|track| track.playing);
             let row = row.children(playing.map(|track| {
                 let words = div().text_color(quiet()).child(short(&track.title, 28));

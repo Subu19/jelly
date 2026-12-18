@@ -237,6 +237,9 @@ impl Jelly {
         }
         let (look, rung, scale) = (self.config.look, self.rung(), p.scale as f32);
         if let Some(island) = self.islands.get(&id) {
+            let accent = self.config.accent;
+            let lens = island.lens(p.shaders, look, accent, p.corner, scale, hides);
+            p.scene.extend(lens.map(Scene::from));
             let glass = island.glass(p.shaders, look, rung, p.corner, scale, hides);
             p.scene.extend(glass.map(Scene::from));
         }

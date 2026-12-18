@@ -54,6 +54,8 @@ const MAX_STARTS: usize = 3;
 const PANEL_RADIUS: f32 = 26.0;
 /// Shapes closer than this flow into each other.
 const FUSE: f32 = 16.0;
+/// The glass behind the active workspace.
+const LENS_HEIGHT: f32 = 28.0;
 /// Keys typed before the launcher shows wait for it this long.
 const PATIENCE: Duration = Duration::from_millis(500);
 /// Without a panel for this long after asking, the shell counts as hung.
@@ -68,6 +70,10 @@ pub struct Island {
     /// Its place now belongs to a panel.
     open: bool,
     drops: Vec<(LayerSurface, Pane)>,
+    /// Where the shell says the active workspace is in the pill.
+    pub selector: Option<(f32, f32)>,
+    /// The glass behind it, which slides from number to number.
+    lens: Pane,
 }
 
 /// The shell opens something that takes the keys.
@@ -78,7 +84,7 @@ pub struct Opening {
 
 impl Island {
     pub fn step(&mut self, dt: f32) -> bool {
-        let mut moving = self.pane.step(dt);
+        let mut moving = self.pane.step(dt) | self.lens.step(dt);
         self.drops.retain_mut(|(layer, pane)| {
             let moves = pane.step(dt);
             moving |= moves;
@@ -90,6 +96,7 @@ impl Island {
 
     fn settle(&mut self) {
         self.pane.settle();
+        self.lens.settle();
         self.drops.retain(|(layer, _)| layer.alive() && has_picture(layer.wl_surface()));
         self.drops.iter_mut().for_each(|(_, pane)| pane.settle());
     }
@@ -112,6 +119,23 @@ impl Island {
         let style = GlassStyle { opacity, ..style(look, scale) };
         (!shapes.is_empty())
             .then(|| glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
+    }
+
+    /// The lens behind the active workspace, in the accent's color.
+    pub fn lens(
+        &self,
+        shaders: &Shaders,
+        look: Look,
+        accent: [u8; 3],
+        corner: Point<i32, Logical>,
+        scale: f32,
+        covered: bool,
+    ) -> Option<GlassElement> {
+        if covered || self.open {
+            return None;
+        }
+        let [r, g, b] = accent.map(|v| f32::from(v) / 255.0);
+        self.lens.glass_tinted(shaders, look, corner, scale, [r, g, b, 0.5])
     }
 }
 
@@ -227,7 +251,8 @@ impl Jelly {
                 let x = area.loc.x as f32 + area.size.w as f32 / 2.0;
                 let home = Rect { x: x - 60.0, y: area.loc.y as f32 - 40.0, w: 120.0, h: 36.0 };
                 let (pane, drops) = (Pane::new(), Vec::new());
-                Island { id: Id::new(), pane, home, open: false, drops }
+                let (selector, lens) = (None, Pane::new());
+                Island { id: Id::new(), pane, home, open: false, drops, selector, lens }
             });
             island.home = pill.unwrap_or(island.home);
             island.open = panel.is_some();
@@ -267,6 +292,15 @@ impl Jelly {
                     pane.set(Some(inside), home.h / 2.0 - 4.0, jelly);
                 }
             }
+            // Only on the pill at rest, where the numbers are.
+            let lens = island.selector.zip(pill).filter(|_| panel.is_none());
+            let lens = lens.map(|((x, w), pill)| {
+                // A pill around the number, never a tight circle.
+                let wide = (w + 12.0).max(LENS_HEIGHT + 10.0);
+                let y = pill.y + (pill.h - LENS_HEIGHT) / 2.0;
+                Rect { x: pill.x + x + (w - wide) / 2.0, y, w: wide, h: LENS_HEIGHT }
+            });
+            island.lens.set(lens, LENS_HEIGHT / 2.0, jelly);
             if still {
                 island.settle();
             }

@@ -201,6 +201,15 @@ impl Jelly {
                 self.swipe_ended(false);
                 Reply::Ok
             }
+            Request::Selector { monitor, at } => {
+                let screen = self.screens.iter().find(|s| s.output.name() == monitor);
+                if let Some(island) = screen.and_then(|s| self.islands.get_mut(&s.id)) {
+                    island.selector = at;
+                }
+                self.place_islands();
+                self.queue_redraw();
+                Reply::Ok
+            }
             Request::Step(ms) if testing => {
                 self.step(Duration::from_millis(ms));
                 self.queue_redraw();

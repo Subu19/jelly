@@ -843,6 +843,15 @@ fn the_shell_hears_what_changes() {
 }
 
 #[test]
+fn the_shell_says_where_the_workspace_is() {
+    let mut s = session!("");
+    let at = |monitor: &str, at| Request::Selector { monitor: monitor.into(), at };
+    assert_eq!(s.ask(&at("test-1", Some((10.0, 30.0)))), Reply::Ok);
+    assert_eq!(s.ask(&at("nowhere", None)), Reply::Ok, "a monitor that went away is no error");
+    assert_eq!(s.ask(&at("test-1", None)), Reply::Ok);
+}
+
+#[test]
 fn keys_typed_before_the_launcher_opens_are_kept() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "one");

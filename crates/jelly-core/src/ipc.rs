@@ -48,6 +48,12 @@ pub enum Request {
     /// Lets milliseconds pass for everything that moves. Only works in test
     /// runs.
     Step(u64),
+    /// From the shell: where the active workspace sits in the pill of a
+    /// monitor, from its left edge, in layout pixels. `None`: nowhere.
+    Selector {
+        monitor: String,
+        at: Option<(f32, f32)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

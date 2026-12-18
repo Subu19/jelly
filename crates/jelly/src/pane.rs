@@ -120,6 +120,23 @@ impl Pane {
         self.show.get()
     }
 
+    /// Like [`Pane::glass`], in a color, always with one sample: it is small.
+    pub fn glass_tinted(
+        &self,
+        shaders: &Shaders,
+        look: Look,
+        corner: Point<i32, Logical>,
+        scale: f32,
+        tint: [f32; 4],
+    ) -> Option<GlassElement> {
+        if !self.shown() {
+            return None;
+        }
+        let shape = on_output(self.blob.shape(), corner, scale);
+        let style = GlassStyle { opacity: self.show.get(), tint, ..style(look, scale) };
+        Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, Rung::Full))
+    }
+
     pub fn glass(
         &self,
         shaders: &Shaders,

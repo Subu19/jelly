@@ -93,3 +93,14 @@ Decisions:
 - [ ] Frame strips (manual time, 0 to 500 ms) of opening, floating, deck in and out, deck cycling; looked at by eye.
 - [ ] GPU time while a window opens, at 165 Hz paced, liquid and solid.
 - [ ] Full test suite, clippy, shell tests, release build. README keys and settings updated.
+
+---
+
+## After review by the user (2026-12-18)
+
+The user disliked windows coming out of the bar, Zen floating, popups flipping from tile to float, and the bar losing its text. Changed:
+
+- Windows zoom in place again. Only the bar's own things (notices, volume, panels) come out of it.
+- Float decided once, at the first configure; a largest size no longer floats a window.
+- The bar's size spring is critically damped: it never dips below its text. Text shows whenever the glass can hold it. Wobble 2 px, stretch 6 %.
+- New: a glass lens behind the active workspace number that slides between numbers (shell reports the number's place with `Request::Selector`).
