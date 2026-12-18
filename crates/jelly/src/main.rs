@@ -4,6 +4,7 @@ mod apps;
 mod backend;
 mod blur;
 mod capture;
+mod cast;
 mod cursor;
 mod environment;
 mod handlers;

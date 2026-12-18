@@ -12,7 +12,7 @@ use std::{
 use common::{App, SUPER, Session, code, idle, read_all, wait};
 use jelly_core::{
     desktop::Adjust,
-    ipc::{Event, Panel, Reply, Request},
+    ipc::{CastTarget, Event, Panel, Reply, Request},
     outputs::Transform,
 };
 
@@ -2521,6 +2521,179 @@ fn x11_app_opens() {
 }
 
 // Pictures and typing by programs
+
+#[test]
+fn the_share_chooser_sees_monitors_and_hidden_windows() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.act("workspace 2");
+    app.prepare("two");
+    app.set_color(1, [30, 200, 30]);
+    app.show(&mut s, 1, "two");
+    s.act("workspace 1");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let two = s.window("two").id;
+    assert_eq!(s.ask(&Request::Thumbnails(256)), Reply::Ok);
+    let dir = s.dir.join("jelly-thumbnails");
+    let (monitor, window) = (dir.join("m-test-1.png"), dir.join(format!("w-{two}.png")));
+    wait(&mut [&mut app], || monitor.exists() && window.exists());
+    // 1600x900, as wide as asked.
+    let shot = common::Picture::read(&monitor);
+    assert_eq!((shot.w, shot.pixels.len()), (256, 256 * 144 * 4));
+    // The window on the other workspace is drawn whole, in its own colour.
+    let hidden = common::Picture::read(&window);
+    assert_eq!(hidden.w, 256);
+    let rows = (hidden.pixels.len() / 4 / 256) as i32;
+    assert_eq!(hidden.at(128, rows / 2), [30, 200, 30]);
+}
+
+#[test]
+fn sharing_without_pipewire_is_refused_at_once() {
+    let mut s = session!("");
+    let target = CastTarget::Monitor("test-1".into());
+    match s.ask(&Request::Cast { target, cursor: true }) {
+        Reply::Error(why) => assert!(why.contains("PipeWire"), "{why}"),
+        reply => panic!("{reply:?}"),
+    }
+    assert!(s.running());
+}
+
+/// Uses the PipeWire of this machine; shares only the test's own monitor:
+/// `cargo test --test session through_pipewire -- --ignored`.
+#[test]
+#[ignore = "needs a running PipeWire"]
+fn a_monitor_is_shared_through_pipewire() {
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap();
+    let Some(s) = Session::start_with("", &[], &[("PIPEWIRE_RUNTIME_DIR", &runtime)]) else {
+        return;
+    };
+    let mut link = UnixStream::connect(s.dir.join(format!("jelly-{}.sock", s.display))).unwrap();
+    link.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let target = CastTarget::Monitor("test-1".into());
+    let request = serde_json::to_string(&Request::Cast { target, cursor: false }).unwrap();
+    link.write_all(format!("{request}\n").as_bytes()).unwrap();
+    let mut line = String::new();
+    BufReader::new(&link).read_line(&mut line).unwrap();
+    let Ok(Reply::Cast(info)) = serde_json::from_str(&line) else { panic!("{line}") };
+    assert_eq!((info.size, info.position), ([1600, 900], Some([0, 0])));
+    assert_eq!(first_frame(info.node), (1600, 900));
+}
+
+/// Reads a stream like a video call would, from shared memory, until a
+/// frame with something in it comes: its size.
+fn first_frame(node: u32) -> (u32, u32) {
+    use std::{cell::Cell, rc::Rc};
+
+    use pipewire::{
+        self as pw,
+        properties::properties,
+        spa::{
+            param::{
+                ParamType,
+                format::{FormatProperties, MediaSubtype, MediaType},
+                video::{VideoFormat, VideoInfoRaw},
+            },
+            pod::{Object, Pod, Property, Value, serialize::PodSerializer},
+            utils::{
+                Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Id, Rectangle, SpaTypes,
+            },
+        },
+        stream::{StreamBox, StreamFlags},
+    };
+
+    pw::init();
+    let main = pw::main_loop::MainLoopRc::new(None).unwrap();
+    let context = pw::context::ContextRc::new(&main, None).unwrap();
+    let core = context.connect_rc(None).unwrap();
+    let stream = StreamBox::new(
+        &core,
+        "jelly-test-viewer",
+        properties! {
+            *pw::keys::MEDIA_TYPE => "Video",
+            *pw::keys::MEDIA_CATEGORY => "Capture",
+            *pw::keys::MEDIA_ROLE => "Screen",
+        },
+    )
+    .unwrap();
+    let seen = Rc::new(Cell::new((0, 0)));
+    let done = Rc::new(Cell::new(false));
+    let _listener = stream
+        .add_local_listener_with_user_data((seen.clone(), done.clone()))
+        .param_changed(|_, (seen, _), id, pod| {
+            let mut info = VideoInfoRaw::new();
+            if let Some(pod) = pod.filter(|_| id == ParamType::Format.as_raw())
+                && info.parse(pod).is_ok()
+            {
+                seen.set((info.size().width, info.size().height));
+            }
+        })
+        .process(|stream, (_, done)| {
+            if let Some(mut buffer) = stream.dequeue_buffer()
+                && let Some(data) = buffer.datas_mut().first_mut()
+                && data.chunk().size() > 0
+                && data.data().is_some_and(|bytes| bytes.iter().any(|b| *b != 0))
+            {
+                done.set(true);
+            }
+        })
+        .register()
+        .unwrap();
+    let id = |key: FormatProperties, value: u32| Property::new(key.as_raw(), Value::Id(Id(value)));
+    let formats = [VideoFormat::BGRx, VideoFormat::BGRA, VideoFormat::RGBx, VideoFormat::RGBA];
+    let object = Object {
+        type_: SpaTypes::ObjectParamFormat.as_raw(),
+        id: ParamType::EnumFormat.as_raw(),
+        properties: vec![
+            id(FormatProperties::MediaType, MediaType::Video.as_raw()),
+            id(FormatProperties::MediaSubtype, MediaSubtype::Raw.as_raw()),
+            Property::new(
+                FormatProperties::VideoFormat.as_raw(),
+                Value::Choice(pw::spa::pod::ChoiceValue::Id(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Enum {
+                        default: Id(formats[0].as_raw()),
+                        alternatives: formats.iter().map(|f| Id(f.as_raw())).collect(),
+                    },
+                ))),
+            ),
+            Property::new(
+                FormatProperties::VideoSize.as_raw(),
+                Value::Choice(pw::spa::pod::ChoiceValue::Rectangle(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: Rectangle { width: 1, height: 1 },
+                        min: Rectangle { width: 1, height: 1 },
+                        max: Rectangle { width: 8192, height: 8192 },
+                    },
+                ))),
+            ),
+            Property::new(
+                FormatProperties::VideoFramerate.as_raw(),
+                Value::Choice(pw::spa::pod::ChoiceValue::Fraction(Choice(
+                    ChoiceFlags::empty(),
+                    ChoiceEnum::Range {
+                        default: Fraction { num: 0, denom: 1 },
+                        min: Fraction { num: 0, denom: 1 },
+                        max: Fraction { num: 1000, denom: 1 },
+                    },
+                ))),
+            ),
+        ],
+    };
+    let bytes = PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(object))
+        .unwrap()
+        .0
+        .into_inner();
+    let flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS;
+    let mut params = [Pod::from_bytes(&bytes).unwrap()];
+    stream.connect(Direction::Input, Some(node), flags, &mut params).unwrap();
+    let started = Instant::now();
+    while !done.get() {
+        assert!(started.elapsed() < Duration::from_secs(5), "no frame came");
+        main.loop_().iterate(pw::loop_::Timeout::Finite(Duration::from_millis(10)));
+    }
+    seen.get()
+}
 
 #[test]
 fn screen_is_shared() {

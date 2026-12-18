@@ -319,6 +319,30 @@ impl Render for PillView {
             let row = row.when(model.listening, |row| {
                 row.child(div().size(px(7.0)).rounded(px(3.5)).bg(gpui::rgb(0xff9f0a)))
             });
+            // A red one while an app sees the screen; a click stops it.
+            let row = row.when(!model.shared.is_empty(), |row| {
+                let sharing = model.sharing.clone();
+                row.child(
+                    div()
+                        .id("sharing")
+                        .h(px(24.0))
+                        .pl(px(9.0))
+                        .pr(px(7.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(alarm().opacity(0.22))
+                        .hover(|b| b.bg(alarm().opacity(0.38)))
+                        .text_size(px(12.5))
+                        .child(div().size(px(7.0)).rounded(px(3.5)).bg(alarm()))
+                        .child("Sharing")
+                        .child(icon(icons::CLOSE, 12.0, ink()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, _| sharing.stop_all()),
+                )
+            });
             let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
             let row = row.children(low.map(|now| battery(now, accent)));
             let requests = model.requests.clone();

@@ -28,6 +28,7 @@ mod polkit;
 mod portal;
 mod radio;
 mod settings;
+mod share;
 mod shot;
 mod sum;
 mod system;
@@ -103,6 +104,12 @@ pub struct Model {
     pub quiet: bool,
     /// Some app records from the microphone.
     pub listening: bool,
+    /// What apps see of the screen now, and the handle that stops it.
+    pub shared: Vec<jelly_core::ipc::CastTarget>,
+    pub sharing: portal::Sharing,
+    /// The screen sharing chooser, and whether it is on its way.
+    share: Option<WindowHandle<share::ShareView>>,
+    share_opens: bool,
     used: HashMap<String, u32>,
     pub requests: Requests,
     bus: Option<zbus::blocking::Connection>,
@@ -329,6 +336,8 @@ impl Model {
             News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
+            News::Choose(choosing) => return self.choose_share(choosing, cx),
+            News::Sharing(shown) => self.shared = shown,
             News::Radio(heard) => {
                 let asks = matches!(heard, radio::Heard::Ask(_));
                 if let Some(job) = self.radio_watch.heard(heard) {
@@ -744,6 +753,44 @@ impl Model {
                     model.ask = Some(window);
                 }
             });
+        });
+    }
+
+    /// An app wants to share the screen: the chooser, on the panel's glass
+    /// in the middle, holding the keys.
+    fn choose_share(&mut self, choosing: share::Choosing, cx: &mut Context<Self>) {
+        // shortcut: one chooser at a time; an app asking while it is up is
+        // told no. Queue them if two apps ever ask at once.
+        let up = self.share.is_some_and(|window| window.update(cx, |_, _, _| ()).is_ok());
+        if up || self.share_opens {
+            return;
+        }
+        if let Some(open) = self.panel.take() {
+            let _ = match open {
+                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
+                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+            };
+        }
+        self.share_opens = true;
+        let model = cx.entity();
+        let surface = Surface {
+            name: jelly_core::ipc::PANEL,
+            size: share::SIZE,
+            below: 0.0,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+            anchor: Anchor::empty(),
+            side: 0.0,
+        };
+        let view = {
+            let model = model.clone();
+            move |window: &mut Window, cx: &mut Context<share::ShareView>| {
+                share::ShareView::new(model, choosing, window, cx)
+            }
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, _| (model.share, model.share_opens) = (Some(window), false));
         });
     }
 
@@ -1220,7 +1267,7 @@ fn main() {
     let keeper = copies::watch(tell.clone());
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
-    let _portal = portal::serve(requests.clone());
+    let (_portal, sharing) = portal::serve(requests.clone(), tell.clone());
     let _screen_saver = awake::serve(requests.clone());
     chooser::serve(_portal.as_ref(), tell.clone());
     let _agent = polkit::serve(tell.clone(), &requests);
@@ -1260,6 +1307,10 @@ fn main() {
             system: system::System::default(),
             quiet,
             listening: false,
+            shared: Vec::new(),
+            sharing,
+            share: None,
+            share_opens: false,
             used,
             requests,
             bus,

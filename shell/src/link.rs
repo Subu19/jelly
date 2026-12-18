@@ -59,6 +59,10 @@ pub enum News {
     Outputs(Vec<OutputInfo>),
     /// Monitor settings that were tried are kept, or were put back.
     OutputsKept(bool),
+    /// An app asks to share the screen: the user chooses what.
+    Choose(crate::share::Choosing),
+    /// What is shared now, by every app.
+    Sharing(Vec<jelly_core::ipc::CastTarget>),
 }
 
 pub type Teller = UnboundedSender<News>;
@@ -83,7 +87,7 @@ impl Requests {
     }
 }
 
-fn connect() -> std::io::Result<UnixStream> {
+pub fn connect() -> std::io::Result<UnixStream> {
     let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_default();
     let path = socket_path(&display).ok_or(std::io::ErrorKind::NotFound)?;
     UnixStream::connect(path)

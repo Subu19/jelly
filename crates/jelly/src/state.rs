@@ -308,6 +308,10 @@ pub struct Jelly {
     pub lock: Option<Lock>,
     pub picking: Option<Picking>,
     pub captures: Vec<Capture>,
+    /// Screens shared through PipeWire, and the connection to it once there
+    /// was one.
+    pub casts: Vec<crate::cast::Cast>,
+    pub pipewire: Option<crate::cast::PipeWire>,
     pub render_node: Option<DrmNode>,
     /// A menu has the keyboard and the pointer.
     pub menu_open: bool,
@@ -530,6 +534,8 @@ impl Jelly {
             lock: None,
             picking: None,
             captures: Vec::new(),
+            casts: Vec::new(),
+            pipewire: None,
             render_node: None,
             menu_open: false,
             typed_by: None,

@@ -12,11 +12,11 @@ use std::{
 use jelly_core::{geom::IRect, ipc::Event as Told};
 use smithay::{
     backend::{
-        allocator::{Format, Fourcc, Modifier},
+        allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf},
         renderer::{
             Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
-            element::Id,
+            element::{Id, RenderElement},
             gles::{GlesRenderer, GlesTexture},
         },
     },
@@ -88,20 +88,47 @@ fn capture(
 ) -> Res<(Vec<u8>, (i32, i32))> {
     let mode = screen.output.current_mode().ok_or("the monitor has no mode")?;
     let scale = screen.output.current_scale().fractional_scale();
-    let size = mode.size;
-    let mut texture: GlesTexture =
-        renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+    let size = (mode.size.w, mode.size.h);
+    Ok((pixels(renderer, size, scale, scene, format)?, size))
+}
+
+/// Draws `elements` into memory of this size and reads it back, row by row.
+pub fn pixels<E: RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    (w, h): (i32, i32),
+    scale: f64,
+    elements: &[E],
+    format: Fourcc,
+) -> Res<Vec<u8>> {
+    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
     let mut target = renderer.bind(&mut texture)?;
-    OutputDamageTracker::new(size, scale, Transform::Normal).render_output(
+    OutputDamageTracker::new((w, h), scale, Transform::Normal).render_output(
         renderer,
         &mut target,
         0,
-        scene,
+        elements,
         BACKGROUND,
     )?;
-    let whole = Rectangle::from_size((size.w, size.h).into());
+    let whole = Rectangle::from_size((w, h).into());
     let map = renderer.copy_framebuffer(&target, whole, format)?;
-    Ok((renderer.map_texture(&map)?.to_vec(), (size.w, size.h)))
+    Ok(renderer.map_texture(&map)?.to_vec())
+}
+
+/// Draws `elements` into GPU memory another program reads.
+pub fn draw_into<E: RenderElement<GlesRenderer>>(
+    renderer: &mut GlesRenderer,
+    dmabuf: &mut Dmabuf,
+    (w, h): (i32, i32),
+    scale: f64,
+    elements: &[E],
+) -> Res<()> {
+    let mut target = renderer.bind(dmabuf)?;
+    let mut tracker = OutputDamageTracker::new((w, h), scale, Transform::Normal);
+    let drawn = tracker.render_output(renderer, &mut target, 0, elements, BACKGROUND)?;
+    // ponytail: waits for the GPU, a millisecond or two. Only while
+    // someone watches. A fence in the main loop would save it.
+    drawn.sync.wait()?;
+    Ok(())
 }
 
 /// Draws into a buffer of another program.
@@ -115,13 +142,7 @@ fn fill(
         let mut dmabuf = dmabuf.clone();
         let mode = screen.output.current_mode().ok_or("the monitor has no mode")?;
         let scale = screen.output.current_scale().fractional_scale();
-        let mut target = renderer.bind(&mut dmabuf)?;
-        let mut tracker = OutputDamageTracker::new(mode.size, scale, Transform::Normal);
-        let drawn = tracker.render_output(renderer, &mut target, 0, scene, BACKGROUND)?;
-        // ponytail: waits for the GPU, a millisecond or two. Only while
-        // someone watches. A fence in the main loop would save it.
-        drawn.sync.wait()?;
-        return Ok(());
+        return draw_into(renderer, &mut dmabuf, (mode.size.w, mode.size.h), scale, scene);
     }
     let format = with_buffer_contents(buffer, |_, _, data| shm_format_to_fourcc(data.format))?;
     let (pixels, (w, h)) = capture(renderer, screen, scene, format.ok_or("unknown format")?)?;
@@ -146,7 +167,7 @@ fn fill(
     Ok(())
 }
 
-fn encode(pixels: &[u8], (w, h): (i32, i32)) -> Res<Vec<u8>> {
+pub fn encode(pixels: &[u8], (w, h): (i32, i32)) -> Res<Vec<u8>> {
     let mut file = Vec::new();
     let mut encoder = png::Encoder::new(&mut file, w as u32, h as u32);
     encoder.set_color(png::ColorType::Rgba);
@@ -157,7 +178,7 @@ fn encode(pixels: &[u8], (w, h): (i32, i32)) -> Res<Vec<u8>> {
 }
 
 /// The file appears at once, never half written.
-fn save(path: &Path, file: &[u8]) -> Res<()> {
+pub fn save(path: &Path, file: &[u8]) -> Res<()> {
     let part = path.with_extension("png.part");
     std::fs::write(&part, file)?;
     Ok(std::fs::rename(part, path)?)
@@ -377,6 +398,7 @@ impl Jelly {
     /// A monitor shows something new.
     pub fn mark_captures(&mut self, output: &Output) {
         self.captures.iter_mut().filter(|c| c.shows(output)).for_each(|c| c.fresh = true);
+        self.mark_casts(output);
     }
 
     /// Gives a new picture to everyone who waits for one.
@@ -429,6 +451,15 @@ impl Jelly {
             wl_shm::Format::Xbgr8888,
             wl_shm::Format::Abgr8888,
         ];
+        let formats = self.dma_formats(&FORMATS)?;
+        let dma = self.render_node.filter(|_| !formats.is_empty());
+        let dma = dma.map(|node| DmabufConstraints { node, formats });
+        Some(BufferConstraints { size: (mode.size.w, mode.size.h).into(), shm, dma })
+    }
+
+    /// The layouts of GPU memory we can draw these formats into and other
+    /// programs can read: `None` while nothing draws.
+    pub fn dma_formats(&mut self, codes: &[Fourcc]) -> Option<Vec<(Fourcc, Vec<Modifier>)>> {
         let node = self.render_node;
         let renderer = self.backend.renderer()?;
         let known = renderer.egl_context().dmabuf_render_formats();
@@ -442,15 +473,12 @@ impl Jelly {
             };
             format.modifier != Modifier::Invalid && gpu.as_ref().and_then(parts) == Some(1)
         };
-        let modifiers = |code: Fourcc| {
-            let of_it = known.iter().filter(|format| format.code == code).filter(plain);
-            (code, of_it.map(|format| format.modifier).collect::<Vec<_>>())
+        let modifiers = |code: &Fourcc| {
+            let of_it = known.iter().filter(|format| format.code == *code).filter(plain);
+            (*code, of_it.map(|format| format.modifier).collect::<Vec<_>>())
         };
-        let formats: Vec<_> =
-            FORMATS.into_iter().map(modifiers).filter(|(_, list)| !list.is_empty()).collect();
-        let dma = node.filter(|_| !formats.is_empty());
-        let dma = dma.map(|node| DmabufConstraints { node, formats });
-        Some(BufferConstraints { size: (mode.size.w, mode.size.h).into(), shm, dma })
+        let formats = codes.iter().map(modifiers).filter(|(_, list)| !list.is_empty());
+        Some(formats.collect())
     }
 }
 
