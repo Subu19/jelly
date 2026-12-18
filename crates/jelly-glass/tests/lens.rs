@@ -458,6 +458,20 @@ fn bounds_hold_everything_drawn() {
 }
 
 #[test]
+fn white_words_read_on_glass_over_a_white_wallpaper() {
+    let Some((mut r, p)) = rig() else { return };
+    let face = |r: &mut GlesRenderer, shade: u8| {
+        let scene = backdrop(r, |_, _| [shade; 3]);
+        let el = glass(&p, &[panel()], 0.0, GlassStyle::liquid(), Rung::Full);
+        render(r, &[el.into(), place(&scene)]).at(400, 300)
+    };
+    let (white, grey, dark) = (face(&mut r, 255), face(&mut r, 140), face(&mut r, 40));
+    // Dim enough under white words, and still lighter over a lighter wall.
+    assert!(white.iter().all(|v| *v <= 120), "too bright for white words: {white:?}");
+    assert!(dark[1] < grey[1] && grey[1] < white[1], "{dark:?} {grey:?} {white:?}");
+}
+
+#[test]
 fn solid_moves_like_glass_without_looking_behind() {
     let Some((mut r, p)) = rig() else { return };
     let scene = backdrop(&mut r, |x, _| if x % 16 < 8 { [255; 3] } else { [0; 3] });

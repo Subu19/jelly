@@ -152,6 +152,7 @@ impl Jelly {
             }
         }
         self.serve_captures();
+        self.serve_casts();
         self.menu_open &= self.pointer.is_grabbed();
         self.tell_state();
         self.popups.cleanup();

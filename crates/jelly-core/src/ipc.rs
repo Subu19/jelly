@@ -22,6 +22,10 @@ pub enum Request {
     Knobs(Vec<[f32; 5]>),
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
+    /// From the shell: who holds the screens on (D-Bus apps, the portal, a
+    /// video in full screen). Sent again now and then; an old list is dropped
+    /// so a dead shell cannot keep the screens on for ever.
+    KeepAwake(Vec<String>),
     Windows,
     Outputs,
     Perf,
@@ -93,6 +97,26 @@ pub enum Request {
     RevertOutputs,
     /// Closes (`true`) or opens the laptop's lid. Only works in test runs.
     Lid(bool),
+    /// From the shell's screen sharing portal: streams a monitor or a window
+    /// to PipeWire. The reply, [`Reply::Cast`], comes once the stream is
+    /// there; it ends when this connection closes, and the compositor closes
+    /// the connection when what it shows is gone.
+    Cast {
+        target: CastTarget,
+        /// The pointer is drawn into the picture.
+        cursor: bool,
+    },
+    /// Small pictures of every monitor and window, this wide, for the screen
+    /// sharing chooser: written a moment later as PNG files into
+    /// [`thumbnail_dir`], named `m-MONITOR.png` and `w-ID.png`.
+    Thumbnails(u32),
+}
+
+/// What a screen share shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CastTarget {
+    Monitor(String),
+    Window(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,6 +127,18 @@ pub enum Reply {
     Outputs(Vec<OutputInfo>),
     Perf(PerfInfo),
     Version(String),
+    Cast(CastInfo),
+}
+
+/// A screen share that streams now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CastInfo {
+    /// The PipeWire node to connect to.
+    pub node: u32,
+    /// In logical pixels.
+    pub size: [i32; 2],
+    /// Where a monitor sits in the layout; windows have none.
+    pub position: Option<[i32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -249,6 +285,12 @@ pub fn socket_path(display: &std::ffi::OsStr) -> Option<PathBuf> {
     Some(PathBuf::from(dir).join(format!("jelly-{}.sock", display.to_string_lossy())))
 }
 
+/// Where the pictures for the screen sharing chooser go.
+pub fn thumbnail_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(PathBuf::from(dir).join("jelly-thumbnails"))
+}
+
 /// Surfaces of the shell are named after what they are. The pill of a
 /// monitor has the monitor's name behind it.
 pub const PILL: &str = "jelly-pill:";
@@ -340,15 +382,22 @@ mod tests {
             Request::Windows,
             Request::Key { code: 30, pressed: true },
             Request::ScreenshotPart { monitor: "eDP-1".into(), part: [10, 20, 300, 200] },
+            Request::Cast { target: CastTarget::Monitor("eDP-1".into()), cursor: true },
+            Request::Cast { target: CastTarget::Window(7), cursor: false },
+            Request::Thumbnails(256),
         ];
         for request in requests {
             let line = serde_json::to_string(&request).unwrap();
             assert!(!line.contains('\n'));
             assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
         }
-        let reply = Reply::Error("no \"such\" thing".into());
-        let line = serde_json::to_string(&reply).unwrap();
-        assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
+        for reply in [
+            Reply::Error("no \"such\" thing".into()),
+            Reply::Cast(CastInfo { node: 42, size: [1920, 1080], position: Some([0, 0]) }),
+        ] {
+            let line = serde_json::to_string(&reply).unwrap();
+            assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), reply);
+        }
         assert!(serde_json::from_str::<Request>("{\"Action\":\"fly\"}").is_err());
         for event in [
             Event::Frozen("/run/user/1000/jelly-frozen.png".into()),

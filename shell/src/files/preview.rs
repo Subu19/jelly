@@ -24,7 +24,10 @@ use super::{
     model::{Kind, count_text, date_text, size_text},
 };
 use crate::fileops::{Choice, Clash, Failure};
-use crate::theme::{icon, ink, lit, pressed, quiet};
+use crate::theme::{
+    BODY, CAPTION, HEADLINE, LABEL, PANE_RADIUS, PANEL_RADIUS, S3, icon, ink, lit, nested, pressed,
+    quiet, rule,
+};
 
 /// Text files are read this far for a preview.
 const PEEK: usize = 64 * 1024;
@@ -274,10 +277,10 @@ impl FilesView {
                 .child(icon(g::DOCUMENTS, 56.0, quiet()))
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(px(HEADLINE))
                         .child(format!("{} selected", count_text(pane.sel.len()))),
                 )
-                .child(div().text_size(px(12.5)).text_color(quiet()).child(size_text(size)))
+                .child(div().text_size(px(CAPTION)).text_color(quiet()).child(size_text(size)))
                 .into_any_element();
         }
         let Some(entry) = pane.folder.entry().cloned() else {
@@ -294,7 +297,7 @@ impl FilesView {
                 .w_full()
                 .h(px(200.0))
                 .object_fit(gpui::ObjectFit::Contain)
-                .rounded(px(8.0))
+                .rounded(px(nested(PANE_RADIUS, 6.0)))
                 .into_any_element(),
             None => {
                 let theme = self.theme.find(&entry.name, entry.dir, entry.kind, None, true);
@@ -307,16 +310,16 @@ impl FilesView {
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(14.5))
+                    .text_size(px(BODY))
                     .line_clamp(3)
                     .child(SharedString::from(entry.shown().to_string())),
             )
-            .child(div().text_size(px(12.5)).text_color(quiet()).child(entry.kind_text.clone()));
+            .child(div().text_size(px(CAPTION)).text_color(quiet()).child(entry.kind_text.clone()));
         let fact = |label: &'static str, value: SharedString| {
             div()
                 .w_full()
                 .flex()
-                .text_size(px(12.5))
+                .text_size(px(CAPTION))
                 .child(div().w(px(80.0)).flex_none().text_color(quiet()).child(label))
                 .child(div().flex_1().min_w_0().truncate().child(value))
         };
@@ -336,10 +339,10 @@ impl FilesView {
                         .w_full()
                         .mt(px(6.0))
                         .p(px(10.0))
-                        .rounded(px(8.0))
+                        .rounded(px(nested(PANE_RADIUS, 6.0)))
                         .bg(gpui::black().opacity(0.3))
                         .font_family("monospace")
-                        .text_size(px(11.5))
+                        .text_size(px(CAPTION))
                         .text_color(ink())
                         .child(lines),
                 );
@@ -360,7 +363,8 @@ impl FilesView {
             Overlay::Keys => keys_view(),
             Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
             Overlay::Failures(title, failures) => self.failures_view(title, failures),
-            Overlay::Confirm(words, _) => self.confirm_view(words, cx),
+            Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
+            Overlay::Replace(words, _) => self.confirm_view(words, "Replace", cx),
         };
         Some(
             div()
@@ -392,10 +396,11 @@ impl FilesView {
             .id("card")
             .flex()
             .flex_col()
-            .rounded(px(18.0))
+            // Every dialog has a panel's corners.
+            .rounded(px(PANEL_RADIUS))
             .bg(gpui::Hsla::from(gpui::rgb(0x14171a)).opacity(0.96))
             .border_1()
-            .border_color(gpui::white().opacity(0.12))
+            .border_color(rule())
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
@@ -431,10 +436,10 @@ impl FilesView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p(px(16.0))
-                    .rounded(px(10.0))
+                    .rounded(px(nested(PANEL_RADIUS, S3)))
                     .bg(gpui::black().opacity(0.3))
                     .font_family("monospace")
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .children(
                         text.lines()
                             .take(2000)
@@ -492,12 +497,12 @@ impl FilesView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(15.0))
+                                .text_size(px(HEADLINE))
                                 .child(SharedString::from(entry.shown().to_string())),
                         )
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(CAPTION))
                                 .text_color(quiet())
                                 .child(format!("{}  {}{zoomed}", entry.kind_text, entry.size_text)),
                         )
@@ -520,7 +525,7 @@ impl FilesView {
             div()
                 .flex()
                 .gap(px(12.0))
-                .text_size(px(13.0))
+                .text_size(px(LABEL))
                 .child(div().w(px(110.0)).flex_none().text_color(quiet()).child(label))
                 .child(div().flex_1().min_w_0().child(value))
         };
@@ -571,7 +576,7 @@ impl FilesView {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(16.0)).child(name))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(HEADLINE)).child(name))
                     .child(close),
             )
             .child(rows)
@@ -615,9 +620,9 @@ impl FilesView {
             .w(px(480.0))
             .p(px(20.0))
             .gap(px(12.0))
-            .child(div().text_size(px(15.0)).child(format!("“{name}” is already there")))
+            .child(div().text_size(px(HEADLINE)).child(format!("“{name}” is already there")))
             .child(
-                div().text_size(px(12.5)).text_color(quiet()).truncate().child(
+                div().text_size(px(CAPTION)).text_color(quiet()).truncate().child(
                     clash.target.parent().map_or(String::new(), |p| p.display().to_string()),
                 ),
             )
@@ -626,7 +631,7 @@ impl FilesView {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .child(side(
                         "Coming",
                         clash.source_dir,
@@ -648,7 +653,7 @@ impl FilesView {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .cursor_pointer()
                     .child(
                         div()
@@ -671,7 +676,7 @@ impl FilesView {
                     .flex()
                     .flex_wrap()
                     .gap(px(8.0))
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .child(choice("clash-replace", "Replace  R", Some(Choice::Replace)))
                     .child(choice("clash-skip", "Skip  S", Some(Choice::Skip)))
                     .child(choice("clash-both", "Keep both  K", Some(Choice::KeepBoth)))
@@ -694,7 +699,7 @@ impl FilesView {
                 div()
                     .flex()
                     .flex_col()
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .child(div().truncate().child(failure.path.display().to_string()))
                     .child(div().text_color(quiet()).child(failure.reason.clone())),
             );
@@ -703,19 +708,19 @@ impl FilesView {
             .w(px(520.0))
             .p(px(20.0))
             .gap(px(12.0))
-            .child(div().text_size(px(15.0)).child(format!(
+            .child(div().text_size(px(HEADLINE)).child(format!(
                 "{}: {} not done",
                 title,
                 count_text(failures.len())
             )))
             .child(list)
-            .child(div().text_size(px(12.0)).text_color(quiet()).child("Esc closes"))
+            .child(div().text_size(px(CAPTION)).text_color(quiet()).child("Esc closes"))
             .into_any_element()
     }
 
     /// Asked before what cannot be undone.
-    fn confirm_view(&self, words: &str, cx: &mut Context<Self>) -> AnyElement {
-        let button = |id: &'static str, words: &'static str, go: bool| {
+    fn confirm_view(&self, words: &str, verb: &str, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, words: String, go: bool| {
             div()
                 .id(id)
                 .px(px(14.0))
@@ -730,8 +735,8 @@ impl FilesView {
                 .hover(|b| b.bg(lit()))
                 .active(|b| b.bg(pressed()))
                 .child(words)
-                .on_click(cx.listener(move |view, _, _, cx| match go {
-                    true => view.confirmed(cx),
+                .on_click(cx.listener(move |view, _, window, cx| match go {
+                    true => view.confirmed(window, cx),
                     false => {
                         view.overlay = None;
                         cx.notify();
@@ -742,15 +747,15 @@ impl FilesView {
             .w(px(420.0))
             .p(px(20.0))
             .gap(px(16.0))
-            .child(div().text_size(px(15.0)).child(words.to_string()))
+            .child(div().text_size(px(HEADLINE)).child(words.to_string()))
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.0))
-                    .text_size(px(13.0))
-                    .child(button("confirm-no", "Cancel  Esc", false))
-                    .child(button("confirm-yes", "Delete  Enter", true)),
+                    .text_size(px(LABEL))
+                    .child(button("confirm-no", "Cancel  Esc".into(), false))
+                    .child(button("confirm-yes", format!("{verb}  Enter"), true)),
             )
             .into_any_element()
     }
@@ -801,7 +806,7 @@ fn keys_view() -> AnyElement {
                 .w(relative(0.5))
                 .flex()
                 .gap(px(10.0))
-                .text_size(px(13.0))
+                .text_size(px(LABEL))
                 .child(div().w(px(150.0)).flex_none().text_color(ink()).child(keys))
                 .child(div().flex_1().text_color(quiet()).child(what)),
         );
@@ -813,11 +818,11 @@ fn keys_view() -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(14.0))
-        .rounded(px(18.0))
+        .rounded(px(PANEL_RADIUS))
         .bg(gpui::Hsla::from(gpui::rgb(0x14171a)).opacity(0.96))
         .border_1()
-        .border_color(gpui::white().opacity(0.12))
-        .child(div().text_size(px(16.0)).child("Keys"))
+        .border_color(rule())
+        .child(div().text_size(px(HEADLINE)).child("Keys"))
         .child(grid)
         .into_any_element()
 }
@@ -870,7 +875,7 @@ impl gpui::Render for DragView {
             .bg(gpui::Hsla::from(gpui::rgb(0x16191c)).opacity(0.92))
             .border_1()
             .border_color(gpui::white().opacity(0.15))
-            .text_size(px(13.0))
+            .text_size(px(LABEL))
             .text_color(ink())
             .child(self.words.clone())
             .when(!how.is_empty(), |b| b.child(div().text_color(quiet()).child(how)))

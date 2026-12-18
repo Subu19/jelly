@@ -3,8 +3,10 @@
 
 mod apps;
 mod audio;
+mod awake;
 mod bar;
 mod bluez;
+mod chooser;
 mod controls;
 mod copies;
 mod device;
@@ -26,6 +28,7 @@ mod polkit;
 mod portal;
 mod radio;
 mod settings;
+mod share;
 mod shot;
 mod sum;
 mod system;
@@ -56,7 +59,7 @@ use jelly_core::{
 
 use crate::{
     apps::AppEntry,
-    bar::{CENTRE_SIZE, CentreView, StatusView, WorkspacesView},
+    bar::{CentreView, StatusView, WorkspacesView},
     controls::ControlView,
     device::{Battery, Flash},
     link::{News, Requests},
@@ -64,7 +67,7 @@ use crate::{
     notices::{Closed, Notice, Told, Urgency},
     panel::PanelView,
     pill::{DropView, PillView},
-    theme::{PILL_HEIGHT, TOP},
+    theme::{CENTRE_SIZE, PILL_HEIGHT, TOP},
 };
 
 /// How long the pill shows a new notice.
@@ -101,6 +104,12 @@ pub struct Model {
     pub quiet: bool,
     /// Some app records from the microphone.
     pub listening: bool,
+    /// What apps see of the screen now, and the handle that stops it.
+    pub shared: Vec<jelly_core::ipc::CastTarget>,
+    pub sharing: portal::Sharing,
+    /// The screen sharing chooser, and whether it is on its way.
+    share: Option<WindowHandle<share::ShareView>>,
+    share_opens: bool,
     used: HashMap<String, u32>,
     pub requests: Requests,
     bus: Option<zbus::blocking::Connection>,
@@ -232,10 +241,18 @@ pub fn open<V: Render + 'static>(
 }
 
 impl Model {
+    /// A film in full screen keeps the screens on, even when the app does not
+    /// say so; music in the background does not.
+    fn keep_video(&self) {
+        let playing = self.track.as_ref().is_some_and(|track| track.playing);
+        awake::video(playing && self.state.monitors.iter().any(|monitor| monitor.covered));
+    }
+
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::State(state) => {
                 self.state = state;
+                self.keep_video();
                 self.keep_pills(cx);
             }
             // Settings is a window, like Files.
@@ -246,6 +263,7 @@ impl Model {
                 self.files_shows.push((paths, items));
                 return self.open_files(cx);
             }
+            News::Pick(ask, answer) => return self.pick(*ask, answer, cx),
             News::Adjust(what) => return self.adjust(what),
             News::Clock(clock) => self.clock = clock.into(),
             News::Battery(battery) => {
@@ -298,6 +316,7 @@ impl Model {
                 let playing = track.as_ref().is_some_and(|track| track.playing);
                 self.listener.set(playing, &self.tell);
                 self.track = track;
+                self.keep_video();
             }
             // Thirty times a second: it skips the rest of the shell.
             News::Audio(levels) => {
@@ -317,6 +336,8 @@ impl Model {
             News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
+            News::Choose(choosing) => return self.choose_share(choosing, cx),
+            News::Sharing(shown) => self.shared = shown,
             News::Radio(heard) => {
                 let asks = matches!(heard, radio::Heard::Ask(_));
                 if let Some(job) = self.radio_watch.heard(heard) {
@@ -735,6 +756,44 @@ impl Model {
         });
     }
 
+    /// An app wants to share the screen: the chooser, on the panel's glass
+    /// in the middle, holding the keys.
+    fn choose_share(&mut self, choosing: share::Choosing, cx: &mut Context<Self>) {
+        // shortcut: one chooser at a time; an app asking while it is up is
+        // told no. Queue them if two apps ever ask at once.
+        let up = self.share.is_some_and(|window| window.update(cx, |_, _, _| ()).is_ok());
+        if up || self.share_opens {
+            return;
+        }
+        if let Some(open) = self.panel.take() {
+            let _ = match open {
+                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
+                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+            };
+        }
+        self.share_opens = true;
+        let model = cx.entity();
+        let surface = Surface {
+            name: jelly_core::ipc::PANEL,
+            size: share::SIZE,
+            below: 0.0,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+            anchor: Anchor::empty(),
+            side: 0.0,
+        };
+        let view = {
+            let model = model.clone();
+            move |window: &mut Window, cx: &mut Context<share::ShareView>| {
+                share::ShareView::new(model, choosing, window, cx)
+            }
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, _| (model.share, model.share_opens) = (Some(window), false));
+        });
+    }
+
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         // A panel asked for puts the password dialog away.
         if let Some(window) = self.ask.take() {
@@ -887,6 +946,50 @@ impl Model {
                     }
                 }
             });
+        })
+        .detach();
+    }
+
+    /// A file chooser, for an app or for Settings: Files in a window of its
+    /// own, one for each asking, which answers once and goes. Closed any
+    /// way but its buttons, the answer is dropped, which is a cancel.
+    pub fn pick(
+        &mut self,
+        ask: files::pick::Ask,
+        answer: files::pick::Answer,
+        cx: &mut Context<Self>,
+    ) {
+        let (requests, keeper, engine) =
+            (self.requests.clone(), self.keeper.clone(), self.engine.clone());
+        let (accent, (w, h)) = (self.state.accent, files::pick::SIZE);
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some(ask.title.clone().into()),
+                    ..TitlebarOptions::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: Size::new(px(w), px(h)),
+                })),
+                kind: WindowKind::Normal,
+                app_id: Some(files::pick::APP_ID.into()),
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..WindowOptions::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut view =
+                        files::FilesView::new(requests, keeper, engine, accent, window, cx);
+                    view.start_pick(ask, answer, window, cx);
+                    view
+                })
+            },
+        );
+        cx.spawn(async move |_, _| {
+            if let Err(error) = opened.await {
+                log::error!("could not open the file chooser: {error}");
+            }
         })
         .detach();
     }
@@ -1164,7 +1267,9 @@ fn main() {
     let keeper = copies::watch(tell.clone());
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
-    let _portal = portal::serve(requests.clone());
+    let (_portal, sharing) = portal::serve(requests.clone(), tell.clone());
+    let _screen_saver = awake::serve(requests.clone());
+    chooser::serve(_portal.as_ref(), tell.clone());
     let _agent = polkit::serve(tell.clone(), &requests);
     let _file_manager = files::bus::serve(tell.clone());
     let engine = fileops::Engine::new(fileops::World::real());
@@ -1202,6 +1307,10 @@ fn main() {
             system: system::System::default(),
             quiet,
             listening: false,
+            shared: Vec::new(),
+            sharing,
+            share: None,
+            share_opens: false,
             used,
             requests,
             bus,

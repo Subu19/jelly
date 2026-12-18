@@ -25,7 +25,7 @@ use zbus::{
 
 use crate::{
     link::{News, Requests, Teller},
-    theme::{icon, icons, ink, quiet},
+    theme::{CAPTION, HEADLINE, ICON_LARGE, LABEL, S3, S4, S6, icon, icons, ink, quiet, well},
 };
 
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
@@ -403,22 +403,22 @@ impl Render for AskView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .p(px(22.0))
+            .gap(px(S3))
+            .p(px(S6))
             .text_color(ink())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .text_size(px(17.0))
+                    .gap(px(S3))
+                    .text_size(px(HEADLINE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(icon(icons::LOCK, 20.0, ink()))
+                    .child(icon(icons::LOCK, ICON_LARGE, ink()))
                     .child(SharedString::from(who)),
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .text_color(quiet())
                     .child(SharedString::from(self.message.clone())),
             )
@@ -427,13 +427,13 @@ impl Render for AskView {
                     .h(px(42.0))
                     .flex()
                     .items_center()
-                    .px(px(14.0))
-                    .rounded(px(12.0))
-                    .bg(gpui::white().opacity(0.1))
+                    .px(px(S4))
+                    .rounded_full()
+                    .bg(well())
                     .text_color(if self.count == 0 { quiet() } else { ink() })
                     .child(field),
             )
-            .child(div().text_size(px(12.5)).text_color(quiet()).child(SharedString::from(note)))
+            .child(div().text_size(px(CAPTION)).text_color(quiet()).child(SharedString::from(note)))
     }
 }
 

@@ -10,7 +10,10 @@ use crate::{
     Model,
     device::{Battery, Flash},
     notices::{Closed, Icon, Notice, Urgency},
-    theme::{PILL_HEIGHT, alarm, color, faint, icon, icons, ink, quiet, wave},
+    theme::{
+        BODY, CAPTION, ICON, ICON_LARGE, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
+        alarm, chosen, color, faint, icon, icons, ink, lit, pressed, quiet, wave, well,
+    },
 };
 
 pub const DROP_WIDTH: f32 = 400.0;
@@ -91,15 +94,15 @@ fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
         .w(px(24.0))
         .h(px(12.0))
         .p(px(2.0))
-        .rounded(px(6.0))
+        .rounded_full()
         .border_1()
         .border_color(quiet())
-        .child(div().h_full().w(relative(battery.level.clamp(0.08, 1.0))).rounded(px(3.0)).bg(fill))
+        .child(div().h_full().w(relative(battery.level.clamp(0.08, 1.0))).rounded_full().bg(fill))
 }
 
 fn flash(flash: &Flash, accent: gpui::Hsla) -> Div {
-    let row = div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(12.0)).px(px(18.0));
-    let row = row.child(icon(flash.icon, 18.0, accent));
+    let row = div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(S3)).px(px(S4));
+    let row = row.child(icon(flash.icon, ICON, accent));
     let row = match flash.level {
         Some(level) => row.child(wave(level, accent).w(px(150.0)).h(px(16.0))),
         None => row,
@@ -123,31 +126,31 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     let head = div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .child(picture(notice, 16.0, tone))
-        .child(div().text_size(px(12.0)).text_color(quiet()).child(short(&notice.app, 24)));
+        .gap(px(S2))
+        .child(picture(notice, ICON_SMALL, tone))
+        .child(div().text_size(px(CAPTION)).text_color(quiet()).child(short(&notice.app, 24)));
     let title = div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&notice.title, 60));
     let body = div()
-        .text_size(px(13.0))
+        .text_size(px(LABEL))
         .line_height(px(LINE))
         .text_color(quiet())
         .line_clamp(2)
         .child(SharedString::from(notice.body.clone()));
-    let mut choices = div().flex().gap(px(6.0)).pt(px(4.0));
+    let mut choices = div().flex().gap(px(S2)).pt(px(S1));
     for (nth, (key, name)) in buttons(notice).enumerate() {
         let choose = close(Some(key.clone()));
         choices = choices.child(
             div()
                 .id(("peek-choice", nth))
-                .px(px(12.0))
+                .px(px(S3))
                 .h(px(26.0))
                 .flex()
                 .items_center()
-                .rounded(px(13.0))
-                .bg(faint())
-                .hover(|b| b.bg(tone.opacity(0.45)))
-                .active(|b| b.bg(tone.opacity(0.7)))
-                .text_size(px(13.0))
+                .rounded_full()
+                .bg(well())
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
+                .text_size(px(LABEL))
                 .child(SharedString::from(name.clone()))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -163,8 +166,8 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .px(px(20.0))
-        .py(px(12.0))
+        .px(px(S5))
+        .py(px(S3))
         .child(head)
         .child(title)
         .child(body)
@@ -192,12 +195,12 @@ fn playing(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(size / 2.0))
-            .when(big, |b| b.bg(faint()))
-            .hover(|b| b.bg(gpui::white().opacity(0.16)))
-            .active(|b| b.bg(gpui::white().opacity(0.28)))
+            .rounded_full()
+            .when(big, |b| b.bg(well()))
+            .hover(|b| b.bg(lit()))
+            .active(|b| b.bg(pressed()))
             .cursor_pointer()
-            .child(icon(picture, if big { 20.0 } else { 17.0 }, ink()))
+            .child(icon(picture, if big { ICON_LARGE } else { ICON }, ink()))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 model.update(cx, |model, _| model.adjust(what));
@@ -212,7 +215,7 @@ fn playing(
         .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&track.title, 40)))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(CAPTION))
                 .text_color(quiet())
                 .truncate()
                 .child(short(&track.artist, 40)),
@@ -222,14 +225,14 @@ fn playing(
             .w(px(380.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .px(px(20.0))
-            .py(px(12.0))
+            .gap(px(S2))
+            .px(px(S5))
+            .py(px(S3))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(px(S3))
                     .child(words)
                     .child(crate::theme::meter(levels, accent, 22.0)),
             )
@@ -238,7 +241,7 @@ fn playing(
                     .flex()
                     .justify_center()
                     .items_center()
-                    .gap(px(18.0))
+                    .gap(px(S4))
                     .child(button("previous", icons::PREVIOUS, Adjust::PreviousTrack, false))
                     .child(button("play", toggle, Adjust::PlayPause, true))
                     .child(button("next", icons::NEXT, Adjust::NextTrack, false)),
@@ -275,26 +278,21 @@ impl Render for PillView {
             let now = window.viewport_size().width;
             playing(track, levels, &self.model, accent).min_w(now).flex().justify_center()
         } else {
-            let row = div()
-                .flex()
-                .flex_none()
-                .h(px(PILL_HEIGHT))
-                .items_center()
-                .gap(px(12.0))
-                .px(px(16.0));
+            let row =
+                div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(S3)).px(px(S4));
             let playing = model.track.as_ref().filter(|track| track.playing);
             let row = row.children(playing.map(|track| {
                 let words = div().text_color(quiet()).child(short(&track.title, 28));
                 let note = crate::theme::meter(levels, accent, 16.0);
-                div().flex().items_center().gap(px(5.0)).child(note).child(words)
+                div().flex().items_center().gap(px(S2)).child(note).child(words)
             }));
             let row = row.children((model.state.deck > 0).then(|| {
                 let count = SharedString::from(model.state.deck.to_string());
-                let cards = icon(icons::DECK, 16.0, quiet());
+                let cards = icon(icons::DECK, ICON_SMALL, quiet());
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(S1))
                     .text_color(quiet())
                     .child(cards)
                     .child(count)
@@ -310,14 +308,38 @@ impl Render for PillView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(S1))
                     .text_color(quiet())
-                    .child(icon(icons::BELL, 15.0, tone))
+                    .child(icon(icons::BELL, ICON_SMALL, tone))
                     .child(SharedString::from(waiting.to_string()))
             }));
             // Like a phone: a dot while something listens.
             let row = row.when(model.listening, |row| {
-                row.child(div().size(px(7.0)).rounded(px(3.5)).bg(gpui::rgb(0xff9f0a)))
+                row.child(div().size(px(8.0)).rounded_full().bg(gpui::rgb(0xff9f0a)))
+            });
+            // A red one while an app sees the screen; a click stops it.
+            let row = row.when(!model.shared.is_empty(), |row| {
+                let sharing = model.sharing.clone();
+                row.child(
+                    div()
+                        .id("sharing")
+                        .h(px(S6))
+                        .pl(px(S2))
+                        .pr(px(S1))
+                        .flex()
+                        .items_center()
+                        .gap(px(S1))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(chosen(alarm()))
+                        .hover(|b| b.bg(alarm().opacity(0.38)))
+                        .text_size(px(CAPTION))
+                        .child(div().size(px(S2)).rounded_full().bg(alarm()))
+                        .child("Sharing")
+                        .child(icon(icons::CLOSE, 12.0, ink()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, _| sharing.stop_all()),
+                )
             });
             let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
             let row = row.children(low.map(|now| battery(now, accent)));
@@ -355,7 +377,7 @@ impl Render for PillView {
             // Its own height, not the surface's: the surface follows it.
             .items_start()
             .overflow_hidden()
-            .text_size(px(14.0))
+            .text_size(px(BODY))
             .text_color(ink())
             .child(content)
             .on_children_prepainted(|children, window, cx| {
@@ -412,8 +434,8 @@ fn picture(notice: &Notice, size: f32, tone: gpui::Hsla) -> gpui::AnyElement {
 /// A thin bar for how far along it is.
 fn progress(notice: &Notice, tone: gpui::Hsla) -> Option<Div> {
     let done = f32::from(notice.progress?) / 100.0;
-    let bar = div().h(px(3.0)).w(relative(done)).rounded(px(1.5)).bg(tone);
-    Some(div().mt(px(5.0)).h(px(3.0)).w_full().rounded(px(1.5)).bg(faint()).child(bar))
+    let bar = div().h(px(3.0)).w(relative(done)).rounded_full().bg(tone);
+    Some(div().mt(px(S1)).h(px(3.0)).w_full().rounded_full().bg(faint()).child(bar))
 }
 
 /// The actions that get a button. The one called `default` is the click.
@@ -435,7 +457,7 @@ impl Render for DropView {
         let all = div()
             .size_full()
             .overflow_hidden()
-            .text_size(px(14.0))
+            .text_size(px(BODY))
             .line_height(px(20.0))
             .text_color(ink());
         if model.shelf.shown.is_empty() {
@@ -457,7 +479,7 @@ impl Render for DropView {
             let click = close(default.then(|| "default".into()));
             let away = close(None);
             let tone = if notice.urgency == Urgency::Critical { alarm() } else { accent };
-            let head = div().flex().items_baseline().gap(px(8.0)).child(
+            let head = div().flex().items_baseline().gap(px(S2)).child(
                 div()
                     .flex_1()
                     .truncate()
@@ -467,17 +489,17 @@ impl Render for DropView {
             let head = head.child(
                 div()
                     .flex_none()
-                    .text_size(px(12.0))
+                    .text_size(px(CAPTION))
                     .text_color(quiet())
                     .child(short(&notice.app, 18)),
             );
-            let body = div().text_color(quiet()).text_size(px(13.0)).line_height(px(LINE));
+            let body = div().text_color(quiet()).text_size(px(LABEL)).line_height(px(LINE));
             let body = body.line_clamp(2);
             let words = div().flex_1().min_w_0().flex().flex_col().gap(px(1.0));
             let words =
                 words.child(head).child(body.child(SharedString::from(notice.body.clone())));
             let words = words.children(progress(notice, tone));
-            let mut choices = div().flex().gap(px(6.0)).pt(px(6.0));
+            let mut choices = div().flex().gap(px(S2)).pt(px(S2));
             let mut any = false;
             for (nth, (key, name)) in buttons(notice).enumerate() {
                 any = true;
@@ -485,15 +507,15 @@ impl Render for DropView {
                 choices = choices.child(
                     div()
                         .id(("choice", at * 10 + nth))
-                        .px(px(12.0))
+                        .px(px(S3))
                         .h(px(26.0))
                         .flex()
                         .items_center()
-                        .rounded(px(13.0))
-                        .bg(faint())
-                        .hover(|choice| choice.bg(tone.opacity(0.45)))
-                        .active(|choice| choice.bg(tone.opacity(0.7)))
-                        .text_size(px(13.0))
+                        .rounded_full()
+                        .bg(well())
+                        .hover(|choice| choice.bg(lit()))
+                        .active(|choice| choice.bg(pressed()))
+                        .text_size(px(LABEL))
                         .child(SharedString::from(name.clone()))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
@@ -505,10 +527,10 @@ impl Render for DropView {
                 .id(("notice", id as usize))
                 .h(px(notice_height(notice)))
                 .flex()
-                .gap(px(12.0))
-                .px(px(18.0))
+                .gap(px(S3))
+                .px(px(S4))
                 .py(px(10.0))
-                .child(div().pt(px(1.0)).child(picture(notice, 18.0, tone)))
+                .child(div().pt(px(1.0)).child(picture(notice, ICON, tone)))
                 .child(words.children(any.then_some(choices)))
                 .on_click(move |_, _, cx| click(cx))
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx))
