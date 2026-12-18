@@ -97,7 +97,7 @@ fn power(system: &System) -> Vec<Item> {
     });
     profiles
         .chain([
-            item(icons::FOLDER, "Files", "your home, in columns", Do::Files),
+            item(icons::FOLDER, "Files", "your folders and files", Do::Files),
             item(icons::SETTINGS, "Settings", "look, Wi-Fi, sound, display", Do::Settings),
             item(icons::LOCK, "Lock", "", Do::Lock),
             item(icons::SLEEP, "Sleep", "suspend", run("systemctl suspend")),

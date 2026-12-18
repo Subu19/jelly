@@ -31,7 +31,7 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Render, SharedString, Size, Window,
+    App, AppContext, Bounds, Context, Entity, Render, SharedString, Size, TitlebarOptions, Window,
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     point, px,
@@ -39,7 +39,8 @@ use gpui::{
 use jelly_core::{
     desktop::Adjust,
     ipc::{
-        BUBBLE, CENTRE, DROP, MonitorState, PILL, Panel, SHOT, STATUS, State, TOOLS, WORKSPACES,
+        BUBBLE, CENTRE, DROP, MonitorState, PILL, Panel, Request, SHOT, STATUS, State, TOOLS,
+        WORKSPACES,
     },
 };
 
@@ -116,6 +117,9 @@ pub struct Model {
     bubble_opens: bool,
     /// The screenshot tool, while it is up.
     shot: Option<Entity<shot::Shot>>,
+    /// The Files window, and whether it is on its way.
+    files: Option<WindowHandle<files::FilesView>>,
+    files_opens: bool,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -123,7 +127,6 @@ pub struct Model {
 enum Open {
     List(WindowHandle<PanelView>),
     Controls(WindowHandle<ControlView>),
-    Files(WindowHandle<files::FilesView>),
 }
 
 impl Open {
@@ -131,7 +134,6 @@ impl Open {
         match self {
             Open::List(open) => open.update(cx, |_, _, _| ()).is_ok(),
             Open::Controls(open) => open.update(cx, |_, _, _| ()).is_ok(),
-            Open::Files(open) => open.update(cx, |_, _, _| ()).is_ok(),
         }
     }
 }
@@ -215,6 +217,7 @@ impl Model {
                 self.keep_pills(cx);
             }
             News::Open(panel) => return self.open_panel(panel, cx),
+            News::Files => return self.open_files(cx),
             News::Adjust(what) => return self.adjust(what),
             News::Clock(clock) => self.clock = clock.into(),
             News::Battery(battery) => {
@@ -538,7 +541,7 @@ impl Model {
                 Anchor::TOP | Anchor::RIGHT
             }
             // The settings sheet floats in the middle of the screen.
-            Panel::Settings | Panel::Files => Anchor::empty(),
+            Panel::Settings => Anchor::empty(),
             // On an empty workspace the master is in the middle, and the
             // launcher grows out of it there.
             _ if self.state.monitors.iter().any(|m| m.focused && m.bare) => Anchor::empty(),
@@ -556,9 +559,6 @@ impl Model {
                     let page = std::mem::take(&mut self.settings_page);
                     open.update(cx, |view, window, cx| view.show(panel, page, window, cx)).is_ok()
                 }
-                Open::Files(open) if panel == Panel::Files => {
-                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
-                }
                 _ => false,
             };
             if shown {
@@ -568,7 +568,6 @@ impl Model {
             let _ = match open {
                 Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
                 Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
-                Open::Files(open) => open.update(cx, |_, window, _| window.remove_window()),
             };
         }
         if std::mem::replace(&mut self.panel_opens, true) {
@@ -579,7 +578,6 @@ impl Model {
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
             size: match panel {
-                Panel::Files => files::SIZE,
                 _ if controls(panel) => controls::size(panel, &[]),
                 _ => panel::size(panel),
             },
@@ -590,19 +588,6 @@ impl Model {
             anchor,
             side: if anchor == Anchor::TOP { 0.0 } else { 12.0 },
         };
-        if panel == Panel::Files {
-            let view = {
-                let model = model.clone();
-                move |window: &mut Window, cx: &mut Context<files::FilesView>| {
-                    files::FilesView::new(model, window, cx)
-                }
-            };
-            return open(surface, cx, view, move |window, cx| {
-                model.update(cx, |model, _| {
-                    (model.panel, model.panel_opens) = (Some(Open::Files(window)), false);
-                });
-            });
-        }
         if controls(panel) {
             let view = {
                 let model = model.clone();
@@ -627,6 +612,60 @@ impl Model {
                 (model.panel, model.panel_opens) = (Some(Open::List(window)), false);
             });
         });
+    }
+
+    /// Files is a window like any other: it floats, tiles and closes like
+    /// one. There is one: asked again, it comes to the front.
+    fn open_files(&mut self, cx: &mut Context<Self>) {
+        if self.files_opens {
+            return;
+        }
+        if let Some(window) = self.files
+            && window.update(cx, |_, _, _| ()).is_ok()
+        {
+            let shown = self.state.windows.iter().find(|w| w.app_id == files::APP_ID);
+            if let Some(shown) = shown {
+                self.requests.send(Request::FocusWindow(shown.id));
+            }
+            return;
+        }
+        self.files_opens = true;
+        let (requests, keeper, (w, h)) = (self.requests.clone(), self.keeper.clone(), files::SIZE);
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Files".into()),
+                    ..TitlebarOptions::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: Size::new(px(w), px(h)),
+                })),
+                kind: WindowKind::Normal,
+                app_id: Some(files::APP_ID.into()),
+                // See-through, with Jelly's glass behind.
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..WindowOptions::default()
+            },
+            move |window, cx| cx.new(|cx| files::FilesView::new(requests, keeper, window, cx)),
+        );
+        cx.spawn(async move |model, cx| {
+            let opened = opened.await;
+            let _ = model.update(cx, |model, cx| {
+                model.files_opens = false;
+                match opened {
+                    Ok(window) => model.files = Some(window),
+                    // Unlike a bar, not worth losing the shell over.
+                    Err(error) => {
+                        log::error!("could not open Files: {error}");
+                        let icon = crate::theme::icons::FOLDER;
+                        let flash = Flash { icon, level: None, text: "Files did not open".into() };
+                        model.hear(News::Flash(flash), cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn adjust(&mut self, what: Adjust) {
@@ -862,6 +901,8 @@ fn main() {
             bubble: None,
             bubble_opens: false,
             shot: None,
+            files: None,
+            files_opens: false,
             showing: None,
             panel_opens: false,
             settings_page: 0,

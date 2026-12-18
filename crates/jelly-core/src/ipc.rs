@@ -133,6 +133,8 @@ pub struct OutputInfo {
 pub enum Event {
     State(State),
     Open(Panel),
+    /// Opens the Files window, or brings the open one forward.
+    Files,
     Adjust(Adjust),
     /// A screenshot is in the pictures and the clipboard.
     PictureSaved,
@@ -156,7 +158,6 @@ pub enum Panel {
     Bluetooth,
     Sound,
     Settings,
-    Files,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

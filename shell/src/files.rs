@@ -1,59 +1,167 @@
-//! The files sheet: folders as cascading glass columns, as in the
-//! prototype. The keys move through them, the mouse clicks through them.
+//! Files: a window of its own, on Jelly's glass. One list of the folder,
+//! a path bar above it and a status line below, like yazi's middle pane.
+//! Everything that touches the disk, sorts or filters runs off the UI
+//! thread, and the list builds only the rows on screen, so a folder of fifty
+//! thousand is as quick to move through as one of five.
 
 use std::{
-    cell::RefCell,
+    cmp::Ordering,
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
 };
 
+use chrono::{DateTime, Datelike, Local};
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Window, canvas, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Point, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*,
+    px, uniform_list,
 };
-use jelly_core::{
-    desktop::Action,
-    ipc::{Panel, Request},
-};
+use jelly_core::desktop::Action;
 
 use crate::{
-    Model,
+    copies::Keeper,
     link::Requests,
-    theme::{icon, icons, ink, lit, pressed, quiet},
+    theme::{alarm, icon, icons, ink, lit, pressed, quiet},
 };
 
-pub const SIZE: (f32, f32) = (900.0, 540.0);
-const COLUMN: f32 = 260.0;
+pub const APP_ID: &str = "jelly-files";
+/// Asked for on opening; the compositor floats it at a size of its own.
+pub const SIZE: (f32, f32) = (960.0, 600.0);
 const ROW: f32 = 30.0;
-/// Columns on screen at once; the older ones slide away to the left.
-const SHOWN: usize = 3;
+/// Type-ahead starts over after this long without a key.
+const AHEAD: Duration = Duration::from_millis(1000);
+/// Rows Page Up and Page Down move.
+const PAGE: usize = 12;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub name: String,
+    /// The name in lower case, made once per folder for finding and sorting.
+    low: String,
     pub dir: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    /// As the list shows them, made off the UI thread too.
+    size_text: SharedString,
+    date_text: SharedString,
 }
 
-/// What a folder holds: folders first, then by name, hidden ones only if
-/// asked for.
-pub fn read(dir: &Path, hidden: bool) -> Vec<Entry> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut entries: Vec<Entry> = read
+/// Everything in a folder, hidden ones too, in no order. Slow: only ever
+/// called off the UI thread.
+pub fn read(dir: &Path) -> std::io::Result<Vec<Entry>> {
+    let now = Local::now();
+    Ok(std::fs::read_dir(dir)?
         .flatten()
-        .filter_map(|e| {
+        .map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let dir = e.path().is_dir();
-            (hidden || !name.starts_with('.')).then_some(Entry { name, dir })
+            // Follows links, so a link to a folder opens like one; a broken
+            // link is still listed.
+            let meta = std::fs::metadata(e.path()).or_else(|_| e.metadata()).ok();
+            let dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            let size = meta.as_ref().map_or(0, |m| m.len());
+            let modified = meta.and_then(|m| m.modified().ok());
+            Entry {
+                low: name.to_lowercase(),
+                name,
+                dir,
+                size,
+                modified,
+                size_text: if dir { SharedString::default() } else { size_text(size).into() },
+                date_text: modified
+                    .map_or_else(SharedString::default, |m| date_text(m, now).into()),
+            }
         })
-        .collect();
-    entries.sort_by_key(|e| (!e.dir, e.name.to_lowercase()));
-    entries
+        .collect())
 }
 
-/// Those whose names hold what was typed, in any case.
-pub fn filtered<'a>(entries: &'a [Entry], typed: &str) -> Vec<&'a Entry> {
+pub fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let (mut size, mut unit) = (bytes as f64, 0);
+    while size >= 1000.0 && unit < UNITS.len() - 1 {
+        (size, unit) = (size / 1000.0, unit + 1);
+    }
+    match unit {
+        0 => format!("{bytes} B"),
+        _ if size < 10.0 => format!("{size:.1} {}", UNITS[unit]),
+        _ => format!("{size:.0} {}", UNITS[unit]),
+    }
+}
+
+/// This year's dates with the time, older ones with the year.
+fn date_text(time: SystemTime, now: DateTime<Local>) -> String {
+    let time: DateTime<Local> = time.into();
+    let format = if time.year() == now.year() { "%b %-d %H:%M" } else { "%b %-d %Y" };
+    time.format(format).to_string()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    Name,
+    /// Biggest first.
+    Size,
+    /// Newest first.
+    Date,
+}
+
+impl Sort {
+    fn next(self) -> Sort {
+        match self {
+            Sort::Name => Sort::Size,
+            Sort::Size => Sort::Date,
+            Sort::Date => Sort::Name,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Sort::Name => "name",
+            Sort::Size => "size",
+            Sort::Date => "date",
+        }
+    }
+}
+
+/// Which entries show, in what order: folders first, hidden ones only if
+/// asked for, and only those whose names hold the filter.
+pub fn arrange(entries: &[Entry], sort: Sort, hidden: bool, filter: &str) -> Vec<usize> {
+    let filter = filter.to_lowercase();
+    let shown = |e: &Entry| (hidden || !e.name.starts_with('.')) && e.low.contains(&filter);
+    let mut order: Vec<usize> = (0..entries.len()).filter(|&i| shown(&entries[i])).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&entries[a], &entries[b]);
+        let by = match sort {
+            Sort::Name => Ordering::Equal,
+            Sort::Size => b.size.cmp(&a.size),
+            Sort::Date => b.modified.cmp(&a.modified),
+        };
+        b.dir.cmp(&a.dir).then(by).then_with(|| a.low.cmp(&b.low))
+    });
+    order
+}
+
+/// Type-ahead: the first row whose name starts with what was typed, else
+/// the first that holds it anywhere.
+pub fn jump(entries: &[Entry], order: &[usize], typed: &str) -> Option<usize> {
     let typed = typed.to_lowercase();
-    entries.iter().filter(|e| e.name.to_lowercase().contains(&typed)).collect()
+    let first = |hit: &dyn Fn(&str) -> bool| order.iter().position(|&i| hit(&entries[i].low));
+    first(&|name| name.starts_with(&typed)).or_else(|| first(&|name| name.contains(&typed)))
+}
+
+/// The path bar: each folder on the way and where clicking it goes. Inside
+/// the home folder the way starts at Home.
+pub fn segments(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
+    let (first, rest) = match path.strip_prefix(home) {
+        Ok(rest) if home != Path::new("/") => (("Home".to_string(), home.to_path_buf()), rest),
+        _ => (("/".to_string(), PathBuf::from("/")), path.strip_prefix("/").unwrap_or(path)),
+    };
+    let mut here = first.1.clone();
+    let mut way = vec![first];
+    for part in rest.components() {
+        here.push(part);
+        way.push((part.as_os_str().to_string_lossy().into_owned(), here.clone()));
+    }
+    way
 }
 
 /// A path as one word for the shell.
@@ -61,250 +169,505 @@ pub fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
 }
 
-/// Reads again the folder that held what is gone, and closes what was
-/// opened beside it.
-fn gone(columns: &mut Vec<Column>, path: &Path, hidden: bool) {
-    let Some(at) = columns.iter().position(|c| Some(c.dir.as_path()) == path.parent()) else {
-        return;
-    };
-    let chosen = columns[at].chosen;
-    columns[at] = Column::new(columns[at].dir.clone(), hidden);
-    let last = columns[at].entries.len().saturating_sub(1);
-    columns[at].chosen = chosen.min(last);
-    columns.truncate(at + 1);
-}
-
-struct Column {
+/// Work for the background: read the folder (unless its entries come
+/// along), then sort and filter them.
+pub struct Job {
+    asked: u64,
     dir: PathBuf,
-    entries: Vec<Entry>,
-    chosen: usize,
+    entries: Option<Arc<Vec<Entry>>>,
+    sort: Sort,
+    hidden: bool,
+    filter: String,
+    /// The name to choose once done.
+    keep: Option<String>,
 }
 
-impl Column {
-    fn new(dir: PathBuf, hidden: bool) -> Column {
-        Column { entries: read(&dir, hidden), dir, chosen: 0 }
+pub struct Done {
+    asked: u64,
+    entries: Result<Arc<Vec<Entry>>, String>,
+    order: Vec<usize>,
+    keep: Option<String>,
+}
+
+impl Job {
+    pub fn run(self) -> Done {
+        let entries = match self.entries {
+            Some(entries) => Ok(entries),
+            None => read(&self.dir).map(Arc::new).map_err(|error| error.to_string()),
+        };
+        let order = entries
+            .as_ref()
+            .map_or_else(|_| Vec::new(), |e| arrange(e, self.sort, self.hidden, &self.filter));
+        Done { asked: self.asked, entries, order, keep: self.keep }
     }
 }
 
-/// A right click: what can be done with a file, and where it was asked.
-struct Menu {
-    path: PathBuf,
-    at: Point<Pixels>,
+/// What the window shows of the folder it is in. Every job carries the
+/// number it was asked under; the answer to one that a newer ask overtook,
+/// such as a slow folder left before it was read, is dropped.
+pub struct Folder {
+    pub dir: PathBuf,
+    entries: Arc<Vec<Entry>>,
+    /// Indices into `entries`, as shown.
+    order: Vec<usize>,
+    pub chosen: usize,
+    sort: Sort,
+    hidden: bool,
+    filter: String,
+    asked: u64,
+    /// A read is on its way.
+    reading: bool,
+    trouble: Option<String>,
+}
+
+impl Folder {
+    pub fn new(dir: PathBuf) -> Folder {
+        Folder {
+            dir,
+            entries: Arc::default(),
+            order: Vec::new(),
+            chosen: 0,
+            sort: Sort::Name,
+            hidden: false,
+            filter: String::new(),
+            asked: 0,
+            reading: false,
+            trouble: None,
+        }
+    }
+
+    fn job(&mut self, read: bool, keep: Option<String>) -> Job {
+        self.asked += 1;
+        self.reading = read;
+        Job {
+            asked: self.asked,
+            dir: self.dir.clone(),
+            entries: (!read).then(|| self.entries.clone()),
+            sort: self.sort,
+            hidden: self.hidden,
+            filter: self.filter.clone(),
+            keep,
+        }
+    }
+
+    /// Goes to a folder, choosing `keep` in it once it is read.
+    pub fn go(&mut self, dir: PathBuf, keep: Option<String>) -> Job {
+        (self.dir, self.entries, self.order, self.chosen) = (dir, Arc::default(), Vec::new(), 0);
+        (self.filter, self.trouble) = (String::new(), None);
+        self.job(true, keep)
+    }
+
+    /// Reads the same folder again, staying where it was.
+    pub fn reread(&mut self) -> Job {
+        self.job(true, None)
+    }
+
+    /// Sorts and filters again, keeping the same entry chosen. A read on its
+    /// way is asked again, or its answer would be dropped for this one.
+    pub fn rearrange(&mut self) -> Job {
+        let keep = self.entry().map(|e| e.name.clone());
+        self.job(self.reading, keep)
+    }
+
+    /// Takes an answer, unless a newer ask overtook it.
+    pub fn done(&mut self, done: Done) -> bool {
+        if done.asked != self.asked {
+            return false;
+        }
+        self.reading = false;
+        match done.entries {
+            Ok(entries) => self.entries = entries,
+            Err(why) => self.trouble = Some(why),
+        }
+        self.order = done.order;
+        let kept = done.keep.and_then(|name| self.row_named(&name));
+        self.chosen = kept.unwrap_or(self.chosen.min(self.order.len().saturating_sub(1)));
+        true
+    }
+
+    fn row_named(&self, name: &str) -> Option<usize> {
+        self.order.iter().position(|&i| self.entries[i].name == name)
+    }
+
+    pub fn entry(&self) -> Option<&Entry> {
+        self.order.get(self.chosen).map(|&i| &self.entries[i])
+    }
+
+    fn path(&self) -> Option<PathBuf> {
+        self.entry().map(|e| self.dir.join(&e.name))
+    }
 }
 
 pub struct FilesView {
     requests: Requests,
-    keeper: crate::copies::Keeper,
-    columns: Vec<Column>,
-    /// The column the keys are in; the one after it shows what is chosen.
-    cur: usize,
-    typed: String,
-    hidden: bool,
-    menu: Option<Menu>,
-    knobs: Rc<RefCell<Vec<[f32; 5]>>>,
-    sent: Rc<RefCell<Vec<[f32; 5]>>>,
+    keeper: Keeper,
+    home: PathBuf,
+    folder: Folder,
+    /// Type-ahead so far, and when its last key came.
+    ahead: (String, Instant),
+    /// After `/`, what is typed narrows the list.
+    filtering: bool,
+    /// A right click: where its menu hangs. It acts on the chosen row.
+    menu: Option<Point<Pixels>>,
+    scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
 
 impl FilesView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        requests: Requests,
+        keeper: Keeper,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
         let mut view = FilesView {
-            requests: model.read(cx).requests.clone(),
-            keeper: model.read(cx).keeper.clone(),
-            columns: vec![Column::new(home, false)],
-            cur: 0,
-            typed: String::new(),
-            hidden: false,
+            requests,
+            keeper,
+            folder: Folder::new(home.clone()),
+            home: home.clone(),
+            ahead: (String::new(), Instant::now()),
+            filtering: false,
             menu: None,
-            knobs: Rc::default(),
-            sent: Rc::default(),
+            scroll: UniformListScrollHandle::new(),
             focus,
         };
-        view.preview();
+        view.go(home, None, window, cx);
         view
     }
 
-    pub fn show(&mut self, _: Panel, _: &mut Window, cx: &mut Context<Self>) {
+    /// Sends the job to the background; the answer comes back here.
+    fn ask(&mut self, job: Job, cx: &mut Context<Self>) {
+        let work = cx.background_executor().spawn(async move { job.run() });
+        cx.spawn(async move |view, cx| {
+            let done = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.folder.done(done) {
+                    view.scroll.scroll_to_item(view.folder.chosen, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
-    /// What is chosen in a column; typing narrows only the current one.
-    fn path_of(&self, at: usize) -> Option<PathBuf> {
-        let column = self.columns.get(at)?;
-        let typed = if at == self.cur { self.typed.as_str() } else { "" };
-        filtered(&column.entries, typed).get(column.chosen).map(|e| column.dir.join(&e.name))
+    fn go(
+        &mut self,
+        dir: PathBuf,
+        keep: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
+        window.set_window_title(&name);
+        (self.ahead.0, self.filtering, self.menu) = (String::new(), false, None);
+        let job = self.folder.go(dir, keep);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.ask(job, cx);
     }
 
-    /// The folder chosen in the current column shows beside it.
-    fn preview(&mut self) {
-        self.columns.truncate(self.cur + 1);
-        if let Some(path) = self.path_of(self.cur).filter(|p| p.is_dir()) {
-            self.columns.push(Column::new(path, self.hidden));
+    fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.folder.dir.parent().map(Path::to_path_buf) else { return };
+        // Coming back up, the folder just left is chosen.
+        let left = self.folder.dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.go(parent, left, window, cx);
+    }
+
+    fn choose(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.folder.chosen = row.min(self.folder.order.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.folder.chosen, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// A folder opens in place; a file is handed to `activate`.
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(entry), Some(path)) = (self.folder.entry(), self.folder.path()) else { return };
+        if entry.dir {
+            self.go(path, None, window, cx);
+        } else {
+            self.activate(&path);
         }
     }
 
-    fn choose(&mut self, column: usize, row: usize, cx: &mut Context<Self>) {
-        (self.cur, self.menu) = (column, None);
-        self.typed.clear();
-        self.columns[column].chosen = row;
-        self.preview();
-        cx.notify();
-    }
-
-    fn open(&mut self, path: &Path, window: &mut Window) {
+    /// What opening a file does. A picker would hand the path back here.
+    fn activate(&self, path: &Path) {
         self.requests.act(Action::Spawn(format!("xdg-open {}", quote(path))));
-        window.remove_window();
     }
 
-    fn terminal_in(&mut self, path: &Path, window: &mut Window) {
-        let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    fn terminal_here(&mut self) {
+        let Some(path) = self.folder.path() else { return };
+        let dir = if self.folder.entry().is_some_and(|e| e.dir) { &path } else { &self.folder.dir };
         self.requests.act(Action::Spawn(format!("cd {} && $JELLY_TERMINAL", quote(dir))));
-        window.remove_window();
+    }
+
+    fn copy_path(&mut self) {
+        if let Some(path) = self.folder.path() {
+            self.keeper.keep(crate::copies::Copy::Text(path.to_string_lossy().into()));
+        }
+    }
+
+    /// Off the UI thread. The trash keeps it, so it can be put back; when
+    /// that fails the window says so, and nothing is ever deleted instead.
+    fn trash(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.folder.path() else { return };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = self.folder.dir.clone();
+        let work = cx.background_executor().spawn(async move {
+            let output = std::process::Command::new("gio").arg("trash").arg(&path).output();
+            match output {
+                Ok(output) if output.status.success() => Ok(()),
+                Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+                Err(error) => Err(format!("gio: {error}")),
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let trashed = work.await;
+            let _ = view.update(cx, |view, cx| {
+                match trashed {
+                    Err(why) => {
+                        view.folder.trouble =
+                            Some(format!("{name} stays: not moved to the trash. {why}"));
+                    }
+                    Ok(()) if view.folder.dir == dir => {
+                        let job = view.folder.reread();
+                        view.ask(job, cx);
+                    }
+                    Ok(()) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn rearrange(&mut self, cx: &mut Context<Self>) {
+        let job = self.folder.rearrange();
+        self.ask(job, cx);
+    }
+
+    fn set_filter(&mut self, filter: String, cx: &mut Context<Self>) {
+        self.folder.filter = filter;
+        self.folder.chosen = 0;
+        let job = self.folder.job(self.folder.reading, None);
+        self.ask(job, cx);
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        let at = self.cur;
-        let count = filtered(&self.columns[at].entries, &self.typed).len();
+        let stroke = &event.keystroke;
+        let (key, held) = (stroke.key.as_str(), stroke.modifiers);
+        let plain = !held.control && !held.alt && !held.platform;
+        let typed = stroke
+            .key_char
+            .as_deref()
+            .filter(|c| plain && !c.is_empty() && !c.chars().any(char::is_control));
         self.menu = None;
-        match key {
-            "escape" if !self.typed.is_empty() => self.typed.clear(),
-            "escape" => return window.remove_window(),
-            "down" => self.columns[at].chosen = (self.columns[at].chosen + 1).min(count.max(1) - 1),
-            "up" => self.columns[at].chosen = self.columns[at].chosen.saturating_sub(1),
-            "right" | "enter" => match self.path_of(at) {
-                Some(path) if path.is_dir() && self.columns.len() > at + 1 => {
-                    self.typed.clear();
-                    self.cur += 1;
-                    self.columns[self.cur].chosen = 0;
+        if self.filtering {
+            match key {
+                "escape" => {
+                    self.filtering = false;
+                    return self.set_filter(String::new(), cx);
                 }
-                Some(path) if key == "enter" && !path.is_dir() => return self.open(&path, window),
-                _ => return,
-            },
-            "left" if self.typed.is_empty() && at > 0 => self.cur -= 1,
-            "backspace" if self.typed.pop().is_none() && at > 0 => self.cur -= 1,
-            "backspace" => {}
-            "h" if event.keystroke.modifiers.control => {
-                self.hidden = !self.hidden;
-                for column in &mut self.columns {
-                    column.entries = read(&column.dir, self.hidden);
-                    column.chosen = 0;
+                "enter" => {
+                    self.filtering = false;
+                    return cx.notify();
                 }
-            }
-            _ => {
-                let typed = event.keystroke.key_char.as_deref().unwrap_or("");
-                let plain = !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt;
-                if !plain || typed.is_empty() || typed.chars().any(char::is_control) {
-                    return;
+                "backspace" => {
+                    let mut filter = self.folder.filter.clone();
+                    filter.pop();
+                    return self.set_filter(filter, cx);
                 }
-                self.typed.push_str(typed);
-                self.columns[at].chosen = 0;
+                _ => {
+                    if let Some(typed) = typed {
+                        let filter = self.folder.filter.clone() + typed;
+                        return self.set_filter(filter, cx);
+                    }
+                }
             }
         }
-        self.preview();
+        let count = self.folder.order.len();
+        let at = self.folder.chosen;
+        // Plain h, j, k and l move, unless a type-ahead is going: then they
+        // are letters. Capitals always start one.
+        let ahead = !self.ahead.0.is_empty() && self.ahead.1.elapsed() < AHEAD;
+        let moves = plain && !held.shift && !ahead;
+        match key {
+            "h" if held.control => {
+                self.folder.hidden = !self.folder.hidden;
+                self.rearrange(cx);
+            }
+            "s" if held.control => {
+                self.folder.sort = self.folder.sort.next();
+                self.rearrange(cx);
+            }
+            "c" if held.control => self.copy_path(),
+            "t" if held.control => self.terminal_here(),
+            _ if !plain => return,
+            "down" => self.choose(at + 1, cx),
+            "j" if moves => self.choose(at + 1, cx),
+            "up" => self.choose(at.saturating_sub(1), cx),
+            "k" if moves => self.choose(at.saturating_sub(1), cx),
+            "pagedown" => self.choose(at + PAGE, cx),
+            "pageup" => self.choose(at.saturating_sub(PAGE), cx),
+            "end" => self.choose(count.saturating_sub(1), cx),
+            "enter" | "right" => self.open(window, cx),
+            "l" if moves => self.open(window, cx),
+            "backspace" | "left" => self.up(window, cx),
+            "h" if moves => self.up(window, cx),
+            "home" => self.go(self.home.clone(), None, window, cx),
+            "delete" => self.trash(cx),
+            "escape" if !self.folder.filter.is_empty() => self.set_filter(String::new(), cx),
+            "escape" => self.ahead.0.clear(),
+            _ => match typed {
+                Some("~") if !ahead => self.go(self.home.clone(), None, window, cx),
+                Some("/") if !ahead => self.filtering = true,
+                Some(typed) => {
+                    if !ahead {
+                        self.ahead.0.clear();
+                    }
+                    self.ahead = (self.ahead.0.clone() + typed, Instant::now());
+                    let (entries, order) = (&self.folder.entries, &self.folder.order);
+                    if let Some(row) = jump(entries, order, &self.ahead.0) {
+                        self.choose(row, cx);
+                    }
+                    // The echo below the list goes once the time is up.
+                    cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(AHEAD).await;
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+                None => return,
+            },
+        }
         cx.notify();
     }
 
-    fn column(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let column = &self.columns[index];
-        let keys = index == self.cur;
-        let typed = if keys { self.typed.as_str() } else { "" };
-        let mut list =
-            div().id(("column", index)).flex().flex_col().gap(px(1.0)).overflow_y_scroll().flex_1();
-        let shown = filtered(&column.entries, typed);
-        if shown.is_empty() {
-            let note = if typed.is_empty() { "empty" } else { "nothing matches" };
-            list = list.child(div().p(px(10.0)).text_color(quiet()).child(note));
-        }
-        for (row, entry) in shown.into_iter().enumerate() {
-            let here = row == column.chosen;
-            let path = column.dir.join(&entry.name);
-            let picture = if entry.dir { icons::FOLDER } else { icons::FILE };
-            let knobs = self.knobs.clone();
-            let mut line = div()
-                .id(("entry", index * 100_000 + row))
-                .relative()
-                .flex_none()
-                .h(px(ROW))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .rounded_full()
-                .cursor_pointer()
-                .text_color(if here { ink() } else { quiet() })
-                .hover(|b| b.bg(lit()))
-                .active(|b| b.bg(pressed()))
-                .child(icon(picture, 16.0, if here { ink() } else { quiet() }))
-                .child(div().flex_1().truncate().child(SharedString::from(entry.name.clone())))
-                .when(entry.dir, |b| b.child(div().text_color(quiet()).child("›")))
-                .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                    view.choose(index, row, cx);
-                    if event.click_count() >= 2 && !path.is_dir() {
-                        view.open(&path, window);
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener({
-                        let path = column.dir.join(&entry.name);
-                        move |view, event: &MouseDownEvent, _, cx| {
-                            view.choose(index, row, cx);
-                            view.menu = Some(Menu { path: path.clone(), at: event.position });
-                            cx.notify();
-                        }
-                    }),
-                );
-            if here {
-                // The chosen file sits under a drop of clear glass.
-                line = line.bg(gpui::white().opacity(if keys { 0.08 } else { 0.04 })).child(
-                    canvas(
-                        move |b: Bounds<Pixels>, window: &mut Window, _| {
-                            let (x, y) = (f32::from(b.left()), f32::from(b.top()));
-                            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                            let seen = crate::controls::seen(window);
-                            if let Some([x, y, w, h]) = crate::controls::clip([x, y, w, h], seen) {
-                                knobs.borrow_mut().push([x, y, w, h, 2.0]);
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                );
-            }
-            list = list.child(line);
-        }
-        let name = column.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
+    fn row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let entry = &self.folder.entries[self.folder.order[row]];
+        let here = row == self.folder.chosen;
+        let color = if here { ink() } else { quiet() };
         div()
-            .w(px(COLUMN))
-            .flex_none()
+            .id(("row", row))
+            .h(px(ROW))
             .flex()
-            .flex_col()
-            .p(px(8.0))
-            .gap(px(6.0))
-            .rounded(px(22.0))
-            .bg(gpui::white().opacity(0.05))
-            .border_1()
-            .border_color(gpui::white().opacity(if keys { 0.14 } else { 0.06 }))
+            .items_center()
+            .gap(px(10.0))
+            .px(px(12.0))
+            .rounded(px(10.0))
+            .cursor_pointer()
+            .text_color(color)
+            .when(here, |b| b.bg(gpui::white().opacity(0.1)))
+            .hover(|b| b.bg(lit()))
+            .active(|b| b.bg(pressed()))
+            .child(icon(if entry.dir { icons::FOLDER } else { icons::FILE }, 16.0, color))
+            .child(div().flex_1().truncate().child(SharedString::from(entry.name.clone())))
             .child(
                 div()
-                    .px(px(10.0))
-                    .pt(px(4.0))
+                    .w(px(130.0))
+                    .flex_none()
                     .text_size(px(12.5))
                     .text_color(quiet())
-                    .truncate()
-                    .child(SharedString::from(name)),
+                    .child(entry.date_text.clone()),
             )
-            .child(list)
+            .child(
+                div()
+                    .w(px(72.0))
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .text_size(px(12.5))
+                    .text_color(quiet())
+                    .child(entry.size_text.clone()),
+            )
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                view.menu = None;
+                view.choose(row, cx);
+                if event.click_count() >= 2 {
+                    view.open(window, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                    view.choose(row, cx);
+                    view.menu = Some(event.position);
+                }),
+            )
             .into_any_element()
     }
 
-    fn menu(&self, menu: &Menu, cx: &mut Context<Self>) -> AnyElement {
-        let path = menu.path.clone();
+    fn path_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let way = segments(&self.folder.dir, &self.home);
+        let last = way.len() - 1;
+        let mut bar = div().flex().items_center().gap(px(2.0)).min_w_0().overflow_hidden();
+        for (at, (name, path)) in way.into_iter().enumerate() {
+            if at > 0 {
+                bar = bar.child(div().text_color(quiet()).child("›"));
+            }
+            bar = bar.child(
+                div()
+                    .id(("way", at))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .flex_none()
+                    .text_color(if at == last { ink() } else { quiet() })
+                    .hover(|b| b.bg(lit()))
+                    .active(|b| b.bg(pressed()))
+                    .child(name)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.go(path.clone(), None, window, cx);
+                    })),
+            );
+        }
+        bar
+    }
+
+    fn status(&self) -> impl IntoElement {
+        let folder = &self.folder;
+        let mut left = format!("{} items · by {}", folder.order.len(), folder.sort.word());
+        if folder.hidden {
+            left += " · hidden shown";
+        }
+        if self.filtering || !folder.filter.is_empty() {
+            left += &format!(" · filter “{}”", folder.filter);
+        }
+        if !self.ahead.0.is_empty() && self.ahead.1.elapsed() < AHEAD {
+            left += &format!(" · “{}”", self.ahead.0);
+        }
+        let chosen = folder.entry().map(|e| match e.dir {
+            true => e.name.clone(),
+            false => format!("{}  {}", e.name, e.size_text),
+        });
+        let (right, warn) = match &folder.trouble {
+            Some(trouble) => (trouble.clone(), true),
+            None if folder.reading => ("reading…".to_string(), false),
+            None => (chosen.unwrap_or_default(), false),
+        };
+        div()
+            .flex()
+            .gap(px(16.0))
+            .px(px(12.0))
+            .text_size(px(12.0))
+            .text_color(quiet())
+            .child(div().flex_none().child(left))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .min_w_0()
+                    .truncate()
+                    .when(warn, |b| b.text_color(alarm()))
+                    .child(right),
+            )
+    }
+
+    fn menu(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |id: &'static str, words: &'static str| {
             div()
                 .id(id)
@@ -316,78 +679,67 @@ impl FilesView {
                 .active(|b| b.bg(pressed()))
                 .child(words)
         };
-        let (p1, p2, p3, p4) = (path.clone(), path.clone(), path.clone(), path);
         div()
             .absolute()
-            .left(menu.at.x)
-            .top(menu.at.y)
-            .w(px(190.0))
+            .left(at.x)
+            .top(at.y)
+            .w(px(200.0))
             .p(px(5.0))
             .rounded(px(14.0))
             .bg(gpui::black().opacity(0.72))
             .border_1()
             .border_color(gpui::white().opacity(0.12))
-            .child(
-                item("open", "Open")
-                    .on_click(cx.listener(move |view, _, window, _| view.open(&p1, window))),
-            )
-            .child(
-                item("term", "Terminal here")
-                    .on_click(cx.listener(move |view, _, window, _| view.terminal_in(&p2, window))),
-            )
-            .child(item("copy", "Copy path").on_click(cx.listener(move |view, _, _, cx| {
-                view.keeper.keep(crate::copies::Copy::Text(p3.to_string_lossy().into()));
+            .child(item("open", "Open").on_click(cx.listener(|view, _, window, cx| {
                 view.menu = None;
+                view.open(window, cx);
+            })))
+            .child(item("term", "Terminal here   Ctrl+T").on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.menu = None;
+                    view.terminal_here();
+                    cx.notify();
+                },
+            )))
+            .child(item("copy", "Copy path   Ctrl+C").on_click(cx.listener(|view, _, _, cx| {
+                view.menu = None;
+                view.copy_path();
                 cx.notify();
             })))
-            .child(item("trash", "Move to trash").on_click(cx.listener(move |view, _, _, cx| {
-                // The trash keeps it: it can be put back. The list changes
-                // only once it is really gone.
-                let trashed = std::process::Command::new("gio").arg("trash").arg(&p4).status();
-                if trashed.is_ok_and(|status| status.success()) {
-                    gone(&mut view.columns, &p4, view.hidden);
-                }
-                view.menu = None;
-                cx.notify();
-            })))
-            .into_any_element()
-    }
-}
-
-impl Drop for FilesView {
-    fn drop(&mut self) {
-        self.requests.send(Request::Knobs(Vec::new()));
+            .child(item("trash", "Move to trash   Delete").on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.menu = None;
+                    view.trash(cx);
+                    cx.notify();
+                },
+            )))
     }
 }
 
 impl Render for FilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.knobs.borrow_mut().clear();
-        let from = self.columns.len().saturating_sub(SHOWN);
-        let columns: Vec<AnyElement> =
-            (from..self.columns.len()).map(|i| self.column(i, cx)).collect();
-        let path = self.columns[self.cur].dir.to_string_lossy().into_owned();
-        let hint: SharedString = if self.typed.is_empty() {
-            format!("{path}   ·   type to find   ← → folders   Enter opens   right click for more")
-                .into()
+        let count = self.folder.order.len();
+        let list: AnyElement = if count == 0 {
+            let note = if self.folder.reading {
+                ""
+            } else if !self.folder.filter.is_empty() {
+                "nothing matches"
+            } else {
+                "empty"
+            };
+            div().flex_1().p(px(14.0)).text_color(quiet()).child(note).into_any_element()
         } else {
-            format!("{path}   ·   finding “{}”", self.typed).into()
+            uniform_list(
+                "rows",
+                count,
+                cx.processor(|view, range: std::ops::Range<usize>, _, cx| {
+                    range.map(|row| view.row(row, cx)).collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .into_any_element()
         };
-        let (knobs, sent, requests) =
-            (self.knobs.clone(), self.sent.clone(), self.requests.clone());
-        let flush = canvas(
-            move |_, _, _| {
-                let now = knobs.borrow().clone();
-                if *sent.borrow() != now {
-                    requests.send(Request::Knobs(now.clone()));
-                    *sent.borrow_mut() = now;
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_0();
-        let menu = self.menu.as_ref().map(|menu| self.menu(menu, cx));
+        let menu = self.menu.map(|at| self.menu(at, cx));
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -403,21 +755,14 @@ impl Render for FilesView {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(14.0))
-            .gap(px(8.0))
+            .p(px(10.0))
+            .gap(px(6.0))
             .text_size(px(14.0))
             .text_color(ink())
-            .child(
-                // Each column a little lower than the one before: a cascade.
-                div().flex_1().min_h_0().flex().gap(px(10.0)).children(
-                    columns.into_iter().enumerate().map(|(i, c)| {
-                        div().flex().pt(px(i as f32 * 10.0)).child(c).into_any_element()
-                    }),
-                ),
-            )
-            .child(div().px(px(8.0)).text_size(px(12.0)).text_color(quiet()).truncate().child(hint))
+            .child(self.path_bar(cx))
+            .child(list)
+            .child(self.status())
             .children(menu)
-            .child(flush)
     }
 }
 
@@ -425,45 +770,145 @@ impl Render for FilesView {
 mod tests {
     use super::*;
 
-    #[test]
-    fn folders_come_first_and_hidden_ones_only_if_asked() {
-        let dir = std::env::temp_dir().join(format!("jelly-files-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("b-dir")).unwrap();
-        std::fs::write(dir.join("a.txt"), "").unwrap();
-        std::fs::write(dir.join(".secret"), "").unwrap();
-        let names = |hidden| read(&dir, hidden).into_iter().map(|e| e.name).collect::<Vec<_>>();
-        assert_eq!(names(false), ["b-dir", "a.txt"]);
-        assert_eq!(names(true), ["b-dir", ".secret", "a.txt"]);
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn entry(name: &str, dir: bool, size: u64, age: u64) -> Entry {
+        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age);
+        let (size_text, date_text) = Default::default();
+        Entry {
+            low: name.to_lowercase(),
+            name: name.into(),
+            dir,
+            size,
+            modified: Some(modified),
+            size_text,
+            date_text,
+        }
+    }
+
+    fn names<'a>(entries: &'a [Entry], order: &[usize]) -> Vec<&'a str> {
+        order.iter().map(|&i| entries[i].name.as_str()).collect()
+    }
+
+    /// A folder of its own under the temporary one: never the real home.
+    fn scratch(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jelly-files-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
-    fn what_went_to_the_trash_leaves_its_own_folder_only() {
-        let dir = std::env::temp_dir().join(format!("jelly-trash-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("a/deeper")).unwrap();
-        std::fs::write(dir.join("notes.txt"), "").unwrap();
-        std::fs::write(dir.join("a/notes.txt"), "").unwrap();
-        let mut columns = vec![
-            Column::new(dir.clone(), false),
-            Column::new(dir.join("a"), false),
-            Column::new(dir.join("a/deeper"), false),
+    fn folders_come_first_then_the_sort_then_the_name() {
+        let all = [
+            entry("b.txt", false, 10, 5),
+            entry("A.txt", false, 300, 1),
+            entry("zdir", true, 0, 9),
+            entry(".hid", false, 1, 0),
+            entry("adir", true, 0, 2),
         ];
-        std::fs::remove_file(dir.join("a/notes.txt")).unwrap();
-        gone(&mut columns, &dir.join("a/notes.txt"), false);
-        let names = |c: &Column| c.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&columns[0]), ["a", "notes.txt"]);
-        assert_eq!(names(&columns[1]), ["deeper"]);
-        // What was opened beside it may have been what went.
-        assert_eq!(columns.len(), 2);
+        let by = |sort, hidden| names(&all, &arrange(&all, sort, hidden, ""));
+        assert_eq!(by(Sort::Name, false), ["adir", "zdir", "A.txt", "b.txt"]);
+        assert_eq!(by(Sort::Name, true), ["adir", "zdir", ".hid", "A.txt", "b.txt"]);
+        assert_eq!(by(Sort::Size, false), ["adir", "zdir", "A.txt", "b.txt"]);
+        assert_eq!(by(Sort::Date, false), ["adir", "zdir", "A.txt", "b.txt"]);
+        assert_eq!(by(Sort::Date, true), ["adir", "zdir", ".hid", "A.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn the_filter_keeps_names_holding_it_in_any_case() {
+        let all = [
+            entry("Notes.md", false, 0, 0),
+            entry("photo.png", false, 0, 0),
+            entry("NOTICE", false, 0, 0),
+        ];
+        assert_eq!(names(&all, &arrange(&all, Sort::Name, false, "not")), ["Notes.md", "NOTICE"]);
+    }
+
+    #[test]
+    fn type_ahead_finds_the_start_of_a_name_before_its_middle() {
+        let all = [
+            entry("apple", false, 0, 0),
+            entry("pineapple", false, 0, 0),
+            entry("Pear", false, 0, 0),
+        ];
+        let order = arrange(&all, Sort::Name, false, "");
+        assert_eq!(jump(&all, &order, "P"), Some(1), "pear, not pineapple, by name");
+        assert_eq!(jump(&all, &order, "pi"), Some(2));
+        assert_eq!(jump(&all, &order, "ppl"), Some(0), "else anywhere in the name");
+        assert_eq!(jump(&all, &order, "x"), None);
+    }
+
+    #[test]
+    fn the_path_bar_starts_at_home_inside_it() {
+        let home = Path::new("/home/a");
+        let way = segments(Path::new("/home/a/Music/old"), home);
+        let names: Vec<_> = way.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Home", "Music", "old"]);
+        assert_eq!(way[1].1, Path::new("/home/a/Music"));
+        let way = segments(Path::new("/usr/lib"), home);
+        let names: Vec<_> = way.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["/", "usr", "lib"]);
+        assert_eq!(way[2].1, Path::new("/usr/lib"));
+        assert_eq!(segments(Path::new("/"), home).len(), 1);
+    }
+
+    #[test]
+    fn sizes_read_short() {
+        assert_eq!(size_text(999), "999 B");
+        assert_eq!(size_text(1_500), "1.5 KB");
+        assert_eq!(size_text(42_000_000), "42 MB");
+    }
+
+    #[test]
+    fn a_late_answer_for_a_folder_left_is_dropped() {
+        let dir = scratch("late");
+        std::fs::create_dir_all(dir.join("slow/inner")).unwrap();
+        std::fs::create_dir_all(dir.join("fast")).unwrap();
+        std::fs::write(dir.join("fast/f.txt"), "").unwrap();
+        let mut folder = Folder::new(dir.clone());
+        let slow = folder.go(dir.join("slow"), None);
+        let fast = folder.go(dir.join("fast"), None);
+        assert!(folder.done(fast.run()));
+        assert!(!folder.done(slow.run()), "the slow one came last, and is not shown");
+        assert_eq!(folder.entry().unwrap().name, "f.txt");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn typing_finds_by_any_part_of_the_name() {
-        let e = |name: &str| Entry { name: name.into(), dir: false };
-        let all = [e("Notes.md"), e("photo.png"), e("NOTICE")];
-        let found: Vec<_> = filtered(&all, "not").into_iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(found, ["Notes.md", "NOTICE"]);
+    fn rearranging_while_a_read_is_out_reads_again() {
+        let dir = scratch("rearrange");
+        std::fs::write(dir.join("a"), "").unwrap();
+        std::fs::write(dir.join(".b"), "").unwrap();
+        let mut folder = Folder::new(dir.clone());
+        let first = folder.go(dir.clone(), None);
+        folder.hidden = true;
+        let again = folder.rearrange();
+        assert!(!folder.done(first.run()));
+        assert!(folder.done(again.run()));
+        assert_eq!(folder.order.len(), 2, "both, the hidden one too");
+        // Going up chooses the folder it came from.
+        let up = folder
+            .go(dir.parent().unwrap().into(), dir.file_name().map(|n| n.to_string_lossy().into()));
+        assert!(folder.done(up.run()));
+        assert_eq!(folder.path().unwrap(), dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fifty_thousand_entries_are_listed_off_the_ui_thread_in_time() {
+        let dir = scratch("many");
+        for i in 0..50_000 {
+            std::fs::File::create(dir.join(format!("file-{i:05}"))).unwrap();
+        }
+        let mut folder = Folder::new(dir.clone());
+        let job = folder.go(dir.clone(), None);
+        let started = Instant::now();
+        let reading = std::thread::spawn(move || job.run());
+        assert!(started.elapsed() < Duration::from_millis(50), "asking does not wait");
+        assert!(folder.done(reading.join().unwrap()));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert_eq!(folder.order.len(), 50_000);
+        assert_eq!(folder.entry().unwrap().name, "file-00000");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
