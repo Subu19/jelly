@@ -7,6 +7,7 @@ mod bar;
 mod controls;
 mod copies;
 mod device;
+mod displays;
 mod files;
 mod find;
 mod known;
@@ -122,6 +123,10 @@ pub struct Model {
     /// The Settings window, and whether it is on its way.
     settings: Option<WindowHandle<ControlView>>,
     settings_opens: bool,
+    /// The monitors for the Displays page, and changes being tried. Kept
+    /// here, not in the window: a trial may end after Settings is closed,
+    /// and what was kept must still be written.
+    pub displays: displays::Displays,
     /// Small copies of the wallpapers, made once while the shell runs.
     pub thumbs: HashMap<PathBuf, std::sync::Arc<gpui::Image>>,
 }
@@ -304,6 +309,15 @@ impl Model {
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
                 }
+            }
+            News::Outputs(outputs) => self.displays.heard(outputs),
+            News::OutputsKept(kept) => {
+                let path = settings::config_path();
+                let written = path.map(|path| self.displays.settle(kept, &path));
+                if let Some(Err(error)) = written {
+                    self.displays.said = Some(error);
+                }
+                self.requests.send(Request::Outputs);
             }
         }
         self.keep_bubble(cx);
@@ -493,7 +507,11 @@ impl Model {
     pub fn refresh_for(&mut self, page: usize, _: &mut Context<Self>) {
         match page {
             1 | 2 => self.look_around(),
-            3 | 4 | 6 => system::refresh(self.tell.clone()),
+            3 | 6 => system::refresh(self.tell.clone()),
+            4 => {
+                system::refresh(self.tell.clone());
+                self.requests.send(Request::Outputs);
+            }
             _ => {}
         }
     }
@@ -694,6 +712,7 @@ impl Model {
         }
         self.look_around();
         system::refresh(self.tell.clone());
+        self.requests.send(Request::Outputs);
         if let Some(window) = self.settings
             && window.update(cx, |view, _, cx| page.inspect(|page| view.turn_to(*page, cx))).is_ok()
         {
@@ -997,6 +1016,7 @@ fn main() {
             panel_opens: false,
             settings: None,
             settings_opens: false,
+            displays: displays::Displays::default(),
             thumbs: HashMap::new(),
         });
         cx.spawn(async move |cx| {

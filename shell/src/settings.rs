@@ -1,7 +1,7 @@
 //! The settings app: a list of what is worth changing often, written into
 //! `config.toml` with its comments and everything else kept.
 
-use jelly_core::config::Config;
+use jelly_core::{config::Config, outputs::OutputConfig};
 use toml_edit::{DocumentMut, Item, Value};
 
 /// How a setting changes.
@@ -39,6 +39,8 @@ enum Current {
 
 const LOOKS: &[&str] = &["liquid", "solid", "minimal"];
 const ACCELERATIONS: &[&str] = &["adaptive", "flat"];
+/// What closing the lid does, as `lid` takes it.
+pub const LIDS: &[&str] = &["suspend", "lock", "off", "nothing"];
 const ACCENTS: &[&str] =
     &["#ffb570", "#ff7a8a", "#c68be8", "#6aa7e8", "#6ad1d1", "#8fcf8a", "#e8c46a", "#dfe6ea"];
 
@@ -99,6 +101,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Night light",
                 kind: Kind::Toggle,
                 get: |c| Current::Bool(c.night_light),
+            },
+            Setting {
+                path: &["night_light_kelvin"],
+                label: "Warmth",
+                kind: number(1000.0, 6500.0, 100.0, true, " K"),
+                get: |c| Current::Number(f64::from(c.night_kelvin)),
             },
             Setting {
                 path: &["gap"],
@@ -191,6 +199,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 get: |c| Current::Number(f64::from(c.idle.lock_after)),
             },
             Setting {
+                path: &["lid"],
+                label: "When the lid closes",
+                kind: Kind::Choice(LIDS),
+                get: |c| Current::Text(format!("{:?}", c.lid).to_lowercase()),
+            },
+            Setting {
                 path: &["idle", "lock_before_sleep"],
                 label: "Lock before sleep",
                 kind: Kind::Toggle,
@@ -230,6 +244,17 @@ fn set(doc: &mut DocumentMut, path: &[&str], value: Value) {
             table.insert(last, Item::Value(value));
         }
     }
+}
+
+/// Takes the value at the path away, if it is there.
+fn unset(doc: &mut DocumentMut, path: &[&str]) {
+    let Some((last, tables)) = path.split_last() else { return };
+    let mut table = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+    for name in tables {
+        let Some(inner) = table.get_mut(name).and_then(Item::as_table_like_mut) else { return };
+        table = inner;
+    }
+    table.remove(last);
 }
 
 /// The config file as text, as Jelly reads it, and as it is being edited.
@@ -362,12 +387,59 @@ impl Doc {
         Self::list(label).iter().map(rgb).collect()
     }
 
-    pub fn scale(&self, monitor: &str) -> f64 {
-        self.config.scale(monitor)
+    /// What `[output]` says about a monitor, by the most exact key there is.
+    pub fn output(&self, info: &jelly_core::ipc::OutputInfo) -> OutputConfig {
+        let d = &info.details;
+        self.config.output(&d.make, &d.model, &d.serial, &info.name)
     }
 
-    pub fn set_scale(&mut self, monitor: &str, scale: f64) -> Result<(), String> {
-        self.put(&["scale", monitor], Value::from(scale))
+    /// Writes a monitor's whole section, `[output."<key>"]`: what it does
+    /// not say is taken away, so no older line is left to mix in.
+    pub fn set_output(&mut self, key: &str, output: &OutputConfig) -> Result<(), String> {
+        let word = |text: String| Some(Value::from(text));
+        let fields: [(&str, Option<Value>); 7] = [
+            ("mode", output.mode.and_then(|mode| word(String::from(mode)))),
+            ("scale", output.scale.map(Value::from)),
+            (
+                "position",
+                output
+                    .position
+                    .map(|[x, y]| Value::Array([i64::from(x), i64::from(y)].into_iter().collect())),
+            ),
+            (
+                "transform",
+                output.transform.and_then(|t| {
+                    serde_json::to_value(t).ok()?.as_str().map(|t| Value::from(t.to_string()))
+                }),
+            ),
+            ("enabled", output.enabled.map(Value::from)),
+            ("vrr", output.vrr.map(Value::from)),
+            ("primary", output.primary.then(|| Value::from(true))),
+        ];
+        self.edit(|doc| {
+            // Only `[output."<key>"]` headers, no empty `[output]` above.
+            let outputs = doc.entry("output").or_insert(Item::Table(toml_edit::Table::new()));
+            if let Some(outputs) = outputs.as_table_mut() {
+                outputs.set_implicit(true);
+            }
+            for (field, value) in fields {
+                match value {
+                    Some(value) => set(doc, &["output", key, field], value),
+                    None => unset(doc, &["output", key, field]),
+                }
+            }
+        })
+    }
+
+    /// When night starts or ends, in minutes after midnight.
+    pub fn night_time(&self, from: bool) -> u32 {
+        if from { self.config.night_from } else { self.config.night_to }
+    }
+
+    pub fn set_night_time(&mut self, from: bool, minutes: u32) -> Result<(), String> {
+        let key = if from { "night_light_from" } else { "night_light_to" };
+        let minutes = minutes % (24 * 60);
+        self.put(&[key], Value::from(format!("{:02}:{:02}", minutes / 60, minutes % 60)))
     }
 
     /// The picture on the desktop; `None` is Jelly's own.
@@ -531,8 +603,6 @@ mod tests {
         assert!(!doc.on("Night light"));
         doc.flip("Night light").unwrap();
         assert!(doc.on("Night light"));
-        doc.set_scale("eDP-1", 1.25).unwrap();
-        assert_eq!(doc.scale("eDP-1"), 1.25);
         assert_eq!(doc.colors("Accent")[0], [0xff, 0xb5, 0x70]);
         doc.set_number("Lock after", 0.0).unwrap();
         assert_eq!(doc.shown_by("Lock after"), "never");
@@ -563,6 +633,19 @@ mod tests {
         assert!(doc.set_command("terminal", " ").is_err());
         doc.set_command("terminal", "foot").unwrap();
         assert_eq!(doc.command("terminal"), "foot");
+    }
+
+    #[test]
+    fn night_hours_warmth_and_the_lid_are_written() {
+        let mut doc = Doc::parse("").unwrap();
+        assert_eq!((doc.night_time(true), doc.night_time(false)), (20 * 60, 7 * 60));
+        doc.set_night_time(false, 6 * 60 + 30).unwrap();
+        assert!(doc.text().contains("night_light_to = \"06:30\""), "{}", doc.text());
+        doc.set_number("Warmth", 2800.0).unwrap();
+        assert!(doc.text().contains("night_light_kelvin = 2800\n"), "{}", doc.text());
+        assert_eq!(doc.choice("When the lid closes"), 0);
+        doc.set_choice("When the lid closes", 2).unwrap();
+        assert!(doc.text().contains("lid = \"off\""), "{}", doc.text());
     }
 
     #[test]
