@@ -1059,6 +1059,52 @@ fn another_panel_key_switches_the_panel() {
     assert!(app.data.windows[panel].close_asked, "its own key closes it");
 }
 
+/// A panel that grows, as when Bluetooth turns on and its devices come, or
+/// the pointer moves to the next status icon, keeps showing what it shows
+/// and its knobs while the glass grows after it: it never blinks.
+#[test]
+fn a_panel_that_changes_size_never_blinks() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    const GREEN: [u8; 3] = [30, 200, 30];
+    let mut app = App::connect(&s);
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    app.set_color(panel, GREEN);
+    app.set_layer_size(panel, (500, 160));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    // A switch's thumb, where the shell drew it in the panel.
+    let knob = [20.0, 20.0, 28.0, 22.0, 0.0];
+    assert_eq!(s.ask(&Request::Knobs(vec![knob])), Reply::Ok);
+    s.step(2000);
+    // In the middle at the top: 550 from the left.
+    let (content, thumb) = ((800, 120), (584, 31));
+    let shot = s.screenshot();
+    assert_eq!(shot.at(content.0, content.1), GREEN, "it opened");
+    assert!(shot.at(thumb.0, thumb.1)[0] > 150, "a white thumb: {:?}", shot.at(thumb.0, thumb.1));
+    // Much taller than the glass, which follows on a spring, and the
+    // switch flipped at the same time: its thumb slides 14 to the right.
+    app.set_layer_size(panel, (500, 300));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let flipped = [34.0, 20.0, 28.0, 22.0, 0.0];
+    assert_eq!(s.ask(&Request::Knobs(vec![flipped])), Reply::Ok);
+    // Covered by the thumb before and after; only after.
+    let (both, after) = ((thumb.0 + 7, thumb.1), (thumb.0 + 24, thumb.1));
+    for frame in 0..40 {
+        s.step(8);
+        let shot = s.screenshot();
+        let (seen, knob) = (shot.at(content.0, content.1), shot.at(both.0, both.1));
+        assert_eq!(seen, GREEN, "frame {frame}: the content faded");
+        assert!(knob[0] > 150, "frame {frame}: the thumb went: {knob:?}");
+        if frame == 0 {
+            let ahead = shot.at(after.0, after.1);
+            assert!(ahead[0] < 150, "the thumb slides, it does not jump: {ahead:?}");
+        }
+    }
+    assert!(s.screenshot().at(after.0, after.1)[0] > 150, "and gets there");
+    assert_eq!(s.screenshot().at(800, 280), GREEN, "the new row shows");
+}
+
 #[test]
 fn a_click_outside_closes_the_panel() {
     let mut s = session!("");

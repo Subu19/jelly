@@ -627,6 +627,15 @@ impl App {
         index
     }
 
+    /// Asks for another size for a panel, as the shell does when a row
+    /// comes or goes; it draws again at that size once told.
+    pub fn set_layer_size(&mut self, index: usize, (w, h): (u32, u32)) {
+        let window = &self.data.windows[index];
+        window.layer.as_ref().unwrap().set_size(w, h);
+        window.surface.commit();
+        self.run();
+    }
+
     /// Changes how much edge a panel reserves, and commits.
     pub fn set_exclusive_zone(&mut self, index: usize, zone: i32) {
         let window = &self.data.windows[index];
