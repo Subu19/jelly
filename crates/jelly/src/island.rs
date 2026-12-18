@@ -86,6 +86,8 @@ pub struct Island {
     /// The panel grew out of the master in the middle, which is hidden
     /// inside it until it flows back.
     from_centre: bool,
+    /// The open panel poured out of the status icons, and goes back there.
+    from_icons: bool,
     drops: Vec<(LayerSurface, Pane)>,
     /// The drops still joined to the pill; tearing off shakes it.
     joined: Vec<LayerSurface>,
@@ -116,6 +118,9 @@ pub struct Opening {
     keys: Vec<(Keycode, ModifiersState)>,
     timer: Option<RegistrationToken>,
 }
+
+/// How far a knob moves before it counts as another knob, not a slide.
+const JUMP: f32 = 40.0;
 
 impl Island {
     /// How much the pill's content shows: 0 while it is hidden.
@@ -281,7 +286,21 @@ impl Island {
             let knob = knobs.get(at).copied();
             *kind = knob.map_or(*kind, |(_, k)| k);
             let place = knob.map(|(rect, _)| rect);
-            pane.set(place, place.map_or(1.0, |rect| rect.h.min(rect.w) / 2.0), self.jelly);
+            // A knob that lands on another thing is there at once: glass
+            // never morphs from one control into another. Small moves, a
+            // switch sliding or a thumb dragged, still spring.
+            if let Some(rect) = place.filter(|_| pane.shown()) {
+                let ([ax, ay], [bx, by]) = (pane.place().center(), rect.center());
+                if (ax - bx).hypot(ay - by) > JUMP {
+                    pane.start_from(rect, rect.h.min(rect.w) / 2.0, self.jelly);
+                }
+            }
+            match place {
+                Some(rect) => pane.set(Some(rect), rect.h.min(rect.w) / 2.0, self.jelly),
+                // Gone from the panel: gone at once, never fading over the
+                // next page's controls.
+                None => *pane = Pane::new(),
+            }
         }
     }
 
@@ -490,6 +509,7 @@ impl Jelly {
                     panel_at: None,
                     jelly,
                     from_centre: false,
+                    from_icons: false,
                     knobs,
                     knob_panes,
                     id: Id::new(),
@@ -525,9 +545,9 @@ impl Jelly {
             let status = find(&|name| name.starts_with(STATUS));
             let down = bare && island.centre.shown();
             // Where a panel is born and where it goes back to.
-            let source = |centred: bool| match (down, centred, status) {
+            let source = |centred: bool, icons_side: bool| match (down, centred, status) {
                 (true, true, _) => (middle, middle.w / 2.0),
-                (true, false, Some(icons)) => (icons, icons.h / 2.0),
+                (_, false, Some(icons)) if icons_side || down => (icons, icons.h / 2.0),
                 _ => (inside, inside.h / 2.0),
             };
             match panel {
@@ -537,39 +557,38 @@ impl Jelly {
                     let [px, py] = place.center();
                     let [mx, my] = middle.center();
                     let centred = (px - mx).abs() < 60.0 && (py - my).abs() < 200.0;
-                    let was_open = island.panel.shown() && !island.panel.going();
+                    // A panel hanging nearer the status icons than the pill
+                    // pours out of the icons: a short way, its own bar.
+                    let near_icons = status.is_some_and(|icons| {
+                        let ([ix, iy], [hx, hy]) = (icons.center(), home.center());
+                        (px - ix).hypot(py - iy) < (px - hx).hypot(py - hy)
+                    });
                     if !island.panel.shown() {
                         island.from_centre = down && centred;
-                        let (from, radius) = source(centred);
+                        island.from_icons = !centred && near_icons && status.is_some();
+                        let (from, radius) = source(centred, island.from_icons);
                         island.panel.start_from(from, radius, jelly);
                         // What it pours out of stretches after it.
                         let ([fx, fy], [tx, ty]) = (from.center(), place.center());
                         let toward = [tx - fx, ty - fy];
                         if island.from_centre {
                             island.centre.tug([0.0, -1.0]);
-                        } else if down {
+                        } else if down || island.from_icons {
                             island.centre.tug(toward);
                         } else {
                             island.pane.tug(toward);
                         }
                     }
                     island.from_centre &= centred && down;
-                    // Switching panels or pages: the glass is at once where
-                    // the new one is, never morphing from one into the other.
-                    let switched = was_open && island.panel.place() != place;
                     island.panel.set(Some(place), PANEL_RADIUS, jelly);
-                    if switched {
-                        island.panel.settle();
-                        island.knob_panes.clear();
-                    }
                 }
                 None => {
-                    let (to, radius) = source(island.from_centre);
+                    let (to, radius) = source(island.from_centre, island.from_icons);
                     island.panel.swallow(to, radius);
                 }
             }
             if !island.panel.shown() {
-                island.from_centre = false;
+                (island.from_centre, island.from_icons) = (false, false);
             }
             for layer in map.layers().filter(shown).filter(|l| l.namespace() == DROP) {
                 let Some(place) = place(layer) else { continue };

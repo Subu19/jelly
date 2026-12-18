@@ -1079,15 +1079,6 @@ impl Render for ControlView {
             .child(div().text_size(px(26.0)).font_weight(gpui::FontWeight::BOLD).child(name))
             .child(div().pb(px(12.0)).text_color(quiet()).child(sub))
             .children(body);
-        // A bridge from the chosen page to the card, as in liquid.
-        let bridge = div()
-            .absolute()
-            .left(px(NAV - 14.0))
-            .w(px(32.0))
-            .h(px(36.0))
-            .top(px(PAD + 8.0 + self.page as f32 * NAV_STEP))
-            .rounded(px(18.0))
-            .bg(gpui::white().opacity(0.06));
         root.relative()
             .flex()
             .flex_col()
@@ -1102,7 +1093,6 @@ impl Render for ControlView {
                     .child(self.nav(accent, cx))
                     .child(card),
             )
-            .child(bridge)
             .child(div().px(px(8.0)).text_size(px(12.0)).text_color(quiet()).child(hint))
             .child(flush)
     }
