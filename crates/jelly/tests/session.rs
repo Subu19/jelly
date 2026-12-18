@@ -1932,7 +1932,8 @@ fn windows_are_dragged_between_workspaces() {
     assert!(s.perf().overview, "there may be more to move");
     // The pointer, left over 2, chose 2: the window moved shows, 1 hides.
     assert_eq!(s.workspace(), 2);
-    assert_eq!(s.window("one").role, "tile");
+    let w = s.windows();
+    assert_eq!(s.window("one").role, "tile", "{w:#?}");
     assert_eq!(s.window("two").role, "hidden");
     s.press("2");
     assert_eq!(s.focused(), "one");
