@@ -270,6 +270,7 @@ impl Jelly {
             if still {
                 island.settle();
             }
+            self.stage.set_source(screen.id, island.home);
         }
         self.islands = islands;
     }

@@ -722,7 +722,10 @@ fn windows_move_and_fade_in_time() {
     let early = s.screenshot();
     let [x, y, w, h] = s.window("two").rect.unwrap();
     let middle = early.at(x + w / 2, y + h / 2);
-    assert!(middle != [30, 200, 30] && middle[1] > 60, "half there: {middle:?}");
+    assert!(middle != [30, 200, 30] && middle[1] < 100, "still a drop on its way: {middle:?}");
+    s.step(200);
+    let landing = s.screenshot().at(x + w / 2, y + h / 2);
+    assert!(landing[1] > landing[0], "it shows before it lands: {landing:?}");
     s.step(2000);
     let there = s.screenshot();
     assert_eq!(there.at(x + w / 2, y + h / 2), [30, 200, 30]);

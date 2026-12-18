@@ -82,6 +82,11 @@ struct Actor {
     focus: Fade,
     /// Its window is gone and it only fades out.
     closing: bool,
+    /// On its way out of the bar: how far it had to go.
+    launch: Option<f32>,
+    /// A card going to the back: how far it had to go. It stays in front
+    /// for the first half.
+    lift: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +114,8 @@ pub struct Shown {
     pub focus: f32,
     /// Neither the window nor what it stands on moves.
     pub at_rest: bool,
+    /// From 0, just out of the bar, to 1, at its place.
+    pub landing: f32,
 }
 
 #[derive(Debug)]
@@ -124,6 +131,8 @@ pub struct Stage {
     held: Option<(WindowId, Rect)>,
     /// How far the overview has come.
     over: Fade,
+    /// Where the bar is on each monitor.
+    sources: HashMap<OutputId, Rect>,
     style: Style,
     moving: bool,
 }
@@ -136,6 +145,8 @@ pub struct Style {
     pub still: bool,
     /// Corners of windows, in layout pixels.
     pub radius: f32,
+    /// New windows and cards come out of the bar.
+    pub from_bar: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +165,13 @@ fn real(r: IRect) -> Rect {
 fn scaled(rect: Rect, by: f32) -> Rect {
     let ([x, y], w, h) = (rect.center(), rect.w * by, rect.h * by);
     Rect { x: x - w / 2.0, y: y - h / 2.0, w, h }
+}
+
+/// How far apart two rectangles are, in place and size.
+fn distance(a: Rect, b: Rect) -> f32 {
+    let [ax, ay] = a.center();
+    let [bx, by] = b.center();
+    (ax - bx).hypot(ay - by) + (a.w - b.w).abs() + (a.h - b.h).abs()
 }
 
 fn between(a: Rect, b: Rect, t: f32) -> Rect {
@@ -219,6 +237,7 @@ impl Stage {
             swipe: None,
             held: None,
             over: Fade::new(0.0, 0.0),
+            sources: HashMap::new(),
             style,
             moving: false,
         }
@@ -288,6 +307,9 @@ impl Stage {
             if (actor.output, actor.home) != (place.output, home) {
                 self.rehome(desktop, &mut actor, place.output, home);
             }
+            if actor.role == Role::DeckCard && matches!(place.role, Role::DeckEdge { .. }) {
+                actor.lift = Some(distance(actor.rect.rect(), real(place.rect)));
+            }
             actor.role = place.role;
             actor.target = real(place.rect);
             actor.alpha.target = 1.0;
@@ -304,10 +326,16 @@ impl Stage {
             actor.alpha.target = 0.0;
             actor.focus.target = 0.0;
             if actor.home == Home::Deck && !actor.closing {
-                // Up to the island, where the deck lives.
-                let area = desktop.areas(actor.output).map_or(actor.target, |(area, _)| real(area));
-                let (w, h) = (actor.target.w * 0.5, actor.target.h * 0.5);
-                actor.target = Rect { x: area.center()[0] - w / 2.0, y: area.y - h, w, h };
+                // Back into the bar, where the deck lives.
+                actor.target = match self.source(actor.output) {
+                    Some(source) => source,
+                    None => {
+                        let area = desktop.areas(actor.output);
+                        let area = area.map_or(actor.target, |(area, _)| real(area));
+                        let (w, h) = (actor.target.w * 0.5, actor.target.h * 0.5);
+                        Rect { x: area.center()[0] - w / 2.0, y: area.y - h, w, h }
+                    }
+                };
             }
             let was = order.iter().position(|w| *w == actor.window).unwrap_or(0);
             let below = order[..was]
@@ -421,7 +449,9 @@ impl Stage {
 
     fn enter(&self, desktop: &Desktop, place: &Placement, home: Home) -> Actor {
         let target = real(place.rect);
+        let source = self.source(place.output);
         let from = match home {
+            _ if source.is_some() => source.unwrap_or(target),
             Home::Workspace(_) => scaled(target, SMALL),
             Home::Deck => {
                 let top = desktop.areas(place.output).map_or(target.y, |(a, _)| a.y as f32);
@@ -441,7 +471,18 @@ impl Stage {
             content: Fade::new(1.0, 1.0),
             focus: Fade::new(0.0, 0.0),
             closing: false,
+            launch: source.map(|from| distance(from, target)),
+            lift: None,
         }
+    }
+
+    /// Where windows come from on a monitor: the bar, if there is one.
+    pub fn set_source(&mut self, output: OutputId, rect: Rect) {
+        self.sources.insert(output, rect);
+    }
+
+    fn source(&self, output: OutputId) -> Option<Rect> {
+        self.sources.get(&output).copied().filter(|_| self.style.from_bar && !self.style.still)
     }
 
     /// Moves a window to another workspace without moving it on screen.
@@ -514,7 +555,11 @@ impl Stage {
             let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
             let held = self.held.is_some_and(|(window, _)| window == actor.window);
             let center = if held { HELD } else { center };
-            moving |= actor.rect.step(actor.target, center, size, dt)
+            let moves = actor.rect.step(actor.target, center, size, dt);
+            if !moves {
+                (actor.launch, actor.lift) = (None, None);
+            }
+            moving |= moves
                 | actor.radius.step(radius, FADE, dt)
                 | actor.alpha.step(dt)
                 | actor.content.step(dt)
@@ -545,6 +590,7 @@ impl Stage {
             actor.radius = Spring::new(radius);
             actor.alpha.snap();
             actor.content.snap();
+            (actor.launch, actor.lift) = (None, None);
             actor.focus.snap();
         }
         self.drop_faded();
@@ -571,7 +617,12 @@ impl Stage {
                     && rect.y < area.y + area.h
                     && rect.y + rect.h > area.y;
                 let alpha = actor.alpha.get();
-                (visible && alpha > 0.004).then(|| Shown {
+                let now = actor.rect.rect();
+                let left = |trip: f32| (distance(now, actor.target) / trip.max(1.0)).min(1.0);
+                let landing =
+                    actor.launch.filter(|_| !actor.closing).map_or(1.0, |t| 1.0 - left(t));
+                // A drop out of the bar is shown before its window.
+                (visible && (alpha > 0.004 || landing < 1.0)).then(|| Shown {
                     window: actor.window,
                     home: actor.home,
                     role: actor.role,
@@ -583,12 +634,19 @@ impl Stage {
                     content: actor.content.get(),
                     focus: actor.focus.get(),
                     at_rest: !self.moving,
+                    landing,
                 })
             })
             .collect();
         // The deck lies over everything, also cards that are leaving.
         let held = self.held();
-        shown.sort_by_key(|s| (s.home == Home::Deck, held == Some(s.window)));
+        let lifting = |window: WindowId| {
+            let actor = self.actors.iter().find(|a| a.window == window && !a.closing);
+            actor
+                .and_then(|a| a.lift.map(|trip| distance(a.rect.rect(), a.target) / trip.max(1.0)))
+                .is_some_and(|left| left > 0.5)
+        };
+        shown.sort_by_key(|s| (s.home == Home::Deck, lifting(s.window), held == Some(s.window)));
         shown
     }
 }
@@ -613,7 +671,7 @@ mod tests {
     const A: OutputId = OutputId(1);
     const B: OutputId = OutputId(2);
     const DT: f32 = 1.0 / 165.0;
-    const STYLE: Style = Style { jelly: 1.0, still: false, radius: 14.0 };
+    const STYLE: Style = Style { jelly: 1.0, still: false, radius: 14.0, from_bar: true };
     const SCREEN: IRect = IRect { x: 0, y: 0, w: 2560, h: 1440 };
 
     struct Play {
@@ -708,6 +766,46 @@ mod tests {
             most = most.max(target.x - now.x);
         }
         assert!(most <= 30.0, "passed its place by {most} px");
+    }
+
+    const PILL: Rect = Rect { x: 1100.0, y: 8.0, w: 360.0, h: 44.0 };
+
+    fn inside(rect: Rect, of: Rect) -> bool {
+        let of = Rect { x: of.x - 2.0, y: of.y - 2.0, w: of.w + 4.0, h: of.h + 4.0 };
+        rect.x >= of.x
+            && rect.y >= of.y
+            && rect.x + rect.w <= of.x + of.w
+            && rect.y + rect.h <= of.y + of.h
+    }
+
+    #[test]
+    fn new_windows_come_from_the_bar() {
+        let mut play = Play::new(1);
+        play.stage.set_source(A, PILL);
+        play.open(2);
+        let first = play.find(2).expect("shown at once, as a drop");
+        assert!(inside(first.rect, PILL), "{:?}", first.rect);
+        assert!(first.landing < 0.1, "{}", first.landing);
+        let mut y = first.rect.center()[1];
+        while play.stage.step(DT) {
+            let now = play.find(2).unwrap();
+            assert!(now.rect.center()[1] >= y - 0.5, "it only goes down");
+            y = now.rect.center()[1];
+        }
+        assert_eq!(play.find(2).unwrap().landing, 1.0);
+        play.check();
+    }
+
+    #[test]
+    fn calm_styles_do_not_come_from_the_bar() {
+        let mut play = Play::new(1);
+        play.stage.set_style(Style { from_bar: false, ..STYLE });
+        play.stage.set_source(A, PILL);
+        play.open(2);
+        play.stage.step(DT);
+        let first = play.find(2).unwrap();
+        assert!(!inside(first.rect, PILL));
+        assert_eq!(first.landing, 1.0);
     }
 
     #[test]
@@ -928,6 +1026,43 @@ mod tests {
     }
 
     #[test]
+    fn the_deck_comes_from_the_bar_and_returns_to_it() {
+        let mut play = Play::new(3);
+        play.stage.set_source(A, PILL);
+        play.act(Action::DeckMove);
+        play.rest();
+        play.act(Action::Deck);
+        let card = play.find(3).unwrap();
+        assert!(inside(card.rect, PILL), "{:?}", card.rect);
+        play.rest();
+        play.check();
+        play.act(Action::Dismiss);
+        let mut last = None;
+        while play.stage.step(DT) {
+            last = play.find(3).map(|s| s.rect).or(last);
+        }
+        let last = last.expect("it leaves, not vanishes");
+        assert!(last.h < 200.0 && last.y < 200.0, "into the bar: {last:?}");
+    }
+
+    #[test]
+    fn a_card_going_back_stays_in_front_for_a_while() {
+        let mut play = Play::new(3);
+        for _ in 0..3 {
+            play.act(Action::DeckMove);
+        }
+        play.act(Action::Deck);
+        play.rest();
+        let top = play.shown().last().unwrap().window;
+        play.act(Action::Deck);
+        play.stage.step(DT * 4.0);
+        assert_eq!(play.shown().last().unwrap().window, top, "still in front");
+        play.rest();
+        assert_ne!(play.shown().last().unwrap().window, top);
+        play.check();
+    }
+
+    #[test]
     fn a_long_pause_ends_every_motion() {
         let mut play = Play::new(4);
         play.act(Action::Workspace(2));
@@ -952,6 +1087,7 @@ mod tests {
     #[test]
     fn random_actions_always_settle_on_the_layout() {
         let mut play = Play::new(0);
+        play.stage.set_source(A, PILL);
         let mut seed = 7u64;
         let mut next = |n: u64| {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);

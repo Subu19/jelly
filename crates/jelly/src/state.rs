@@ -217,6 +217,8 @@ pub struct Jelly {
     pub visible: Vec<(OutputId, WindowId)>,
     pub ghosts: Vec<Ghost>,
     pub islands: HashMap<OutputId, Island>,
+    /// The glass of windows coming out of the bar.
+    pub drop_glass: Id,
     pub opening: Option<Opening>,
     pub shell_starts: Vec<Instant>,
     /// Connections that want to hear about changes.
@@ -400,6 +402,7 @@ impl Jelly {
             visible: Vec::new(),
             ghosts: Vec::new(),
             islands: HashMap::new(),
+            drop_glass: Id::new(),
             opening: None,
             shell_starts: Vec::new(),
             listeners: Vec::new(),
@@ -689,7 +692,7 @@ impl Jelly {
 fn stage_style(config: &Config) -> Style {
     let minimal = config.look == Look::Minimal;
     let radius = if minimal { 0.0 } else { config.corners };
-    Style { jelly: config.jelly, still: minimal, radius }
+    Style { jelly: config.jelly, still: minimal, radius, from_bar: !minimal && config.jelly > 0.0 }
 }
 
 fn nvidia_works() -> bool {
