@@ -97,17 +97,11 @@ fn inside(target: &Path, source: &Path) -> bool {
     canon(target.parent().unwrap_or(target)).starts_with(canon(source))
 }
 
-/// The same file given twice is done once.
+/// The same path given twice is done once. By path, not inode: two hard
+/// links are two files to the person who chose them.
 fn unique(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
-    paths
-        .iter()
-        .filter(|path| match fs::symlink_metadata(path) {
-            Ok(meta) => seen.insert((meta.dev(), meta.ino())),
-            Err(_) => true,
-        })
-        .cloned()
-        .collect()
+    paths.iter().filter(|path| seen.insert(path.as_path())).cloned().collect()
 }
 
 fn checked_name(name: &OsStr) -> Result<(), String> {
@@ -260,6 +254,7 @@ impl<'a> Work<'a> {
             Task::Delete(paths) => {
                 let paths = unique(&paths);
                 self.counting(paths.iter().map(|p| (p.clone(), true)).collect(), false, None);
+                self.whole_count();
                 for path in paths {
                     self.delete(&path)?;
                 }
@@ -279,7 +274,9 @@ impl<'a> Work<'a> {
                         self.fail(parent, error)?;
                         continue;
                     }
-                    if self.transfer(&found.file, found.original.clone(), Mode::Move)?.is_some() {
+                    self.transfer(&found.file, found.original.clone(), Mode::Move)?;
+                    // Only once nothing of it is left in the trash.
+                    if fs::symlink_metadata(&found.file).is_err() {
                         let _ = fs::remove_file(&found.info);
                     }
                 }
@@ -287,6 +284,7 @@ impl<'a> Work<'a> {
             Task::Forget(found) => {
                 let files = found.iter().map(|f| (f.file.clone(), true)).collect();
                 self.counting(files, false, None);
+                self.whole_count();
                 for found in found {
                     if self.delete(&found.file)? {
                         let _ = fs::remove_file(&found.info);
@@ -302,12 +300,17 @@ impl<'a> Work<'a> {
                 let files: Vec<PathBuf> =
                     places.iter().flat_map(|p| list(&p.dir.join("files"))).collect();
                 self.counting(files.iter().map(|f| (f.clone(), true)).collect(), false, None);
+                self.whole_count();
                 for file in files {
                     self.delete(&file)?;
                 }
                 for place in &places {
                     for info in list(&place.dir.join("info")) {
-                        let _ = fs::remove_file(info);
+                        // An info file stays while its file could not be deleted.
+                        let name = info.file_stem().unwrap_or_default();
+                        if fs::symlink_metadata(place.dir.join("files").join(name)).is_err() {
+                            let _ = fs::remove_file(info);
+                        }
                     }
                 }
             }
@@ -358,6 +361,15 @@ impl<'a> Work<'a> {
         while !lock(&self.job.info).counted && Instant::now() < until {
             let left = until.saturating_duration_since(Instant::now());
             ctl = self.job.wake.wait_timeout(ctl, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+
+    /// Deleting while counting would shrink what is counted, so the count
+    /// finishes first.
+    fn whole_count(&self) {
+        let mut ctl = lock(&self.job.ctl);
+        while !lock(&self.job.info).counted && !self.job.cancelled.load(Ordering::SeqCst) {
+            ctl = self.job.wake.wait(ctl).unwrap_or_else(|p| p.into_inner());
         }
     }
 
@@ -455,7 +467,10 @@ impl<'a> Work<'a> {
         from: &Metadata,
         there: &Metadata,
     ) -> Result<Choice, Stop> {
-        if let Some(choice) = self.all {
+        // A folder against a file is always asked, and never replaced: that
+        // would delete the whole folder (or the file inside it being moved).
+        let kinds_differ = from.is_dir() != there.is_dir();
+        if let Some(choice) = self.all.filter(|_| !kinds_differ) {
             return Ok(choice);
         }
         let clash = Clash {
@@ -483,6 +498,9 @@ impl<'a> Work<'a> {
             }
         };
         self.inner.emit(self.job.set(|info| info.state = State::Running));
+        if kinds_differ {
+            return Ok(if answer.choice == Choice::Skip { Choice::Skip } else { Choice::KeepBoth });
+        }
         if answer.all {
             self.all = Some(answer.choice);
         }
@@ -578,13 +596,9 @@ impl<'a> Work<'a> {
     }
 
     /// Replaces what is at `target` with `from`, by a rename on one disk.
+    /// Only ever a file over a file (folders merge, kinds that differ are
+    /// never replaced), which one rename does at once.
     fn replace(&self, from: &Path, target: &Path) -> io::Result<()> {
-        let there = fs::symlink_metadata(target)?;
-        let from_dir = fs::symlink_metadata(from)?.is_dir();
-        if there.is_dir() || from_dir {
-            // A rename only replaces a file with a file in one step.
-            remove_tree(target)?;
-        }
         fs::rename(from, target)
     }
 

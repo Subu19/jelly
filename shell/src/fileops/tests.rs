@@ -625,3 +625,105 @@ fn twenty_thousand_files_copy_with_steady_progress() {
     let peak = status.lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default().to_string();
     eprintln!("peak memory of the test process: {peak}");
 }
+
+#[test]
+fn a_file_never_replaces_a_folder_even_after_replace_for_all() {
+    let sandbox = Sandbox::new("kinds");
+    let y = sandbox.write("home/src/y", b"new y");
+    let x = sandbox.write("home/src/x", b"file x");
+    sandbox.write("home/dst/y", b"old y");
+    sandbox.write("home/dst/x/keep", b"keep");
+    let engine = sandbox.engine();
+    let id = engine.start(Task::Copy { sources: vec![y, x], into: sandbox.at("home/dst") });
+    clash(&engine, id);
+    engine.answer(id, answer(Choice::Replace, true));
+    // The folder is still asked about, and Replace keeps both instead.
+    let asked = wait_for(&engine, id, |info| match &info.state {
+        State::Asking(clash) => clash.target_dir,
+        _ => false,
+    });
+    assert!(matches!(asked.state, State::Asking(_)));
+    engine.answer(id, answer(Choice::Replace, false));
+    assert_eq!(wait(&engine, id).state, State::Done);
+    assert_eq!(fs::read(sandbox.at("home/dst/x/keep")).unwrap(), b"keep");
+    assert_eq!(fs::read(sandbox.at("home/dst/x (2)")).unwrap(), b"file x");
+    assert_eq!(fs::read(sandbox.at("home/dst/y")).unwrap(), b"new y");
+}
+
+#[test]
+fn hard_links_are_two_files() {
+    let sandbox = Sandbox::new("hard");
+    let a = sandbox.write("home/a", b"same");
+    let b = sandbox.at("home/b");
+    fs::hard_link(&a, &b).unwrap();
+    fs::create_dir(sandbox.at("home/dst")).unwrap();
+    let engine = sandbox.engine();
+    wait(&engine, engine.start(Task::Copy { sources: vec![a, b], into: sandbox.at("home/dst") }));
+    assert_eq!(sandbox.names("home/dst"), ["a", "b"]);
+}
+
+#[test]
+fn one_thing_can_be_deleted_from_the_trash() {
+    let sandbox = Sandbox::new("forget");
+    let engine = sandbox.engine();
+    let a = sandbox.write("home/a", b"a");
+    let b = sandbox.write("home/b", b"b");
+    wait(&engine, engine.start(Task::Trash(vec![a.clone(), b])));
+    let found = trash::list(engine.world()).into_iter().find(|f| f.original == a).unwrap();
+    let info = wait(&engine, engine.start(Task::Forget(vec![found.clone()])));
+    assert_eq!(info.failures, []);
+    assert!(!found.file.exists() && !found.info.exists());
+    let left = trash::list(engine.world());
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].original, sandbox.at("home/b"));
+}
+
+#[test]
+fn a_paused_copy_resumes_to_the_end() {
+    let sandbox = Sandbox::new("resume");
+    let big: Vec<u8> = (0..32u32 << 20).map(|n| (n / 7) as u8).collect();
+    let source = sandbox.write("home/big.bin", &big);
+    fs::create_dir(sandbox.at("disk/dst")).unwrap();
+    let engine = sandbox.engine();
+    let id = engine.start(Task::Copy { sources: vec![source], into: sandbox.at("disk/dst") });
+    wait_for(&engine, id, |info| info.done_bytes > 0);
+    engine.pause(id, true);
+    wait_for(&engine, id, |info| info.state == State::Paused);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(engine.job(id).unwrap().state, State::Paused, "stays paused");
+    engine.pause(id, false);
+    let info = wait(&engine, id);
+    assert_eq!(info.state, State::Done);
+    assert_eq!((info.done_bytes, info.total_bytes), (big.len() as u64, big.len() as u64));
+    assert_eq!(fs::read(sandbox.at("disk/dst/big.bin")).unwrap(), big);
+}
+
+#[test]
+fn new_files_are_empty_and_numbered_when_taken() {
+    let sandbox = Sandbox::new("new-file");
+    sandbox.write("home/notes.txt", b"mine");
+    let engine = sandbox.engine();
+    let task = Task::NewFile { inside: sandbox.at("home"), name: "notes.txt".into() };
+    let made = wait(&engine, engine.start(task)).made;
+    assert_eq!(made, [sandbox.at("home/notes (2).txt")]);
+    assert_eq!(fs::read(&made[0]).unwrap(), b"");
+    assert_eq!(fs::read(sandbox.at("home/notes.txt")).unwrap(), b"mine");
+    let bad = Task::NewFile { inside: sandbox.at("home"), name: "a/b".into() };
+    assert!(matches!(wait(&engine, engine.start(bad)).state, State::Failed(_)));
+}
+
+#[test]
+fn deleting_a_big_tree_counts_it_all_first() {
+    let sandbox = Sandbox::new("delete-big");
+    for folder in 0..30 {
+        for file in 0..100 {
+            sandbox.write(&format!("home/big/{folder}/{file}"), b"x");
+        }
+    }
+    let engine = sandbox.engine();
+    let info = wait(&engine, engine.start(Task::Delete(vec![sandbox.at("home/big")])));
+    assert_eq!(info.failures, []);
+    assert!(info.counted);
+    assert_eq!((info.done_items, info.total_items), (3031, 3031));
+    assert!(!sandbox.at("home/big").exists());
+}
