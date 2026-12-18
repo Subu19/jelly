@@ -251,7 +251,11 @@ mod tests {
         assert_eq!(titles(Panel::Launcher, "")[0], "Files", "used most");
         assert_eq!(titles(Panel::Launcher, "fi"), ["Files", "Firefox", "Profiler", "Settings"]);
         assert_eq!(titles(Panel::Launcher, "vsc")[0], "Visual Studio Code");
-        assert_eq!(titles(Panel::Launcher, "settings")[0], "Settings", "the sheet, for the mouse too");
+        assert_eq!(
+            titles(Panel::Launcher, "settings")[0],
+            "Settings",
+            "the sheet, for the mouse too"
+        );
         assert_eq!(titles(Panel::Launcher, "Browser"), ["Firefox"]);
         assert_eq!(titles(Panel::Launcher, "fx"), ["Firefox"]);
         assert_eq!(titles(Panel::Launcher, "notes"), ["notes"], "open windows too");

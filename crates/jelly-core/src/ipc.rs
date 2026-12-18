@@ -14,8 +14,10 @@ pub enum Request {
     Subscribe,
     FocusWindow(u64),
     /// From the shell: the knobs of the open panel, thumbs of sliders and
-    /// switches and the chosen part of a choice, as `[x, y, w, h, lifted]`
-    /// from the panel's corner. The compositor makes them glass.
+    /// switches, the chosen part of a choice and buttons, as
+    /// `[x, y, w, h, kind]` from the panel's corner; kind 0 is a thumb, 1 a
+    /// held thumb, 2 a clear selection or button, 3 a pressed button. The
+    /// compositor makes them glass.
     Knobs(Vec<[f32; 5]>),
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),

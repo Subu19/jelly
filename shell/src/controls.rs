@@ -32,6 +32,7 @@ const NAV_STEP: f32 = 40.0;
 const THUMB: f32 = 0.0;
 const LIFTED: f32 = 1.0;
 const CLEAR: f32 = 2.0;
+const PRESSED: f32 = 3.0;
 
 /// Where the knobs of a panel are; the compositor makes them glass.
 type Knobs = Rc<RefCell<Vec<[f32; 5]>>>;
@@ -92,6 +93,8 @@ pub struct ControlView {
     /// Where each slider is on screen, by line.
     sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     dragging: Option<usize>,
+    /// The button under a press: its glass swells.
+    pressing: Option<(usize, usize)>,
     /// A slider's level as moved, before the system says it again.
     held: HashMap<usize, f32>,
     requests: crate::link::Requests,
@@ -134,6 +137,7 @@ impl ControlView {
             typed: String::new(),
             sliders: Rc::default(),
             dragging: None,
+            pressing: None,
             held: HashMap::new(),
             requests,
             knobs: Rc::default(),
@@ -391,6 +395,11 @@ impl ControlView {
             }
             _ => {}
         }
+    }
+
+    fn let_go(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        (self.dragging, self.pressing) = (None, None);
+        cx.notify();
     }
 
     fn page_to(&mut self, page: usize, cx: &mut Context<Self>) {
@@ -759,6 +768,7 @@ impl ControlView {
                     div().h(px(height(line))).flex().items_center().justify_between().px(px(2.0));
                 for (part, (picture, words, _)) in buttons.iter().enumerate() {
                     let here = focus == Some(part);
+                    let kind = if self.pressing == Some((at, part)) { PRESSED } else { CLEAR };
                     row = row.child(
                         div()
                             .id(("button", at * 8 + part))
@@ -768,18 +778,20 @@ impl ControlView {
                             .gap(px(5.0))
                             .cursor_pointer()
                             .child(
+                                // A drop of clear glass, which swells under a press.
                                 div()
+                                    .relative()
                                     .size(px(44.0))
                                     .rounded(px(22.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .bg(if here {
-                                        accent.opacity(0.5)
-                                    } else {
-                                        gpui::white().opacity(0.13)
-                                    })
-                                    .hover(|b| b.bg(gpui::white().opacity(0.24)))
+                                    .when(here, |b| b.bg(accent.opacity(0.4)))
+                                    .hover(|b| b.bg(gpui::white().opacity(0.08)))
+                                    .child(spot(&self.knobs, move |b| {
+                                        let (x, y, w, h) = edges(b);
+                                        [x, y, w, h, kind]
+                                    }))
                                     .child(icon(picture, 20.0, ink())),
                             )
                             .child(
@@ -787,6 +799,13 @@ impl ControlView {
                                     .text_size(px(11.5))
                                     .text_color(if here { ink() } else { quiet() })
                                     .child(*words),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, _, _, cx| {
+                                    view.pressing = Some((at, part));
+                                    cx.notify();
+                                }),
                             )
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.press(at, part, window, cx)
@@ -975,8 +994,8 @@ impl Render for ControlView {
                     _ => {}
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, _| view.dragging = None))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|view, _, _, _| view.dragging = None))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::let_go))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::let_go))
             .size_full()
             .text_size(px(14.5))
             .text_color(ink());

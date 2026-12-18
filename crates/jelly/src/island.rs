@@ -97,7 +97,8 @@ pub struct Island {
     /// What the shell says the open panel's knobs are.
     pub knobs: Vec<[f32; 5]>,
     /// Their glass, and what kind each is: 0 a frosted thumb, 1 one held
-    /// and lifted into a clear lens, 2 a clear selection.
+    /// and lifted into a clear lens, 2 a clear selection or button, 3 a
+    /// button under a press.
     knob_panes: Vec<(Pane, u8)>,
     /// Where the open panel's surface is.
     panel_at: Option<Rect>,
@@ -221,9 +222,13 @@ impl Island {
                 let (sx, sy) = (2.0 * hw / at.w, 2.0 * hh / at.h);
                 let (ox, oy) = (cx - hw, cy - hh);
                 let place = |&[x, y, w, h, kind]: &[f32; 5]| {
-                    let kind = kind.round().clamp(0.0, 2.0) as u8;
-                    // Lifted, it swells into a lens.
-                    let grow = if kind == 1 { 1.35 } else { 1.0 };
+                    let kind = kind.round().clamp(0.0, 3.0) as u8;
+                    // Lifted, it swells into a lens; pressed, it swells.
+                    let grow = match kind {
+                        1 => 1.35,
+                        3 => 1.18,
+                        _ => 1.0,
+                    };
                     let (gw, gh) = (w * grow, h * grow);
                     let (mx, my) = (ox + (x + w / 2.0) * sx, oy + (y + h / 2.0) * sy);
                     (Rect { x: mx - gw / 2.0, y: my - gh / 2.0, w: gw, h: gh }, kind)
@@ -284,6 +289,7 @@ impl Island {
         let tint = |kind: u8| match kind {
             0 => [0.97, 0.97, 1.0, 0.86],
             1 => [1.0, 1.0, 1.0, 0.04],
+            3 => [1.0, 1.0, 1.0, 0.2],
             _ => [1.0, 1.0, 1.0, 0.12],
         };
         let glass = |(pane, kind): &(Pane, u8)| {
