@@ -83,14 +83,14 @@ fn dialogs_float_at_their_own_size() {
 }
 
 #[test]
-fn small_and_passing_windows_float() {
+fn passing_windows_float_and_browsers_do_not() {
     let mut s = session!("");
     let mut app = App::open(&mut s, "main");
-    // It cannot grow to a tile.
-    let tool = app.prepare("tool");
-    app.toplevel(tool).set_max_size(500, 400);
-    app.show(&mut s, tool, "tool");
-    assert_eq!(s.window("tool").role, "float");
+    // Browsers give a largest size too; that alone does not make a float.
+    let browser = app.prepare("browser");
+    app.toplevel(browser).set_max_size(16384, 16384);
+    app.show(&mut s, browser, "browser");
+    assert_eq!(s.window("browser").role, "tile");
     // A browser's small player.
     let player = app.prepare("Picture-in-Picture");
     app.show(&mut s, player, "Picture-in-Picture");
@@ -722,10 +722,7 @@ fn windows_move_and_fade_in_time() {
     let early = s.screenshot();
     let [x, y, w, h] = s.window("two").rect.unwrap();
     let middle = early.at(x + w / 2, y + h / 2);
-    assert!(middle != [30, 200, 30] && middle[1] < 100, "still a drop on its way: {middle:?}");
-    s.step(200);
-    let landing = s.screenshot().at(x + w / 2, y + h / 2);
-    assert!(landing[1] > landing[0], "it shows before it lands: {landing:?}");
+    assert!(middle != [30, 200, 30] && middle[1] > 60, "half there: {middle:?}");
     s.step(2000);
     let there = s.screenshot();
     assert_eq!(there.at(x + w / 2, y + h / 2), [30, 200, 30]);

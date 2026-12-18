@@ -103,12 +103,13 @@ impl Pane {
         self.place
     }
 
-    /// Text shows once the glass is nearly open.
+    /// Text shows while the glass is large enough to hold it, and comes as
+    /// the glass grows to it.
     pub fn text(&self) -> f32 {
         let GlassShape { half: [w, h], .. } = self.blob.shape();
-        let off = |now: f32, then: f32| (now * 2.0 / then - 1.0).abs();
-        let off = off(w, self.place.w).max(off(h, self.place.h));
-        self.show.get() * (1.0 - (off - 0.04) / 0.2).clamp(0.0, 1.0)
+        let fits = (w * 2.0 / self.place.w).min(h * 2.0 / self.place.h);
+        let t = ((fits - 0.8) / 0.18).clamp(0.0, 1.0);
+        self.show.get() * t * t * (3.0 - 2.0 * t)
     }
 
     pub fn shape(&self) -> GlassShape {
@@ -153,4 +154,44 @@ pub fn glass(
     let values = shapes.iter().flat_map(numbers).chain(tint);
     let commit = fingerprint(values.chain([fuse, style.opacity, style.shadow]));
     GlassElement::new(shaders.glass.clone(), id, commit, shapes, fuse, style, rung)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PILL: Rect = Rect { x: 1100.0, y: 8.0, w: 360.0, h: 44.0 };
+    const LAUNCHER: Rect = Rect { x: 960.0, y: 8.0, w: 640.0, h: 420.0 };
+
+    fn opened(at: Rect) -> Pane {
+        let mut pane = Pane::new();
+        pane.set(Some(at), 22.0, 1.0);
+        pane.settle();
+        pane
+    }
+
+    #[test]
+    fn text_stays_while_the_glass_can_hold_it() {
+        let mut pane = opened(LAUNCHER);
+        pane.set(Some(PILL), 22.0, 1.0);
+        while pane.step(1.0 / 165.0) {
+            assert!(pane.text() > 0.99, "the pill's text went: {}", pane.text());
+        }
+        assert_eq!(pane.text(), 1.0);
+    }
+
+    #[test]
+    fn text_comes_as_the_glass_grows_to_it() {
+        let mut pane = opened(PILL);
+        let wide = Rect { x: 1000.0, w: 560.0, ..PILL };
+        pane.set(Some(wide), 22.0, 1.0);
+        pane.step(1.0 / 165.0);
+        assert!(pane.text() < 0.1, "too narrow for it yet: {}", pane.text());
+        let mut last = 0.0;
+        while pane.step(1.0 / 165.0) {
+            assert!(pane.text() >= last - 0.01, "it only comes: {last} {}", pane.text());
+            last = pane.text();
+        }
+        assert_eq!(pane.text(), 1.0);
+    }
 }

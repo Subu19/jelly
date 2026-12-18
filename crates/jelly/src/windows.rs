@@ -114,10 +114,7 @@ impl Jelly {
         let fixed = with_states(toplevel.wl_surface(), |states| {
             let mut limits = states.cached_state.get::<SurfaceCachedState>();
             let limits = limits.current();
-            let max = limits.max_size;
-            // A window that cannot grow to a tile is a small one: it floats.
-            let bounded = max.w > 0 && max.h > 0;
-            bounded || limits.min_size == max && limits.min_size.w > 0 && limits.min_size.h > 0
+            limits.min_size == limits.max_size && limits.min_size.w > 0 && limits.min_size.h > 0
         });
         let (app_id, title) = crate::ipc::names(window);
         let size = window.geometry().size;
@@ -126,7 +123,13 @@ impl Jelly {
             parent: parent.map(|win| win.id),
             size_hint: Some((size.w, size.h)),
             dialog: parent.is_some() || fixed,
-            float: self.config.floats(&app_id, &title),
+            // Decided once, when it is first told its size: a window that is
+            // shown as a tile must not turn into a float when it draws.
+            float: self
+                .float_plans
+                .iter()
+                .find(|(surface, _)| surface == toplevel.wl_surface())
+                .map_or_else(|| self.config.floats(&app_id, &title), |(_, float)| *float),
         }
     }
 
@@ -135,7 +138,12 @@ impl Jelly {
         let toplevel = window.toplevel().expect("only Wayland windows are added");
         let id = WindowId(u64::MAX);
         let mut plan = self.desktop.clone();
-        plan.open(self.describe(window, id));
+        let new = self.describe(window, id);
+        self.float_plans.retain(|(surface, _)| {
+            smithay::utils::IsAlive::alive(surface) && surface != toplevel.wl_surface()
+        });
+        self.float_plans.push((toplevel.wl_surface().clone(), new.float));
+        plan.open(new);
         if wants_fullscreen(toplevel) {
             plan.set_fullscreen(id, true);
         }
@@ -148,6 +156,8 @@ impl Jelly {
         self.next_id += 1;
         let id = WindowId(self.next_id);
         self.desktop.open(self.describe(&window, id));
+        let surface = window.toplevel().map(|t| t.wl_surface().clone());
+        self.float_plans.retain(|(known, _)| Some(known) != surface.as_ref());
         if window.toplevel().is_some_and(wants_fullscreen) {
             self.desktop.set_fullscreen(id, true);
         }

@@ -24,8 +24,8 @@ pub struct ContentTransform {
     pub stretch: [f32; 2],
 }
 
-const MAX_STRETCH: f32 = 0.12;
-const MAX_WOBBLE: f32 = 4.0;
+const MAX_STRETCH: f32 = 0.06;
+const MAX_WOBBLE: f32 = 2.0;
 /// Speed in pixels per second at which the stretch reaches its limit.
 const FULL_STRETCH_SPEED: f32 = 4000.0;
 /// Ripple speed gained per unit of speed lost while slowing down.
@@ -74,8 +74,10 @@ impl Blob {
     /// Moves by `dt` seconds. Returns `true` while anything still moves.
     pub fn step(&mut self, dt: f32) -> bool {
         let speed = |v: [f32; 2]| v[0].hypot(v[1]);
-        let center = Tuning::SMOOTH.with_jelly(self.jelly);
-        let size = Tuning::BOUNCY.with_jelly(self.jelly);
+        // Like the island of a phone: it moves with a soft settle, and its
+        // size never dips below what it holds.
+        let center = Tuning { response: 0.40, damping: 0.92 }.with_jelly(self.jelly);
+        let size = Tuning { response: 0.40, damping: 1.0 };
 
         let before = speed(self.rect.velocity());
         let mut moving = self.rect.step(self.target, center, size, dt);
@@ -148,21 +150,21 @@ mod tests {
         let far = Rect { x: PILL.x + 2000.0, ..PILL };
         let (frames, _) = run(PILL, far, 1.0);
         let most = frames.iter().map(|f| length(f.stretch)).fold(0.0, f32::max);
-        assert!(most <= 0.12 + 1e-6, "{most}");
-        assert!(most > 0.07, "a fast move should stretch visibly, got {most}");
+        assert!(most <= 0.06 + 1e-6, "{most}");
+        assert!(most > 0.04, "a fast move should stretch visibly, got {most}");
         assert!(frames[20].stretch[0].abs() > frames[20].stretch[1].abs() * 10.0);
     }
 
     #[test]
-    fn wobbles_after_arrival() {
+    fn settles_softly() {
         let (frames, _) = run(PILL, LAUNCHER, 1.0);
         let signs: Vec<bool> =
             frames.iter().filter(|f| f.wobble.abs() > 0.05).map(|f| f.wobble > 0.0).collect();
         let flips = signs.windows(2).filter(|s| s[0] != s[1]).count();
-        // Once there and back, no longer: more looks like it will not stop.
-        assert!((1..=2).contains(&flips), "{flips} flips");
+        // At most once there and back: more looks like it will not stop.
+        assert!(flips <= 2, "{flips} flips");
         let most = frames.iter().map(|f| f.wobble.abs()).fold(0.0, f32::max);
-        assert!(most <= 4.0, "{most}");
+        assert!(most <= 2.0, "{most}");
     }
 
     #[test]
@@ -186,6 +188,16 @@ mod tests {
         for f in frames {
             assert_eq!((f.stretch, f.wobble), ([0.0, 0.0], 0.0));
             assert!(f.half[0] <= 320.01 && f.half[1] <= 210.01, "overshoot: {f:?}");
+        }
+    }
+
+    #[test]
+    fn shrinking_never_goes_below_its_size() {
+        // The launcher closes into the pill: the pill's text must always fit.
+        let (frames, _) = run(LAUNCHER, PILL, 1.0);
+        for f in frames {
+            assert!(f.half[0] >= PILL.w / 2.0 - 0.5, "too narrow: {f:?}");
+            assert!(f.half[1] >= PILL.h / 2.0 - 0.5, "too low: {f:?}");
         }
     }
 

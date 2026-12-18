@@ -1,14 +1,13 @@
 //! Everything on a monitor, from front to back.
 
 use jelly_core::{
-    blob::GlassShape,
     config::Look,
     desktop::{Action, OutputId, Role},
     dwindle::WindowId,
     geom::Rect,
     stage::{Home, Shown},
 };
-use jelly_glass::{GlassStyle, Rung};
+use jelly_glass::Rung;
 use smithay::{
     backend::renderer::{
         element::{
@@ -33,7 +32,6 @@ use tracing::warn;
 use crate::{
     label::{Label, Labels},
     paint::{Fitted, FrameLook, Scene, Shaders, Still},
-    pane::{glass, on_output, style},
     state::{Jelly, KeyList, area},
 };
 
@@ -175,12 +173,6 @@ fn paint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
     [part(r), part(g), part(b), alpha]
 }
 
-/// 0 below `from`, 1 above `to`, smooth between.
-fn smooth(from: f32, to: f32, t: f32) -> f32 {
-    let t = ((t - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
@@ -249,38 +241,6 @@ impl Jelly {
             p.scene.extend(glass.map(Scene::from));
         }
         let shown = self.stage.picture(&self.desktop, id);
-        // Windows on their way out of the bar are drops of glass first.
-        let flying: Vec<&Shown> = shown.iter().filter(|s| s.landing < 1.0).take(8).collect();
-        let least = flying.iter().map(|s| s.landing).fold(1.0, f32::min);
-        // Gone before it is large: glass over half the screen costs a frame.
-        let opacity = 1.0 - smooth(0.3, 0.7, least);
-        if opacity > 0.01 {
-            let shape = |s: &&Shown| {
-                let r = s.rect;
-                let radius =
-                    (r.h / 2.0 + (s.radius - r.h / 2.0) * s.landing).min(r.w.min(r.h) / 2.0);
-                let shape = GlassShape {
-                    center: r.center(),
-                    half: [r.w / 2.0, r.h / 2.0],
-                    radius: radius.max(0.0),
-                    stretch: [0.0, 0.0],
-                    wobble: 0.0,
-                };
-                on_output(shape, p.corner, scale)
-            };
-            let shapes = flying.iter().map(shape).collect();
-            let style = GlassStyle { opacity, ..style(look, scale) };
-            // It moves, so one sample is enough; it still bends.
-            let drops = glass(
-                p.shaders,
-                self.drop_glass.clone(),
-                shapes,
-                16.0 * scale,
-                style,
-                Rung::SingleSample,
-            );
-            p.scene.push(drops.into());
-        }
         self.visible.retain(|(on, _)| *on != id);
         self.visible.extend(shown.iter().filter(|s| s.content > 0.0).map(|s| (id, s.window)));
         if self.stage.overview_shown() < 0.5 {
@@ -336,29 +296,20 @@ impl Jelly {
         let clip = p.rect(s.rect);
         let radius = s.radius * p.scale as f32;
 
-        // Out of the bar, the window shows once the drop is large enough.
-        let reveal = smooth(0.25, 0.8, s.landing);
-        let label = s.alpha * reveal * (1.0 - s.content);
+        let label = s.alpha * (1.0 - s.content);
         if label > 0.004 {
             let middle = s.rect.y + s.rect.h.min(28.0) / 2.0;
             p.text(&title, 13.0, QUIET, (s.rect.x + 14.0, middle), s.rect.w as i32 - 28, label);
             let look = FrameLook { fill: STRIP, alpha: label, ..FrameLook::default() };
             p.frame(&strip, s.rect, s.radius.min(s.rect.h / 2.0), look);
         }
-        let alpha = s.alpha * s.content * reveal;
+        let alpha = s.alpha * s.content;
         if alpha > 0.004 {
-            let mut by = Scale::from((
+            let by = Scale::from((
                 f64::from(s.rect.w) / f64::from(size.w.max(1)),
                 f64::from(s.rect.h) / f64::from(size.h.max(1)),
             ));
-            let mut origin: Point<i32, Physical> = clip.loc.to_i32_round();
-            if s.landing < 1.0 {
-                // Not squashed: the drop shows the middle of it, at one scale.
-                let k = by.x.max(by.y);
-                let (w, h) = (f64::from(size.w) * k * p.scale, f64::from(size.h) * k * p.scale);
-                let shift = Point::from(((w - clip.size.w) / 2.0, (h - clip.size.h) / 2.0));
-                (by, origin) = (Scale::from(k), (clip.loc - shift).to_i32_round());
-            }
+            let origin: Point<i32, Physical> = clip.loc.to_i32_round();
             if let Some(win) = found.map(|at| &mut self.windows[at]) {
                 let inset = win.window.geometry().loc.to_physical_precise_round(p.scale);
                 let parts = p.surfaces(win.surface(), origin - inset, alpha);
@@ -405,7 +356,7 @@ impl Jelly {
             } else {
                 18.0
             } * s.zoom,
-            alpha: s.alpha * reveal,
+            alpha: s.alpha,
         };
         p.frame(&halo, s.rect, s.radius.min(s.rect.h / 2.0), look);
     }
