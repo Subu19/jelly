@@ -49,6 +49,9 @@ install)
         install -Dm644 dist/jelly-portals.conf "$4"
         install -Dm644 dist/jelly.portal "$5"
     ' sh "$session" "$pam" "$target" "$portals" "$portal"
+    # What jelly-update compares the repository with.
+    state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
+    mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
     systemctl --user daemon-reload || true
     echo "Done. Log out and pick Jelly on the login screen."
     ;;

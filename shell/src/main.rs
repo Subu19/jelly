@@ -22,6 +22,7 @@ mod shot;
 mod sum;
 mod system;
 mod theme;
+mod update;
 
 use std::{
     collections::HashMap,
@@ -119,6 +120,8 @@ pub struct Model {
     /// The Files window, and whether it is on its way.
     files: Option<WindowHandle<files::FilesView>>,
     files_opens: bool,
+    /// How the update of Jelly goes, as `jelly-update` writes it.
+    pub update: update::Update,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -297,6 +300,24 @@ impl Model {
                 self.radios = radios;
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
+                }
+            }
+            News::Update(update) => {
+                if update == self.update {
+                    return;
+                }
+                self.update = update;
+                if self.update == update::Update::Current {
+                    let icon = crate::theme::icons::CHECK;
+                    let text = "Jelly is up to date".into();
+                    self.hear(News::Flash(Flash { icon, level: None, text }), cx);
+                }
+                match self.update.notice() {
+                    Some(notice) => self.add_notice(notice, cx),
+                    None => {
+                        let told = self.shelf.close(update::NOTICE, Closed::Asked);
+                        self.tell_apps(told, cx);
+                    }
                 }
             }
             News::System(system) => {
@@ -511,6 +532,16 @@ impl Model {
             Some(copy) => self.copies.retain(|(known, _)| known != copy),
             None => self.copies.clear(),
         }
+    }
+
+    /// Updates Jelly, unless it is updating already.
+    pub fn start_update(&mut self, cx: &mut Context<Self>) {
+        if self.update.running() {
+            return;
+        }
+        update::start(self.tell.clone());
+        // Seen at once; the updater says the rest.
+        self.hear(News::Update(update::Update::Checking), cx);
     }
 
     pub fn change(&mut self, command: String) {
@@ -757,8 +788,9 @@ impl Model {
     /// Answers the apps, and fits the pill and the drop to what is left.
     pub fn tell_apps(&mut self, told: impl IntoIterator<Item = Told>, cx: &mut Context<Self>) {
         for told in told {
-            // 0 is the shell's own.
-            if let Some(bus) = self.bus.clone().filter(|_| told.id != 0) {
+            // 0 and the update's are the shell's own.
+            let own = [0, update::NOTICE].contains(&told.id);
+            if let Some(bus) = self.bus.clone().filter(|_| !own) {
                 std::thread::spawn(move || notices::report(&bus, &told));
             }
         }
@@ -903,6 +935,9 @@ fn main() {
     let quiet = state_path("quiet").is_some_and(|path| path.exists());
     let used = state_path("apps.json").and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    // Known before the first look, so an old end is not news again.
+    let update = update::load();
+    update::watch(tell.clone(), update.clone());
     gpui_platform::application().run(move |cx: &mut App| {
         let model: Entity<Model> = cx.new(|cx| Model {
             audio: cx.new(|_| audio::Heard::default()),
@@ -944,6 +979,7 @@ fn main() {
             showing: None,
             panel_opens: false,
             settings_page: 0,
+            update,
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

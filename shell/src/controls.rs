@@ -263,6 +263,7 @@ impl ControlView {
                     battery: model.battery,
                     monitor,
                     about: &self.about,
+                    update: &model.update,
                 };
                 match &self.doc {
                     Some(Ok(doc)) => pages::settings(self.page, doc, &world),
@@ -350,6 +351,7 @@ impl ControlView {
                 self.model.update(cx, |model, _| model.requests.act(Action::Spawn(command)));
                 self.close(window);
             }
+            Act::Update => self.model.update(cx, |model, cx| model.start_update(cx)),
             Act::Lock => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Lock));
                 self.close(window);

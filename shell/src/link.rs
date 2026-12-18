@@ -43,6 +43,8 @@ pub enum News {
         done: bool,
     },
     System(crate::system::System),
+    /// The update of Jelly moved on.
+    Update(crate::update::Update),
     Audio(crate::audio::Levels),
     /// The screen is frozen in this picture for the screenshot tool.
     Frozen(std::path::PathBuf),
