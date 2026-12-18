@@ -285,11 +285,7 @@ impl Session {
             let count = COUNT.fetch_add(1, Ordering::Relaxed);
             std::fs::copy(&path, PathBuf::from(dir).join(format!("{name}-{count}.png"))).unwrap();
         }
-        let file = BufReader::new(File::open(path).unwrap());
-        let mut reader = png::Decoder::new(file).read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut pixels).unwrap();
-        Picture { w: info.width as i32, pixels }
+        Picture::read(&path)
     }
 }
 
@@ -310,6 +306,14 @@ pub struct Picture {
 }
 
 impl Picture {
+    pub fn read(path: &std::path::Path) -> Picture {
+        let file = BufReader::new(File::open(path).unwrap());
+        let mut reader = png::Decoder::new(file).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        Picture { w: info.width as i32, pixels }
+    }
+
     /// How many pixels differ.
     pub fn changed(&self, other: &Picture) -> usize {
         let pixels = self.pixels.chunks(4).zip(other.pixels.chunks(4));
