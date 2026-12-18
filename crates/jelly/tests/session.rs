@@ -298,6 +298,29 @@ fn a_see_through_card_never_shows_the_card_behind_it() {
 }
 
 #[test]
+fn a_closed_deck_comes_to_rest() {
+    for look in ["liquid", "solid"] {
+        let mut s = session!(&format!("look = '{look}'"));
+        let mut app = App::open(&mut s, "tile");
+        for title in ["one", "two", "three"] {
+            app.window(&mut s, title);
+            s.act("deck-move");
+        }
+        s.act("deck");
+        s.act("deck");
+        s.act("deck");
+        idle(&mut [&mut app], Duration::from_millis(50));
+        s.act("dismiss");
+        s.rest(&mut [&mut app]);
+        idle(&mut [&mut app], Duration::from_millis(100));
+        let frames = s.perf().frames;
+        idle(&mut [&mut app], Duration::from_millis(500));
+        assert_eq!(s.perf().frames, frames, "{look}: the screen rests");
+        assert_eq!(s.focused(), "tile");
+    }
+}
+
+#[test]
 fn stuck_app_blocks_nothing() {
     let mut s = session!("");
     let mut good = App::open(&mut s, "good");
