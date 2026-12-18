@@ -4,6 +4,7 @@
 use crate::{
     apps::AppEntry,
     device::Battery,
+    displays::{self, Displays, Tile},
     known::{KINDS, Known},
     notices::Notice,
     radio::{Field, Job, OTHER, Question, Radios, Security},
@@ -57,6 +58,31 @@ pub enum Act {
     Clock(bool),
     /// Puts what this computer is on the clipboard.
     CopyInfo,
+    /// Something about the monitor chosen on the Displays page.
+    Screen(Do),
+}
+
+/// What a press does to the monitors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Do {
+    /// Chooses the monitor the rows are about, by place.
+    Choose(usize),
+    /// Opens or closes the list of sizes.
+    Sizes,
+    /// A size, at the fastest rate it has.
+    Size(i32, i32),
+    /// Turns it on or off.
+    Use(bool),
+    /// Refresh that follows fullscreen apps; written at once.
+    Vrr(bool),
+    /// The bar and the island go here; written at once.
+    Primary,
+    /// Tries the changes; the compositor asks whether to keep them.
+    Apply,
+    /// Forgets the changes.
+    Undo,
+    Keep,
+    Revert,
 }
 
 /// What is being typed in Settings.
@@ -83,6 +109,8 @@ pub enum Slide {
     Brightness,
     /// A setting, by its label.
     Setting(&'static str),
+    /// When night starts (`true`) or ends, 0 to 1 over the day.
+    Night(bool),
 }
 
 /// What a choice picks.
@@ -96,8 +124,12 @@ pub enum Pick {
     Switch(&'static [&'static str]),
     /// Minutes of a setting; 0 is never.
     Minutes(&'static str, &'static [f64]),
-    /// The size of things on this monitor.
-    Scale(String),
+    /// The refresh rate of the chosen monitor, in thousandths of a hertz.
+    Refresh(Vec<i32>),
+    /// The size of things on the chosen monitor.
+    Scale(Vec<f64>),
+    /// How the chosen monitor is turned.
+    Rotation,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +204,11 @@ pub enum Line {
         prompt: String,
         field: Field,
     },
+    /// The monitors drawn to scale where they are, to drag about.
+    Arrange {
+        tiles: Vec<Tile>,
+        chosen: usize,
+    },
 }
 
 impl Line {
@@ -183,7 +220,8 @@ impl Line {
             Line::Slider { .. }
             | Line::Choice { .. }
             | Line::Swatches { .. }
-            | Line::Pictures { .. } => 1,
+            | Line::Pictures { .. }
+            | Line::Arrange { .. } => 1,
             Line::Buttons(buttons) => buttons.len(),
             _ => 0,
         }
@@ -606,7 +644,7 @@ pub const PAGES: &[(&[u8], &str, &str)] = &[
     (icons::WIFI, "Wi-Fi", "Networks around you"),
     (icons::BLUETOOTH, "Bluetooth", "Your devices"),
     (icons::SPEAKER, "Sound", "Output, input and apps"),
-    (icons::SUN, "Display", "Brightness, size and night light"),
+    (icons::SUN, "Displays", "Arrangement, resolution and night light"),
     (icons::DECK, "Keyboard", "Layouts, typing and touchpad"),
     (icons::CHARGE, "Power", "Battery, sleep and locking"),
     (icons::WINDOW, "Default apps", "What opens links and files"),
@@ -621,8 +659,6 @@ pub struct World<'a> {
     pub radios: &'a Radios,
     pub system: &'a System,
     pub battery: Option<Battery>,
-    /// The monitor in use.
-    pub monitor: Option<&'a str>,
     pub about: &'a [(String, String)],
     pub update: &'a crate::update::Update,
     /// Pictures found for the desktop.
@@ -635,6 +671,7 @@ pub struct World<'a> {
     pub quiet: bool,
     /// The bar's clock in 12 hours.
     pub clock12: bool,
+    pub displays: &'a Displays,
 }
 
 fn switch(doc: &Doc, label: &'static str, about: &str) -> Line {
@@ -671,8 +708,6 @@ fn minutes(doc: &Doc, label: &'static str, choices: &'static [f64]) -> [Line; 2]
 fn label_line(label: &str) -> Line {
     Line::Label(label.into())
 }
-
-pub const SCALES: &[f64] = &[1.0, 1.25, 1.5, 2.0];
 
 pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
     let mut lines = Vec::new();
@@ -715,22 +750,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         1 => lines = own(wifi(world.radios)),
         2 => lines = own(bluetooth(world.radios)),
         3 => lines = sound_settings(world.system),
-        4 => {
-            if let Some(level) = world.system.brightness {
-                lines.push(label_line("Brightness"));
-                lines.push(Line::Slider { icon: icons::SUN, level, to: Slide::Brightness });
-            }
-            if let Some(monitor) = world.monitor {
-                let now = doc.scale(monitor);
-                let chosen = SCALES.iter().position(|s| (s - now).abs() < 0.01).unwrap_or(0);
-                let options = SCALES.iter().map(|s| format!("{:.0}%", s * 100.0)).collect();
-                lines.push(Line::Label(format!("Size on {monitor}")));
-                lines.push(Line::Choice { options, chosen, to: Pick::Scale(monitor.to_string()) });
-            }
-            lines.push(Line::Sep);
-            lines.push(switch(doc, "Night light", "Warmer colours from 20:00 to 7:00"));
-            lines.extend(minutes(doc, "Screen off after", &[5.0, 10.0, 30.0, 0.0]));
-        }
+        4 => lines = displays_page(doc, world),
         5 => {
             lines.extend(slider(doc, "Key repeat", icons::RUN, "Key repeat"));
             lines.extend(slider(doc, "Repeat after", icons::RUN, "Repeat after"));
@@ -788,6 +808,142 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             }
         }
     }
+    lines
+}
+
+/// "20:00" from minutes after midnight.
+fn clock(minutes: u32) -> String {
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
+/// The monitors to arrange and set, then the light of the screen.
+fn displays_page(doc: &Doc, world: &World) -> Vec<Line> {
+    let d = world.displays;
+    let mut lines = Vec::new();
+    if d.screens.is_empty() {
+        lines.push(Line::Note("Asking Jelly about the monitors…".into()));
+    }
+    if let Some(info) = d.screens.get(d.chosen) {
+        let at = d.chosen;
+        let wanted = d.wanted(at);
+        lines.push(Line::Arrange { tiles: d.tiles(None), chosen: at });
+        if d.screens.len() > 1 {
+            let hint = "Drag a display, or Shift+arrows; Enter puts the bar on it";
+            lines.push(Line::Note(hint.into()));
+        }
+        let name = match displays::label(info) {
+            label if label == info.name => label,
+            label => format!("{label} · {}", info.name),
+        };
+        lines.push(Line::Head { title: name, value: None, switch: None });
+        let modes = &info.details.modes;
+        let now = d.mode(at);
+        let size = now.map_or((0, 0), |m| (m.width, m.height));
+        let shown = now.map_or("unknown".to_string(), |m| format!("{} × {}", m.width, m.height));
+        let sizes = Act::Screen(Do::Sizes);
+        lines.push(row("Resolution", "", Tail::Text(shown), Some(sizes)));
+        if d.sizes_open {
+            for (w, h, preferred) in displays::sizes(modes) {
+                let tail = if (w, h) == size { Tail::Check } else { Tail::None };
+                let about = if preferred { "preferred" } else { "" };
+                lines.push(row(
+                    format!("{w} × {h}"),
+                    about,
+                    tail,
+                    Some(Act::Screen(Do::Size(w, h))),
+                ));
+            }
+        }
+        let rates = displays::rates(modes, size);
+        if !rates.is_empty() {
+            let rate = now.map_or(0, |m| m.refresh);
+            let chosen = rates.iter().position(|r| *r == rate).unwrap_or(0);
+            let options = rates.iter().map(|r| displays::rate_label(*r)).collect();
+            lines.push(label_line("Refresh rate"));
+            lines.push(Line::Choice { options, chosen, to: Pick::Refresh(rates) });
+        }
+        let scale = wanted.scale.unwrap_or(1.0);
+        let scales = displays::scales(scale);
+        let chosen = scales.iter().position(|s| (s - scale).abs() < 0.005).unwrap_or(0);
+        let options = scales.iter().map(|s| format!("{}%", (s * 100.0).round())).collect();
+        lines.push(label_line("Scale"));
+        lines.push(Line::Choice { options, chosen, to: Pick::Scale(scales) });
+        let turn = wanted.transform.unwrap_or_default();
+        lines.push(label_line("Rotation"));
+        lines.push(Line::Choice {
+            options: ["Normal", "90°", "180°", "270°"].map(String::from).to_vec(),
+            chosen: displays::TURNS.iter().position(|t| *t == turn).unwrap_or(0),
+            to: Pick::Rotation,
+        });
+        if info.details.vrr_supported {
+            let on = wanted.vrr.unwrap_or(false);
+            let about = "The refresh follows fullscreen games and video";
+            lines.push(row(
+                "Adaptive sync",
+                about,
+                Tail::Switch(on),
+                Some(Act::Screen(Do::Vrr(!on))),
+            ));
+        }
+        let on = d.on(at);
+        let last = d.last_on(at);
+        let about = if last { "The last display on stays on" } else { "" };
+        let act = (!last).then_some(Act::Screen(Do::Use(!on)));
+        lines.push(row("Use this display", about, Tail::Switch(on), act));
+        let primary = info.details.primary;
+        let act = (!primary && on).then_some(Act::Screen(Do::Primary));
+        let about = "The bar and the island, when only one display has them";
+        lines.push(row("Show the bar here", about, Tail::Switch(primary), act));
+        // Always there, so nothing below moves as changes come and go.
+        let waiting: Vec<String> = d
+            .staged
+            .keys()
+            .filter_map(|name| d.screens.iter().find(|s| s.name == *name).map(displays::label))
+            .collect();
+        let (note, buttons) = match () {
+            _ if d.trying.is_some() => (
+                "Keep these settings? (Enter in the prompt)".to_string(),
+                [(icons::CHECK, "Keep", Do::Keep), (icons::UNDO, "Revert", Do::Revert)],
+            ),
+            _ => {
+                let note = match (&d.said, waiting.is_empty()) {
+                    (_, false) => format!("Waiting to be tried: {}", waiting.join(", ")),
+                    (Some(said), true) => said.clone(),
+                    (None, true) => "Size, rate, scale, rotation and place are tried first".into(),
+                };
+                (note, [(icons::CHECK, "Apply", Do::Apply), (icons::UNDO, "Undo", Do::Undo)])
+            }
+        };
+        lines.push(Line::Note(note));
+        lines.push(Line::Buttons(
+            buttons
+                .into_iter()
+                .map(|(icon, words, what)| (icon, words, Act::Screen(what)))
+                .collect(),
+        ));
+        lines.push(Line::Sep);
+    }
+    if let Some(level) = world.system.brightness {
+        lines.push(label_line("Brightness"));
+        lines.push(Line::Slider { icon: icons::SUN, level, to: Slide::Brightness });
+    }
+    let (from, to) = (doc.night_time(true), doc.night_time(false));
+    let about = format!("Warmer colours from {} to {}", clock(from), clock(to));
+    lines.push(switch(doc, "Night light", &about));
+    for (from, words, minutes) in [(true, "Night light from", from), (false, "Night light to", to)]
+    {
+        lines.push(Line::Label(format!("{words} · {}", clock(minutes))));
+        let level = minutes as f32 / (24.0 * 60.0);
+        lines.push(Line::Slider { icon: icons::CLOCK, level, to: Slide::Night(from) });
+    }
+    lines.extend(slider(doc, "Warmth", icons::SUN, "Warmth"));
+    lines.extend(minutes(doc, "Screen off after", &[5.0, 10.0, 30.0, 0.0]));
+    lines.push(label_line("When the lid closes"));
+    lines.push(Line::Choice {
+        options: ["Suspend", "Lock", "Turn the screen off", "Nothing"].map(String::from).to_vec(),
+        chosen: doc.choice("When the lid closes"),
+        to: Pick::Setting("When the lid closes"),
+    });
     lines
 }
 
@@ -1237,7 +1393,6 @@ mod tests {
             radios: &radios,
             system: &system,
             battery: None,
-            monitor: None,
             about: &[],
             update: &Update::Idle,
             walls: &[],
@@ -1246,6 +1401,7 @@ mod tests {
             known: &Known::default(),
             quiet: false,
             clock12: false,
+            displays: &Displays::default(),
         };
         let about = PAGES.iter().position(|(_, name, _)| *name == "About").unwrap();
         let lines = settings(about, &doc, &world);
@@ -1270,7 +1426,6 @@ mod tests {
             radios: &radios,
             system: &system,
             battery: None,
-            monitor: None,
             about: &[],
             walls: &walls,
             layouts: &[],
@@ -1279,6 +1434,7 @@ mod tests {
             quiet: false,
             clock12: false,
             update: &Update::Idle,
+            displays: &Displays::default(),
         };
         let pictures = |doc: &Doc| {
             let lines = settings(0, doc, &world);
@@ -1324,7 +1480,6 @@ mod tests {
             radios: &radios,
             system: &system,
             battery: None,
-            monitor: None,
             about: &[],
             walls: &[],
             layouts: &[],
@@ -1333,6 +1488,7 @@ mod tests {
             quiet: false,
             clock12: false,
             update: &Update::Idle,
+            displays: &Displays::default(),
         };
         let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
         let found = search(all(), "tap");
@@ -1361,7 +1517,6 @@ mod tests {
             radios: &radios,
             system: &system,
             battery: None,
-            monitor: None,
             about: &[],
             walls: &[],
             layouts: &[],
@@ -1370,6 +1525,7 @@ mod tests {
             quiet: false,
             clock12: false,
             update: &Update::Idle,
+            displays: &Displays::default(),
         };
         for page in 0..PAGES.len() {
             let lines = settings(page, &doc, &world);
@@ -1384,6 +1540,76 @@ mod tests {
     }
 
     #[test]
+    fn one_display_has_no_hint_and_cannot_be_turned_off() {
+        use jelly_core::ipc::{MonitorDetails, OutputInfo};
+        let doc = Doc::parse("").unwrap();
+        let (radios, system) = (Radios::default(), System::default());
+        let mut displays = Displays::default();
+        let mode = jelly_core::outputs::ModeInfo {
+            width: 1920,
+            height: 1080,
+            refresh: 59_940,
+            preferred: true,
+        };
+        displays.heard(vec![OutputInfo {
+            name: "eDP-1".into(),
+            focused: true,
+            workspace: 1,
+            rect: [0, 0, 1920, 1080],
+            on: true,
+            refresh: 59_940,
+            covered: false,
+            full_glass: false,
+            details: MonitorDetails {
+                modes: vec![mode],
+                mode: Some(mode),
+                scale: 1.0,
+                enabled: true,
+                builtin: true,
+                primary: true,
+                ..MonitorDetails::default()
+            },
+        }]);
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery: None,
+            about: &[],
+            walls: &[],
+            layouts: &[],
+            apps: &[],
+            known: &Known::default(),
+            quiet: false,
+            clock12: false,
+            displays: &displays,
+        };
+        let lines = displays_page(&doc, &world);
+        assert!(matches!(&lines[0], Line::Arrange { tiles, .. } if tiles.len() == 1));
+        assert!(!matches!(&lines[1], Line::Note(_)), "no hint to arrange one: {:?}", lines[1]);
+        let used = lines.iter().find_map(|l| match l {
+            Line::Row { title, act, about, .. } if title == "Use this display" => {
+                Some((act, about))
+            }
+            _ => None,
+        });
+        assert_eq!(used, Some((&None, &"The last display on stays on".to_string())));
+        let rates = lines.iter().find_map(|l| match l {
+            Line::Choice { options, to: Pick::Refresh(_), .. } => Some(options.clone()),
+            _ => None,
+        });
+        assert_eq!(rates, Some(vec!["59.94 Hz".to_string()]));
+        // Search finds the rows of this page.
+        let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
+        for words in ["refresh", "rotation", "lid", "warmth", "resolution", "night light from"] {
+            let found = search(all(), words);
+            assert!(
+                matches!(&found[0], Line::Head { title, .. } if title == "Displays"),
+                "{words}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
     fn every_settings_page_has_something_to_change() {
         let doc = Doc::parse("").unwrap();
         let (radios, system) = (Radios::default(), System::default());
@@ -1392,7 +1618,6 @@ mod tests {
             radios: &radios,
             system: &system,
             battery: None,
-            monitor: Some("eDP-1"),
             about: &about,
             update: &Update::Idle,
             walls: &[],
@@ -1401,6 +1626,7 @@ mod tests {
             known: &Known::default(),
             quiet: false,
             clock12: false,
+            displays: &Displays::default(),
         };
         for (page, (_, name, _)) in PAGES.iter().enumerate() {
             let lines = settings(page, &doc, &world);

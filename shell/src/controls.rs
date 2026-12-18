@@ -18,15 +18,17 @@ use gpui::{
 use jelly_core::{
     desktop::Action,
     ipc::{Panel, Request},
+    outputs::WantedMode,
     spring::{Spring, Tuning},
 };
 
 use crate::{
     Model,
     device::Flash,
+    displays::{self, Frame, Side},
     known::{self, Known},
     link::News,
-    pages::{self, Act, Detail, Line, Pick, Slide, Tail, Typing, World},
+    pages::{self, Act, Detail, Do, Line, Pick, Slide, Tail, Typing, World},
     radio::{Answer, Field, Job, Question, Scan},
     settings::{self, Doc},
     theme::{color, icon, icons, ink, lit, pressed, quiet},
@@ -42,6 +44,8 @@ const NAV: f32 = 196.0;
 /// A wallpaper to choose, 16:9.
 const TILE: (f32, f32) = (152.0, 90.0);
 const NAV_STEP: f32 = 40.0;
+/// The canvas the monitors are arranged on.
+const ARRANGE_H: f32 = 200.0;
 
 /// Kinds of glass knob, as the compositor reads them.
 const THUMB: f32 = 0.0;
@@ -185,6 +189,7 @@ pub fn height(line: &Line) -> f32 {
         Line::Field(..) => 46.0,
         // Wraps to the width; only Settings has it, which is not sized by it.
         Line::Pictures { .. } => 120.0,
+        Line::Arrange { .. } => ARRANGE_H + 8.0,
     }
 }
 
@@ -272,7 +277,28 @@ pub struct ControlView {
     focus: FocusHandle,
     /// The rows of a status panel taller than the panel.
     scroll: ScrollHandle,
+    /// Where the monitors' canvas is on screen.
+    canvas: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    /// A monitor being dragged on it.
+    carry: Option<Carry>,
     _seen: Subscription,
+}
+
+/// A monitor dragged on the canvas: which, where the pointer holds it from
+/// its corner, the frame it is drawn in while it moves, where it was, and
+/// where it is dropped so far, in logical pixels.
+#[derive(Clone, Copy)]
+struct Carry {
+    tile: usize,
+    grab: (f32, f32),
+    frame: Frame,
+    from: [i32; 2],
+    to: [i32; 2],
+}
+
+/// Minutes after midnight, in quarters of an hour, from 0 to 1 over the day.
+fn night_minutes(level: f32) -> u32 {
+    (level.clamp(0.0, 1.0) * 96.0).round() as u32 % 96 * 15
 }
 
 impl ControlView {
@@ -330,6 +356,8 @@ impl ControlView {
             size: (0.0, 0.0),
             focus,
             scroll: ScrollHandle::new(),
+            canvas: Rc::default(),
+            carry: None,
             _seen: seen,
         };
         view.load();
@@ -532,13 +560,10 @@ impl ControlView {
             Panel::Power => pages::power(&model.system, model.battery),
             Panel::Notices => pages::notices(&model.shelf.past, model.quiet),
             Panel::Settings => {
-                let monitor =
-                    model.state.monitors.iter().find(|m| m.focused).map(|m| m.name.as_str());
                 let world = World {
                     radios: &model.radios,
                     system: &model.system,
                     battery: model.battery,
-                    monitor,
                     about: &self.about,
                     update: &model.update,
                     walls: &self.walls,
@@ -547,6 +572,7 @@ impl ControlView {
                     known: &self.known,
                     quiet: model.quiet,
                     clock12: self.clock12,
+                    displays: &model.displays,
                 };
                 match &self.doc {
                     Some(Ok(doc)) if !self.query.is_empty() => {
@@ -769,7 +795,118 @@ impl ControlView {
                 self.model.update(cx, |model, _| model.requests.act(Action::Quit));
                 self.close(window);
             }
+            Act::Screen(what) => self.screen(what, cx),
         }
+    }
+
+    /// Changes to monitors wait for Apply; vrr and the bar are written at
+    /// once, as they cannot leave the screen dark.
+    fn screen(&mut self, what: Do, cx: &mut Context<Self>) {
+        type Write = Box<dyn FnOnce(&mut Doc) -> Result<(), String>>;
+        let mut write: Option<Write> = None;
+        self.model.update(cx, |model, cx| {
+            let requests = model.requests.clone();
+            let d = &mut model.displays;
+            let at = d.chosen;
+            let Some(info) = d.screens.get(at).cloned() else { return };
+            match what {
+                Do::Choose(i) if i < d.screens.len() => (d.chosen, d.sizes_open) = (i, false),
+                Do::Choose(_) => {}
+                Do::Sizes => d.sizes_open = !d.sizes_open,
+                Do::Size(width, height) => {
+                    let fastest =
+                        displays::rates(&info.details.modes, (width, height)).first().copied();
+                    let hertz = fastest.map(displays::hertz);
+                    d.stage(at, |w| w.mode = Some(WantedMode::Size { width, height, hertz }));
+                    d.sizes_open = false;
+                }
+                Do::Use(on) if on || !d.last_on(at) => d.stage(at, |w| w.enabled = Some(on)),
+                Do::Use(_) => {}
+                Do::Vrr(on) => {
+                    d.screens[at].details.vrr = on;
+                    if let Some(staged) = d.staged.get_mut(&info.name) {
+                        staged.vrr = Some(on);
+                    }
+                    write = Some(Box::new(move |doc| displays::set_vrr(doc, &info, on)));
+                }
+                Do::Primary if d.on(at) => {
+                    for (i, screen) in d.screens.iter_mut().enumerate() {
+                        screen.details.primary = i == at;
+                        if let Some(staged) = d.staged.get_mut(&screen.name) {
+                            staged.primary = i == at;
+                        }
+                    }
+                    let screens = d.screens.clone();
+                    write = Some(Box::new(move |doc| displays::make_primary(doc, &screens, at)));
+                }
+                Do::Primary => {}
+                Do::Apply if !d.staged.is_empty() && d.trying.is_none() => {
+                    requests.send(Request::TryOutputs(d.tried()));
+                }
+                Do::Apply => {}
+                Do::Undo => (d.staged, d.said) = (Default::default(), None),
+                Do::Keep if d.trying.is_some() => requests.send(Request::KeepOutputs),
+                Do::Revert if d.trying.is_some() => requests.send(Request::RevertOutputs),
+                Do::Keep | Do::Revert => {}
+            }
+            cx.notify();
+        });
+        if let Some(write) = write {
+            self.save(write, cx);
+        }
+    }
+
+    /// Stages a change to the chosen monitor.
+    fn stage(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut jelly_core::outputs::OutputConfig),
+    ) {
+        self.model.update(cx, |model, cx| {
+            let at = model.displays.chosen;
+            model.displays.stage(at, change);
+            cx.notify();
+        });
+    }
+
+    /// A monitor is grabbed on the canvas: it is chosen, and moves with the
+    /// pointer if it is on.
+    fn grab(
+        &mut self,
+        at: usize,
+        tile: usize,
+        pointer: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(stop) = Self::stops(&self.lines(cx)).iter().position(|s| *s == (at, 0)) {
+            self.stop = stop;
+        }
+        self.side = false;
+        self.screen(Do::Choose(tile), cx);
+        let Some(bounds) = *self.canvas.borrow() else { return };
+        let d = &self.model.read(cx).displays;
+        if !d.on(tile) {
+            return;
+        }
+        let tiles = d.tiles(None);
+        let frame = displays::frame(&tiles, f32::from(bounds.size.width), ARRANGE_H);
+        let [x, y, ..] = tiles[tile].rect;
+        let corner = (frame.x + x as f32 * frame.scale, frame.y + y as f32 * frame.scale);
+        let grab = (
+            f32::from(pointer.x - bounds.left()) - corner.0,
+            f32::from(pointer.y - bounds.top()) - corner.1,
+        );
+        self.carry = Some(Carry { tile, grab, frame, from: [x, y], to: [x, y] });
+    }
+
+    /// The pointer moves a carried monitor; the canvas shows where it snaps.
+    fn carry_to(&mut self, pointer: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let (Some(carry), Some(bounds)) = (&mut self.carry, *self.canvas.borrow()) else { return };
+        let Frame { x, y, scale } = carry.frame;
+        let left = f32::from(pointer.x - bounds.left()) - carry.grab.0;
+        let top = f32::from(pointer.y - bounds.top()) - carry.grab.1;
+        carry.to = [((left - x) / scale).round() as i32, ((top - y) / scale).round() as i32];
+        cx.notify();
     }
 
     // ponytail: one command per percent moved. wpctl takes a few ms; batch
@@ -788,6 +925,15 @@ impl ControlView {
             Slide::Device(id) => format!("wpctl set-volume {id} {percent}%"),
             // Never quite dark: a black screen looks broken.
             Slide::Brightness => format!("brightnessctl -q set {}%", percent.max(2)),
+            // Each write makes Jelly read the whole config again: these are
+            // written once let go.
+            Slide::Night(_) | Slide::Setting("Warmth") if self.dragging.is_some() => {
+                return cx.notify();
+            }
+            Slide::Night(from) => {
+                let from = *from;
+                return self.save(|doc| doc.set_night_time(from, night_minutes(level)), cx);
+            }
             Slide::Setting(label) => {
                 let label: &'static str = label;
                 return self.save(|doc| doc.set_level(label, level), cx);
@@ -812,9 +958,21 @@ impl ControlView {
                 let Some(minutes) = list.get(chosen).copied() else { return };
                 self.save(|doc| doc.set_number(label, minutes), cx);
             }
-            Pick::Scale(monitor) => {
-                let Some(scale) = pages::SCALES.get(chosen).copied() else { return };
-                self.save(|doc| doc.set_scale(&monitor, scale), cx);
+            Pick::Refresh(rates) => {
+                let Some(rate) = rates.get(chosen).copied() else { return };
+                let d = &self.model.read(cx).displays;
+                let Some(mode) = d.mode(d.chosen) else { return };
+                let (width, height) = (mode.width, mode.height);
+                let hertz = Some(displays::hertz(rate));
+                self.stage(cx, |w| w.mode = Some(WantedMode::Size { width, height, hertz }));
+            }
+            Pick::Scale(list) => {
+                let Some(scale) = list.get(chosen).copied() else { return };
+                self.stage(cx, |w| w.scale = Some(scale));
+            }
+            Pick::Rotation => {
+                let Some(turn) = displays::TURNS.get(chosen).copied() else { return };
+                self.stage(cx, |w| w.transform = Some(turn));
             }
             Pick::Switch(list) => {
                 let Some(switch) = list.get(chosen).copied() else { return };
@@ -869,6 +1027,7 @@ impl ControlView {
                 let command = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle".to_string();
                 self.model.update(cx, |model, _| model.change(command));
             }
+            Line::Arrange { .. } => self.screen(Do::Primary, cx),
             _ => {}
         }
         cx.notify();
@@ -880,8 +1039,16 @@ impl ControlView {
         let stops = Self::stops(&lines);
         let Some(&(at, part)) = stops.get(self.stop) else { return };
         match &lines[at] {
+            // A quarter of an hour.
+            Line::Slider { level, to: to @ Slide::Night(_), .. } => {
+                self.slide(at, &to.clone(), level + by as f32 / 96.0, cx)
+            }
             Line::Slider { level, to, .. } => {
                 self.slide(at, &to.clone(), level + by as f32 * 0.05, cx)
+            }
+            Line::Arrange { tiles, chosen } => {
+                let next = (*chosen as i32 + by).rem_euclid(tiles.len().max(1) as i32);
+                self.screen(Do::Choose(next as usize), cx);
             }
             Line::Choice { options, chosen, to } => {
                 let next = (*chosen as i32 + by).clamp(0, options.len() as i32 - 1) as usize;
@@ -912,6 +1079,25 @@ impl ControlView {
     }
 
     fn let_go(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(carry) = self.carry.take()
+            && carry.to != carry.from
+        {
+            self.model.update(cx, |model, _| model.displays.place(carry.tile, carry.to));
+        }
+        // What waits to be let go is written now.
+        if let Some(at) = self.dragging.take() {
+            match self.lines(cx).get(at) {
+                Some(Line::Slider { level, to: Slide::Night(from), .. }) => {
+                    let (from, minutes) = (*from, night_minutes(*level));
+                    self.save(|doc| doc.set_night_time(from, minutes), cx);
+                }
+                Some(Line::Slider { level, to: Slide::Setting("Warmth"), .. }) => {
+                    let level = *level;
+                    self.save(|doc| doc.set_level("Warmth", level), cx);
+                }
+                _ => {}
+            }
+        }
         (self.dragging, self.pressing) = (None, None);
         self.release_later(cx);
         cx.notify();
@@ -1076,7 +1262,34 @@ impl ControlView {
             }
             return cx.notify();
         }
-        let count = Self::stops(&self.lines(cx)).len().max(1);
+        // On the monitors' canvas: Tab goes through them, Shift and an
+        // arrow puts the chosen one on that side of its neighbour.
+        let lines = self.lines(cx);
+        let here = Self::stops(&lines).get(self.stop).map(|(at, _)| &lines[*at]);
+        if self.window
+            && !self.side
+            && self.query.is_empty()
+            && let Some(Line::Arrange { tiles, chosen }) = here
+        {
+            let side = match key {
+                "left" | "h" => Some(Side::Left),
+                "right" | "l" => Some(Side::Right),
+                "up" | "k" => Some(Side::Up),
+                "down" | "j" => Some(Side::Down),
+                _ => None,
+            };
+            if let Some(side) = side.filter(|_| held.shift) {
+                self.model.update(cx, |model, _| {
+                    let at = model.displays.chosen;
+                    model.displays.shift(at, side);
+                });
+                return cx.notify();
+            }
+            if key == "tab" && !held.shift && chosen + 1 < tiles.len() {
+                return self.screen(Do::Choose(chosen + 1), cx);
+            }
+        }
+        let count = Self::stops(&lines).len().max(1);
         let settings = self.panel == Panel::Settings;
         if self.window {
             let typed = event.keystroke.key_char.as_deref().filter(|c| {
@@ -1585,6 +1798,82 @@ impl ControlView {
                 }
                 ring(div().rounded(px(14.0)), focus.is_some()).child(grid).into_any_element()
             }
+            Line::Arrange { tiles, chosen } => {
+                let carry = self.carry;
+                let tiles = match carry {
+                    Some(c) => self.model.read(cx).displays.tiles(Some((c.tile, c.to))),
+                    None => tiles.clone(),
+                };
+                let width = self.canvas.borrow().map_or(560.0, |b| f32::from(b.size.width));
+                let frame =
+                    carry.map_or_else(|| displays::frame(&tiles, width, ARRANGE_H), |c| c.frame);
+                let bounds = self.canvas.clone();
+                let mut area = div()
+                    .relative()
+                    .h(px(ARRANGE_H))
+                    .rounded(px(18.0))
+                    .bg(gpui::white().opacity(0.04))
+                    .child(
+                        canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    );
+                for (i, tile) in tiles.iter().enumerate() {
+                    let [x, y, w, h] = tile.rect.map(|n| n as f32 * frame.scale);
+                    let here = i == *chosen;
+                    let marks: Vec<&str> =
+                        [(tile.builtin, "built-in"), (tile.primary, "bar"), (!tile.on, "off")]
+                            .into_iter()
+                            .filter_map(|(on, word)| on.then_some(word))
+                            .collect();
+                    area = area.child(
+                        div()
+                            .id(("tile", i))
+                            .absolute()
+                            .left(px(frame.x + x + 2.0))
+                            .top(px(frame.y + y + 2.0))
+                            .w(px((w - 4.0).max(8.0)))
+                            .h(px((h - 4.0).max(8.0)))
+                            .rounded(px(12.0))
+                            // Frosted glass, the chosen one in the accent.
+                            .bg(if here {
+                                accent.opacity(0.32)
+                            } else {
+                                gpui::white().opacity(0.14)
+                            })
+                            .border_1()
+                            .border_color(if here { accent } else { gpui::white().opacity(0.3) })
+                            .when(!tile.on, |t| t.opacity(0.45))
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .child(SharedString::from(tile.label.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(quiet())
+                                    .child(SharedString::from(marks.join(" · "))),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                                    view.grab(at, i, event.position, cx)
+                                }),
+                            ),
+                    );
+                }
+                ring(div().rounded(px(20.0)).p(px(2.0)), focus.is_some())
+                    .child(area)
+                    .into_any_element()
+            }
             Line::Field(kind, typed) => {
                 let empty = typed.is_empty();
                 let (hint, keys) = match kind {
@@ -2027,6 +2316,12 @@ impl Render for ControlView {
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 if std::mem::take(&mut view.keyed) {
                     cx.notify();
+                }
+                if view.carry.is_some() {
+                    return match event.pressed_button {
+                        Some(MouseButton::Left) => view.carry_to(event.position, cx),
+                        _ => view.carry = None,
+                    };
                 }
                 match (view.dragging, event.pressed_button) {
                     (Some(at), Some(MouseButton::Left)) => view.slide_to(at, event.position.x, cx),

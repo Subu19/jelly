@@ -10,7 +10,7 @@ use std::{
 use futures::channel::mpsc::UnboundedSender;
 use jelly_core::{
     desktop::{Action, Adjust},
-    ipc::{Event, Panel, Request, State, socket_path},
+    ipc::{Event, OutputInfo, Panel, Reply, Request, State, socket_path},
 };
 
 use crate::{
@@ -48,6 +48,10 @@ pub enum News {
     Frozen(std::path::PathBuf),
     /// A screenshot was taken, or why it was not, or not all of it.
     Picture(Option<String>),
+    /// Every monitor, off ones too, as the compositor answered.
+    Outputs(Vec<OutputInfo>),
+    /// Monitor settings that were tried are kept, or were put back.
+    OutputsKept(bool),
 }
 
 pub type Teller = UnboundedSender<News>;
@@ -79,6 +83,7 @@ fn connect() -> std::io::Result<UnixStream> {
 }
 
 pub fn start(tell: Teller) -> std::io::Result<Requests> {
+    let answers = tell.clone();
     let mut events = connect()?;
     events.write_all(b"\"Subscribe\"\n")?;
     std::thread::spawn(move || {
@@ -96,8 +101,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                     level: None,
                     text: if on { "caps lock on" } else { "caps lock off" }.into(),
                 }),
-                // For the display settings, once they listen.
-                Ok(Ok(Event::OutputsKept(_))) => continue,
+                Ok(Ok(Event::OutputsKept(kept))) => News::OutputsKept(kept),
                 Ok(Err(error)) => {
                     log::warn!("did not understand the compositor: {error}");
                     continue;
@@ -113,14 +117,14 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
     });
     let (sender, requests) = channel();
     std::thread::spawn(move || {
-        if let Err(error) = send(&requests) {
+        if let Err(error) = send(&requests, &answers) {
             log::warn!("cannot reach the compositor: {error}");
         }
     });
     Ok(Requests(sender))
 }
 
-fn send(requests: &Receiver<Request>) -> std::io::Result<()> {
+fn send(requests: &Receiver<Request>, tell: &Teller) -> std::io::Result<()> {
     let mut stream = BufReader::new(connect()?);
     for request in requests {
         let line = serde_json::to_string(&request)? + "\n";
@@ -129,6 +133,10 @@ fn send(requests: &Receiver<Request>) -> std::io::Result<()> {
         stream.read_line(&mut reply)?;
         if reply.contains("Error") {
             log::warn!("the compositor refused: {}", reply.trim());
+        }
+        // The only answer anyone waits for: the monitors, for Settings.
+        if let Ok(Reply::Outputs(outputs)) = serde_json::from_str(&reply) {
+            let _ = tell.unbounded_send(News::Outputs(outputs));
         }
     }
     Ok(())
