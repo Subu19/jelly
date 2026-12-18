@@ -55,7 +55,15 @@ pub struct Perf {
     gpu_ms: VecDeque<f32>,
     /// The GPU does not keep up with the motion.
     slow: bool,
+    /// How long the GPU has kept well within its time while slow.
+    calm: Duration,
 }
+
+/// Above this share of the frame time the GPU is slow.
+const SLOW: f32 = 0.6;
+/// Below this share, for [`CALM_FOR`] without a break, it has caught up.
+const CALM: f32 = 0.3;
+const CALM_FOR: Duration = Duration::from_secs(2);
 
 impl Perf {
     fn add(&mut self, time: Duration) {
@@ -72,12 +80,31 @@ impl Perf {
         if self.gpu_ms.len() > 512 {
             self.gpu_ms.pop_front();
         }
-        // One slow frame says nothing. Once slow it stays so until the
-        // motion ends: the time measured depends on the glass it picks, so
-        // it would flicker between two kinds of glass.
+        // One slow frame says nothing.
         let last: Vec<f32> = self.gpu_ms.iter().rev().take(6).copied().collect();
         let usual = share_of(last, 0.5) / (frame.as_secs_f32() * 1000.0);
-        self.slow |= usual > 0.6;
+        self.judge(usual, frame);
+    }
+
+    /// `usual`: the share of the frame time the GPU takes. The time measured
+    /// depends on the glass picked, so going back to better glass waits until
+    /// the GPU has been calm for a while: no flicker between two kinds.
+    fn judge(&mut self, usual: f32, frame: Duration) {
+        if usual > SLOW {
+            (self.slow, self.calm) = (true, Duration::ZERO);
+        } else if self.slow && usual < CALM {
+            self.calm += frame;
+            if self.calm >= CALM_FOR {
+                self.rest();
+            }
+        } else {
+            self.calm = Duration::ZERO;
+        }
+    }
+
+    /// Motion has ended: the next starts with the best glass.
+    fn rest(&mut self) {
+        (self.slow, self.calm) = (false, Duration::ZERO);
     }
 
     pub fn is_slow(&self) -> bool {
@@ -269,7 +296,7 @@ impl Jelly {
         self.moving = stage || panes || !islands.is_empty();
         if !self.moving {
             self.last_step = None;
-            self.perf.slow = false;
+            self.perf.rest();
         }
         let stage = &self.stage;
         self.ghosts.retain(|ghost| stage.closing().any(|id| id == ghost.id));
@@ -359,6 +386,86 @@ impl Jelly {
         };
         for surface in cursor.into_iter().chain(&self.drag_icon).filter(|s| s.alive()) {
             send_frames_surface_tree(surface, output, time, None, on);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: Duration = Duration::from_millis(5);
+    /// Frames in [`CALM_FOR`].
+    const HOLD: usize = (CALM_FOR.as_millis() / FRAME.as_millis()) as usize;
+
+    fn feed(perf: &mut Perf, usual: f32, frames: usize) {
+        (0..frames).for_each(|_| perf.judge(usual, FRAME));
+    }
+
+    #[test]
+    fn trips_when_the_gpu_is_late() {
+        let mut perf = Perf::default();
+        feed(&mut perf, 0.5, 1000);
+        assert!(!perf.is_slow());
+        feed(&mut perf, 0.7, 1);
+        assert!(perf.is_slow());
+    }
+
+    #[test]
+    fn a_brief_dip_does_not_clear_it() {
+        let mut perf = Perf::default();
+        feed(&mut perf, 0.7, 1);
+        feed(&mut perf, 0.1, HOLD - 1);
+        feed(&mut perf, 0.4, 1);
+        feed(&mut perf, 0.1, HOLD - 1);
+        assert!(perf.is_slow(), "the calm has to last without a break");
+    }
+
+    #[test]
+    fn clears_after_calm_for_the_hold() {
+        let mut perf = Perf::default();
+        feed(&mut perf, 0.7, 1);
+        feed(&mut perf, 0.1, HOLD - 1);
+        assert!(perf.is_slow());
+        feed(&mut perf, 0.1, 1);
+        assert!(!perf.is_slow());
+    }
+
+    #[test]
+    fn clears_at_once_when_motion_ends() {
+        let mut perf = Perf::default();
+        feed(&mut perf, 0.7, 1);
+        perf.rest();
+        assert!(!perf.is_slow());
+    }
+
+    #[test]
+    fn never_flickers() {
+        let mut perf = Perf::default();
+        let mut flips = 0;
+        let mut was = perf.is_slow();
+        for at in 0..HOLD * 10 {
+            perf.judge(if at % 2 == 0 { 0.9 } else { 0.05 }, FRAME);
+            flips += usize::from(perf.is_slow() != was);
+            was = perf.is_slow();
+        }
+        assert_eq!(flips, 1, "it trips once and stays");
+        // Late now and then, calm long enough in between: better glass comes
+        // back, but never sooner than a hold after it went.
+        let mut perf = Perf::default();
+        let (mut tripped, mut cleared) = (Vec::new(), Vec::new());
+        for at in 0..HOLD * 10 {
+            let was = perf.is_slow();
+            perf.judge(if at % (HOLD * 3 / 2) == 0 { 0.9 } else { 0.05 }, FRAME);
+            match (was, perf.is_slow()) {
+                (false, true) => tripped.push(at),
+                (true, false) => cleared.push(at),
+                _ => {}
+            }
+        }
+        assert!(cleared.len() >= 5, "it recovers: {cleared:?}");
+        for (trip, clear) in tripped.iter().zip(&cleared) {
+            assert!(clear - trip >= HOLD, "{tripped:?} {cleared:?}");
         }
     }
 }
