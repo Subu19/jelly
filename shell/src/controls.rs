@@ -127,6 +127,8 @@ pub struct ControlView {
     /// Where each slider is on screen, by line.
     sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
     dragging: Option<usize>,
+    /// The keys were used last: only then the chosen control shows a ring.
+    keyed: bool,
     /// The button under a press: its glass swells.
     pressing: Option<(usize, usize)>,
     /// A slider's level as moved, before the system says it again.
@@ -172,6 +174,7 @@ impl ControlView {
             typed: String::new(),
             sliders: Rc::default(),
             dragging: None,
+            keyed: false,
             pressing: None,
             held: HashMap::new(),
             requests,
@@ -192,7 +195,7 @@ impl ControlView {
     pub fn show(&mut self, panel: Panel, page: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
         self.page = page;
-        (self.stop, self.asking, self.dragging) = (0, None, None);
+        (self.stop, self.asking, self.dragging, self.keyed) = (0, None, None, false);
         self.typed.clear();
         self.held.clear();
         self.load();
@@ -479,6 +482,7 @@ impl ControlView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyed = true;
         let key = event.keystroke.key.as_str();
         let held = event.keystroke.modifiers;
         if let Some(ssid) = self.asking.clone() {
@@ -912,7 +916,7 @@ impl ControlView {
 
     fn body(&self, lines: &[Line], accent: Hsla, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let stops = Self::stops(lines);
-        let focused = stops.get(self.stop).copied();
+        let focused = stops.get(self.stop).copied().filter(|_| self.keyed);
         lines
             .iter()
             .enumerate()
@@ -982,9 +986,11 @@ fn toggle(
         .w(px(48.0))
         .h(px(28.0))
         .rounded(px(14.0))
-        .bg(if on { accent } else { gpui::white().opacity(0.22) })
+        // See-through, so the glass knob has something to bend and shows
+        // its rim even on a light accent.
+        .bg(if on { accent.opacity(0.5) } else { gpui::white().opacity(0.1) })
         .border_1()
-        .border_color(if focused { ink() } else { gpui::transparent_black() })
+        .border_color(if focused { ink() } else { gpui::white().opacity(0.14) })
         .cursor_pointer()
         .child(spot(knobs, move |b| {
             let (x, y, w, h) = edges(b);
@@ -1048,6 +1054,9 @@ impl Render for ControlView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+                if std::mem::take(&mut view.keyed) {
+                    cx.notify();
+                }
                 match (view.dragging, event.pressed_button) {
                     (Some(at), Some(MouseButton::Left)) => view.slide_to(at, event.position.x, cx),
                     (Some(_), _) => view.dragging = None,

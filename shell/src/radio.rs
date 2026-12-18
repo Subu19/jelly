@@ -205,7 +205,21 @@ pub fn work(job: &Job) -> Result<(), String> {
         Job::Join { ssid, password: None } => run(45, &["nmcli", "con", "up", "id", ssid], None)
             .or_else(|_| run(45, &["nmcli", "dev", "wifi", "connect", ssid], None)),
         Job::Leave(ssid) => run(15, &["nmcli", "con", "down", "id", ssid], None),
-        Job::BluetoothPower(on) => run(10, &["bluetoothctl", "power", on_off(*on)], None),
+        Job::BluetoothPower(true) => {
+            // A soft block from rfkill (as after airplane mode) stops
+            // bluetoothctl, so lift it first; the adapter then needs a moment.
+            let _ = run(5, &["rfkill", "unblock", "bluetooth"], None);
+            let mut tried = run(10, &["bluetoothctl", "power", "on"], None);
+            for _ in 0..4 {
+                if tried.is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                tried = run(10, &["bluetoothctl", "power", "on"], None);
+            }
+            tried
+        }
+        Job::BluetoothPower(false) => run(10, &["bluetoothctl", "power", "off"], None),
         Job::Connect(address) => run(20, &["bluetoothctl", "connect", address], None),
         Job::Disconnect(address) => run(10, &["bluetoothctl", "disconnect", address], None),
     }
