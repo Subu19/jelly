@@ -395,7 +395,7 @@ impl Jelly {
         let island = self.islands.get(&screen.id);
         let centre_shows = island.is_some_and(|i| i.centre.text() > 0.0);
         // Nor the pill, while the master is down in the middle instead.
-        let pill_shows = island.is_none_or(|i| i.pane_text() > 0.0);
+        let pill_shows = island.is_none_or(|i| i.pill_wanted());
         let on_layers = |kind| {
             map.layers_on(kind).rev().find_map(|layer| {
                 let name = layer.namespace();

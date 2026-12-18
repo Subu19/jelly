@@ -337,6 +337,10 @@ pub fn notices(past: &[Notice], quiet: bool) -> Vec<Line> {
     }
     for notice in past {
         let about = if notice.body.is_empty() { notice.app.clone() } else { notice.body.clone() };
+        let about = match notice.progress {
+            Some(done) => format!("{done}% · {about}"),
+            None => about,
+        };
         let title = if notice.title.is_empty() { notice.app.clone() } else { notice.title.clone() };
         lines.push(Line::Row {
             icon: Some(icons::BELL),
