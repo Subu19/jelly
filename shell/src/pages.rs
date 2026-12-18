@@ -820,6 +820,10 @@ fn clock(minutes: u32) -> String {
 fn displays_page(doc: &Doc, world: &World) -> Vec<Line> {
     let d = world.displays;
     let mut lines = Vec::new();
+    let holding = crate::awake::reasons();
+    if !holding.is_empty() {
+        lines.push(Line::Note(format!("Kept awake by {}", holding.join(", ")).into()));
+    }
     if d.screens.is_empty() {
         lines.push(Line::Note("Asking Jelly about the monitors…".into()));
     }

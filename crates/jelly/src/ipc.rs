@@ -7,7 +7,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jelly_core::{
@@ -184,6 +184,16 @@ impl Jelly {
                 overview: self.stage.overview(),
                 locked: self.lock.is_some(),
             }),
+            Request::KeepAwake(who) => {
+                let ended = who.is_empty() && !self.shell_holds.0.is_empty();
+                self.shell_holds = (who, Instant::now());
+                // Time counts from the end of the film.
+                if ended {
+                    self.last_input = Instant::now();
+                }
+                self.tell_awake();
+                Reply::Ok
+            }
             Request::Version => Reply::Version(env!("CARGO_PKG_VERSION").into()),
             Request::Screenshot(path) => {
                 self.save_screenshot(path);

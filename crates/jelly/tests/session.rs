@@ -1881,6 +1881,32 @@ fn nobody_there() {
 }
 
 #[test]
+fn a_hidden_film_does_not_keep_it_on() {
+    let mut s = session!("[idle]\nscreen_off_after = 0.015\nlock_after = 0.03");
+    let mut app = App::open(&mut s, "film");
+    let _film = app.keep_awake(0);
+    // Put away, the window is not seen, so its wish does not count.
+    s.act("deck-move");
+    s.act("dismiss");
+    wait(&mut [&mut app], || !s.outputs()[0].on);
+}
+
+#[test]
+fn the_shell_can_keep_it_on() {
+    let mut s = session!("[idle]\nscreen_off_after = 0.015\nlock_after = 0.03");
+    let mut app = App::open(&mut s, "plain");
+    let hold = |s: &mut Session, who: &[&str]| {
+        let who = who.iter().map(|who| who.to_string()).collect();
+        assert_eq!(s.ask(&Request::KeepAwake(who)), Reply::Ok);
+    };
+    hold(&mut s, &["Firefox"]);
+    idle(&mut [&mut app], Duration::from_millis(2200));
+    assert!(s.outputs()[0].on && !s.perf().locked, "held by Firefox");
+    hold(&mut s, &[]);
+    wait(&mut [&mut app], || !s.outputs()[0].on);
+}
+
+#[test]
 fn the_lock_takes_letters_while_it_checks() {
     let dir = std::env::temp_dir().join(format!("jelly-slow-checker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

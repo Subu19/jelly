@@ -3,6 +3,7 @@
 
 mod apps;
 mod audio;
+mod awake;
 mod bar;
 mod bluez;
 mod controls;
@@ -232,10 +233,18 @@ pub fn open<V: Render + 'static>(
 }
 
 impl Model {
+    /// A film in full screen keeps the screens on, even when the app does not
+    /// say so; music in the background does not.
+    fn keep_video(&self) {
+        let playing = self.track.as_ref().is_some_and(|track| track.playing);
+        awake::video(playing && self.state.monitors.iter().any(|monitor| monitor.covered));
+    }
+
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::State(state) => {
                 self.state = state;
+                self.keep_video();
                 self.keep_pills(cx);
             }
             // Settings is a window, like Files.
@@ -298,6 +307,7 @@ impl Model {
                 let playing = track.as_ref().is_some_and(|track| track.playing);
                 self.listener.set(playing, &self.tell);
                 self.track = track;
+                self.keep_video();
             }
             // Thirty times a second: it skips the rest of the shell.
             News::Audio(levels) => {
@@ -1165,6 +1175,7 @@ fn main() {
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
     let _portal = portal::serve(requests.clone());
+    let _screen_saver = awake::serve(requests.clone());
     let _agent = polkit::serve(tell.clone(), &requests);
     let _file_manager = files::bus::serve(tell.clone());
     let engine = fileops::Engine::new(fileops::World::real());

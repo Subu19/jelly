@@ -321,6 +321,8 @@ pub struct Jelly {
     pub idle_timer: Option<RegistrationToken>,
     /// What asks to keep the screens on.
     pub awake: Vec<WlSurface>,
+    /// What the shell says keeps them on, and when it said so.
+    pub shell_holds: (Vec<String>, Instant),
     pub wall: Wall,
     /// Identify the workspaces in the overview to the damage tracker. Number
     /// 0 is the wallpaper itself.
@@ -536,6 +538,7 @@ impl Jelly {
             last_input: Instant::now(),
             idle_timer: None,
             awake: Vec::new(),
+            shell_holds: (Vec::new(), Instant::now()),
             wall: Wall::default(),
             cell_ids: HashMap::new(),
             shaders: None,
