@@ -974,6 +974,7 @@ impl Jelly {
             bare: self.bare(screen.id),
             width: screen.area().size.w as f32,
             height: screen.area().size.h as f32,
+            details: screen.details(self.is_primary(screen.id)),
         };
         let name = |win: &crate::state::Win| {
             let (app_id, title) = names(&win.window);

@@ -13,6 +13,7 @@ use common::{App, SUPER, Session, code, idle, read_all, wait};
 use jelly_core::{
     desktop::Adjust,
     ipc::{Event, Panel, Reply, Request},
+    outputs::Transform,
 };
 
 const RED: [u8; 3] = [200, 60, 60];
@@ -1130,6 +1131,168 @@ fn monitors_can_be_scaled() {
     assert_ne!(shot.at(4, 4), RED);
     std::fs::write(s.dir.join("config.toml"), "look = 'minimal'").unwrap();
     wait(&mut [&mut app], || s.window("one").size == [1584, 884]);
+}
+
+#[test]
+fn the_config_places_turns_and_scales_each_monitor() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", Some((1600, 900)));
+    assert_eq!(s.outputs()[1].rect, [1600, 0, 1600, 900]);
+    // The desk stands on end above the laptop, which is twice as large.
+    let config = "look = 'minimal'\n[output.desk]\nposition = [0, -1600]\ntransform = '90'\n\
+        primary = true\n[output.'Jelly test-1']\nscale = 2\n";
+    std::fs::write(s.dir.join("config.toml"), config).unwrap();
+    wait(&mut [&mut app], || s.outputs()[1].rect == [0, 0, 900, 1600]);
+    let outputs = s.outputs();
+    assert_eq!(outputs[0].rect, [0, 1600, 800, 450]);
+    assert_eq!(outputs[1].details.transform, Transform::R90);
+    assert!(outputs[1].details.primary && !outputs[0].details.primary);
+    // Its window went along.
+    wait(&mut [&mut app], || s.window("one").rect.unwrap()[1] >= 1600);
+    // The pointer finds each window where its monitor now is.
+    s.act("focus up");
+    app.window(&mut s, "two");
+    wait(&mut [&mut app], || s.window("two").rect.is_some_and(|r| r[1] < 1600));
+    s.pointer(400, 1800);
+    assert_eq!(s.focused(), "one");
+    s.pointer(450, 800);
+    assert_eq!(s.focused(), "two");
+}
+
+#[test]
+fn monitors_say_what_they_are_and_how_they_are_set() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    s.monitor("desk", Some((2560, 1440)));
+    let outputs = s.outputs();
+    let (first, desk) = (&outputs[0].details, &outputs[1].details);
+    assert_eq!(
+        (desk.make.as_str(), desk.model.as_str(), desk.serial.as_str()),
+        ("Jelly", "desk", "")
+    );
+    let sizes: Vec<_> = desk.modes.iter().map(|m| (m.width, m.height, m.refresh)).collect();
+    assert_eq!(sizes, [(2560, 1440, 60_000), (1280, 720, 30_000)]);
+    assert!(desk.modes[0].preferred && !desk.modes[1].preferred);
+    assert_eq!(desk.mode, Some(desk.modes[0]));
+    assert_eq!((desk.position, desk.scale, desk.transform), ([1600, 0], 1.0, Transform::Normal));
+    assert!(desk.enabled && first.enabled && !desk.builtin && !desk.vrr_supported);
+    assert!(first.primary && !desk.primary);
+    // The shell hears the same.
+    loop {
+        let Event::State(state) = event(&mut shell) else { continue };
+        if state.monitors.len() == 2 {
+            assert_eq!(&state.monitors[1].details, desk);
+            break;
+        }
+    }
+}
+
+#[test]
+fn monitors_change_mode_and_turn_off_and_on_as_the_config_says() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", Some((1600, 900)));
+    s.act("focus right");
+    app.window(&mut s, "two");
+    let write = |s: &Session, text: &str| {
+        std::fs::write(s.dir.join("config.toml"), format!("look = 'minimal'\n{text}")).unwrap()
+    };
+    // A smaller mode: the laptop and its window shrink, the desk moves up.
+    write(&s, "[output.test-1]\nmode = '800x450@30'\n");
+    wait(&mut [&mut app], || s.outputs()[0].rect == [0, 0, 800, 450]);
+    let outputs = s.outputs();
+    assert_eq!((outputs[0].refresh, outputs[1].rect), (30_000, [800, 0, 1600, 900]));
+    wait(&mut [&mut app], || s.window("one").rect.unwrap()[2] <= 800);
+    s.act("focus left");
+    assert_eq!(s.screenshot().w, 800, "drawn at the new size");
+    // The desk off: it is still listed, and its window comes over.
+    write(&s, "[output.desk]\nenabled = false\n");
+    wait(&mut [&mut app], || !s.outputs()[1].details.enabled);
+    let outputs = s.outputs();
+    assert_eq!(outputs[0].rect, [0, 0, 1600, 900], "back to its own mode");
+    assert!(outputs[0].details.enabled && !outputs[1].on);
+    wait(&mut [&mut app], || s.window("two").rect.is_none_or(|r| r[0] < 1600));
+    // And back on, with its window.
+    write(&s, "");
+    wait(&mut [&mut app], || s.outputs()[1].details.enabled);
+    wait(&mut [&mut app], || s.window("two").rect.is_some_and(|r| r[0] >= 1600));
+}
+
+#[test]
+fn the_last_monitor_on_is_never_turned_off() {
+    let mut s = session!("[output.test-1]\nenabled = false\n");
+    let outputs = s.outputs();
+    assert!(outputs.len() == 1 && outputs[0].details.enabled);
+    assert!(s.log().contains("test-1 stays on"), "{}", s.log());
+}
+
+fn try_outputs(s: &mut Session, json: &str) {
+    assert_eq!(s.ask(&Request::TryOutputs(serde_json::from_str(json).unwrap())), Reply::Ok);
+}
+
+/// The next word on whether tried monitor settings were kept.
+fn kept(from: &mut BufReader<UnixStream>) -> bool {
+    loop {
+        if let Event::OutputsKept(kept) = event(from) {
+            return kept;
+        }
+    }
+}
+
+#[test]
+fn tried_monitor_settings_go_back_unless_kept() {
+    let Some(mut s) = Session::start_with("", &["--manual-time"], &[]) else { return };
+    let mut shell = subscribe(&s);
+    let mut app = App::open(&mut s, "one");
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30"}}"#);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    // The question is in the middle, on a dark band over the red window.
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let dark = |[r, g, b]: [u8; 3]| r < 40 && g < 40 && b < 40;
+    assert!(dark(s.screenshot().at(400, 225 - 22)), "the band");
+    // Unanswered, it goes back when the time is up, and not before.
+    s.step(14_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    s.step(1_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 1600, 900]);
+    assert!(!kept(&mut shell));
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(!dark(s.screenshot().at(800, 450 - 22)), "the question is gone");
+    // Kept, it stays.
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30"}}"#);
+    assert_eq!(s.ask(&Request::KeepOutputs), Reply::Ok);
+    assert!(kept(&mut shell));
+    s.step(20_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    // Escape puts back what was there before the try.
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30", "scale": 2}}"#);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 400, 225]);
+    s.press("escape");
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    assert!(!kept(&mut shell));
+    assert!(matches!(s.ask(&Request::RevertOutputs), Reply::Error(_)));
+}
+
+#[test]
+fn a_closed_lid_turns_the_panel_off_beside_another_monitor_and_locks_alone() {
+    let mut s = session!("lid = 'lock'");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("eDP-1", Some((1600, 900)));
+    s.act("focus right");
+    app.window(&mut s, "panel");
+    assert_eq!(s.ask(&Request::Lid(true)), Reply::Ok);
+    let outputs = s.outputs();
+    assert!(outputs[0].details.enabled && !outputs[1].details.enabled, "{outputs:#?}");
+    wait(&mut [&mut app], || s.window("panel").rect.is_none_or(|r| r[0] < 1600));
+    assert!(!s.perf().locked);
+    assert_eq!(s.ask(&Request::Lid(false)), Reply::Ok);
+    assert!(s.outputs()[1].details.enabled);
+    wait(&mut [&mut app], || s.window("panel").rect.is_some_and(|r| r[0] >= 1600));
+    // The panel alone: closing locks, as the config says.
+    s.monitor("test-1", None);
+    assert_eq!(s.ask(&Request::Lid(true)), Reply::Ok);
+    assert!(s.outputs()[0].details.enabled && s.perf().locked);
 }
 
 // The shell

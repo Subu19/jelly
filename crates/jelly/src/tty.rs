@@ -37,7 +37,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties},
     reexports::{
         calloop::{EventLoop, RegistrationToken},
-        drm::control::{ModeFlags, ModeTypeFlags, connector, crtc},
+        drm::control::{Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
         input::{AccelProfile, Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::{
@@ -62,7 +62,7 @@ use crate::{
     backend::{Backend, Drawn, Feedback},
     paint::Scene,
     render::{BACKGROUND, Redraw, refresh_time},
-    state::{Jelly, Screen},
+    state::{Jelly, Screen, mode_info},
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -91,6 +91,8 @@ struct Monitor {
     vrr: bool,
     /// Its card was reset because of this monitor. Once has to be enough.
     reset: bool,
+    /// The ways it can be driven, as the card knows them.
+    modes: Vec<DrmMode>,
 }
 
 pub struct Tty {
@@ -104,8 +106,8 @@ pub struct Tty {
     touchpad: Touchpad,
     pub display: Display,
     asleep: bool,
-    /// Whether the screens are warm for the night, as last set.
-    night: Option<bool>,
+    /// How warm the screens are, as last set.
+    night: Option<u32>,
 }
 
 /// The card to draw with: from the config, else the panel's, else the one
@@ -158,16 +160,18 @@ pub fn session() -> Res<(LibSeatSession, smithay::backend::session::libseat::Lib
 }
 
 impl Tty {
-    /// Sets warm or plain colours on every screen. False if any refused.
-    fn set_gamma(&self, warm: bool) -> bool {
+    /// Sets colours this warm on the screens that are on, 6500 K being plain.
+    /// False if any refused.
+    fn set_gamma(&self, kelvin: u32, on: &[OutputId]) -> bool {
         use smithay::reexports::drm::control::Device as _;
         let mut all = true;
         for card in self.cards.values() {
             let device = card.manager.device();
-            for crtc in card.monitors.keys() {
+            let lit = card.monitors.iter().filter(|(_, monitor)| on.contains(&monitor.id));
+            for (crtc, _) in lit {
                 let len = device.get_crtc(*crtc).map(|info| info.gamma_length() as usize);
                 let Ok(len @ 1..) = len else { continue };
-                let [r, g, b] = jelly_core::night::ramp(len, warm);
+                let [r, g, b] = jelly_core::night::ramp(len, kelvin);
                 if let Err(error) = device.set_gamma(*crtc, &r, &g, &b) {
                     warn!("night light: {error}");
                     all = false;
@@ -290,7 +294,7 @@ impl Tty {
         if covered && self.display.direct {
             flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT;
         }
-        let vrr = covered && self.display.vrr && monitor.vrr;
+        let vrr = covered && screen.vrr && monitor.vrr;
         let switched = monitor.drm.with_compositor(|drm| {
             if drm.vrr_enabled() == vrr { Ok(()) } else { drm.use_vrr(vrr) }
         });
@@ -345,6 +349,36 @@ impl Tty {
         // This also makes every monitor draw all of its next picture.
         if let Err(error) = reset.and_then(|()| card.manager.lock().activate(false)) {
             warn!("could not reset a card: {error}");
+        }
+    }
+
+    pub fn use_mode(&mut self, id: OutputId, mode: Mode, old: Option<Mode>) -> Res<()> {
+        let Tty { cards, renderer, .. } = self;
+        let mut found = cards.values_mut().flat_map(|card| card.monitors.values_mut());
+        let monitor = found.find(|monitor| monitor.id == id).ok_or("no such monitor")?;
+        let drm_mode = |mode: Mode| monitor.modes.iter().copied().find(|m| Mode::from(*m) == mode);
+        let (new, old) = (drm_mode(mode).ok_or("no such mode")?, old.and_then(drm_mode));
+        let elements = DrmOutputRenderElements::<GlesRenderer, Scene>::default();
+        if let Err(error) = monitor.drm.use_mode(new, renderer, &elements) {
+            // In case it got half way.
+            if let Some(old) = old {
+                let _ = monitor.drm.use_mode(old, renderer, &elements);
+            }
+            return Err(error.to_string().into());
+        }
+        // What was on its way was for the old mode.
+        let _ = monitor.drm.frame_submitted();
+        monitor.drm.reset_buffers();
+        Ok(())
+    }
+
+    pub fn set_on(&mut self, id: OutputId, on: bool) {
+        let Some(monitor) = self.monitor(id) else { return };
+        if on {
+            let _ = monitor.drm.frame_submitted();
+            monitor.drm.reset_buffers();
+        } else if let Err(error) = monitor.drm.with_compositor(|drm| drm.clear()) {
+            warn!("a monitor stays on: {error}");
         }
     }
 
@@ -448,20 +482,26 @@ impl Jelly {
     /// `again`: also when it seems set already, as after a new monitor.
     pub fn update_night(&mut self, again: bool) {
         use jelly_core::night;
-        let warm = self.config.night_light && night::is_night(crate::lock::minutes_now());
+        let config = &self.config;
+        let (from, to) = (config.night_from, config.night_to);
+        let warm = config.night_light && night::is_night(crate::lock::minutes_now(), from, to);
+        let kelvin = if warm { config.night_kelvin } else { night::PLAIN };
+        let on: Vec<OutputId> = self.screens.iter().map(|screen| screen.id).collect();
         let Some(tty) = self.tty() else { return };
-        if !again && tty.night == Some(warm) {
+        if !again && tty.night == Some(kelvin) {
             return;
         }
         // Remembered only once it took, so a failure is tried again.
-        tty.night = tty.set_gamma(warm).then_some(warm);
+        tty.night = tty.set_gamma(kelvin, &on).then_some(kelvin);
     }
 
     /// Plain colours again for whoever has the screens next: on leaving,
     /// and when another session takes the display.
     pub fn plain_gamma(&mut self) {
-        if let Some(tty) = self.tty().filter(|tty| tty.night == Some(true)) {
-            tty.set_gamma(false);
+        let on: Vec<OutputId> = self.screens.iter().map(|screen| screen.id).collect();
+        let plain = Some(jelly_core::night::PLAIN);
+        if let Some(tty) = self.tty().filter(|tty| tty.night.is_some_and(|k| Some(k) != plain)) {
+            tty.set_gamma(jelly_core::night::PLAIN, &on);
             tty.night = None;
         }
     }
@@ -484,6 +524,9 @@ impl Jelly {
                 monitor.drm.reset_buffers();
             }
         }
+        // Coming back must not light up what the config turned off.
+        let off: Vec<OutputId> = self.off.iter().map(|screen| screen.id).collect();
+        off.into_iter().for_each(|id| self.backend.set_on(id, false));
         // Monitors may have come and gone meanwhile.
         nodes.into_iter().for_each(|node| self.scan_card(node));
         for screen in &mut self.screens {
@@ -576,6 +619,7 @@ impl Jelly {
     }
 
     fn connect(&mut self, node: DrmNode, info: &connector::Info, crtc: crtc::Handle) -> Res<()> {
+        let config = self.config.clone();
         let tty = self.tty().ok_or("not on a display")?;
         let card = tty.cards.get_mut(&node).ok_or("the card is gone")?;
         let preferred = |mode: &&_| {
@@ -590,7 +634,7 @@ impl Jelly {
         });
         let refresh = |mode: &&_| Mode::from(**mode).refresh;
         let fastest = usable.max_by_key(refresh).filter(|mode| refresh(mode) > refresh(&first));
-        let choices: Vec<_> = fastest.into_iter().chain([first]).copied().collect();
+        let mut choices: Vec<_> = fastest.into_iter().chain([first]).copied().collect();
 
         let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
         let details = display_info::for_connector(card.manager.device(), info.handle());
@@ -603,8 +647,19 @@ impl Jelly {
             model: detail(details.as_ref().and_then(|d| d.model())),
             serial_number: detail(details.as_ref().and_then(|d| d.serial())),
         };
+        let made = &properties;
+        let wanted = config.output(&made.make, &made.model, &made.serial_number, &name);
         let output = Output::new(name.clone(), properties);
+        let progressive = modes.iter().filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE));
+        progressive.clone().for_each(|mode| output.add_mode(Mode::from(*mode)));
         output.set_preferred(Mode::from(*first));
+        // The config's mode first, if the monitor has it.
+        let infos: Vec<_> =
+            output.modes().into_iter().map(|mode| mode_info(&output, mode)).collect();
+        if let Some(wanted) = wanted.mode.and_then(|mode| mode.pick(&infos)) {
+            let same = |mode: &&_| mode_info(&output, Mode::from(**mode)) == wanted;
+            choices.splice(0..0, progressive.clone().find(same).copied());
+        }
         let mut attempt = Err("no mode was tried".to_string());
         for drm_mode in choices {
             let mode = Mode::from(drm_mode);
@@ -646,11 +701,18 @@ impl Jelly {
         });
         info!("{name}: {} refresh rate", if vrr { "variable" } else { "fixed" });
         let id = self.add_screen(output);
-        if let Some(screen) = self.screens.iter_mut().find(|screen| screen.id == id) {
+        if let Some(screen) = self.screens.iter_mut().chain(&mut self.off).find(|s| s.id == id) {
             screen.near = near;
+            screen.vrr_supported = vrr;
         }
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
-            card.monitors.insert(crtc, Monitor { id, drm, vrr, reset: false });
+            let modes = progressive.copied().collect();
+            let monitor = Monitor { id, drm, vrr, reset: false, modes };
+            card.monitors.insert(crtc, monitor);
+        }
+        // The config may want it off: it was not there to turn off before.
+        if self.off.iter().any(|screen| screen.id == id) {
+            self.backend.set_on(id, false);
         }
         if self.dark {
             // It joins the others, until someone is there.

@@ -21,6 +21,7 @@ mod render;
 mod scene;
 mod state;
 mod supervisor;
+mod trial;
 mod tty;
 mod wall;
 mod windows;

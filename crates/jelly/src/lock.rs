@@ -355,6 +355,21 @@ impl Jelly {
         true
     }
 
+    pub fn go_dark(&mut self) {
+        info!("turning the screens off");
+        // A picture that cannot be turned off must not stay as it is.
+        self.dark = self.backend.go_dark();
+        if !self.dark {
+            self.backend.light_up();
+            self.queue_redraw();
+        }
+        // Nobody reports pictures that were on their way.
+        for screen in &mut self.screens {
+            (screen.flip_since, screen.failing_since) = (None, None);
+            screen.redraw = Redraw::Queued;
+        }
+    }
+
     /// Looks again whenever the next thing could be due.
     pub fn watch_idle(&mut self) {
         self.idle_timer.take().inspect(|timer| self.handle.remove(*timer));
@@ -368,18 +383,7 @@ impl Jelly {
             self.lock();
         }
         if dark_after.is_some_and(|after| passed >= after) && !self.dark {
-            info!("turning the screens off");
-            // A picture that cannot be turned off must not stay as it is.
-            self.dark = self.backend.go_dark();
-            if !self.dark {
-                self.backend.light_up();
-                self.queue_redraw();
-            }
-            // Nobody reports pictures that were on their way.
-            for screen in &mut self.screens {
-                (screen.flip_since, screen.failing_since) = (None, None);
-                screen.redraw = Redraw::Queued;
-            }
+            self.go_dark();
         }
         let next = [dark_after, lock_after].into_iter().flatten();
         let next = next.filter(|after| *after > passed).min().map(|after| after - passed);
