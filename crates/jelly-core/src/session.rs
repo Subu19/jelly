@@ -67,6 +67,20 @@ pub fn take(places: &mut Vec<Place>, app_id: &str) -> Option<Place> {
     Some(places.remove(at))
 }
 
+/// Whether a command line is one of the config's `startup` commands, which
+/// start anyway. A program is the same whatever folder it is named by.
+pub fn started_by(command: &[String], startup: &[String]) -> bool {
+    let name = |word: &str| word.rsplit('/').next().unwrap_or_default().to_string();
+    let words = |line: &[String]| -> Vec<String> {
+        line.iter().enumerate().map(|(at, w)| if at == 0 { name(w) } else { w.clone() }).collect()
+    };
+    let ours = words(command);
+    startup.iter().any(|line| {
+        let line: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        !line.is_empty() && words(&line) == ours
+    })
+}
+
 /// The shell's own windows are opened by asking the shell, not by a command.
 pub fn shell_event(app_id: &str) -> Option<Event> {
     match app_id {
@@ -127,6 +141,18 @@ mod tests {
         assert_eq!(take(&mut places, ""), None, "nameless windows match nothing");
         assert_eq!(take(&mut places, "firefox").unwrap().workspace, 2);
         assert!(places.is_empty());
+    }
+
+    #[test]
+    fn what_the_config_starts_is_not_started_twice() {
+        let line = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
+        let startup = ["foot --server".to_string(), "/usr/bin/nm-applet".into()];
+        assert!(started_by(&line("foot --server"), &startup));
+        assert!(started_by(&line("/usr/bin/foot --server"), &startup));
+        assert!(started_by(&line("nm-applet"), &startup));
+        assert!(!started_by(&line("foot"), &startup), "another foot of the user's");
+        assert!(!started_by(&line("firefox"), &startup));
+        assert!(!started_by(&line("foot --server"), &[]));
     }
 
     #[test]

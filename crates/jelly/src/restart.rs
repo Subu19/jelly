@@ -201,7 +201,12 @@ impl Jelly {
     /// about its own when it listens, or now if it does.
     fn resume(&mut self, saved: Saved, open: &[String]) {
         let back = |app_id: &String| !open.contains(app_id);
-        for launch in saved.launch.iter().filter(|launch| back(&launch.app_id)) {
+        // What the config starts is started by it; its windows still go back.
+        let startup = &self.config.startup;
+        let again = |launch: &&Launch| {
+            back(&launch.app_id) && !session::started_by(&launch.command, startup)
+        };
+        for launch in saved.launch.iter().filter(again) {
             launch_again(self, launch);
         }
         let places: Vec<_> = saved.places.into_iter().filter(|place| back(&place.app_id)).collect();
