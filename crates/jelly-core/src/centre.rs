@@ -37,7 +37,7 @@ const LOBES: usize = 3;
 const LOBE_SIZE: f32 = 0.55;
 const LOBE_FUSE: f32 = 0.4;
 /// A lobe at full drive reaches this share past the master's outline.
-const LOBE_REACH: f32 = 0.3;
+const LOBE_REACH: f32 = 0.4;
 /// How much of a lobe's push is its own band, and how much slow wander with
 /// the loudness of the whole song: quiet passages breathe, loud ones dance.
 const LIFT: f32 = 0.7;
@@ -55,7 +55,7 @@ const ONSET: f32 = 0.15;
 const REFRACTORY: f32 = 0.15;
 /// A kick throws the punch spring outward at this speed, in shares of the
 /// radius per second: it swells past, recoils a little and settles.
-const KICK: f32 = 4.0;
+const KICK: f32 = 5.0;
 const PUNCH: Tuning = Tuning { response: 0.3, damping: 0.45 };
 /// How far a punch flings the drops, per share of swell, in radii.
 const FLING: f32 = 1.6;
