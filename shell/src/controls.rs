@@ -12,8 +12,8 @@ use std::{
 
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent, MouseButton,
-    MouseMoveEvent, Pixels, ScrollEvent, SharedString, Size, Subscription, Window, canvas, div,
-    prelude::*, px,
+    MouseMoveEvent, Pixels, ScrollEvent, ScrollHandle, SharedString, Size, Subscription, Window,
+    canvas, div, point, prelude::*, px,
 };
 use jelly_core::{
     desktop::Action,
@@ -113,6 +113,25 @@ pub fn size(panel: Panel, lines: &[Line]) -> (f32, f32) {
     (width, (tall + 2.0 * PAD).clamp(100.0, 620.0))
 }
 
+/// Where a line sits in the rows, from the top: its top and its bottom.
+fn span(lines: &[Line], at: usize) -> (f32, f32) {
+    let top: f32 = lines[..at].iter().map(height).sum();
+    (top, top + height(&lines[at]))
+}
+
+/// How far the rows are scrolled once the line from `top` to `bottom` must
+/// show: not at all if it shows already, else just far enough.
+fn follow(scrolled: f32, (top, bottom): (f32, f32), shown: f32) -> f32 {
+    if top < scrolled {
+        top
+    } else if bottom > scrolled + shown {
+        bottom - shown
+    } else {
+        scrolled
+    }
+    .max(0.0)
+}
+
 pub struct ControlView {
     model: Entity<Model>,
     panel: Panel,
@@ -146,6 +165,8 @@ pub struct ControlView {
     about: Vec<(String, String)>,
     size: (f32, f32),
     focus: FocusHandle,
+    /// The rows of a status panel taller than the panel.
+    scroll: ScrollHandle,
     _seen: Subscription,
 }
 
@@ -189,6 +210,7 @@ impl ControlView {
             about: Vec::new(),
             size: (0.0, 0.0),
             focus,
+            scroll: ScrollHandle::new(),
             _seen: seen,
         };
         view.load();
@@ -562,7 +584,20 @@ impl ControlView {
             }
             _ => return,
         }
+        self.show_stop(cx);
         cx.notify();
+    }
+
+    /// Scrolls the rows so the line the keys are on can be seen.
+    fn show_stop(&self, cx: &Context<Self>) {
+        if self.panel == Panel::Settings {
+            return;
+        }
+        let lines = self.lines(cx);
+        let Some(&(at, _)) = Self::stops(&lines).get(self.stop) else { return };
+        let shown = self.size.1 - 2.0 * PAD;
+        let to = follow(-f32::from(self.scroll.offset().y), span(&lines, at), shown);
+        self.scroll.set_offset(point(px(0.0), px(-to)));
     }
 
     fn slide_to(&mut self, at: usize, x: Pixels, cx: &mut Context<Self>) {
@@ -635,7 +670,7 @@ impl ControlView {
                 let tail: AnyElement = match tail {
                     Tail::None => div().into_any_element(),
                     Tail::Check => {
-                        icon(crate::theme::icons::CHARGE, 16.0, accent).into_any_element()
+                        icon(crate::theme::icons::CHECK, 16.0, accent).into_any_element()
                     }
                     Tail::Text(text) => div()
                         .text_size(px(12.5))
@@ -1146,7 +1181,15 @@ impl Render for ControlView {
             .text_size(px(14.5))
             .text_color(ink());
         if self.panel != Panel::Settings {
-            return root.relative().flex().flex_col().p(px(PAD)).children(body).child(flush);
+            // The inner column keeps every row its height; the outer one scrolls.
+            let rows = div()
+                .id("rows")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .child(div().flex_none().flex().flex_col().children(body));
+            return root.relative().flex().flex_col().p(px(PAD)).child(rows).child(flush);
         }
         let (_, name, sub) = pages::PAGES[self.page];
         let hint: SharedString = match &self.note {
@@ -1195,6 +1238,30 @@ mod tests {
         assert_eq!(clip([10.0, 400.0, 40.0, 20.0], seen), None);
         assert_eq!(clip([10.0, 290.0, 40.0, 20.0], seen), Some([10.0, 290.0, 40.0, 10.0]));
         assert_eq!(clip([10.0, 296.0, 40.0, 20.0], seen), None);
+    }
+
+    #[test]
+    fn a_tall_panel_stops_at_its_cap_and_the_keys_scroll_it() {
+        let rows: Vec<Line> = (0..30)
+            .map(|n| Line::Row {
+                icon: None,
+                title: n.to_string(),
+                about: String::new(),
+                tail: Tail::None,
+                act: None,
+            })
+            .collect();
+        assert_eq!(size(Panel::Wifi, &rows).1, 620.0);
+        assert_eq!(size(Panel::Wifi, &rows[..3]).1, 148.0);
+        let shown = 592.0;
+        assert_eq!(span(&rows, 2), (80.0, 120.0));
+        assert_eq!(follow(0.0, span(&rows, 2), shown), 0.0, "in sight: still");
+        assert_eq!(
+            follow(0.0, span(&rows, 20), shown),
+            840.0 - shown,
+            "below: its bottom at the edge"
+        );
+        assert_eq!(follow(500.0, span(&rows, 2), shown), 80.0, "above: its top at the edge");
     }
 }
 
