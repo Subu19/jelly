@@ -1,10 +1,10 @@
 //! What the panels and the settings hold, as plain data: switches, sliders,
 //! choices and rows. `controls.rs` draws them and makes them work.
 
-use jelly_core::desktop::Action;
-
 use crate::{
+    apps::AppEntry,
     device::Battery,
+    known::{KINDS, Known},
     notices::Notice,
     radio::{Job, Radios},
     settings::Doc,
@@ -37,6 +37,17 @@ pub enum Act {
     Unlayout(usize),
     /// Adds a keyboard layout, by its xkb code.
     Layout(String),
+    /// Makes an app the one that opens a kind of file: the kind's place
+    /// in `KINDS`, and the app's desktop file.
+    Default(usize, String),
+    /// Sets the time zone.
+    Zone(String),
+    /// The time from the network, on or off.
+    Ntp(bool),
+    /// The bar's clock in 12 hours, or 24.
+    Clock(bool),
+    /// Puts what this computer is on the clipboard.
+    CopyInfo,
 }
 
 /// What is being typed in Settings.
@@ -48,6 +59,8 @@ pub enum Typing {
     Layout,
     /// The command of the terminal or the launcher, by its config key.
     Command(&'static str),
+    /// Words to find a time zone by.
+    Zone,
 }
 
 /// What a slider moves.
@@ -56,6 +69,8 @@ pub enum Slide {
     Volume,
     Mic,
     Stream(u32),
+    /// One output or input, by its PipeWire id.
+    Device(u32),
     Brightness,
     /// A setting, by its label.
     Setting(&'static str),
@@ -389,8 +404,12 @@ pub const PAGES: &[(&[u8], &str, &str)] = &[
     (icons::BLUETOOTH, "Bluetooth", "Your devices"),
     (icons::SPEAKER, "Sound", "Output, input and apps"),
     (icons::SUN, "Display", "Brightness, size and night light"),
-    (icons::DECK, "Keyboard", "Typing, touchpad and shortcuts"),
+    (icons::DECK, "Keyboard", "Layouts, typing and touchpad"),
     (icons::CHARGE, "Power", "Battery, sleep and locking"),
+    (icons::WINDOW, "Default apps", "What opens links and files"),
+    (icons::CLOCK, "Date & time", "Time zone and the clock"),
+    (icons::RUN, "Shortcuts", "Every key Jelly knows"),
+    (icons::BELL, "Notifications", "Do not disturb"),
     (icons::SETTINGS, "About", "This computer"),
 ];
 
@@ -406,6 +425,12 @@ pub struct World<'a> {
     pub walls: &'a [std::path::PathBuf],
     /// Every keyboard layout, code and name.
     pub layouts: &'a [(String, String)],
+    pub apps: &'a [AppEntry],
+    pub known: &'a Known,
+    /// Do not disturb.
+    pub quiet: bool,
+    /// The bar's clock in 12 hours.
+    pub clock12: bool,
 }
 
 fn switch(doc: &Doc, label: &'static str, about: &str) -> Line {
@@ -485,7 +510,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         }
         1 => lines = own(wifi(world.radios)),
         2 => lines = own(bluetooth(world.radios)),
-        3 => lines = own(sound(world.system)),
+        3 => lines = sound_settings(world.system),
         4 => {
             if let Some(level) = world.system.brightness {
                 lines.push(label_line("Brightness"));
@@ -508,27 +533,6 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.extend(keyboards(doc, world.layouts));
             lines.push(switch(doc, "Tap to click", "Touchpad"));
             lines.push(switch(doc, "Natural scrolling", "Content follows the fingers"));
-            lines.push(label_line("Programs the keys start"));
-            for (key, name) in [("terminal", "Terminal"), ("launcher", "Launcher")] {
-                let act = Act::Type(Typing::Command(key));
-                lines.push(row(name, doc.command(key), Tail::Text("Change".into()), Some(act)));
-            }
-            lines.push(label_line("Keys"));
-            let actions = [
-                Action::Terminal,
-                Action::Launcher,
-                Action::Close,
-                Action::Overview,
-                Action::Fullscreen,
-                Action::Float,
-                Action::Screenshot,
-                Action::Lock,
-                Action::Settings,
-                Action::Keys,
-            ];
-            for (keys, word) in doc.hints(&actions) {
-                lines.push(row(capital(word), "", Tail::Text(keys), None));
-            }
         }
         6 => {
             lines.extend(
@@ -540,14 +544,23 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(switch(doc, "Lock before sleep", "Ask for the password on waking"));
             lines.push(Line::Buttons(leave()));
         }
+        7 => lines = default_apps(doc, world),
+        8 => lines = date_and_time(world),
+        9 => lines = shortcuts(doc),
+        10 => {
+            let about = "Only urgent notices show; the rest wait in the list";
+            lines.push(row("Do not disturb", about, Tail::Switch(world.quiet), Some(Act::Quiet)));
+        }
         _ => {
             lines.push(Line::Big {
-                text: "Jelly 0.1".into(),
+                text: format!("Jelly {}", env!("JELLY_VERSION")),
                 about: "A desktop that feels alive".into(),
             });
             for (what, value) in world.about {
                 lines.push(row(what, "", Tail::Text(value.clone()), None));
             }
+            let about = "To paste where someone helps you";
+            lines.push(row("Copy system info", about, Tail::None, Some(Act::CopyInfo)));
             // Builds the newest Jelly and starts it again, windows and all
             // closing; it says how it goes in notices.
             let update = Some(Act::Run("jelly-update".into()));
@@ -604,6 +617,115 @@ pub fn find_layouts<'a>(known: &'a [(String, String)], typed: &str) -> Vec<&'a (
     found.sort_by_key(|(code, name)| (*code != typed, !name.to_lowercase().starts_with(&typed)));
     found.truncate(8);
     found
+}
+
+/// Every output and input with its own volume, a test for each kind, and
+/// the apps playing.
+fn sound_settings(system: &System) -> Vec<Line> {
+    let mut lines = Vec::new();
+    if !system.loaded {
+        return vec![Line::Note("looking…".into())];
+    }
+    lines.extend(system.trouble.clone().map(Line::Note));
+    let kinds = [
+        ("Output", &system.sinks, icons::SPEAKER, TEST_SOUND),
+        ("Input", &system.sources, icons::MIC, TEST_MIC),
+    ];
+    for (kind, devices, icon, test) in kinds {
+        lines.push(label_line(kind));
+        for device in devices {
+            let about = if device.default { "in use" } else { "" };
+            let tail = if device.default { Tail::Check } else { Tail::None };
+            let act = Act::Change(format!("wpctl set-default {}", device.id));
+            lines.push(row(&device.name, about, tail, Some(act)));
+            if let Some((level, muted)) = device.volume {
+                let icon = if muted { icons::MUTED } else { icon };
+                lines.push(Line::Slider { icon, level, to: Slide::Device(device.id) });
+            }
+        }
+        if devices.is_empty() {
+            lines.push(Line::Note(format!("No {} found", kind.to_lowercase())));
+            continue;
+        }
+        let (title, about) = match kind {
+            "Output" => ("Play a test sound", "On the output in use"),
+            _ => ("Test the microphone", "Records three seconds and plays them back"),
+        };
+        lines.push(row(title, about, Tail::None, Some(Act::Change(test.into()))));
+    }
+    if !system.streams.is_empty() {
+        lines.push(label_line("Apps"));
+    }
+    for stream in &system.streams {
+        lines.push(label_line(&stream.name));
+        let icon = if stream.muted { icons::MUTED } else { icons::SPEAKER };
+        lines.push(Line::Slider { icon, level: stream.level, to: Slide::Stream(stream.id) });
+    }
+    lines
+}
+
+const TEST_SOUND: &str = "pw-play /usr/share/sounds/freedesktop/stereo/audio-test-signal.oga \
+    || pw-play /usr/share/sounds/freedesktop/stereo/bell.oga";
+const TEST_MIC: &str = "f=${XDG_RUNTIME_DIR:-/tmp}/jelly-mic.wav; \
+    timeout 3 pw-record \"$f\"; pw-play \"$f\"; rm -f \"$f\"";
+
+/// The app for each kind of file, among those that say they open it.
+fn default_apps(doc: &Doc, world: &World) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (at, (kind, types)) in KINDS.iter().enumerate() {
+        lines.push(label_line(kind));
+        let now = world.known.defaults.get(types[0]);
+        let opens = |app: &&AppEntry| app.mime.split(';').any(|m| m == types[0]);
+        let mut any = false;
+        for app in world.apps.iter().filter(opens) {
+            any = true;
+            let here = now.is_some_and(|id| *id == app.id);
+            let tail = if here { Tail::Check } else { Tail::None };
+            lines.push(row(&app.name, "", tail, Some(Act::Default(at, app.id.clone()))));
+        }
+        if !any {
+            lines.push(Line::Note("No app says it opens these".into()));
+        }
+    }
+    lines.push(label_line("Terminal and launcher"));
+    for (key, name) in [("terminal", "Terminal"), ("launcher", "Launcher")] {
+        let act = Act::Type(Typing::Command(key));
+        lines.push(row(name, doc.command(key), Tail::Text("Change".into()), Some(act)));
+    }
+    lines
+}
+
+fn date_and_time(world: &World) -> Vec<Line> {
+    let known = world.known;
+    let zone = if known.zone.is_empty() { "not known".to_string() } else { known.zone.clone() };
+    let mut lines = vec![label_line("Time zone")];
+    lines.push(row(zone, "", Tail::Text("Change".into()), Some(Act::Type(Typing::Zone))));
+    if let Some(ntp) = known.ntp {
+        let about = "From the network; asks for your password";
+        lines.push(row(
+            "Set the time automatically",
+            about,
+            Tail::Switch(ntp),
+            Some(Act::Ntp(!ntp)),
+        ));
+    }
+    let twelve = world.clock12;
+    let about = if twelve { "9:05" } else { "21:05" };
+    lines.push(row("24-hour clock", about, Tail::Switch(!twelve), Some(Act::Clock(!twelve))));
+    lines
+}
+
+/// Every key, searchable, and the file to change them in.
+fn shortcuts(doc: &Doc) -> Vec<Line> {
+    let open = "xdg-open \"${JELLY_CONFIG:-$HOME/.config/jelly/config.toml}\"";
+    let about = "Keys are changed in [keys]; Jelly reads it at once";
+    let mut lines =
+        vec![row("Open the config file", about, Tail::None, Some(Act::Run(open.into())))];
+    lines.push(Line::Sep);
+    for (keys, action) in doc.bindings() {
+        lines.push(row(capital(&action), "", Tail::Text(keys), None));
+    }
+    lines
 }
 
 /// A panel's lines inside Settings: without the way to Settings.
@@ -771,7 +893,7 @@ mod tests {
         use crate::system::{Sink, Stream};
         let system = System {
             loaded: true,
-            sinks: vec![Sink { id: 67, name: "Speakers".into(), default: true }],
+            sinks: vec![Sink { id: 67, name: "Speakers".into(), default: true, volume: None }],
             volume: Some((0.45, false)),
             mic: Some((0.3, true)),
             streams: vec![Stream { id: 9, name: "Firefox".into(), level: 0.8, muted: false }],
@@ -826,6 +948,10 @@ mod tests {
             about: &[],
             walls: &[],
             layouts: &[],
+            apps: &[],
+            known: &Known::default(),
+            quiet: false,
+            clock12: false,
         };
         let about = PAGES.iter().position(|(_, name, _)| *name == "About").unwrap();
         let lines = settings(about, &doc, &world);
@@ -847,6 +973,10 @@ mod tests {
             about: &[],
             walls: &walls,
             layouts: &[],
+            apps: &[],
+            known: &Known::default(),
+            quiet: false,
+            clock12: false,
         };
         let pictures = |doc: &Doc| {
             let lines = settings(0, doc, &world);
@@ -896,6 +1026,10 @@ mod tests {
             about: &[],
             walls: &[],
             layouts: &[],
+            apps: &[],
+            known: &Known::default(),
+            quiet: false,
+            clock12: false,
         };
         let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
         let found = search(all(), "tap");
@@ -928,6 +1062,10 @@ mod tests {
             about: &[],
             walls: &[],
             layouts: &[],
+            apps: &[],
+            known: &Known::default(),
+            quiet: false,
+            clock12: false,
         };
         for page in 0..PAGES.len() {
             let lines = settings(page, &doc, &world);
@@ -954,6 +1092,10 @@ mod tests {
             about: &about,
             walls: &[],
             layouts: &[],
+            apps: &[],
+            known: &Known::default(),
+            quiet: false,
+            clock12: false,
         };
         for (page, (_, name, _)) in PAGES.iter().enumerate() {
             let lines = settings(page, &doc, &world);

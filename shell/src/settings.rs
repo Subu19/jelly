@@ -395,8 +395,12 @@ impl Doc {
         }
     }
 
-    pub fn hints(&self, actions: &[jelly_core::desktop::Action]) -> Vec<(String, &'static str)> {
-        self.config.hints(actions)
+    /// Every key and what it does, as the config says it: `spawn foot`.
+    pub fn bindings(&self) -> Vec<(String, String)> {
+        self.config
+            .bindings()
+            .map(|(keys, action)| (keys.to_string(), action.to_string()))
+            .collect()
     }
 
     /// Written beside and moved over it, so Jelly never reads half a file.

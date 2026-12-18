@@ -10,12 +10,18 @@ pub struct Sink {
     pub id: u32,
     pub name: String,
     pub default: bool,
+    /// 0 to 1, and muted, as `wpctl status` says.
+    pub volume: Option<(f32, bool)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct System {
     pub loaded: bool,
     pub sinks: Vec<Sink>,
+    /// Microphones and other inputs.
+    pub sources: Vec<Sink>,
+    /// Why the last change failed.
+    pub trouble: Option<String>,
     /// 0 to 1, and muted.
     pub volume: Option<(f32, bool)>,
     /// By name, and the one in use.
@@ -103,8 +109,17 @@ fn battery_left() -> Option<String> {
 
 /// The outputs in `wpctl status`.
 pub fn sinks(status: &str) -> Vec<Sink> {
+    devices(status, "Sinks:")
+}
+
+/// The inputs in `wpctl status`.
+pub fn sources(status: &str) -> Vec<Sink> {
+    devices(status, "Sources:")
+}
+
+fn devices(status: &str, heading: &str) -> Vec<Sink> {
     let audio = status.split("\nVideo").next().unwrap_or_default();
-    let mut lines = audio.lines().skip_while(|line| !line.contains("Sinks:")).skip(1);
+    let mut lines = audio.lines().skip_while(|line| !line.contains(heading)).skip(1);
     let mut found = Vec::new();
     for line in lines.by_ref() {
         if line.contains("├─") || line.contains("└─") {
@@ -119,7 +134,12 @@ pub fn sinks(status: &str) -> Vec<Sink> {
         let Some((id, rest)) = line.split_once(". ") else { continue };
         let Ok(id) = id.trim().parse() else { continue };
         let name = rest.split(" [").next().unwrap_or(rest).trim().to_string();
-        found.push(Sink { id, name, default });
+        // `[vol: 0.26 MUTED]`
+        let volume = rest.split_once("[vol:").and_then(|(_, v)| {
+            let v = v.trim_end_matches(']');
+            Some((v.split_whitespace().next()?.parse().ok()?, v.contains("MUTED")))
+        });
+        found.push(Sink { id, name, default, volume });
     }
     found
 }
@@ -153,11 +173,17 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
 
 /// Reads it all again, away from the screen, then tells the shell.
 pub fn refresh(tell: Teller) {
-    std::thread::spawn(move || {
+    std::thread::spawn(move || read(tell, None));
+}
+
+fn read(tell: Teller, trouble: Option<String>) {
+    {
         let status = output("wpctl", &["status"]).unwrap_or_default();
         let system = System {
             loaded: true,
             sinks: sinks(&status),
+            sources: sources(&status),
+            trouble,
             volume: output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
                 .and_then(|t| volume(&t)),
             profiles: output("powerprofilesctl", &["list"])
@@ -173,16 +199,21 @@ pub fn refresh(tell: Teller) {
             battery_left: battery_left(),
         };
         let _ = tell.unbounded_send(News::System(system));
-    });
+    }
 }
 
 /// Runs a command that changes something, then reads it all again.
 pub fn change(command: String, tell: Teller) {
     std::thread::spawn(move || {
-        if let Err(error) = Command::new("sh").arg("-c").arg(&command).status() {
-            log::warn!("could not run {command}: {error}");
-        }
-        refresh(tell);
+        // What failed is said where the change was asked for.
+        let trouble = match crate::known::run("sh", &["-c", &command]) {
+            Ok(_) => None,
+            Err(error) => {
+                log::warn!("could not run {command}: {error}");
+                Some(error.trim_start_matches("sh: ").to_string())
+            }
+        };
+        read(tell, trouble);
     });
 }
 
@@ -222,9 +253,16 @@ Video
         );
         assert_eq!(
             found[1],
-            Sink { id: 67, name: "Built-in Audio Analog Stereo".into(), default: true }
+            Sink {
+                id: 67,
+                name: "Built-in Audio Analog Stereo".into(),
+                default: true,
+                volume: Some((1.0, false))
+            }
         );
         assert!(sinks("").is_empty());
+        let inputs = sources(&STATUS.replace("0.26]", "0.26 MUTED]"));
+        assert_eq!((inputs.len(), inputs[0].id, inputs[0].volume), (1, 68, Some((0.26, true))));
     }
 
     #[test]

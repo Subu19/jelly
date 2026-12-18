@@ -9,6 +9,7 @@ mod copies;
 mod device;
 mod files;
 mod find;
+mod known;
 mod link;
 mod media;
 mod notices;
@@ -909,7 +910,7 @@ impl Model {
     }
 }
 
-fn state_path(name: &str) -> Option<PathBuf> {
+pub fn state_path(name: &str) -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state"));
     Some(state.or_else(home)?.join("jelly").join(name))

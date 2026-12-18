@@ -23,6 +23,7 @@ use jelly_core::{
 use crate::{
     Model,
     device::Flash,
+    known::{self, Known},
     link::News,
     pages::{self, Act, Line, Pick, Slide, Tail, Typing, World},
     radio::Job,
@@ -191,6 +192,9 @@ pub struct ControlView {
     typing: Option<(Typing, String)>,
     /// Every keyboard layout xkb knows, once read.
     layouts: Vec<(String, String)>,
+    /// Default apps and the time, as last asked.
+    known: Known,
+    clock12: bool,
     /// Pictures for the desktop; their small copies are the model's.
     walls: Vec<PathBuf>,
     /// Folders of pictures typed in, besides the usual ones.
@@ -253,6 +257,8 @@ impl ControlView {
             typed: String::new(),
             typing: None,
             layouts: Vec::new(),
+            known: Known::default(),
+            clock12: known::twelve_hours(),
             walls: Vec::new(),
             folders: walls::folders(),
             sliders: Rc::default(),
@@ -273,6 +279,7 @@ impl ControlView {
         view.load();
         if own {
             view.find_walls(cx);
+            view.ask(cx);
             cx.spawn(async move |view, cx| {
                 let read =
                     async { std::fs::read_to_string(settings::XKB_LIST).unwrap_or_default() };
@@ -328,6 +335,43 @@ impl ControlView {
                     return;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// Asks the system again for the default apps and the time; the list of
+    /// zones only once.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        let zones = self.known.zones.is_empty();
+        cx.spawn(async move |view, cx| {
+            let read = async move { known::read(zones) };
+            let mut known = cx.background_executor().spawn(read).await;
+            let _ = view.update(cx, |view, cx| {
+                if known.zones.is_empty() {
+                    known.zones = std::mem::take(&mut view.known.zones);
+                }
+                view.known = known;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs a program that changes the system, off the UI thread, then asks
+    /// again. What fails is said at the foot of Settings.
+    fn run(&mut self, program: &'static str, args: Vec<String>, cx: &mut Context<Self>) {
+        self.note = Some("working…".into());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let done = cx.background_executor().spawn(async move {
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                known::run(program, &args)
+            });
+            let done = done.await;
+            let _ = view.update(cx, |view, cx| {
+                view.note = done.err();
+                view.ask(cx);
+            });
         })
         .detach();
     }
@@ -390,6 +434,10 @@ impl ControlView {
                     about: &self.about,
                     walls: &self.walls,
                     layouts: &self.layouts,
+                    apps: &model.apps,
+                    known: &self.known,
+                    quiet: model.quiet,
+                    clock12: self.clock12,
                 };
                 match &self.doc {
                     Some(Ok(doc)) if !self.query.is_empty() => {
@@ -411,6 +459,18 @@ impl ControlView {
                 |l: &Line| matches!(l, Line::Row { act: Some(Act::Type(k)), .. } if k == kind);
             let at = lines.iter().position(under).map_or(lines.len(), |at| at + 1);
             let mut field = vec![Line::Field(*kind, typed.clone())];
+            if *kind == Typing::Zone && !typed.is_empty() {
+                for zone in known::find_zones(&self.known.zones, typed) {
+                    let act = Some(Act::Zone(zone.clone()));
+                    field.push(Line::Row {
+                        icon: None,
+                        title: zone.clone(),
+                        about: String::new(),
+                        tail: Tail::None,
+                        act,
+                    });
+                }
+            }
             // The layouts that fit, to click; Enter takes the first.
             if *kind == Typing::Layout && !typed.is_empty() {
                 for (code, name) in pages::find_layouts(&self.layouts, typed) {
@@ -516,10 +576,41 @@ impl ControlView {
                     self.close(window);
                 }
             }
+            Act::Settings(page) if self.window => self.page_to(page, cx),
             // From a panel: the panel goes, and Settings opens at the page.
             Act::Settings(page) => {
                 self.model.update(cx, |model, cx| model.open_settings(Some(page), cx));
                 self.close(window);
+            }
+            Act::Default(at, app) => {
+                let Some((_, types)) = known::KINDS.get(at) else { return };
+                let args = ["default", app.as_str()].into_iter().chain(types.iter().copied());
+                self.run("xdg-mime", args.map(String::from).collect(), cx);
+            }
+            Act::Zone(zone) => {
+                self.typing = None;
+                self.run("timedatectl", vec!["set-timezone".into(), zone], cx);
+            }
+            Act::Ntp(on) => self.run("timedatectl", vec!["set-ntp".into(), on.to_string()], cx),
+            Act::Clock(twelve) => {
+                self.note = known::set_twelve_hours(twelve).err();
+                self.clock12 = known::twelve_hours();
+                let clock = known::clock(chrono::Local::now(), self.clock12);
+                self.model.update(cx, |model, cx| {
+                    model.clock = clock.into();
+                    cx.notify();
+                });
+            }
+            Act::CopyInfo => {
+                let mut info = format!("Jelly {}\n", env!("JELLY_VERSION"));
+                for (what, value) in &self.about {
+                    info += &format!("{what}: {value}\n");
+                }
+                self.model.update(cx, |model, cx| {
+                    model.copy(crate::copies::Copy::Text(info));
+                    let flash = Flash { icon: icons::COPY, level: None, text: "copied".into() };
+                    model.hear(News::Flash(flash), cx);
+                });
             }
             Act::Type(kind) => {
                 let now = match (&self.doc, kind) {
@@ -574,6 +665,7 @@ impl ControlView {
             Slide::Volume => format!("wpctl set-volume @DEFAULT_AUDIO_SINK@ {percent}%"),
             Slide::Mic => format!("wpctl set-volume @DEFAULT_AUDIO_SOURCE@ {percent}%"),
             Slide::Stream(id) => format!("pactl set-sink-input-volume {id} {percent}%"),
+            Slide::Device(id) => format!("wpctl set-volume {id} {percent}%"),
             // Never quite dark: a black screen looks broken.
             Slide::Brightness => format!("brightnessctl -q set {}%", percent.max(2)),
             Slide::Setting(label) => {
@@ -647,6 +739,10 @@ impl ControlView {
             }
             Line::Slider { to: Slide::Volume, .. } => {
                 let command = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle".to_string();
+                self.model.update(cx, |model, _| model.change(command));
+            }
+            Line::Slider { to: Slide::Device(id), .. } => {
+                let command = format!("wpctl set-mute {id} toggle");
                 self.model.update(cx, |model, _| model.change(command));
             }
             Line::Slider { to: Slide::Mic, .. } => {
@@ -731,6 +827,9 @@ impl ControlView {
         self.turn_to(page, cx);
         // The radios and the sound are read again when their page opens.
         self.model.update(cx, |model, cx| model.refresh_for(self.page, cx));
+        if matches!(pages::PAGES[self.page].1, "Default apps" | "Date & time") {
+            self.ask(cx);
+        }
     }
 
     /// Shows a page, and nothing found. Asks nothing of the model, which
@@ -778,6 +877,12 @@ impl ControlView {
                         pages::find_layouts(&self.layouts, &typed).first().map(|l| l.0.clone());
                     if let Some(code) = first.filter(|_| !typed.is_empty()) {
                         return self.act(Act::Layout(code), window, cx);
+                    }
+                }
+                ("enter" | "return", Typing::Zone) => {
+                    let first = known::find_zones(&self.known.zones, &typed).first().cloned();
+                    if let Some(zone) = first.filter(|_| !typed.is_empty()) {
+                        return self.act(Act::Zone(zone.clone()), window, cx);
                     }
                 }
                 ("enter" | "return", Typing::Command(name)) => {
@@ -1355,6 +1460,7 @@ impl ControlView {
                     }
                     Typing::Layout => ("German, fr, Japanese…", "Enter adds the first · Esc"),
                     Typing::Command(_) => ("a command", "Enter keeps it · Esc"),
+                    Typing::Zone => ("a city or region", "Enter takes the first · Esc"),
                 };
                 let words: SharedString = match empty {
                     true => hint.into(),

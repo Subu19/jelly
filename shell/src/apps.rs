@@ -17,6 +17,8 @@ pub struct AppEntry {
     pub class: String,
     pub terminal: bool,
     pub icon: Option<PathBuf>,
+    /// The kinds of file it opens: `image/png;image/jpeg;`.
+    pub mime: String,
 }
 
 /// How well `app_id` of a window names this app: lower is better, `None` is not at all.
@@ -121,6 +123,7 @@ fn parse(id: &str, text: &str, find_icon: impl Fn(&str) -> Option<PathBuf>) -> O
         class: get("StartupWMClass").into(),
         terminal: off("Terminal"),
         icon: find_icon(get("Icon")),
+        mime: get("MimeType").into(),
     })
 }
 
@@ -237,6 +240,7 @@ mod tests {
             class: class.into(),
             terminal: false,
             icon: None,
+            mime: String::new(),
         }
     }
 

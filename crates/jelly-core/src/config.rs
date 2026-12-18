@@ -524,6 +524,11 @@ impl Config {
         actions.iter().filter_map(hint).collect()
     }
 
+    /// Every key and what it does, in the order of the keys.
+    pub fn bindings(&self) -> impl Iterator<Item = (&str, &Action)> {
+        self.keys.values().map(|binding| (binding.label.as_str(), &binding.action))
+    }
+
     /// The easiest keys for an action: few modifiers, and rather a letter.
     fn label_of(&self, action: &Action) -> Option<&str> {
         let letter = |key: u32| char::from_u32(key).is_some_and(|c| c.is_ascii_lowercase());
