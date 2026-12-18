@@ -2,14 +2,17 @@
 //! comes from `pages.rs`; this draws it and makes it work with the keys,
 //! the mouse and the touchpad.
 
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent,
-    MouseButton, MouseMoveEvent, Pixels, ScrollEvent, SharedString, Size, Subscription, Window,
-    canvas, div, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent, MouseButton,
+    MouseMoveEvent, Pixels, ScrollEvent, SharedString, Size, Subscription, Window, canvas, div,
+    prelude::*, px,
 };
-use jelly_core::{desktop::Action, ipc::Panel};
+use jelly_core::{
+    desktop::Action,
+    ipc::{Panel, Request},
+};
 
 use crate::{
     Model,
@@ -22,17 +25,27 @@ use crate::{
 
 const PAD: f32 = 14.0;
 pub const SETTINGS_SIZE: (f32, f32) = (840.0, 600.0);
-const NAV: f32 = 72.0;
-const NAV_STEP: f32 = 56.0;
+const NAV: f32 = 176.0;
+const NAV_STEP: f32 = 40.0;
 
-/// A spring that overshoots a little and settles: the jelly in the panels.
-fn jelly(t: f32) -> f32 {
-    let (c1, c3) = (1.4, 2.4);
-    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+/// Kinds of glass knob, as the compositor reads them.
+const THUMB: f32 = 0.0;
+const LIFTED: f32 = 1.0;
+const CLEAR: f32 = 2.0;
+
+/// Where the knobs of a panel are; the compositor makes them glass.
+type Knobs = Rc<RefCell<Vec<[f32; 5]>>>;
+
+/// Puts a knob where `at` says, from the bounds of what it sits in.
+fn spot(knobs: &Knobs, at: impl Fn(Bounds<Pixels>) -> [f32; 5] + 'static) -> impl IntoElement {
+    let knobs = knobs.clone();
+    canvas(move |bounds, _, _| knobs.borrow_mut().push(at(bounds)), |_, _, _, _| {})
+        .absolute()
+        .size_full()
 }
 
-fn soon(ms: u64) -> Animation {
-    Animation::new(Duration::from_millis(ms)).with_easing(jelly)
+fn edges(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
+    (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height))
 }
 
 fn height(line: &Line) -> f32 {
@@ -62,10 +75,6 @@ pub fn size(panel: Panel, lines: &[Line]) -> (f32, f32) {
     (width, (tall + 2.0 * PAD).clamp(100.0, 620.0))
 }
 
-/// Where a choice moves from and to, for the sliding mark.
-#[derive(Default)]
-struct Moves(HashMap<usize, (usize, usize)>);
-
 pub struct ControlView {
     model: Entity<Model>,
     panel: Panel,
@@ -85,7 +94,10 @@ pub struct ControlView {
     dragging: Option<usize>,
     /// A slider's level as moved, before the system says it again.
     held: HashMap<usize, f32>,
-    moves: RefCell<Moves>,
+    requests: crate::link::Requests,
+    knobs: Knobs,
+    /// What the compositor was told last.
+    sent: Knobs,
     about: Vec<(String, String)>,
     size: (f32, f32),
     focus: FocusHandle,
@@ -108,10 +120,12 @@ impl ControlView {
             }
             cx.notify();
         });
+        let requests = model.read(cx).requests.clone();
+        let page = model.update(cx, |m, _| std::mem::take(&mut m.settings_page));
         let mut view = ControlView {
             model,
             panel,
-            page: 0,
+            page,
             doc: None,
             path: None,
             note: None,
@@ -121,7 +135,9 @@ impl ControlView {
             sliders: Rc::default(),
             dragging: None,
             held: HashMap::new(),
-            moves: RefCell::default(),
+            requests,
+            knobs: Rc::default(),
+            sent: Rc::default(),
             about: Vec::new(),
             size: (0.0, 0.0),
             focus,
@@ -134,6 +150,7 @@ impl ControlView {
     /// Shows another panel in the same place.
     pub fn show(&mut self, panel: Panel, _: &mut Window, cx: &mut Context<Self>) {
         self.panel = panel;
+        self.page = self.model.update(cx, |m, _| std::mem::take(&mut m.settings_page));
         (self.stop, self.asking, self.dragging) = (0, None, None);
         self.typed.clear();
         self.held.clear();
@@ -255,6 +272,12 @@ impl ControlView {
                 self.model.update(cx, |model, _| model.requests.act(Action::Lock));
                 self.close(window);
             }
+            Act::Settings(page) => {
+                self.model.update(cx, |model, _| {
+                    model.settings_page = page;
+                    model.requests.act(Action::Settings);
+                });
+            }
             Act::LogOut => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Quit));
                 self.close(window);
@@ -286,8 +309,7 @@ impl ControlView {
         cx.notify();
     }
 
-    fn pick(&mut self, at: usize, to: &Pick, chosen: usize, now: usize, cx: &mut Context<Self>) {
-        self.moves.borrow_mut().0.insert(at, (now, chosen));
+    fn pick(&mut self, to: &Pick, chosen: usize, cx: &mut Context<Self>) {
         match to.clone() {
             Pick::Profile(names) => {
                 let Some(name) = names.get(chosen) else { return };
@@ -324,7 +346,7 @@ impl ControlView {
                 }
             }
             Line::Choice { options, chosen, to } => {
-                self.pick(at, &to, (chosen + 1) % options.len().max(1), chosen, cx)
+                self.pick(&to, (chosen + 1) % options.len().max(1), cx)
             }
             Line::Swatches { colors, chosen } => {
                 let next = (chosen.unwrap_or(0) + 1) % colors.len().max(1);
@@ -355,7 +377,7 @@ impl ControlView {
             Line::Choice { options, chosen, to } => {
                 let next = (*chosen as i32 + by).clamp(0, options.len() as i32 - 1) as usize;
                 if next != *chosen {
-                    self.pick(at, &to.clone(), next, *chosen, cx);
+                    self.pick(&to.clone(), next, cx);
                 }
             }
             Line::Swatches { colors, chosen } => {
@@ -471,10 +493,11 @@ impl ControlView {
                     );
                 }
                 if let Some((on, _)) = switch {
-                    right =
-                        right.child(toggle(("head", at), *on, focus.is_some(), accent).on_click(
+                    right = right.child(
+                        toggle(("head", at), *on, focus.is_some(), accent, &self.knobs).on_click(
                             cx.listener(move |view, _, window, cx| view.press(at, 0, window, cx)),
-                        ));
+                        ),
+                    );
                 }
                 div()
                     .h(px(height(line)))
@@ -500,9 +523,8 @@ impl ControlView {
                         .child(SharedString::from(text.clone()))
                         .into_any_element(),
                     Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
-                    Tail::Switch(on) => {
-                        toggle(("row-switch", at), *on, false, accent).into_any_element()
-                    }
+                    Tail::Switch(on) => toggle(("row-switch", at), *on, false, accent, &self.knobs)
+                        .into_any_element(),
                 };
                 let words = div()
                     .flex_1()
@@ -556,22 +578,22 @@ impl ControlView {
                 .into_any_element(),
             Line::Slider { icon: picture, level, .. } => {
                 let sliders = self.sliders.clone();
-                let fill = div()
+                let level = level.clamp(0.0, 1.0);
+                let kind = if self.dragging == Some(at) { LIFTED } else { THUMB };
+                // A thin track, the accent filling it, and a glass thumb.
+                let track = div()
                     .absolute()
                     .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(gpui::relative(level.clamp(0.0, 1.0)))
-                    .min_w(px(28.0))
-                    .rounded(px(14.0))
-                    .bg(gpui::white().opacity(0.92));
+                    .right_0()
+                    .top(px(11.0))
+                    .h(px(6.0))
+                    .rounded(px(3.0))
+                    .bg(gpui::white().opacity(0.16))
+                    .child(div().h_full().w(gpui::relative(level)).rounded(px(3.0)).bg(accent));
                 let bar = div()
                     .id(("slider", at))
                     .relative()
                     .h(px(28.0))
-                    .rounded(px(14.0))
-                    .bg(gpui::white().opacity(0.16))
-                    .overflow_hidden()
                     .child(
                         canvas(
                             move |bounds, _, _| {
@@ -582,12 +604,13 @@ impl ControlView {
                         .absolute()
                         .size_full(),
                     )
-                    .child(fill)
-                    .child(div().absolute().left(px(7.0)).top(px(5.0)).child(icon(
-                        picture,
-                        18.0,
-                        gpui::black().opacity(0.7),
-                    )))
+                    .child(track)
+                    .child(spot(&self.knobs, move |b| {
+                        let (x, y, w, h) = edges(b);
+                        let (tw, th) = (38.0, 24.0);
+                        let middle = (x + level * w).clamp(x + tw / 2.0, x + w - tw / 2.0);
+                        [middle - tw / 2.0, y + (h - th) / 2.0, tw, th, kind]
+                    }))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -609,33 +632,27 @@ impl ControlView {
                         }
                     }));
                 ring(
-                    div().h(px(height(line))).flex().items_center().p(px(2.0)).rounded(px(17.0)),
+                    div()
+                        .h(px(height(line)))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .px(px(6.0))
+                        .rounded(px(17.0)),
                     focus.is_some(),
                 )
+                .child(icon(picture, 18.0, quiet()))
                 .child(div().flex_1().child(bar))
                 .into_any_element()
             }
             Line::Choice { options, chosen, .. } => {
-                let n = options.len().max(1) as f32;
-                let (from, to) =
-                    self.moves.borrow().0.get(&at).copied().unwrap_or((*chosen, *chosen));
-                let to = if to == *chosen { to } else { *chosen };
-                let from = if to == *chosen { from } else { *chosen };
-                let mark = div()
-                    .absolute()
-                    .top(px(3.0))
-                    .bottom(px(3.0))
-                    .w(gpui::relative(1.0 / n))
-                    .rounded(px(9.0))
-                    .bg(gpui::white().opacity(0.28))
-                    .with_animation(
-                        ("mark", at * 64 + to * 8 + from),
-                        soon(380),
-                        move |mark, t| {
-                            let x = from as f32 + (to as f32 - from as f32) * t;
-                            mark.left(gpui::relative(x / n))
-                        },
-                    );
+                let (n, now) = (options.len().max(1) as f32, *chosen as f32);
+                // The chosen part is a raised piece of clear glass.
+                let mark = spot(&self.knobs, move |b| {
+                    let (x, y, w, h) = edges(b);
+                    let part = w / n;
+                    [x + now * part + 3.0, y + 3.0, part - 6.0, h - 6.0, CLEAR]
+                });
                 let mut seg = div()
                     .relative()
                     .h(px(36.0))
@@ -667,7 +684,7 @@ impl ControlView {
                                     view.stop = stop;
                                 }
                                 if i != now {
-                                    view.pick(at, &to, i, now, cx);
+                                    view.pick(&to, i, cx);
                                 }
                             })),
                     );
@@ -822,104 +839,80 @@ impl ControlView {
 
     fn nav(&self, accent: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.page;
-        // The mark slides to the page, with a little jelly.
-        let from = self.moves.borrow().0.get(&usize::MAX).map(|m| m.0).unwrap_or(page);
-        let mark = div()
-            .absolute()
-            .left(px(10.0))
-            .size(px(52.0))
-            .rounded(px(26.0))
-            .bg(accent.opacity(0.35))
-            .with_animation(("nav-mark", from * 16 + page), soon(420), move |mark, t| {
-                let y = from as f32 + (page as f32 - from as f32) * t;
-                mark.top(px(8.0 + y * NAV_STEP))
-            });
         let mut nav = div()
             .relative()
             .w(px(NAV))
             .flex_none()
             .flex()
             .flex_col()
-            .items_center()
-            .py(px(8.0))
-            .gap(px(4.0))
+            .p(px(8.0))
+            .gap(px(2.0))
             .rounded(px(26.0))
-            .bg(gpui::white().opacity(0.06))
-            .child(mark);
+            .bg(gpui::white().opacity(0.06));
         for (i, (picture, name, _)) in pages::PAGES.iter().enumerate() {
             let here = i == page;
-            nav = nav.child(
-                div()
-                    .id(("page", i))
-                    .size(px(52.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(26.0))
-                    .cursor_pointer()
-                    .hover(|b| b.bg(gpui::white().opacity(0.1)))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(name)).into())
-                    .child(icon(picture, 22.0, if here { ink() } else { quiet() }))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.moves.borrow_mut().0.insert(usize::MAX, (view.page, i));
-                        view.page_to(i, cx);
-                    })),
-            );
+            let row = div()
+                .id(("page", i))
+                .relative()
+                .h(px(NAV_STEP - 2.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(12.0))
+                .rounded(px(19.0))
+                .cursor_pointer()
+                .when(here, |row| row.bg(accent.opacity(0.22)))
+                .when(!here, |row| row.hover(|b| b.bg(gpui::white().opacity(0.08))))
+                .child(icon(picture, 18.0, if here { ink() } else { quiet() }))
+                .child(SharedString::from(*name))
+                .text_color(if here { ink() } else { quiet() })
+                .on_click(cx.listener(move |view, _, _, cx| view.page_to(i, cx)));
+            // The chosen page sits under clear glass that springs to it.
+            let row = row.when(here, |row| {
+                row.child(spot(&self.knobs, |b| {
+                    let (x, y, w, h) = edges(b);
+                    [x, y, w, h, CLEAR]
+                }))
+            });
+            nav = nav.child(row);
         }
         nav
     }
 }
 
-struct Tip(&'static str);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(8.0))
-            .bg(gpui::black().opacity(0.7))
-            .text_color(ink())
-            .text_size(px(12.0))
-            .child(self.0)
+impl Drop for ControlView {
+    fn drop(&mut self) {
+        // Its knobs go with it.
+        self.requests.send(Request::Knobs(Vec::new()));
     }
 }
 
-/// A switch: a pill with a knob that slides across with a wobble.
+/// A switch: a pill with an oval glass knob, which the compositor slides
+/// across on a spring.
 fn toggle(
     id: impl Into<gpui::ElementId>,
     on: bool,
     focused: bool,
     accent: Hsla,
+    knobs: &Knobs,
 ) -> gpui::Stateful<gpui::Div> {
-    let id = id.into();
-    let knob = div()
-        .absolute()
-        .top(px(2.0))
-        .size(px(20.0))
-        .rounded(px(10.0))
-        .bg(gpui::white())
-        .shadow_sm()
-        .with_animation(
-            gpui::ElementId::NamedInteger(format!("{id:?}").into(), on as u64),
-            soon(340),
-            move |knob, t| {
-                let (a, b) = if on { (2.0, 18.0) } else { (18.0, 2.0) };
-                knob.left(px(a + (b - a) * t))
-            },
-        );
     div()
-        .id(id)
+        .id(id.into())
         .relative()
         .flex_none()
-        .w(px(40.0))
-        .h(px(24.0))
-        .rounded(px(12.0))
+        .w(px(48.0))
+        .h(px(28.0))
+        .rounded(px(14.0))
         .bg(if on { accent } else { gpui::white().opacity(0.22) })
         .border_1()
         .border_color(if focused { ink() } else { gpui::transparent_black() })
         .cursor_pointer()
-        .child(knob)
+        .child(spot(knobs, move |b| {
+            let (x, y, w, h) = edges(b);
+            let (kw, kh) = (28.0, 22.0);
+            let left = if on { x + w - kw - 3.0 } else { x + 3.0 };
+            [left, y + (h - kh) / 2.0, kw, kh, THUMB]
+        }))
 }
 
 /// Signal as four bars, with a lock in front when it wants a password.
@@ -955,7 +948,23 @@ impl Render for ControlView {
             self.size = size;
             window.resize(Size::new(px(size.0), px(size.1)));
         }
+        self.knobs.borrow_mut().clear();
         let body = self.body(&lines, accent, cx);
+        // Painted last: tells the compositor where the knobs are now.
+        let (knobs, sent, requests) =
+            (self.knobs.clone(), self.sent.clone(), self.requests.clone());
+        let flush = canvas(
+            move |_, _, _| {
+                let now = knobs.borrow().clone();
+                if *sent.borrow() != now {
+                    requests.send(Request::Knobs(now.clone()));
+                    *sent.borrow_mut() = now;
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
         let root = div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -972,7 +981,7 @@ impl Render for ControlView {
             .text_size(px(14.5))
             .text_color(ink());
         if self.panel != Panel::Settings {
-            return root.flex().flex_col().p(px(PAD)).children(body);
+            return root.relative().flex().flex_col().p(px(PAD)).children(body).child(flush);
         }
         let (_, name, sub) = pages::PAGES[self.page];
         let hint: SharedString = match &self.note {
@@ -997,7 +1006,7 @@ impl Render for ControlView {
             .left(px(NAV - 14.0))
             .w(px(32.0))
             .h(px(36.0))
-            .top(px(PAD + 16.0 + self.page as f32 * NAV_STEP))
+            .top(px(PAD + 8.0 + self.page as f32 * NAV_STEP))
             .rounded(px(18.0))
             .bg(gpui::white().opacity(0.06));
         root.relative()
@@ -1016,5 +1025,6 @@ impl Render for ControlView {
             )
             .child(bridge)
             .child(div().px(px(8.0)).text_size(px(12.0)).text_color(quiet()).child(hint))
+            .child(flush)
     }
 }

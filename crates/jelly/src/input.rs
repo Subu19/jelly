@@ -84,7 +84,6 @@ fn closes_list(modifiers: &ModifiersState, key: Keysym, jelly: &Jelly) -> bool {
 /// How long a panel has to close when asked to.
 const GRACE: Duration = Duration::from_millis(500);
 
-
 /// What a key does while resizing. `Some(None)`: it ends that.
 fn resize_key(modifiers: &ModifiersState, key: Keysym) -> Option<Option<Direction>> {
     if modifiers.logo || modifiers.ctrl || modifiers.alt || modifiers.shift {

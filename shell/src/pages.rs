@@ -27,6 +27,8 @@ pub enum Act {
     Notice(u32),
     Lock,
     LogOut,
+    /// Opens the settings sheet on this page.
+    Settings(usize),
     /// Flips a switch of the settings, by its label.
     Flip(&'static str),
 }
@@ -168,12 +170,7 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
         lines.push(Line::Note("no networks in reach".into()));
     }
     lines.push(Line::Sep);
-    lines.push(row(
-        "Network settings…",
-        "",
-        Tail::None,
-        Some(Act::Run("$JELLY_TERMINAL -e nmtui".into())),
-    ));
+    lines.push(row("Wi-Fi settings…", "", Tail::None, Some(Act::Settings(1))));
     lines
 }
 
@@ -214,6 +211,7 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
         Tail::None,
         Some(Act::Run("$JELLY_TERMINAL -e bluetui".into())),
     ));
+    lines.push(row("Bluetooth settings…", "", Tail::None, Some(Act::Settings(2))));
     lines
 }
 
@@ -252,6 +250,8 @@ pub fn sound(system: &System) -> Vec<Line> {
         let icon = if muted { icons::MIC_OFF } else { icons::MIC };
         lines.push(Line::Slider { icon, level, to: Slide::Mic });
     }
+    lines.push(Line::Sep);
+    lines.push(row("Sound settings…", "", Tail::None, Some(Act::Settings(3))));
     lines
 }
 
@@ -295,6 +295,7 @@ pub fn power(system: &System, battery: Option<Battery>) -> Vec<Line> {
         lines.push(Line::Slider { icon: icons::SUN, level, to: Slide::Brightness });
     }
     lines.push(Line::Buttons(leave()));
+    lines.push(row("Power settings…", "", Tail::None, Some(Act::Settings(6))));
     lines
 }
 
@@ -596,7 +597,10 @@ mod tests {
             to,
             &Pick::Profile(vec!["power-saver".into(), "balanced".into(), "performance".into()])
         );
-        assert_eq!(lines.last().unwrap().stops(), 5, "five ways out");
+        let out = lines.iter().find(|line| matches!(line, Line::Buttons(_))).unwrap();
+        assert_eq!(out.stops(), 5, "five ways out");
+        let more = lines.last().unwrap();
+        assert!(matches!(more, Line::Row { act: Some(Act::Settings(6)), .. }), "and the settings");
     }
 
     #[test]

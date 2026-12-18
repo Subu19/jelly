@@ -170,6 +170,7 @@ impl PanelView {
                 Do::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
                 Do::Lock => requests.act(Action::Lock),
                 Do::LogOut => requests.act(Action::Quit),
+                Do::Settings => requests.act(Action::Settings),
                 Do::Change(_) => {}
             }
         });

@@ -13,6 +13,10 @@ pub enum Request {
     /// Events follow on this connection, one per line, instead of replies.
     Subscribe,
     FocusWindow(u64),
+    /// From the shell: the knobs of the open panel, thumbs of sliders and
+    /// switches and the chosen part of a choice, as `[x, y, w, h, lifted]`
+    /// from the panel's corner. The compositor makes them glass.
+    Knobs(Vec<[f32; 5]>),
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
     Windows,
@@ -147,6 +151,9 @@ pub struct MonitorState {
     pub covered: bool,
     /// Those with windows, and the one on screen.
     pub workspaces: Vec<u8>,
+    /// The master is down in the middle: what opens here grows out of it.
+    #[serde(default)]
+    pub bare: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

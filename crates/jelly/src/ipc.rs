@@ -137,6 +137,14 @@ impl Jelly {
                 self.act(&action);
                 Reply::Ok
             }
+            Request::Knobs(knobs) => {
+                for island in self.islands.values_mut() {
+                    island.knobs = knobs.clone();
+                }
+                self.place_islands();
+                self.queue_redraw();
+                Reply::Ok
+            }
             Request::Beat(beat) => {
                 let mut woke = false;
                 for island in self.islands.values_mut() {

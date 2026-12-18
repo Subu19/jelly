@@ -1916,3 +1916,18 @@ fn input_method_gives_keys_back() {
     s.press("super+2");
     assert_eq!(s.workspace(), 2);
 }
+
+#[test]
+fn the_shell_knows_where_the_master_is_down() {
+    let mut s = session!("centre = true");
+    let mut shell = subscribe(&s);
+    let Event::State(state) = event(&mut shell) else { panic!() };
+    assert!(state.monitors[0].bare, "empty: the master is in the middle");
+    let _app = App::open(&mut s, "one");
+    let mut last = state;
+    while last.windows.is_empty() {
+        let Event::State(state) = event(&mut shell) else { panic!() };
+        last = state;
+    }
+    assert!(!last.monitors[0].bare, "a window: the master is home in the bar");
+}

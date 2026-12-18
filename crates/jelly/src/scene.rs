@@ -230,6 +230,12 @@ impl Jelly {
             self.add_panes(&mut p);
         }
         let hides = self.hides_panels(id);
+        // The knobs of a panel lie on it, in front of what it draws.
+        if let Some(island) = self.islands.get(&id).filter(|_| !hides) {
+            let (look, scale) = (self.config.look, p.scale as f32);
+            let knobs = island.knobs(p.shaders, look, p.corner, scale, true);
+            p.scene.extend(knobs.into_iter().map(Scene::from));
+        }
         p.layers(&output, Layer::Overlay, |layer| self.island_text(id, layer));
         if !hides {
             p.layers(&output, Layer::Top, |layer| self.island_text(id, layer));
@@ -237,6 +243,10 @@ impl Jelly {
         let (look, rung, scale) = (self.config.look, self.rung(), p.scale as f32);
         if let Some(island) = self.islands.get(&id) {
             let accent = self.config.accent;
+            if !hides {
+                let knobs = island.knobs(p.shaders, look, p.corner, scale, false);
+                p.scene.extend(knobs.into_iter().map(Scene::from));
+            }
             let lens = island.lens(p.shaders, look, accent, p.corner, scale, hides);
             p.scene.extend(lens.map(Scene::from));
             let glass = island.glass(p.shaders, look, rung, p.corner, scale, hides);

@@ -18,8 +18,8 @@ use jelly_core::{
     geom::Rect,
     goo::Goo,
     ipc::{
-        CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, State, WORKSPACES, WindowName,
-        is_beside,
+        CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, WORKSPACES,
+        WindowName, is_beside,
     },
 };
 use jelly_glass::{GlassElement, GlassStyle, Rung};
@@ -79,6 +79,9 @@ pub struct Island {
     open: bool,
     /// The panel's glass, which flows out of the pill and back into it.
     panel: Pane,
+    /// The panel grew out of the master in the middle, which is hidden
+    /// inside it until it flows back.
+    from_centre: bool,
     drops: Vec<(LayerSurface, Pane)>,
     /// The workspaces and the status icons, each its own piece of glass.
     sats: Vec<(LayerSurface, Pane)>,
@@ -91,6 +94,14 @@ pub struct Island {
     /// The master in the middle of an empty workspace, below the windows.
     pub centre: Centre,
     centre_id: Id,
+    /// What the shell says the open panel's knobs are.
+    pub knobs: Vec<[f32; 5]>,
+    /// Their glass, and what kind each is: 0 a frosted thumb, 1 one held
+    /// and lifted into a clear lens, 2 a clear selection.
+    knob_panes: Vec<(Pane, u8)>,
+    /// Where the open panel's surface is.
+    panel_at: Option<Rect>,
+    jelly: f32,
 }
 
 /// The shell opens something that takes the keys.
@@ -103,6 +114,16 @@ impl Island {
     pub fn step(&mut self, dt: f32) -> bool {
         let mut moving = self.pane.step(dt) | self.lens.step(dt) | self.panel.step(dt);
         moving |= self.centre.step(dt);
+        self.place_knobs();
+        for (pane, _) in &mut self.knob_panes {
+            moving |= pane.step(dt);
+        }
+        // Gone and faded: forgotten.
+        while self.knob_panes.len() > self.knobs.len()
+            && self.knob_panes.last().is_some_and(|(pane, _)| !pane.shown())
+        {
+            self.knob_panes.pop();
+        }
         for (_, pane) in &mut self.sats {
             moving |= pane.step(dt);
         }
@@ -148,6 +169,8 @@ impl Island {
         self.lens.settle();
         self.panel.settle();
         self.centre.settle();
+        self.place_knobs();
+        self.knob_panes.iter_mut().for_each(|(pane, _)| pane.settle());
         self.drops.retain(|(layer, _)| layer.alive() && has_picture(layer.wl_surface()));
         self.drops.iter_mut().for_each(|(_, pane)| pane.settle());
         self.sats.iter_mut().for_each(|(_, pane)| pane.settle());
@@ -185,6 +208,45 @@ impl Island {
             .then(|| glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
     }
 
+    /// The knobs ride on the panel's glass as it moves, and come once it
+    /// has nearly grown to its size.
+    fn place_knobs(&mut self) {
+        let glass = self.panel.shape();
+        let (cx, cy, hw, hh) = (glass.center[0], glass.center[1], glass.half[0], glass.half[1]);
+        let on = self
+            .panel_at
+            .filter(|at| self.panel.shown() && 2.0 * hw > at.w * 0.85 && 2.0 * hh > at.h * 0.85);
+        let knobs: Vec<(Rect, u8)> = on
+            .map(|at| {
+                let (sx, sy) = (2.0 * hw / at.w, 2.0 * hh / at.h);
+                let (ox, oy) = (cx - hw, cy - hh);
+                let place = |&[x, y, w, h, kind]: &[f32; 5]| {
+                    let kind = kind.round().clamp(0.0, 2.0) as u8;
+                    // Lifted, it swells into a lens.
+                    let grow = if kind == 1 { 1.35 } else { 1.0 };
+                    let (gw, gh) = (w * grow, h * grow);
+                    let (mx, my) = (ox + (x + w / 2.0) * sx, oy + (y + h / 2.0) * sy);
+                    (Rect { x: mx - gw / 2.0, y: my - gh / 2.0, w: gw, h: gh }, kind)
+                };
+                self.knobs.iter().map(place).collect()
+            })
+            .unwrap_or_default();
+        if self.knob_panes.len() < knobs.len() {
+            self.knob_panes.resize_with(knobs.len(), || (Pane::new(), 0));
+        }
+        for (at, (pane, kind)) in self.knob_panes.iter_mut().enumerate() {
+            let knob = knobs.get(at).copied();
+            *kind = knob.map_or(*kind, |(_, k)| k);
+            let place = knob.map(|(rect, _)| rect);
+            pane.set(place, place.map_or(1.0, |rect| rect.h.min(rect.w) / 2.0), self.jelly);
+        }
+    }
+
+    /// The master has swollen into the open panel.
+    fn inside_panel(&self) -> bool {
+        self.from_centre && self.panel.shown()
+    }
+
     /// The master in the middle, when the workspace is empty.
     pub fn centre_glass(
         &self,
@@ -194,11 +256,40 @@ impl Island {
         corner: Point<i32, Logical>,
         scale: f32,
     ) -> Option<GlassElement> {
+        if self.inside_panel() {
+            return None;
+        }
         let shapes: Vec<_> =
             self.centre.shapes().into_iter().map(|shape| on_output(shape, corner, scale)).collect();
         let style = style(look, scale);
         (!shapes.is_empty())
             .then(|| glass(shaders, self.centre_id.clone(), shapes, FUSE * scale, style, rung))
+    }
+
+    /// The knobs of the open panel: frosted white at rest, a clear lens
+    /// while held.
+    pub fn knobs(
+        &self,
+        shaders: &Shaders,
+        look: Look,
+        corner: Point<i32, Logical>,
+        scale: f32,
+        front: bool,
+    ) -> Vec<GlassElement> {
+        // Thumbs lie in front of what the panel draws; selections behind
+        // its words, which stay sharp.
+        let here = |(_, kind): &&(Pane, u8)| (*kind < 2) == front;
+        // ponytail: one element per knob, each copies what is behind it.
+        // Fine for the handful a panel has; share one pass if it shows up.
+        let tint = |kind: u8| match kind {
+            0 => [0.97, 0.97, 1.0, 0.86],
+            1 => [1.0, 1.0, 1.0, 0.04],
+            _ => [1.0, 1.0, 1.0, 0.12],
+        };
+        let glass = |(pane, kind): &(Pane, u8)| {
+            pane.glass_tinted(shaders, look, corner, scale, tint(*kind))
+        };
+        self.knob_panes.iter().filter(here).filter_map(glass).collect()
     }
 
     /// The lens behind the active workspace, in the accent's color.
@@ -305,7 +396,7 @@ impl Jelly {
             return island.panel.text();
         }
         if name.starts_with(CENTRE) {
-            return island.centre.text();
+            return if island.inside_panel() { 0.0 } else { island.centre.text() };
         }
         if name.starts_with(PILL) {
             return island.pane.text();
@@ -343,7 +434,13 @@ impl Jelly {
                 let (selector, lens) = (None, Pane::new());
                 let (goo, sats, panel) = (None, Vec::new(), Pane::new());
                 let (open, centre, centre_id) = (false, Centre::new(), Id::new());
+                let (knobs, knob_panes) = (Vec::new(), Vec::new());
                 Island {
+                    panel_at: None,
+                    jelly,
+                    from_centre: false,
+                    knobs,
+                    knob_panes,
                     id: Id::new(),
                     pane,
                     home,
@@ -363,15 +460,47 @@ impl Jelly {
             let home = island.home;
             let inside =
                 Rect { x: home.x + 8.0, y: home.y + 4.0, w: home.w - 16.0, h: home.h - 8.0 };
+            // Nothing open here: the master is down in the middle, and what
+            // opens grows out of it, or out of the icon it belongs to.
+            let bare = self.bare(screen.id);
+            let middle = find(&|name| name.starts_with(CENTRE)).unwrap_or_else(|| {
+                let area = screen.area();
+                let (w, h) = (area.size.w as f32, area.size.h as f32);
+                let side = CENTRE_SIZE;
+                let (x, y) =
+                    (area.loc.x as f32 + (w - side) / 2.0, area.loc.y as f32 + (h - side) / 2.0);
+                Rect { x, y, w: side, h: side }
+            });
+            let status = find(&|name| name.starts_with(STATUS));
+            let down = bare && island.centre.shown();
+            // Where a panel is born and where it goes back to.
+            let source = |centred: bool| match (down, centred, status) {
+                (true, true, _) => (middle, middle.w / 2.0),
+                (true, false, Some(icons)) => (icons, icons.h / 2.0),
+                _ => (inside, inside.h / 2.0),
+            };
             match panel {
                 Some(place) => {
-                    // Pours out of the pill: a drop that grows into the panel.
+                    // The launcher sits over the master: the master itself
+                    // swells into it. Another panel in its place gives it back.
+                    let [px, py] = place.center();
+                    let [mx, my] = middle.center();
+                    let centred = (px - mx).abs() < 60.0 && (py - my).abs() < 200.0;
                     if !island.panel.shown() {
-                        island.panel.start_from(inside, inside.h / 2.0, jelly);
+                        island.from_centre = down && centred;
+                        let (from, radius) = source(centred);
+                        island.panel.start_from(from, radius, jelly);
                     }
+                    island.from_centre &= centred && down;
                     island.panel.set(Some(place), PANEL_RADIUS, jelly);
                 }
-                None => island.panel.swallow(inside, inside.h / 2.0),
+                None => {
+                    let (to, radius) = source(island.from_centre);
+                    island.panel.swallow(to, radius);
+                }
+            }
+            if !island.panel.shown() {
+                island.from_centre = false;
             }
             for layer in map.layers().filter(shown).filter(|l| l.namespace() == DROP) {
                 let Some(place) = place(layer) else { continue };
@@ -402,23 +531,12 @@ impl Jelly {
                 });
                 island.sats[at].1.set(Some(place), place.h / 2.0, jelly);
             }
+            // The knobs sit on the panel, and leave with it.
+            (island.panel_at, island.jelly) = (panel, jelly);
+            island.place_knobs();
             let workspaces = find(&|name| name.starts_with(WORKSPACES));
-            // Nothing open here: the master comes down to the middle.
-            // An open panel calls it back up: it pours out of the pill.
-            let empty = self.config.centre
-                && self.lock.is_none()
-                && !self.stage.overview()
-                && panel.is_none()
-                && !self.placements.iter().any(|place| place.output == screen.id);
-            let middle = find(&|name| name.starts_with(CENTRE)).unwrap_or_else(|| {
-                let area = screen.area();
-                let (w, h) = (area.size.w as f32, area.size.h as f32);
-                let side = CENTRE_SIZE;
-                let (x, y) =
-                    (area.loc.x as f32 + (w - side) / 2.0, area.loc.y as f32 + (h - side) / 2.0);
-                Rect { x, y, w: side, h: side }
-            });
-            island.centre.set(empty.then_some(middle), island.home, jelly);
+            // It stays down while a panel is open: one master, never two.
+            island.centre.set(bare.then_some(middle), island.home, jelly);
             // There is one master: while it is down in the middle, the bar
             // has no pill. It comes back when the master is home again.
             let down = island.centre.shown();
@@ -479,6 +597,14 @@ impl Jelly {
     }
 
     /// The master sits in the middle of the monitor in use: nothing is
+    /// The master is down in the middle of this monitor.
+    pub fn bare(&self, id: OutputId) -> bool {
+        self.config.centre
+            && self.lock.is_none()
+            && !self.stage.overview()
+            && !self.placements.iter().any(|place| place.output == id)
+    }
+
     /// open there and it is turned on.
     pub fn empty_here(&self) -> bool {
         let Some(id) = self.desktop.current_output() else { return false };
@@ -620,6 +746,7 @@ impl Jelly {
             workspace: self.desktop.active_workspace(screen.id).unwrap_or(0),
             covered: self.hides_panels(screen.id),
             workspaces: self.desktop.numbers(screen.id),
+            bare: self.bare(screen.id),
         };
         let name = |win: &crate::state::Win| {
             let (app_id, title) = names(&win.window);

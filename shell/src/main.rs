@@ -86,6 +86,8 @@ pub struct Model {
     panel_anchor: Anchor,
     drop: Option<WindowHandle<DropView>>,
     panel_opens: bool,
+    /// The page the settings sheet opens on.
+    pub settings_page: usize,
     /// What plays, in bands: only the pill and the middle watch it.
     pub audio: Entity<audio::Heard>,
     listener: audio::Listener,
@@ -338,6 +340,11 @@ impl Model {
             Panel::Wifi | Panel::Bluetooth | Panel::Notices | Panel::Power | Panel::Sound => {
                 Anchor::TOP | Anchor::RIGHT
             }
+            // The settings sheet floats in the middle of the screen.
+            Panel::Settings => Anchor::empty(),
+            // On an empty workspace the master is in the middle, and the
+            // launcher grows out of it there.
+            _ if self.state.monitors.iter().any(|m| m.focused && m.bare) => Anchor::empty(),
             _ => Anchor::TOP,
         };
         // The compositor closes it, so an open one only changes, unless it
@@ -594,6 +601,7 @@ fn main() {
             drop: None,
             drop_opens: false,
             panel_opens: false,
+            settings_page: 0,
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

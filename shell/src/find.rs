@@ -14,6 +14,8 @@ pub enum Do {
     Copy(String),
     Lock,
     LogOut,
+    /// Opens the settings sheet.
+    Settings,
     /// Runs a command that changes the system; the panel stays open.
     Change(String),
 }
@@ -89,6 +91,7 @@ fn power(system: &System) -> Vec<Item> {
     });
     profiles
         .chain([
+            item(icons::SETTINGS, "Settings", "look, Wi-Fi, sound, display", Do::Settings),
             item(icons::LOCK, "Lock", "", Do::Lock),
             item(icons::SLEEP, "Sleep", "suspend", run("systemctl suspend")),
             item(icons::LEAVE, "Log out", "quit Jelly", Do::LogOut),
@@ -246,8 +249,9 @@ mod tests {
     #[test]
     fn the_best_match_comes_first() {
         assert_eq!(titles(Panel::Launcher, "")[0], "Files", "used most");
-        assert_eq!(titles(Panel::Launcher, "fi"), ["Files", "Firefox", "Profiler"]);
+        assert_eq!(titles(Panel::Launcher, "fi"), ["Files", "Firefox", "Profiler", "Settings"]);
         assert_eq!(titles(Panel::Launcher, "vsc")[0], "Visual Studio Code");
+        assert_eq!(titles(Panel::Launcher, "settings")[0], "Settings", "the sheet, for the mouse too");
         assert_eq!(titles(Panel::Launcher, "Browser"), ["Firefox"]);
         assert_eq!(titles(Panel::Launcher, "fx"), ["Firefox"]);
         assert_eq!(titles(Panel::Launcher, "notes"), ["notes"], "open windows too");
