@@ -224,6 +224,33 @@ fn deck_shows_and_goes() {
 }
 
 #[test]
+fn the_open_deck_dims_what_is_under_it() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    for title in ["left", "right", "card"] {
+        app.window(&mut s, title);
+    }
+    s.act("deck-move");
+    s.act("focus left");
+    s.act("focus right");
+    s.rest(&mut [&mut app]);
+    // Without focus before and after, so only the deck can change it.
+    let [x, y, _, h] = s.window("left").rect.unwrap();
+    let (x, y) = (x + 40, y + h / 2);
+    let before = s.screenshot().at(x, y);
+    s.act("deck");
+    s.rest(&mut [&mut app]);
+    let card = s.window("card").rect.unwrap();
+    assert!(x < card[0], "the point is beside the card: {card:?}");
+    let dimmed = s.screenshot().at(x, y);
+    assert!((0..3).all(|c| dimmed[c] < before[c]) && dimmed[0] > 60, "{before:?} {dimmed:?}");
+    s.act("dismiss");
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.focused(), "right");
+    assert_eq!(s.screenshot().at(x, y), before);
+}
+
+#[test]
 fn stuck_app_blocks_nothing() {
     let mut s = session!("");
     let mut good = App::open(&mut s, "good");

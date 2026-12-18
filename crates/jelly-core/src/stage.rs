@@ -135,6 +135,9 @@ pub struct Stage {
     held: Option<(WindowId, Rect)>,
     /// How far the overview has come.
     over: Fade,
+    /// How far the deck is open, and on which monitor it is or was last.
+    deck: Fade,
+    deck_on: Option<OutputId>,
     style: Style,
     moving: bool,
     /// The monitors something moves on, as of the last step.
@@ -270,6 +273,8 @@ impl Stage {
             fling: None,
             held: None,
             over: Fade::new(0.0, 0.0),
+            deck: Fade::new(0.0, 0.0),
+            deck_on: None,
             style,
             moving: false,
             moving_on: HashSet::new(),
@@ -363,6 +368,9 @@ impl Stage {
         let known: HashSet<WindowId> = wanted.iter().map(|(p, _)| p.window).collect();
         let deck = desktop.placements().into_iter().filter(|p| !known.contains(&p.window));
         wanted.extend(deck.map(|p| (p, Home::Deck)));
+        if let Some((place, _)) = wanted.iter().find(|(_, home)| *home == Home::Deck) {
+            self.deck_on = Some(place.output);
+        }
 
         let focused = desktop.focused();
         let mut old = std::mem::take(&mut self.actors);
@@ -434,6 +442,7 @@ impl Stage {
             // The dimming goes with the fingers, like the windows.
             self.over.snap();
         }
+        self.deck.target = f32::from(u8::from(desktop.deck_open()));
         if let Some(Swipe::Zoom(rate)) = self.fling.take() {
             self.over.fling(rate);
         }
@@ -443,6 +452,11 @@ impl Stage {
         if self.style.still {
             self.settle();
         }
+    }
+
+    /// From 0, nothing, to 1, the deck open on this monitor.
+    pub fn deck_shown(&self, output: OutputId) -> f32 {
+        if self.deck_on == Some(output) { self.deck.get() } else { 0.0 }
     }
 
     /// From 0, the normal picture, to 1, the overview.
@@ -672,6 +686,11 @@ impl Stage {
                 self.moving_on.insert(actor.output);
             }
         }
+        if self.deck.step(dt)
+            && let Some(output) = self.deck_on
+        {
+            self.moving_on.insert(output);
+        }
         moving |= !self.moving_on.is_empty();
         self.drop_faded();
         self.moving = moving;
@@ -689,6 +708,7 @@ impl Stage {
 
     fn settle(&mut self) {
         self.over.snap();
+        self.deck.snap();
         for view in self.views.values_mut() {
             view.rect = SpringRect::new(view.target);
         }
@@ -1179,6 +1199,29 @@ mod tests {
         play.act(Action::Dismiss);
         play.rest();
         play.check();
+    }
+
+    #[test]
+    fn the_deck_dims_its_monitor_in_and_out() {
+        let mut play = Play::new(2);
+        play.desktop.output_added(B, "two", IRect { x: SCREEN.w, ..SCREEN });
+        play.outputs.push(B);
+        play.act(Action::DeckMove);
+        play.rest();
+        play.act(Action::Deck);
+        play.stage.step(DT);
+        let early = play.stage.deck_shown(A);
+        assert!(early > 0.0 && early < 0.5, "it fades in: {early}");
+        assert!(play.stage.moving_on(A) && !play.stage.moving_on(B));
+        assert_eq!(play.stage.deck_shown(B), 0.0);
+        play.rest();
+        assert_eq!(play.stage.deck_shown(A), 1.0);
+        play.act(Action::Dismiss);
+        play.stage.step(DT);
+        assert!(play.stage.deck_shown(A) > 0.5, "and out");
+        play.rest();
+        assert_eq!(play.stage.deck_shown(A), 0.0);
+        assert!(!play.stage.moving_on(A));
     }
 
     #[test]

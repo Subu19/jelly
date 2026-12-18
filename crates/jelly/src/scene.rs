@@ -297,6 +297,7 @@ impl Jelly {
         for s in shown.iter().rev().filter(|s| s.home == Home::Deck) {
             self.add_window(&mut p, s);
         }
+        self.add_dim(&mut p, &output, id);
         if over > 0.0 {
             self.add_cells(&mut p, id, &shown);
         } else {
@@ -376,13 +377,17 @@ impl Jelly {
                     }
                 }
                 // A see-through app that asks for it gets frosted glass behind.
-                let wants =
-                    frosted && s.role != Role::Fullscreen && blur::wants_glass(win.surface());
-                if wants && !s.at_rest {
+                // A card always does: the cards behind it must not show
+                // through a see-through terminal.
+                let card = s.role == Role::DeckCard;
+                let wants = card
+                    || frosted && s.role != Role::Fullscreen && blur::wants_glass(win.surface());
+                if wants && (!s.at_rest || !frosted) {
                     // Glass under something moving would capture all behind
                     // it every frame; plain smoke is near free.
                     let fill = [0.06, 0.065, 0.075, 1.0];
-                    let haze = FrameLook { fill, alpha: 0.55 * alpha, ..FrameLook::default() };
+                    let thick = if card { 0.9 } else { 0.55 };
+                    let haze = FrameLook { fill, alpha: thick * alpha, ..FrameLook::default() };
                     p.frame(&win.haze, s.rect, s.radius, haze);
                 } else if wants {
                     let shape = backdrop_shape(s.rect, s.radius);
@@ -489,6 +494,20 @@ impl Jelly {
                 None
             }
         }
+    }
+
+    /// Shade over everything under the deck, so it reads as a layer above.
+    fn add_dim(&mut self, p: &mut Painter, output: &Output, id: OutputId) {
+        let shown = self.stage.deck_shown(id);
+        let Some(mode) = output.current_mode().filter(|_| shown > 0.0) else { return };
+        // Workspaces are numbered from 1, so this key is free for the deck.
+        let [dim, _] = self.cell_ids.entry((id, u8::MAX)).or_insert_with(|| [Id::new(), Id::new()]);
+        let whole = Rectangle::from_size(output.current_transform().transform_size(mode.size));
+        let version = CommitCounter::from((shown * 1000.0) as usize);
+        let dark = [0.0, 0.0, 0.0, 0.25 * shown];
+        let dim =
+            SolidColorRenderElement::new(dim.clone(), whole, version, dark, Kind::Unspecified);
+        p.scene.push(dim.into());
     }
 
     fn add_wall(&mut self, p: &mut Painter, output: &Output, id: OutputId, over: f32) {
