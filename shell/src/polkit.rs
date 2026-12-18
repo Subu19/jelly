@@ -575,7 +575,7 @@ mod tests {
         let stranger = bus.connect().build().unwrap();
         let refused = begin(&stranger, &name, "c0");
         assert!(refused.is_err(), "a stranger was let in");
-        assert!(news.try_next().is_err(), "a dialog for a stranger");
+        assert!(news.try_recv().is_err(), "a dialog for a stranger");
 
         let polkit = bus.connect().build().unwrap();
         polkit.request_name(POLKIT).unwrap();
