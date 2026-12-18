@@ -307,6 +307,7 @@ mod tests {
             class: String::new(),
             terminal: false,
             icon: None,
+            mimes: Vec::new(),
         }
     }
 

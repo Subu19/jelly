@@ -653,6 +653,7 @@ impl Model {
         }
         self.files_opens = true;
         let (requests, keeper, (w, h)) = (self.requests.clone(), self.keeper.clone(), files::SIZE);
+        let accent = self.state.accent;
         let opened = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -669,7 +670,9 @@ impl Model {
                 window_background: WindowBackgroundAppearance::Blurred,
                 ..WindowOptions::default()
             },
-            move |window, cx| cx.new(|cx| files::FilesView::new(requests, keeper, window, cx)),
+            move |window, cx| {
+                cx.new(|cx| files::FilesView::new(requests, keeper, accent, window, cx))
+            },
         );
         cx.spawn(async move |model, cx| {
             let opened = opened.await;

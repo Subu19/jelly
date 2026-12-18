@@ -1,316 +1,245 @@
-//! Files: a window of its own, on Jelly's glass. One list of the folder,
-//! a path bar above it and a status line below, like yazi's middle pane.
-//! Everything that touches the disk, sorts or filters runs off the UI
-//! thread, and the list builds only the rows on screen, so a folder of fifty
-//! thousand is as quick to move through as one of five.
+//! Files: a window of its own, on Jelly's glass. Finder's calm and
+//! Explorer's reach: a sidebar of places, a toolbar with history, a path
+//! you can click or type and a search, the folder as a grid, a details list
+//! or columns, a preview beside it and Quick Look on Space; tabs and a
+//! split. Everything that touches the disk runs off the UI thread and every
+//! view builds only what is on screen, so a folder of fifty thousand is as
+//! quick as one of five.
+
+mod chrome;
+pub mod icons;
+pub mod model;
+pub mod places;
+mod preview;
+pub mod thumbs;
+mod view;
+mod watch;
 
 use std::{
-    cmp::Ordering,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, Instant, SystemTime},
+    sync::{Arc, atomic::Ordering::Relaxed},
+    time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Datelike, Local};
+use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
-    AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*,
-    px, uniform_list,
+    Context, FocusHandle, Hsla, KeyDownEvent, Pixels, Point, ScrollStrategy,
+    UniformListScrollHandle, Window, prelude::*,
 };
 use jelly_core::desktop::Action;
 
-use crate::{
-    copies::Keeper,
-    link::Requests,
-    theme::{alarm, icon, icons, ink, lit, pressed, quiet},
+use self::{
+    icons::Theme,
+    model::{
+        AHEAD, Actions, Answer, Ask, Folder, Grid, Heard, History, JobId, Line, Mode, Selection,
+        Source, Stub, count_text, free_name, jump, letter_moves, quote, resolve,
+    },
+    places::{Dirs, ICON_SIZES, Place, Prefs, View, favourites},
+    preview::DragView,
+    watch::Watch,
 };
+use crate::{apps::AppEntry, copies::Keeper, link::Requests, theme::color};
 
 pub const APP_ID: &str = "jelly-files";
 /// Asked for on opening; the compositor floats it at a size of its own.
-pub const SIZE: (f32, f32) = (960.0, 600.0);
-const ROW: f32 = 30.0;
-/// Type-ahead starts over after this long without a key.
-const AHEAD: Duration = Duration::from_millis(1000);
+pub const SIZE: (f32, f32) = (1100.0, 680.0);
 /// Rows Page Up and Page Down move.
 const PAGE: usize = 12;
+pub const SIDEBAR: f32 = 196.0;
+pub const PREVIEW: f32 = 290.0;
+pub const ROW: f32 = 30.0;
 
+/// Which of a pane's folders an answer is for: the one shown, or in the
+/// columns view the one above it or the one chosen inside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Which {
+    Main,
+    Above,
+    Inside,
+}
+
+pub struct Pane {
+    id: u64,
+    folder: Folder,
+    history: History,
+    sel: Selection,
+    scroll: UniformListScrollHandle,
+    free: Option<u64>,
+    /// The filesystem the folder is on, for what a drop does.
+    dev: u64,
+    above: Folder,
+    inside: Folder,
+    above_scroll: UniformListScrollHandle,
+}
+
+impl Pane {
+    fn new(id: u64, dir: PathBuf) -> Pane {
+        Pane {
+            id,
+            folder: Folder::new(dir.clone()),
+            history: History::default(),
+            sel: Selection::default(),
+            scroll: UniformListScrollHandle::new(),
+            free: None,
+            dev: 0,
+            above: Folder::new(PathBuf::new()),
+            inside: Folder::new(PathBuf::new()),
+            above_scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    fn folder(&mut self, which: Which) -> &mut Folder {
+        match which {
+            Which::Main => &mut self.folder,
+            Which::Above => &mut self.above,
+            Which::Inside => &mut self.inside,
+        }
+    }
+
+    /// The paths selected, or the one under the cursor when none are.
+    fn chosen_paths(&self) -> Vec<PathBuf> {
+        let f = &self.folder;
+        if self.sel.is_empty() {
+            return f.path().into_iter().collect();
+        }
+        f.order
+            .iter()
+            .map(|&i| &f.entries[i])
+            .filter(|e| self.sel.has(&e.name))
+            .map(|e| f.dir.join(&e.name))
+            .collect()
+    }
+}
+
+struct Tab {
+    panes: Vec<Pane>,
+    active: usize,
+}
+
+/// A line being typed, and what it is for.
+enum Field {
+    Path(Line),
+    Search(Line),
+    /// A new name for the entry of this name, in place.
+    Rename(String, Line),
+}
+
+/// What covers the folder for a moment.
+enum Overlay {
+    Look,
+    Props(preview::Props),
+    Keys,
+    Clash(JobId, PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MenuOn {
+    Files,
+    Empty,
+    Place(PathBuf, bool),
+    OpenWith,
+    Sort,
+}
+
+struct Menu {
+    at: Point<Pixels>,
+    on: MenuOn,
+    hover: usize,
+}
+
+/// A rubber band being drawn over a pane: its corners in the content's own
+/// coordinates, and what was selected before it, kept with Ctrl.
+struct Band {
+    from: (f32, f32),
+    to: (f32, f32),
+    before: HashSet<String>,
+}
+
+/// What is dragged: an item of a pane, and with it the pane's selection
+/// if it is in it, worked out on dropping.
 #[derive(Clone, Debug)]
-pub struct Entry {
-    pub name: String,
-    /// The name in lower case, made once per folder for finding and sorting.
-    low: String,
-    pub dir: bool,
-    pub size: u64,
-    pub modified: Option<SystemTime>,
-    /// As the list shows them, made off the UI thread too.
-    size_text: SharedString,
-    date_text: SharedString,
+pub struct Dragged {
+    pane: u64,
+    name: String,
+    dev: u64,
+    from: PathBuf,
 }
 
-/// Everything in a folder, hidden ones too, in no order. Slow: only ever
-/// called off the UI thread.
-pub fn read(dir: &Path) -> std::io::Result<Vec<Entry>> {
-    let now = Local::now();
-    Ok(std::fs::read_dir(dir)?
-        .flatten()
-        .map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            // Follows links, so a link to a folder opens like one; a broken
-            // link is still listed.
-            let meta = std::fs::metadata(e.path()).or_else(|_| e.metadata()).ok();
-            let dir = meta.as_ref().is_some_and(|m| m.is_dir());
-            // A folder's own size is its listing's, which says nothing.
-            let size = meta.as_ref().filter(|_| !dir).map_or(0, |m| m.len());
-            let modified = meta.and_then(|m| m.modified().ok());
-            Entry {
-                low: name.to_lowercase(),
-                name,
-                dir,
-                size,
-                modified,
-                size_text: if dir { SharedString::default() } else { size_text(size).into() },
-                date_text: modified
-                    .map_or_else(SharedString::default, |m| date_text(m, now).into()),
-            }
-        })
-        .collect())
+/// A pin dragged to another place in the sidebar.
+#[derive(Clone, Debug)]
+pub struct PinDrag(PathBuf);
+
+/// A column edge being dragged in the details list.
+#[derive(Clone, Debug)]
+struct Resize(usize);
+
+/// A thumbnail: on its way, made, or there is none.
+#[derive(Clone, Debug, PartialEq)]
+enum Thumb {
+    Coming,
+    Ready(PathBuf),
+    None,
 }
 
-pub fn size_text(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let (mut size, mut unit) = (bytes as f64, 0);
-    while size >= 1000.0 && unit < UNITS.len() - 1 {
-        (size, unit) = (size / 1000.0, unit + 1);
-    }
-    match unit {
-        0 => format!("{bytes} B"),
-        _ if size < 10.0 => format!("{size:.1} {}", UNITS[unit]),
-        _ => format!("{size:.0} {}", UNITS[unit]),
-    }
-}
-
-/// This year's dates with the time, older ones with the year.
-fn date_text(time: SystemTime, now: DateTime<Local>) -> String {
-    let time: DateTime<Local> = time.into();
-    let format = if time.year() == now.year() { "%b %-d %H:%M" } else { "%b %-d %Y" };
-    time.format(format).to_string()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sort {
-    Name,
-    /// Biggest first.
-    Size,
-    /// Newest first.
-    Date,
-}
-
-impl Sort {
-    fn next(self) -> Sort {
-        match self {
-            Sort::Name => Sort::Size,
-            Sort::Size => Sort::Date,
-            Sort::Date => Sort::Name,
-        }
-    }
-
-    fn word(self) -> &'static str {
-        match self {
-            Sort::Name => "name",
-            Sort::Size => "size",
-            Sort::Date => "date",
-        }
-    }
-}
-
-/// Which entries show, in what order: folders first, hidden ones only if
-/// asked for, and only those whose names hold the filter.
-pub fn arrange(entries: &[Entry], sort: Sort, hidden: bool, filter: &str) -> Vec<usize> {
-    let filter = filter.to_lowercase();
-    let shown = |e: &Entry| (hidden || !e.name.starts_with('.')) && e.low.contains(&filter);
-    let mut order: Vec<usize> = (0..entries.len()).filter(|&i| shown(&entries[i])).collect();
-    order.sort_by(|&a, &b| {
-        let (a, b) = (&entries[a], &entries[b]);
-        let by = match sort {
-            Sort::Name => Ordering::Equal,
-            Sort::Size => b.size.cmp(&a.size),
-            Sort::Date => b.modified.cmp(&a.modified),
-        };
-        b.dir.cmp(&a.dir).then(by).then_with(|| a.low.cmp(&b.low))
-    });
-    order
-}
-
-/// Type-ahead: the first row whose name starts with what was typed, else
-/// the first that holds it anywhere.
-pub fn jump(entries: &[Entry], order: &[usize], typed: &str) -> Option<usize> {
-    let typed = typed.to_lowercase();
-    let first = |hit: &dyn Fn(&str) -> bool| order.iter().position(|&i| hit(&entries[i].low));
-    first(&|name| name.starts_with(&typed)).or_else(|| first(&|name| name.contains(&typed)))
-}
-
-/// The path bar: each folder on the way and where clicking it goes. Inside
-/// the home folder the way starts at Home.
-pub fn segments(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
-    let (first, rest) = match path.strip_prefix(home) {
-        Ok(rest) if home != Path::new("/") => (("Home".to_string(), home.to_path_buf()), rest),
-        _ => (("/".to_string(), PathBuf::from("/")), path.strip_prefix("/").unwrap_or(path)),
-    };
-    let mut here = first.1.clone();
-    let mut way = vec![first];
-    for part in rest.components() {
-        here.push(part);
-        way.push((part.as_os_str().to_string_lossy().into_owned(), here.clone()));
-    }
-    way
-}
-
-/// A path as one word for the shell.
-pub fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
-}
-
-/// Work for the background: read the folder (unless its entries come
-/// along), then sort and filter them.
-pub struct Job {
-    asked: u64,
-    dir: PathBuf,
-    entries: Option<Arc<Vec<Entry>>>,
-    sort: Sort,
-    hidden: bool,
-    filter: String,
-    /// The name to choose once done.
-    keep: Option<String>,
-}
-
-pub struct Done {
-    asked: u64,
-    entries: Result<Arc<Vec<Entry>>, String>,
-    order: Vec<usize>,
-    keep: Option<String>,
-}
-
-impl Job {
-    pub fn run(self) -> Done {
-        let entries = match self.entries {
-            Some(entries) => Ok(entries),
-            None => read(&self.dir).map(Arc::new).map_err(|error| error.to_string()),
-        };
-        let order = entries
-            .as_ref()
-            .map_or_else(|_| Vec::new(), |e| arrange(e, self.sort, self.hidden, &self.filter));
-        Done { asked: self.asked, entries, order, keep: self.keep }
-    }
-}
-
-/// What the window shows of the folder it is in. Every job carries the
-/// number it was asked under; the answer to one that a newer ask overtook,
-/// such as a slow folder left before it was read, is dropped.
-pub struct Folder {
-    pub dir: PathBuf,
-    entries: Arc<Vec<Entry>>,
-    /// Indices into `entries`, as shown.
-    order: Vec<usize>,
-    pub chosen: usize,
-    sort: Sort,
-    hidden: bool,
-    filter: String,
-    asked: u64,
-    /// A read is on its way.
-    reading: bool,
-    trouble: Option<String>,
-}
-
-impl Folder {
-    pub fn new(dir: PathBuf) -> Folder {
-        Folder {
-            dir,
-            entries: Arc::default(),
-            order: Vec::new(),
-            chosen: 0,
-            sort: Sort::Name,
-            hidden: false,
-            filter: String::new(),
-            asked: 0,
-            reading: false,
-            trouble: None,
-        }
-    }
-
-    fn job(&mut self, read: bool, keep: Option<String>) -> Job {
-        (self.asked, self.trouble) = (self.asked + 1, None);
-        self.reading = read;
-        Job {
-            asked: self.asked,
-            dir: self.dir.clone(),
-            entries: (!read).then(|| self.entries.clone()),
-            sort: self.sort,
-            hidden: self.hidden,
-            filter: self.filter.clone(),
-            keep,
-        }
-    }
-
-    /// Goes to a folder, choosing `keep` in it once it is read.
-    pub fn go(&mut self, dir: PathBuf, keep: Option<String>) -> Job {
-        (self.dir, self.entries, self.order, self.chosen) = (dir, Arc::default(), Vec::new(), 0);
-        (self.filter, self.trouble) = (String::new(), None);
-        self.job(true, keep)
-    }
-
-    /// Reads the same folder again, staying where it was.
-    pub fn reread(&mut self) -> Job {
-        self.job(true, None)
-    }
-
-    /// Sorts and filters again, keeping the same entry chosen. A read on its
-    /// way is asked again, or its answer would be dropped for this one.
-    pub fn rearrange(&mut self) -> Job {
-        let keep = self.entry().map(|e| e.name.clone());
-        self.job(self.reading, keep)
-    }
-
-    /// Takes an answer, unless a newer ask overtook it.
-    pub fn done(&mut self, done: Done) -> bool {
-        if done.asked != self.asked {
-            return false;
-        }
-        self.reading = false;
-        match done.entries {
-            Ok(entries) => self.entries = entries,
-            Err(why) => self.trouble = Some(why),
-        }
-        self.order = done.order;
-        let kept = done.keep.and_then(|name| self.row_named(&name));
-        self.chosen = kept.unwrap_or(self.chosen.min(self.order.len().saturating_sub(1)));
-        true
-    }
-
-    fn row_named(&self, name: &str) -> Option<usize> {
-        self.order.iter().position(|&i| self.entries[i].name == name)
-    }
-
-    pub fn entry(&self) -> Option<&Entry> {
-        self.order.get(self.chosen).map(|&i| &self.entries[i])
-    }
-
-    fn path(&self) -> Option<PathBuf> {
-        self.entry().map(|e| self.dir.join(&e.name))
-    }
+/// What the preview shows of a file, read off the UI thread.
+#[derive(Clone, Debug)]
+enum Peek {
+    Coming,
+    Text(Arc<str>),
+    Folder(usize),
+    Nothing,
 }
 
 pub struct FilesView {
     requests: Requests,
     keeper: Keeper,
-    home: PathBuf,
-    folder: Folder,
+    accent: Hsla,
+    dirs: Dirs,
+    mode: Mode,
+    actions: Arc<dyn Actions>,
+    prefs: Prefs,
+    places: Vec<Place>,
+    theme: Arc<Theme>,
+    apps: Arc<Vec<AppEntry>>,
+    tabs: Vec<Tab>,
+    tab: usize,
+    next_pane: u64,
+    field: Option<Field>,
+    overlay: Option<Overlay>,
+    menu: Option<Menu>,
+    band: Option<Band>,
+    /// An item was pressed, so the press is not the start of a band.
+    pressed_item: bool,
     /// Type-ahead so far, and when its last key came.
     ahead: (String, Instant),
-    /// After `/`, what is typed narrows the list.
-    filtering: bool,
-    /// A right click: where its menu hangs. It acts on the chosen row.
-    menu: Option<Point<Pixels>>,
-    scroll: UniformListScrollHandle,
+    /// Jobs running, by what they are doing.
+    jobs: HashMap<JobId, (String, u64, u64)>,
+    /// A word in the status bar for a while, and whether it is a warning.
+    note: Option<(String, bool, Instant)>,
+    thumbs: HashMap<PathBuf, Thumb>,
+    thumb_queue: Vec<PathBuf>,
+    thumbs_running: usize,
+    peek: Option<(PathBuf, Peek)>,
+    look_zoom: f32,
+    watch: Option<Watch>,
+    watched: Vec<PathBuf>,
+    /// Folders changed on disk, read again shortly.
+    stale: HashSet<PathBuf>,
+    /// Where the pointer last was, for a menu opened from the keyboard.
+    pointer: Point<Pixels>,
+    /// The content's width at the last frame, for the grid's columns.
+    last_width: f32,
+    /// A column was sized, to be remembered once the drag ends.
+    resized: bool,
+    /// `bsdtar` is there, so archives can be made and opened.
+    archiver: bool,
+    /// After a job: the name to choose once its folder is read, and
+    /// whether to start renaming it.
+    after: Option<(String, bool)>,
+    /// Hearing the watch and the engine; dropped with the window, which
+    /// lets the watch's thread end.
+    _listening: Vec<gpui::Task<()>>,
     focus: FocusHandle,
 }
 
@@ -318,35 +247,217 @@ impl FilesView {
     pub fn new(
         requests: Requests,
         keeper: Keeper,
+        accent: [u8; 3],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        let dirs = Dirs::from_env();
+        let (heard_send, mut heard) = unbounded();
+        let mut listening = Vec::new();
+        let watch = Watch::new().map(|(watch, mut changed)| {
+            listening.push(cx.spawn(async move |view, cx| {
+                while let Some(dir) = changed.next().await {
+                    let alive = view.update(cx, |view, cx| view.changed_on_disk(dir, cx));
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }));
+            watch
+        });
+        listening.push(cx.spawn(async move |view, cx| {
+            while let Some(heard) = heard.next().await {
+                if view.update(cx, |view, cx| view.heard(heard, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
         let mut view = FilesView {
             requests,
             keeper,
-            folder: Folder::new(home.clone()),
-            home: home.clone(),
-            ahead: (String::new(), Instant::now()),
-            filtering: false,
+            accent: color(accent),
+            prefs: Prefs::default(),
+            places: Vec::new(),
+            theme: Arc::default(),
+            apps: Arc::default(),
+            mode: Mode::Browse,
+            actions: Arc::new(Stub::new(heard_send)),
+            tabs: Vec::new(),
+            tab: 0,
+            next_pane: 0,
+            field: None,
+            overlay: None,
             menu: None,
-            scroll: UniformListScrollHandle::new(),
+            band: None,
+            pressed_item: false,
+            ahead: (String::new(), Instant::now()),
+            jobs: HashMap::new(),
+            note: None,
+            thumbs: HashMap::new(),
+            thumb_queue: Vec::new(),
+            thumbs_running: 0,
+            peek: None,
+            look_zoom: 1.0,
+            watch,
+            watched: Vec::new(),
+            stale: HashSet::new(),
+            pointer: Point::default(),
+            last_width: SIZE.0 - SIDEBAR - 24.0,
+            resized: false,
+            archiver: false,
+            after: None,
+            _listening: listening,
             focus,
+            dirs: dirs.clone(),
         };
-        view.go(home, None, window, cx);
+        view.load_everything(cx);
+        view.new_tab(dirs.home.clone(), window, cx);
         view
     }
 
-    /// Sends the job to the background; the answer comes back here.
-    fn ask(&mut self, job: Job, cx: &mut Context<Self>) {
-        let work = cx.background_executor().spawn(async move { job.run() });
+    /// The places, the icon theme, the apps and what was remembered, all
+    /// read in the background; the window shows at once without them.
+    fn load_everything(&mut self, cx: &mut Context<Self>) {
+        let dirs = self.dirs.clone();
+        let work = cx.background_executor().spawn(async move {
+            let prefs = Prefs::load(&dirs.prefs());
+            let places = favourites(&dirs.config, &dirs.home);
+            let theme = Theme::load(&share_dirs(&dirs));
+            let apps = crate::apps::load();
+            let paths = std::env::var_os("PATH").unwrap_or_default();
+            let archiver = std::env::split_paths(&paths).any(|d| d.join("bsdtar").exists());
+            (prefs, places, theme, apps, archiver)
+        });
         cx.spawn(async move |view, cx| {
-            let done = work.await;
+            let (prefs, places, theme, apps, archiver) = work.await;
             let _ = view.update(cx, |view, cx| {
-                if view.folder.done(done) {
-                    view.scroll.scroll_to_item(view.folder.chosen, ScrollStrategy::Nearest);
+                let changed = prefs.hidden != view.prefs.hidden
+                    || prefs.sort != view.prefs.sort
+                    || prefs.rev != view.prefs.rev;
+                (view.prefs, view.archiver) = (prefs, archiver);
+                (view.places, view.theme, view.apps) = (places, Arc::new(theme), Arc::new(apps));
+                if changed {
+                    view.rearrange_all(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_prefs(&self, cx: &mut Context<Self>) {
+        let (prefs, file) = (self.prefs.clone(), self.dirs.prefs());
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = prefs.save(&file) {
+                    log::warn!("could not remember the Files settings: {error}");
+                }
+            })
+            .detach();
+    }
+
+    // Panes and tabs.
+
+    fn pane(&self) -> &Pane {
+        let tab = &self.tabs[self.tab];
+        &tab.panes[tab.active]
+    }
+
+    fn pane_mut(&mut self) -> &mut Pane {
+        let tab = &mut self.tabs[self.tab];
+        &mut tab.panes[tab.active]
+    }
+
+    fn pane_by_id(&mut self, id: u64) -> Option<&mut Pane> {
+        self.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()).find(|p| p.id == id)
+    }
+
+    fn make_pane(&mut self, dir: PathBuf, cx: &mut Context<Self>) -> Pane {
+        self.next_pane += 1;
+        let mut pane = Pane::new(self.next_pane, dir.clone());
+        (pane.folder.sort, pane.folder.rev, pane.folder.hidden) =
+            (self.prefs.sort, self.prefs.rev, self.prefs.hidden);
+        let job = pane.folder.go(dir, None);
+        self.ask(pane.id, Which::Main, job, cx);
+        pane
+    }
+
+    fn new_tab(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.make_pane(dir, cx);
+        self.tabs.insert((self.tab + 1).min(self.tabs.len()), Tab { panes: vec![pane], active: 0 });
+        self.tab = (self.tab + 1).min(self.tabs.len() - 1);
+        if self.tabs.len() == 1 {
+            self.tab = 0;
+        }
+        self.went(window, cx);
+    }
+
+    fn close_tab(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() == 1 {
+            return window.remove_window();
+        }
+        for pane in &mut self.tabs[at].panes {
+            pane.folder.end_search();
+        }
+        self.tabs.remove(at);
+        self.tab = self.tab.min(self.tabs.len() - 1);
+        self.went(window, cx);
+    }
+
+    /// F3: a second pane beside the first, in the same folder, or back to one.
+    fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[self.tab].panes.len() == 2 {
+            let tab = &mut self.tabs[self.tab];
+            let keep = tab.panes.remove(tab.active);
+            tab.panes = vec![keep];
+            tab.active = 0;
+        } else {
+            let dir = self.pane().folder.dir.clone();
+            let pane = self.make_pane(dir, cx);
+            let tab = &mut self.tabs[self.tab];
+            tab.panes.push(pane);
+            tab.active = 1;
+        }
+        self.went(window, cx);
+    }
+
+    /// The other pane's folder, where copying and moving go by default.
+    fn other_dir(&self) -> Option<PathBuf> {
+        let tab = &self.tabs[self.tab];
+        (tab.panes.len() == 2).then(|| tab.panes[1 - tab.active].folder.dir.clone())
+    }
+
+    // Asking the background.
+
+    /// Sends a folder job to the background; the answer comes back to the
+    /// pane that asked, if it is still there.
+    fn ask(&mut self, pane: u64, which: Which, job: model::Job, cx: &mut Context<Self>) {
+        let work = cx.background_executor().spawn(async move {
+            let dir_dev = job_dir_dev(&job);
+            (job.run(), dir_dev)
+        });
+        cx.spawn(async move |view, cx| {
+            let (done, dev) = work.await;
+            let _ = view.update(cx, |view, cx| {
+                let cols = view.cols();
+                let Some(p) = view.pane_by_id(pane) else { return };
+                if p.folder(which).done(done) {
+                    if which == Which::Main {
+                        p.dev = dev.unwrap_or(p.dev);
+                        if !p.sel.is_empty() {
+                            let f = &p.folder;
+                            let shown: HashSet<&str> =
+                                f.order.iter().map(|&i| f.entries[i].name.as_str()).collect();
+                            p.sel.keep_only(|name| shown.contains(name));
+                        }
+                        let row = p.folder.chosen / cols;
+                        p.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                        view.choose_after(pane, cx);
+                    } else if which == Which::Above {
+                        p.above_scroll.scroll_to_item(p.above.chosen, ScrollStrategy::Center);
+                    }
                     cx.notify();
                 }
             });
@@ -355,6 +466,41 @@ impl FilesView {
         cx.notify();
     }
 
+    /// The list row an item is on: in the grid, rows hold several.
+    fn scroll_row(&self, item: usize) -> usize {
+        item / self.cols()
+    }
+
+    /// Items on a row: the grid's columns, else one.
+    fn cols(&self) -> usize {
+        match self.prefs.view {
+            View::Grid => self.grid(self.last_width).cols,
+            _ => 1,
+        }
+    }
+
+    fn rearrange_all(&mut self, cx: &mut Context<Self>) {
+        let (sort, rev, hidden) = (self.prefs.sort, self.prefs.rev, self.prefs.hidden);
+        let mut jobs = Vec::new();
+        for pane in self.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
+            let id = pane.id;
+            for which in [Which::Main, Which::Above, Which::Inside] {
+                let folder = pane.folder(which);
+                if folder.dir.as_os_str().is_empty() {
+                    continue;
+                }
+                (folder.sort, folder.rev, folder.hidden) = (sort, rev, hidden);
+                jobs.push((id, which, folder.rearrange()));
+            }
+        }
+        for (pane, which, job) in jobs {
+            self.ask(pane, which, job, cx);
+        }
+    }
+
+    // Going places.
+
+    /// Goes somewhere in the active pane, remembering where it was.
     fn go(
         &mut self,
         dir: PathBuf,
@@ -362,414 +508,1061 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
-        window.set_window_title(&name);
-        (self.ahead.0, self.filtering, self.menu) = (String::new(), false, None);
-        let job = self.folder.go(dir, keep);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.ask(job, cx);
+        self.go_source(dir, Source::Dir, keep, window, cx);
     }
 
-    fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(parent) = self.folder.dir.parent().map(Path::to_path_buf) else { return };
-        // Coming back up, the folder just left is chosen.
-        let left = self.folder.dir.file_name().map(|n| n.to_string_lossy().into_owned());
-        self.go(parent, left, window, cx);
+    fn go_source(
+        &mut self,
+        dir: PathBuf,
+        source: Source,
+        keep: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.pane_mut();
+        let here = pane.folder.dir.clone();
+        if here != dir || pane.folder.source != source {
+            pane.history.visit(here);
+        }
+        self.jump_to(dir, source, keep, window, cx);
     }
 
-    fn choose(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.folder.chosen = row.min(self.folder.order.len().saturating_sub(1));
-        self.scroll.scroll_to_item(self.folder.chosen, ScrollStrategy::Nearest);
+    /// Goes without touching history: what back and forward use.
+    fn jump_to(
+        &mut self,
+        dir: PathBuf,
+        source: Source,
+        keep: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.field, self.menu, self.band) = (None, None, None);
+        self.ahead.0.clear();
+        let pane = self.pane_mut();
+        pane.sel.clear();
+        pane.free = None;
+        let job = pane.folder.go_to(dir, source, keep);
+        pane.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        let id = pane.id;
+        self.ask(id, Which::Main, job, cx);
+        self.went(window, cx);
+    }
+
+    /// After going anywhere: the title, the free space and the watch.
+    fn went(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = &self.pane().folder;
+        let title = if folder.recent() {
+            "Recent".to_string()
+        } else {
+            folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
+        };
+        window.set_window_title(&title);
+        let (dir, id) = (folder.dir.clone(), self.pane().id);
+        let work = cx.background_executor().spawn(async move { places::free_space(&dir) });
+        cx.spawn(async move |view, cx| {
+            let free = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(pane) = view.pane_by_id(id) {
+                    pane.free = free;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.rewatch(cx);
         cx.notify();
     }
 
-    /// A folder opens in place; a file is handed to `activate`.
-    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(entry), Some(path)) = (self.folder.entry(), self.folder.path()) else { return };
-        if entry.dir {
-            self.go(path, None, window, cx);
-        } else {
-            self.activate(&path);
+    fn rewatch(&mut self, cx: &mut Context<Self>) {
+        let mut dirs: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes.iter())
+            .filter(|p| p.folder.source == Source::Dir)
+            .map(|p| p.folder.dir.clone())
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        if dirs == self.watched {
+            return;
         }
-    }
-
-    /// What opening a file does. A picker would hand the path back here.
-    fn activate(&self, path: &Path) {
-        self.requests.act(Action::Spawn(format!("xdg-open {}", quote(path))));
-    }
-
-    fn terminal_here(&mut self) {
-        let Some(path) = self.folder.path() else { return };
-        let dir = if self.folder.entry().is_some_and(|e| e.dir) { &path } else { &self.folder.dir };
-        self.requests.act(Action::Spawn(format!("cd {} && $JELLY_TERMINAL", quote(dir))));
-    }
-
-    fn copy_path(&mut self) {
-        if let Some(path) = self.folder.path() {
-            self.keeper.keep(crate::copies::Copy::Text(path.to_string_lossy().into()));
+        if let Some(watch) = &self.watch {
+            cx.background_executor().spawn(async move {}).detach();
+            let set = watch.setter(dirs.clone());
+            cx.background_executor().spawn(async move { set() }).detach();
         }
+        self.watched = dirs;
     }
 
-    /// Off the UI thread. The trash keeps it, so it can be put back; when
-    /// that fails the window says so, and nothing is ever deleted instead.
-    fn trash(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.folder.path() else { return };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let dir = self.folder.dir.clone();
-        let work = cx.background_executor().spawn(async move {
-            let output = std::process::Command::new("gio").arg("trash").arg(&path).output();
-            match output {
-                Ok(output) if output.status.success() => Ok(()),
-                Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
-                Err(error) => Err(format!("gio: {error}")),
-            }
-        });
+    /// Another program changed a folder shown: read it again in a moment,
+    /// once, however many changes come meanwhile.
+    fn changed_on_disk(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if !self.stale.insert(dir) || self.stale.len() > 1 {
+            return;
+        }
         cx.spawn(async move |view, cx| {
-            let trashed = work.await;
+            cx.background_executor().timer(Duration::from_millis(300)).await;
             let _ = view.update(cx, |view, cx| {
-                match trashed {
-                    Err(why) => {
-                        view.folder.trouble =
-                            Some(format!("{name} stays: not moved to the trash. {why}"));
-                    }
-                    Ok(()) if view.folder.dir == dir => {
-                        let job = view.folder.reread();
-                        view.ask(job, cx);
-                    }
-                    Ok(()) => {}
+                let stale = std::mem::take(&mut view.stale);
+                for dir in stale {
+                    view.reread(&dir, cx);
                 }
-                cx.notify();
             });
         })
         .detach();
     }
 
-    fn rearrange(&mut self, cx: &mut Context<Self>) {
-        let job = self.folder.rearrange();
-        self.ask(job, cx);
+    /// Reads every pane showing `dir` again.
+    fn reread(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let mut jobs = Vec::new();
+        for pane in self.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
+            let id = pane.id;
+            for which in [Which::Main, Which::Above, Which::Inside] {
+                let folder = pane.folder(which);
+                if folder.dir == dir && folder.search.is_none() && !folder.recent() {
+                    jobs.push((id, which, folder.reread()));
+                }
+            }
+        }
+        for (pane, which, job) in jobs {
+            self.ask(pane, which, job, cx);
+        }
     }
 
-    fn set_filter(&mut self, filter: String, cx: &mut Context<Self>) {
-        self.folder.filter = filter;
-        self.folder.chosen = 0;
-        let job = self.folder.job(self.folder.reading, None);
-        self.ask(job, cx);
+    fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = &self.pane().folder;
+        if folder.search.is_some() {
+            return self.end_search(cx);
+        }
+        if folder.recent() {
+            return self.go(self.dirs.home.clone(), None, window, cx);
+        }
+        let Some(parent) = folder.dir.parent().map(Path::to_path_buf) else { return };
+        // Coming back up, the folder just left is chosen.
+        let left = folder.dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.go(parent, left, window, cx);
     }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.pane().folder.dir.clone();
+        if let Some(to) = self.pane_mut().history.back(here) {
+            self.jump_to(to, Source::Dir, None, window, cx);
+        }
+    }
+
+    fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.pane().folder.dir.clone();
+        if let Some(to) = self.pane_mut().history.forward(here) {
+            self.jump_to(to, Source::Dir, None, window, cx);
+        }
+    }
+
+    fn recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.dirs.recent();
+        self.go_source(PathBuf::from("/"), Source::Recent(list), None, window, cx);
+    }
+
+    // The cursor and the selection.
+
+    fn count(&self) -> usize {
+        self.pane().folder.order.len()
+    }
+
+    /// Moves the cursor; with Shift the selection follows as a range, with
+    /// Ctrl it stays as it is, else it is only the new one.
+    fn choose(&mut self, row: usize, shift: bool, ctrl: bool, cx: &mut Context<Self>) {
+        let count = self.count();
+        if count == 0 {
+            return;
+        }
+        let row = row.min(count - 1);
+        let scroll_row = self.scroll_row(row);
+        let pane = self.pane_mut();
+        pane.folder.chosen = row;
+        let folder = &pane.folder;
+        if shift {
+            pane.sel.range(row, ctrl, count, |r| folder.at(r).name.as_str());
+        } else if !ctrl {
+            pane.sel.only(row, &folder.at(row).name);
+        }
+        pane.scroll.scroll_to_item(scroll_row, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let pane = self.pane_mut();
+        let folder = &pane.folder;
+        pane.sel.all(folder.order.iter().map(|&i| folder.entries[i].name.as_str()));
+        cx.notify();
+    }
+
+    /// The press of an item: select as the modifiers say.
+    fn press_item(
+        &mut self,
+        pane: usize,
+        row: usize,
+        ctrl: bool,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.pressed_item = true;
+        self.menu = None;
+        self.focus_pane(pane);
+        if let Some(Field::Rename(..)) = &self.field {
+            self.commit_rename(cx);
+        }
+        let count = self.count();
+        let selected = {
+            let p = self.pane();
+            p.sel.has(&p.folder.at(row).name)
+        };
+        if shift || ctrl {
+            let p = self.pane_mut();
+            p.folder.chosen = row;
+            let folder = &p.folder;
+            if shift {
+                p.sel.range(row, ctrl, count, |r| folder.at(r).name.as_str());
+            } else {
+                p.sel.toggle(row, &folder.at(row).name);
+            }
+            cx.notify();
+        } else if !selected {
+            self.choose(row, false, false, cx);
+        } else {
+            self.pane_mut().folder.chosen = row;
+            cx.notify();
+        }
+    }
+
+    fn focus_pane(&mut self, at: usize) {
+        let tab = &mut self.tabs[self.tab];
+        if at < tab.panes.len() {
+            tab.active = at;
+        }
+    }
+
+    // Opening.
+
+    /// A folder opens in place; a file opens in its app.
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = self.pane();
+        let Some(entry) = pane.folder.entry() else { return };
+        let path = pane.folder.dir.join(&entry.name);
+        if entry.dir {
+            self.go(path, None, window, cx);
+        } else {
+            let paths = pane.chosen_paths();
+            for path in paths.iter().filter(|p| !self.is_dir_shown(p)) {
+                self.activate(path);
+            }
+        }
+    }
+
+    fn is_dir_shown(&self, path: &Path) -> bool {
+        let f = &self.pane().folder;
+        f.order.iter().map(|&i| &f.entries[i]).any(|e| e.dir && f.dir.join(&e.name) == path)
+    }
+
+    /// What opening a file does. A file chooser hands the path back here.
+    fn activate(&self, path: &Path) {
+        if self.mode == Mode::Browse {
+            self.requests.act(Action::Spawn(format!("xdg-open {}", quote(path))));
+        }
+    }
+
+    fn open_with(&self, app: &AppEntry, paths: &[PathBuf]) {
+        let files: Vec<String> = paths.iter().map(|p| quote(p)).collect();
+        let command = format!("{} {}", app.command, files.join(" "));
+        let command = if app.terminal { format!("$JELLY_TERMINAL -e {command}") } else { command };
+        self.requests.act(Action::Spawn(command));
+    }
+
+    /// Apps whose desktop file says they open this kind of file.
+    fn apps_for(&self, path: &Path) -> Vec<AppEntry> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mime = icons::mime(&name, false);
+        let mut apps: Vec<AppEntry> = self
+            .apps
+            .iter()
+            .filter(|app| !mime.is_empty() && app.mimes.iter().any(|m| m == mime))
+            .cloned()
+            .collect();
+        apps.truncate(12);
+        apps
+    }
+
+    fn terminal_here(&mut self) {
+        let pane = self.pane();
+        let dir = match pane.folder.entry() {
+            Some(e) if e.dir && pane.sel.len() == 1 => pane.folder.dir.join(&e.name),
+            _ => pane.folder.dir.clone(),
+        };
+        self.requests.act(Action::Spawn(format!("cd {} && $JELLY_TERMINAL", quote(&dir))));
+    }
+
+    fn copy_path(&mut self) {
+        let paths = self.pane().chosen_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let text: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        self.keeper.keep(crate::copies::Copy::Text(text.join("\n")));
+        self.say(format!("Copied the path of {}", count_text(paths.len())), false);
+    }
+
+    // The engine.
+
+    fn start(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        let what = match &ask {
+            Ask::Clip { paths, cut: false } => format!("Copied {}", count_text(paths.len())),
+            Ask::Clip { paths, cut: true } => format!("Cut {}", count_text(paths.len())),
+            Ask::Paste { .. } => "Pasting".into(),
+            Ask::Transfer { paths, copy: true, .. } => {
+                format!("Copying {}", count_text(paths.len()))
+            }
+            Ask::Transfer { paths, .. } => format!("Moving {}", count_text(paths.len())),
+            Ask::Trash { paths } => format!("Moving {} to the trash", count_text(paths.len())),
+            Ask::Rename { .. } => "Renaming".into(),
+            Ask::NewFolder { .. } | Ask::NewFile { .. } => "Making it".into(),
+            Ask::Undo => "Undoing".into(),
+            Ask::Mount { .. } => "Mounting".into(),
+            Ask::Eject { .. } => "Ejecting".into(),
+        };
+        let job = self.actions.start(ask);
+        self.jobs.insert(job, (what, 0, 0));
+        cx.notify();
+    }
+
+    fn heard(&mut self, heard: Heard, cx: &mut Context<Self>) {
+        match heard {
+            Heard::Progress { job, what, done, total } => {
+                self.jobs.insert(job, (what, done, total));
+            }
+            Heard::Clash { job, path } => self.overlay = Some(Overlay::Clash(job, path)),
+            Heard::Ended { job, result, changed } => {
+                self.jobs.remove(&job);
+                match result {
+                    Ok(said) => self.say(said, false),
+                    Err(why) => {
+                        self.after = None;
+                        self.say(why, true)
+                    }
+                }
+                for dir in changed {
+                    self.reread(&dir, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        if let Some(Overlay::Clash(job, _)) = self.overlay.take() {
+            self.actions.answer(job, answer);
+        }
+        cx.notify();
+    }
+
+    /// A job made or renamed something: once the active pane has read it,
+    /// it is chosen, and a new one is named at once.
+    fn choose_after(&mut self, pane: u64, cx: &mut Context<Self>) {
+        if self.pane().id != pane {
+            return;
+        }
+        let Some((name, rename)) = self.after.clone() else { return };
+        let Some(row) = self.pane().folder.row_named(&name) else { return };
+        self.after = None;
+        self.choose(row, false, false, cx);
+        if rename {
+            self.start_rename(cx);
+            // A new one's name is typed over; Enter on nothing keeps it.
+            if let Some(Field::Rename(_, line)) = &mut self.field {
+                *line = Line::default();
+            }
+        }
+    }
+
+    fn say(&mut self, words: String, warn: bool) {
+        self.note = Some((words, warn, Instant::now()));
+    }
+
+    fn trash(&mut self, cx: &mut Context<Self>) {
+        let paths = self.pane().chosen_paths();
+        if !paths.is_empty() && !self.pane().folder.recent() {
+            self.start(Ask::Trash { paths }, cx);
+        }
+    }
+
+    fn clip(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let paths = self.pane().chosen_paths();
+        if !paths.is_empty() {
+            self.start(Ask::Clip { paths, cut }, cx);
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let into = self.pane().folder.dir.clone();
+        self.start(Ask::Paste { into }, cx);
+    }
+
+    /// F5 and F6 in a split: the selection to the other pane.
+    fn to_other(&mut self, copy: bool, cx: &mut Context<Self>) {
+        let (Some(into), paths) = (self.other_dir(), self.pane().chosen_paths()) else { return };
+        if !paths.is_empty() {
+            self.start(Ask::Transfer { paths, into, copy }, cx);
+        }
+    }
+
+    /// A drop: Ctrl copies, Shift moves; else within one filesystem it
+    /// moves and across them it copies, as everywhere else.
+    /// Where the target's filesystem is not known yet, it is looked up
+    /// off the UI thread first.
+    fn drop_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        from_dev: Option<u64>,
+        into: PathBuf,
+        into_dev: Option<u64>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let held = window.modifiers();
+        let paths: Vec<PathBuf> =
+            paths.into_iter().filter(|p| *p != into && p.parent() != Some(&into)).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (ctrl, shift) = (held.control, held.shift);
+        if let Some(into_dev) = into_dev {
+            let copy = drop_copies(ctrl, shift, from_dev, into_dev);
+            return self.start(Ask::Transfer { paths, into, copy }, cx);
+        }
+        let target = into.clone();
+        let work = cx.background_executor().spawn(async move {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(target).map_or(0, |m| m.dev())
+        });
+        cx.spawn(async move |view, cx| {
+            let into_dev = work.await;
+            let _ = view.update(cx, |view, cx| {
+                let copy = drop_copies(ctrl, shift, from_dev, into_dev);
+                view.start(Ask::Transfer { paths, into, copy }, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn new_folder(&mut self, file: bool, cx: &mut Context<Self>) {
+        let folder = &self.pane().folder;
+        if folder.search.is_some() || folder.recent() {
+            return;
+        }
+        let names: HashSet<&str> = folder.entries.iter().map(|e| e.name.as_str()).collect();
+        let base = if file { "New file.txt" } else { "New folder" };
+        let name = free_name(base, |n| names.contains(n));
+        let path = folder.dir.join(&name);
+        self.start(if file { Ask::NewFile { path } } else { Ask::NewFolder { path } }, cx);
+        // Once it is there, it is chosen with its name ready to type over.
+        self.after = Some((name, true));
+    }
+
+    fn start_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.pane().folder.entry() else { return };
+        if self.pane().folder.recent() {
+            return;
+        }
+        let name = entry.name.clone();
+        let mut line = Line::new(entry.shown());
+        // The name without its ending is what one usually changes.
+        let stem = line.text.rfind('.').filter(|&at| at > 0 && !entry.dir);
+        line.cursor = stem.map_or(line.text.chars().count(), |at| line.text[..at].chars().count());
+        self.field = Some(Field::Rename(name, line));
+        cx.notify();
+    }
+
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(Field::Rename(name, line)) = self.field.take() else { return };
+        let path = self.pane().folder.dir.join(&name);
+        let new = line.text.trim().to_string();
+        if !new.is_empty() && Some(new.as_str()) != path.file_name().and_then(|n| n.to_str()) {
+            self.after = Some((new.clone(), false));
+            self.start(Ask::Rename { path, name: new }, cx);
+        }
+        cx.notify();
+    }
+
+    // Searching.
+
+    fn set_filter(&mut self, filter: String, cx: &mut Context<Self>) {
+        let pane = self.pane_mut();
+        if pane.folder.search.is_some() {
+            return;
+        }
+        pane.folder.filter = filter;
+        pane.folder.chosen = 0;
+        let job = pane.folder.job(pane.folder.reading, None);
+        let id = pane.id;
+        self.ask(id, Which::Main, job, cx);
+    }
+
+    /// Looks through every folder below for the query, results coming in
+    /// as they are found.
+    fn search_below(&mut self, query: String, cx: &mut Context<Self>) {
+        if query.is_empty() || self.pane().folder.recent() {
+            return;
+        }
+        let pane = self.pane_mut();
+        pane.sel.clear();
+        let search = pane.folder.search(query);
+        let id = pane.id;
+        let (send, mut found) = unbounded();
+        cx.background_executor()
+            .spawn(async move {
+                search.run(|asked, batch, last| {
+                    let _ = send.unbounded_send((asked, batch, last));
+                });
+            })
+            .detach();
+        cx.spawn(async move |view, cx| {
+            while let Some((asked, batch, last)) = found.next().await {
+                let alive = view.update(cx, |view, cx| {
+                    let Some(pane) = view.pane_by_id(id) else { return };
+                    if let Some(job) = pane.folder.found(asked, batch, last) {
+                        view.ask(id, Which::Main, job, cx);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn end_search(&mut self, cx: &mut Context<Self>) {
+        let pane = self.pane_mut();
+        if pane.folder.end_search() {
+            let job = pane.folder.go(pane.folder.dir.clone(), None);
+            let id = pane.id;
+            self.ask(id, Which::Main, job, cx);
+        }
+        if let Some(Field::Search(_)) = self.field {
+            self.field = None;
+        }
+        self.set_filter(String::new(), cx);
+    }
+
+    // Prefs.
+
+    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.prefs.view = view;
+        self.save_prefs(cx);
+        let row = self.scroll_row(self.pane().folder.chosen);
+        self.pane().scroll.scroll_to_item(row, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    fn zoom(&mut self, bigger: bool, cx: &mut Context<Self>) {
+        let at = ICON_SIZES.iter().position(|&s| s >= self.prefs.icon).unwrap_or(1);
+        let at = if bigger { (at + 1).min(ICON_SIZES.len() - 1) } else { at.saturating_sub(1) };
+        if ICON_SIZES[at] != self.prefs.icon {
+            self.prefs.icon = ICON_SIZES[at];
+            self.save_prefs(cx);
+            cx.notify();
+        }
+    }
+
+    fn set_sort(&mut self, sort: model::Sort, cx: &mut Context<Self>) {
+        if self.prefs.sort == sort {
+            self.prefs.rev = !self.prefs.rev;
+        } else {
+            (self.prefs.sort, self.prefs.rev) = (sort, false);
+        }
+        self.save_prefs(cx);
+        self.rearrange_all(cx);
+    }
+
+    fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        self.prefs.hidden = !self.prefs.hidden;
+        self.save_prefs(cx);
+        self.rearrange_all(cx);
+    }
+
+    fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        self.prefs.preview = !self.prefs.preview;
+        self.save_prefs(cx);
+        cx.notify();
+    }
+
+    fn pin(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.prefs.pins.contains(&path) {
+            self.prefs.pins.push(path);
+            self.save_prefs(cx);
+            cx.notify();
+        }
+    }
+
+    fn unpin(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.prefs.pins.retain(|p| p != path);
+        self.save_prefs(cx);
+        cx.notify();
+    }
+
+    /// Dragging a pin onto another puts it there.
+    fn move_pin(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let pins = &mut self.prefs.pins;
+        let (Some(a), Some(b)) =
+            (pins.iter().position(|p| p == from), pins.iter().position(|p| p == to))
+        else {
+            return;
+        };
+        let pin = pins.remove(a);
+        pins.insert(b, pin);
+        self.save_prefs(cx);
+        cx.notify();
+    }
+
+    // Keys.
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let (key, held) = (stroke.key.as_str(), stroke.modifiers);
+        let ctrl = held.control;
         let plain = !held.control && !held.alt && !held.platform;
         let typed = stroke
             .key_char
             .as_deref()
             .filter(|c| plain && !c.is_empty() && !c.chars().any(char::is_control));
-        self.menu = None;
-        if self.filtering {
-            match key {
-                "escape" => {
-                    self.filtering = false;
-                    return self.set_filter(String::new(), cx);
+        if self.menu.is_some() {
+            return self.menu_key(key, window, cx);
+        }
+        if self.field.is_some() {
+            return self.field_key(key, ctrl, typed, window, cx);
+        }
+        if let Some(overlay) = &self.overlay {
+            match overlay {
+                Overlay::Look => return self.look_key(key, ctrl, window, cx),
+                Overlay::Clash(..) => {
+                    let answer = match key {
+                        "r" => Answer::Replace,
+                        "s" => Answer::Skip,
+                        "k" | "enter" => Answer::KeepBoth,
+                        "escape" => Answer::Cancel,
+                        _ => return,
+                    };
+                    return self.answer(answer, cx);
                 }
-                "enter" => {
-                    self.filtering = false;
+                _ if key == "escape" || key == "enter" || typed == Some("?") => {
+                    self.close_overlay();
                     return cx.notify();
                 }
-                "backspace" => {
-                    let mut filter = self.folder.filter.clone();
-                    filter.pop();
-                    return self.set_filter(filter, cx);
-                }
-                _ => {
-                    if let Some(typed) = typed {
-                        let filter = self.folder.filter.clone() + typed;
-                        return self.set_filter(filter, cx);
-                    }
-                }
+                _ => return,
             }
         }
-        let count = self.folder.order.len();
-        let at = self.folder.chosen;
-        // Plain h, j, k and l move, unless a type-ahead is going: then they
-        // are letters. Capitals always start one.
-        let ahead = !self.ahead.0.is_empty() && self.ahead.1.elapsed() < AHEAD;
-        let moves = plain && !held.shift && !ahead;
+        let count = self.count();
+        let at = self.pane().folder.chosen;
+        let ahead_going = !self.ahead.0.is_empty() && self.ahead.1.elapsed() < AHEAD;
+        let grid = self.prefs.view == View::Grid;
+        let cols = if grid { self.grid(self.last_width).cols } else { 1 };
+        let shift = held.shift;
+        let step = |dx: isize, dy: isize| -> usize {
+            if grid {
+                Grid { cols, cell_w: 1.0, cell_h: 1.0 }.step(at, count, dx, dy)
+            } else {
+                (at as isize + dy).clamp(0, count.saturating_sub(1) as isize) as usize
+            }
+        };
+        let moves =
+            |letter: &str| typed == Some(letter) && letter_moves(letter, shift, ahead_going);
         match key {
-            "h" if held.control => {
-                self.folder.hidden = !self.folder.hidden;
-                self.rearrange(cx);
+            // The window, tabs and panes.
+            "t" if ctrl => self.new_tab(self.pane().folder.dir.clone(), window, cx),
+            "w" if ctrl => self.close_tab(self.tab, window, cx),
+            "tab" if ctrl => {
+                let n = self.tabs.len();
+                self.tab = if shift { (self.tab + n - 1) % n } else { (self.tab + 1) % n };
+                self.went(window, cx);
             }
-            "s" if held.control => {
-                self.folder.sort = self.folder.sort.next();
-                self.rearrange(cx);
+            "tab" if !ctrl && self.tabs[self.tab].panes.len() == 2 => {
+                let tab = &mut self.tabs[self.tab];
+                tab.active = 1 - tab.active;
+                self.went(window, cx);
             }
-            "c" if held.control => self.copy_path(),
-            "t" if held.control => self.terminal_here(),
-            _ if !plain => return,
-            "down" => self.choose(at + 1, cx),
-            "j" if moves => self.choose(at + 1, cx),
-            "up" => self.choose(at.saturating_sub(1), cx),
-            "k" if moves => self.choose(at.saturating_sub(1), cx),
-            "pagedown" => self.choose(at + PAGE, cx),
-            "pageup" => self.choose(at.saturating_sub(PAGE), cx),
-            "end" => self.choose(count.saturating_sub(1), cx),
-            "enter" | "right" => self.open(window, cx),
-            "l" if moves => self.open(window, cx),
-            "backspace" | "left" => self.up(window, cx),
-            "h" if moves => self.up(window, cx),
-            "home" => self.go(self.home.clone(), None, window, cx),
+            "n" if ctrl && shift => self.new_folder(false, cx),
+            // Files is one window; a new one is a new tab in it.
+            "n" if ctrl => self.new_tab(self.pane().folder.dir.clone(), window, cx),
+            "f3" => self.toggle_split(window, cx),
+            "f5" if self.other_dir().is_some() => self.to_other(true, cx),
+            "f6" if self.other_dir().is_some() => self.to_other(false, cx),
+            "f5" | "r" if key == "f5" || ctrl => {
+                let dir = self.pane().folder.dir.clone();
+                self.reread(&dir, cx);
+            }
+            // Views.
+            "1" if ctrl => self.set_view(View::Grid, cx),
+            "2" if ctrl => self.set_view(View::List, cx),
+            "3" if ctrl => self.set_view(View::Columns, cx),
+            "=" | "+" if ctrl => self.zoom(true, cx),
+            "-" if ctrl => self.zoom(false, cx),
+            "h" if ctrl => self.toggle_hidden(cx),
+            "i" if ctrl => self.toggle_preview(cx),
+            "l" if ctrl => self.start_path(cx),
+            "f" if ctrl => self.start_search(cx),
+            "a" if ctrl => self.select_all(cx),
+            // Files.
+            "c" if ctrl && shift => self.copy_path(),
+            "c" if ctrl => self.clip(false, cx),
+            "x" if ctrl => self.clip(true, cx),
+            "v" if ctrl => self.paste(cx),
+            "z" if ctrl => self.start(Ask::Undo, cx),
+            "f2" => self.start_rename(cx),
             "delete" => self.trash(cx),
-            "escape" if !self.folder.filter.is_empty() => self.set_filter(String::new(), cx),
-            "escape" => self.ahead.0.clear(),
+            "f4" => self.terminal_here(),
+            "f10" if shift => self.open_menu(MenuOn::Files, None, cx),
+            "menu" => self.open_menu(MenuOn::Files, None, cx),
+            "enter" if held.alt => self.open_props(cx),
+            "up" if held.alt => self.up(window, cx),
+            "left" if held.alt => self.back(window, cx),
+            "right" if held.alt => self.forward(window, cx),
+            _ if !plain && !(shift && !ctrl && !held.alt) => return,
+            // Moving.
+            "down" => self.choose(step(0, 1), shift, false, cx),
+            "up" => self.choose(step(0, -1), shift, false, cx),
+            "left" if grid => self.choose(step(-1, 0), shift, false, cx),
+            "right" if grid => self.choose(step(1, 0), shift, false, cx),
+            "j" if moves("j") => self.choose(step(0, 1), false, false, cx),
+            "k" if moves("k") => self.choose(step(0, -1), false, false, cx),
+            "h" if moves("h") && grid => self.choose(step(-1, 0), false, false, cx),
+            "l" if moves("l") && grid => self.choose(step(1, 0), false, false, cx),
+            "pagedown" => self.choose(at + PAGE * cols, shift, false, cx),
+            "pageup" => self.choose(at.saturating_sub(PAGE * cols), shift, false, cx),
+            "home" => self.choose(0, shift, false, cx),
+            "end" => self.choose(count.saturating_sub(1), shift, false, cx),
+            "enter" => self.open(window, cx),
+            "right" => self.open_folder_only(window, cx),
+            "l" if moves("l") => self.open_folder_only(window, cx),
+            "backspace" | "left" => self.up(window, cx),
+            "h" if moves("h") => self.up(window, cx),
+            "space" if !ahead_going => self.toggle_look(cx),
+            "escape"
+                if self.pane().folder.search.is_some() || !self.pane().folder.filter.is_empty() =>
+            {
+                self.end_search(cx)
+            }
+            "escape" => {
+                self.ahead.0.clear();
+                self.pane_mut().sel.clear();
+            }
             _ => match typed {
-                Some("~") if !ahead => self.go(self.home.clone(), None, window, cx),
-                Some("/") if !ahead => self.filtering = true,
-                Some(typed) => {
-                    if !ahead {
-                        self.ahead.0.clear();
-                    }
-                    self.ahead = (self.ahead.0.clone() + typed, Instant::now());
-                    let (entries, order) = (&self.folder.entries, &self.folder.order);
-                    if let Some(row) = jump(entries, order, &self.ahead.0) {
-                        self.choose(row, cx);
-                    }
-                    // The echo below the list goes once the time is up.
-                    cx.spawn(async move |view, cx| {
-                        cx.background_executor().timer(AHEAD).await;
-                        let _ = view.update(cx, |_, cx| cx.notify());
-                    })
-                    .detach();
-                }
+                Some("?") if !ahead_going => self.overlay = Some(Overlay::Keys),
+                Some("/") if !ahead_going => self.start_search(cx),
+                Some("~") if !ahead_going => self.go(self.dirs.home.clone(), None, window, cx),
+                Some(typed) => self.type_ahead(typed, ahead_going, cx),
                 None => return,
             },
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Right and l open a folder, never a file: browsing never starts an app.
+    fn open_folder_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane().folder.entry().is_some_and(|e| e.dir) {
+            self.open(window, cx);
+        }
+    }
+
+    fn type_ahead(&mut self, typed: &str, going: bool, cx: &mut Context<Self>) {
+        if !going {
+            self.ahead.0.clear();
+        }
+        self.ahead = (self.ahead.0.clone() + typed, Instant::now());
+        let folder = &self.pane().folder;
+        if let Some(row) = jump(&folder.entries, &folder.order, &self.ahead.0) {
+            self.choose(row, false, false, cx);
+        }
+        // The echo in the status bar goes once the time is up.
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(AHEAD).await;
+            let _ = view.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    fn start_path(&mut self, cx: &mut Context<Self>) {
+        let dir = self.pane().folder.dir.to_string_lossy().into_owned();
+        let dir = if dir.ends_with('/') { dir } else { dir + "/" };
+        self.field = Some(Field::Path(Line::new(dir)));
+        cx.notify();
+    }
+
+    fn start_search(&mut self, cx: &mut Context<Self>) {
+        let now =
+            self.pane().folder.search.clone().unwrap_or_else(|| self.pane().folder.filter.clone());
+        self.field = Some(Field::Search(Line::new(now)));
+        cx.notify();
+    }
+
+    fn field_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        typed: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let Some(field) = &mut self.field else { return };
+        let line = match field {
+            Field::Path(line) | Field::Search(line) | Field::Rename(_, line) => line,
+        };
+        let edited = if line.key(key, ctrl) {
+            true
+        } else if let Some(typed) =
+            typed.filter(|_| key != "enter" && key != "escape" && key != "tab")
+        {
+            line.insert(typed);
+            true
+        } else {
+            false
+        };
+        if edited {
+            if let Some(Field::Search(line)) = &self.field {
+                let text = line.text.clone();
+                if self.pane().folder.search.is_none() {
+                    self.set_filter(text, cx);
+                }
+            }
+            return cx.notify();
+        }
+        match (key, self.field.take()) {
+            ("escape", Some(Field::Search(_))) => self.end_search(cx),
+            ("escape", _) => {}
+            ("enter", Some(Field::Path(line))) => self.go_typed(line.text, window, cx),
+            ("enter", Some(Field::Search(line))) => {
+                let query = line.text.clone();
+                self.field = Some(Field::Search(line));
+                self.search_below(query, cx);
+            }
+            ("enter", Some(rename @ Field::Rename(..))) => {
+                self.field = Some(rename);
+                self.commit_rename(cx);
+            }
+            ("tab", Some(Field::Path(line))) => {
+                self.field = Some(Field::Path(line));
+                self.complete_path(cx);
+            }
+            ("down", Some(Field::Search(line))) => {
+                // Down leaves the field for the results, keeping them.
+                let _ = line;
+                window.focus(&self.focus, cx);
+            }
+            (_, field) => self.field = field,
         }
         cx.notify();
     }
 
-    fn row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
-        let entry = &self.folder.entries[self.folder.order[row]];
-        let here = row == self.folder.chosen;
-        let color = if here { ink() } else { quiet() };
-        div()
-            .id(("row", row))
-            .h(px(ROW))
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .px(px(12.0))
-            .rounded(px(10.0))
-            .cursor_pointer()
-            .text_color(color)
-            .when(here, |b| b.bg(gpui::white().opacity(0.1)))
-            .hover(|b| b.bg(lit()))
-            .active(|b| b.bg(pressed()))
-            .child(icon(if entry.dir { icons::FOLDER } else { icons::FILE }, 16.0, color))
-            .child(div().flex_1().truncate().child(SharedString::from(entry.name.clone())))
-            .child(
-                div()
-                    .w(px(130.0))
-                    .flex_none()
-                    .text_size(px(12.5))
-                    .text_color(quiet())
-                    .child(entry.date_text.clone()),
-            )
-            .child(
-                div()
-                    .w(px(72.0))
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .text_size(px(12.5))
-                    .text_color(quiet())
-                    .child(entry.size_text.clone()),
-            )
-            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                view.menu = None;
-                view.choose(row, cx);
-                if event.click_count() >= 2 {
-                    view.open(window, cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    view.choose(row, cx);
-                    view.menu = Some(event.position);
-                }),
-            )
-            .into_any_element()
-    }
-
-    fn path_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let way = segments(&self.folder.dir, &self.home);
-        let last = way.len() - 1;
-        let mut bar = div().flex().items_center().gap(px(2.0)).min_w_0().overflow_hidden();
-        for (at, (name, path)) in way.into_iter().enumerate() {
-            if at > 0 {
-                bar = bar.child(div().text_color(quiet()).child("›"));
-            }
-            bar = bar.child(
-                div()
-                    .id(("way", at))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded_full()
-                    .cursor_pointer()
-                    .flex_none()
-                    .text_color(if at == last { ink() } else { quiet() })
-                    .hover(|b| b.bg(lit()))
-                    .active(|b| b.bg(pressed()))
-                    .child(name)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.go(path.clone(), None, window, cx);
-                    })),
-            );
-        }
-        bar.into_any_element()
-    }
-
-    fn status(&self) -> impl IntoElement {
-        let folder = &self.folder;
-        let mut left = format!("{} items · by {}", folder.order.len(), folder.sort.word());
-        if folder.hidden {
-            left += " · hidden shown";
-        }
-        if self.filtering || !folder.filter.is_empty() {
-            left += &format!(" · filter “{}”", folder.filter);
-        }
-        if !self.ahead.0.is_empty() && self.ahead.1.elapsed() < AHEAD {
-            left += &format!(" · “{}”", self.ahead.0);
-        }
-        let chosen = folder.entry().map(|e| match e.dir {
-            true => e.name.clone(),
-            false => format!("{}  {}", e.name, e.size_text),
+    /// Enter in the path field: a folder opens, a file's folder opens with
+    /// it chosen. Checked off the UI thread.
+    fn go_typed(&mut self, typed: String, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        let path = resolve(&typed, &self.pane().folder.dir, &self.dirs.home);
+        let work = cx.background_executor().spawn(async move {
+            let meta = std::fs::metadata(&path);
+            (path, meta.map(|m| m.is_dir()))
         });
-        let (right, warn) = match &folder.trouble {
-            Some(trouble) => (trouble.clone(), true),
-            None if folder.reading => ("reading…".to_string(), false),
-            None => (chosen.unwrap_or_default(), false),
-        };
-        div()
-            .flex()
-            .gap(px(16.0))
-            .px(px(12.0))
-            .text_size(px(12.0))
-            .text_color(quiet())
-            .child(div().flex_none().child(left))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_end()
-                    .min_w_0()
-                    .truncate()
-                    .when(warn, |b| b.text_color(alarm()))
-                    .child(right),
-            )
+        cx.spawn_in(window, async move |view, cx| {
+            let (path, is_dir) = work.await;
+            let _ = view.update_in(cx, |view, window, cx| match is_dir {
+                Ok(true) => view.go(path, None, window, cx),
+                Ok(false) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    if let Some(parent) = path.parent() {
+                        view.go(parent.to_path_buf(), name, window, cx);
+                    }
+                }
+                Err(error) => {
+                    view.say(format!("{}: {}", path.display(), model::trouble(&error)), true);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
-    fn menu(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let item = |id: &'static str, words: &'static str| {
-            div()
-                .id(id)
-                .px(px(12.0))
-                .py(px(7.0))
-                .rounded_full()
-                .cursor_pointer()
-                .hover(|b| b.bg(lit()))
-                .active(|b| b.bg(pressed()))
-                .child(words)
-        };
-        div()
-            .absolute()
-            .left(at.x)
-            .top(at.y)
-            .w(px(200.0))
-            .p(px(5.0))
-            // Or the window's own press closes the menu before an item hears it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .rounded(px(14.0))
-            .bg(gpui::black().opacity(0.72))
-            .border_1()
-            .border_color(gpui::white().opacity(0.12))
-            .child(item("open", "Open").on_click(cx.listener(|view, _, window, cx| {
-                view.menu = None;
-                view.open(window, cx);
-            })))
-            .child(item("term", "Terminal here   Ctrl+T").on_click(cx.listener(
-                |view, _, _, cx| {
-                    view.menu = None;
-                    view.terminal_here();
+    /// Tab in the path field fills in as much of a folder name as is sure.
+    fn complete_path(&mut self, cx: &mut Context<Self>) {
+        let Some(Field::Path(line)) = &self.field else { return };
+        let typed = line.text.clone();
+        let (dir, start) = model::completing(&typed);
+        let (dir, start) = (dir.to_string(), start.to_string());
+        let list = resolve(
+            if dir.is_empty() { "." } else { &dir },
+            &self.pane().folder.dir,
+            &self.dirs.home,
+        );
+        let hidden = self.prefs.hidden || start.starts_with('.');
+        let work = cx.background_executor().spawn(async move {
+            let folders: Vec<String> = std::fs::read_dir(list)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| hidden || !n.starts_with('.'))
+                .collect();
+            model::complete(&start, &folders)
+        });
+        cx.spawn(async move |view, cx| {
+            let Some(done) = work.await else { return };
+            let _ = view.update(cx, |view, cx| {
+                if let Some(Field::Path(line)) = &mut view.field
+                    && line.text == typed
+                {
+                    *line = Line::new(format!("{dir}{done}"));
                     cx.notify();
-                },
-            )))
-            .child(item("copy", "Copy path   Ctrl+C").on_click(cx.listener(|view, _, _, cx| {
-                view.menu = None;
-                view.copy_path();
-                cx.notify();
-            })))
-            .child(item("trash", "Move to trash   Delete").on_click(cx.listener(
-                |view, _, _, cx| {
-                    view.menu = None;
-                    view.trash(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_overlay(&mut self) {
+        if let Some(Overlay::Props(props)) = self.overlay.take() {
+            props.stop.store(true, Relaxed);
+        }
+    }
+
+    fn toggle_look(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.overlay, Some(Overlay::Look)) {
+            self.overlay = None;
+        } else if self.pane().folder.entry().is_some() {
+            (self.overlay, self.look_zoom) = (Some(Overlay::Look), 1.0);
+        }
+        cx.notify();
+    }
+
+    fn look_key(&mut self, key: &str, ctrl: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let count = self.count();
+        let at = self.pane().folder.chosen;
+        match key {
+            "space" | "escape" => self.overlay = None,
+            "right" | "down" | "j" | "l" => {
+                self.choose((at + 1).min(count.saturating_sub(1)), false, false, cx)
+            }
+            "left" | "up" | "k" | "h" => self.choose(at.saturating_sub(1), false, false, cx),
+            "=" | "+" => self.look_zoom = (self.look_zoom * 1.25).min(8.0),
+            "-" => self.look_zoom = (self.look_zoom / 1.25).max(1.0),
+            "0" => self.look_zoom = 1.0,
+            "enter" => {
+                self.overlay = None;
+                self.open(window, cx);
+            }
+            _ if ctrl => {}
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn open_props(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.pane().folder.path() else { return };
+        let props = preview::Props::start(path, cx);
+        self.overlay = Some(Overlay::Props(props));
+        cx.notify();
+    }
+
+    // Thumbnails.
+
+    /// Asks for a picture's thumbnail; at most three are made at once, the
+    /// most recently asked for first, which is what is on screen now.
+    fn want_thumb(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<PathBuf> {
+        match self.thumbs.get(&path) {
+            Some(Thumb::Ready(thumb)) => return Some(thumb.clone()),
+            Some(_) => return None,
+            None => {}
+        }
+        self.thumbs.insert(path.clone(), Thumb::Coming);
+        self.thumb_queue.push(path);
+        if self.thumb_queue.len() > 300 {
+            for old in self.thumb_queue.drain(..100) {
+                self.thumbs.remove(&old);
+            }
+        }
+        self.pump_thumbs(cx);
+        None
+    }
+
+    fn pump_thumbs(&mut self, cx: &mut Context<Self>) {
+        while self.thumbs_running < 3 {
+            let Some(path) = self.thumb_queue.pop() else { return };
+            self.thumbs_running += 1;
+            let (cache, large) = (self.dirs.cache.clone(), self.prefs.icon > 128.0);
+            let source = path.clone();
+            let work =
+                cx.background_executor().spawn(async move { thumbs::get(&cache, &source, large) });
+            cx.spawn(async move |view, cx| {
+                let thumb = work.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.thumbs_running -= 1;
+                    view.thumbs.insert(path, thumb.map_or(Thumb::None, Thumb::Ready));
+                    view.pump_thumbs(cx);
                     cx.notify();
-                },
-            )))
-            .into_any_element()
+                });
+            })
+            .detach();
+        }
+    }
+
+    // Widths.
+
+    fn content_width(&self, window: &Window) -> f32 {
+        let mut width = f32::from(window.viewport_size().width) - SIDEBAR - 24.0;
+        if self.prefs.preview {
+            width -= PREVIEW;
+        }
+        width / self.tabs[self.tab].panes.len() as f32
+    }
+
+    fn grid(&self, width: f32) -> Grid {
+        Grid::at(width.max(1.0), self.prefs.icon)
     }
 }
 
+/// The folder's own filesystem, read with it, off the UI thread.
+fn job_dir_dev(job: &model::Job) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    job.dir().and_then(|dir| std::fs::metadata(dir).ok()).map(|m| m.dev())
+}
+
+/// Ctrl copies and Shift moves; with neither, a drop moves within one
+/// filesystem and copies across, and what comes from another app copies.
+pub fn drop_copies(ctrl: bool, shift: bool, from: Option<u64>, into: u64) -> bool {
+    if ctrl {
+        true
+    } else if shift {
+        false
+    } else {
+        from.is_none_or(|from| from != into)
+    }
+}
+
+/// Where icon themes live.
+fn share_dirs(dirs: &Dirs) -> Vec<PathBuf> {
+    let shared = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty());
+    let shared = shared.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let mut all = vec![dirs.data.clone()];
+    all.extend(std::env::split_paths(&shared));
+    all
+}
+
 impl Render for FilesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.folder.order.len();
-        let list: AnyElement = if count == 0 {
-            let note = if self.folder.reading {
-                ""
-            } else if !self.folder.filter.is_empty() {
-                "nothing matches"
-            } else {
-                "empty"
-            };
-            div().flex_1().p(px(14.0)).text_color(quiet()).child(note).into_any_element()
-        } else {
-            uniform_list(
-                "rows",
-                count,
-                cx.processor(|view, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|row| view.row(row, cx)).collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .into_any_element()
-        };
-        let menu = self.menu.map(|at| self.menu(at, cx));
-        div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
-                    if view.menu.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .p(px(10.0))
-            .gap(px(6.0))
-            .text_size(px(14.0))
-            .text_color(ink())
-            // Smoke over the glass, so names read on any wallpaper, and
-            // without glass (the plain look) on any window behind.
-            .bg(gpui::Hsla::from(gpui::rgb(0x0f1113)).opacity(0.5))
-            .child(self.path_bar(cx))
-            .child(list)
-            .child(self.status())
-            .children(menu)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.last_width = self.content_width(window);
+        self.sync(cx);
+        self.root(window, cx)
     }
 }
 
@@ -777,149 +1570,12 @@ impl Render for FilesView {
 mod tests {
     use super::*;
 
-    fn entry(name: &str, dir: bool, size: u64, age: u64) -> Entry {
-        let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 - age);
-        let (size_text, date_text) = Default::default();
-        Entry {
-            low: name.to_lowercase(),
-            name: name.into(),
-            dir,
-            size,
-            modified: Some(modified),
-            size_text,
-            date_text,
-        }
-    }
-
-    fn names<'a>(entries: &'a [Entry], order: &[usize]) -> Vec<&'a str> {
-        order.iter().map(|&i| entries[i].name.as_str()).collect()
-    }
-
-    /// A folder of its own under the temporary one: never the real home.
-    fn scratch(what: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("jelly-files-{what}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
-    fn folders_come_first_then_the_sort_then_the_name() {
-        let all = [
-            entry("b.txt", false, 300, 5),
-            entry("A.txt", false, 10, 2),
-            entry("zdir", true, 0, 1),
-            entry(".hid", false, 1, 0),
-            entry("adir", true, 0, 9),
-        ];
-        let by = |sort, hidden| names(&all, &arrange(&all, sort, hidden, ""));
-        assert_eq!(by(Sort::Name, false), ["adir", "zdir", "A.txt", "b.txt"]);
-        assert_eq!(by(Sort::Name, true), ["adir", "zdir", ".hid", "A.txt", "b.txt"]);
-        assert_eq!(by(Sort::Size, false), ["adir", "zdir", "b.txt", "A.txt"], "biggest first");
-        assert_eq!(by(Sort::Date, false), ["zdir", "adir", "A.txt", "b.txt"], "newest first");
-        assert_eq!(by(Sort::Date, true), ["zdir", "adir", ".hid", "A.txt", "b.txt"]);
-    }
-
-    #[test]
-    fn the_filter_keeps_names_holding_it_in_any_case() {
-        let all = [
-            entry("Notes.md", false, 0, 0),
-            entry("photo.png", false, 0, 0),
-            entry("NOTICE", false, 0, 0),
-        ];
-        assert_eq!(names(&all, &arrange(&all, Sort::Name, false, "not")), ["Notes.md", "NOTICE"]);
-    }
-
-    #[test]
-    fn type_ahead_finds_the_start_of_a_name_before_its_middle() {
-        let all = [
-            entry("apple", false, 0, 0),
-            entry("pineapple", false, 0, 0),
-            entry("Pear", false, 0, 0),
-        ];
-        let order = arrange(&all, Sort::Name, false, "");
-        assert_eq!(jump(&all, &order, "P"), Some(1), "pear, not pineapple, by name");
-        assert_eq!(jump(&all, &order, "pi"), Some(2));
-        assert_eq!(jump(&all, &order, "ppl"), Some(0), "else anywhere in the name");
-        assert_eq!(jump(&all, &order, "x"), None);
-    }
-
-    #[test]
-    fn the_path_bar_starts_at_home_inside_it() {
-        let home = Path::new("/home/a");
-        let way = segments(Path::new("/home/a/Music/old"), home);
-        let names: Vec<_> = way.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["Home", "Music", "old"]);
-        assert_eq!(way[1].1, Path::new("/home/a/Music"));
-        let way = segments(Path::new("/usr/lib"), home);
-        let names: Vec<_> = way.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["/", "usr", "lib"]);
-        assert_eq!(way[2].1, Path::new("/usr/lib"));
-        assert_eq!(segments(Path::new("/"), home).len(), 1);
-    }
-
-    #[test]
-    fn sizes_read_short() {
-        assert_eq!(size_text(999), "999 B");
-        assert_eq!(size_text(1_500), "1.5 KB");
-        assert_eq!(size_text(42_000_000), "42 MB");
-    }
-
-    #[test]
-    fn a_late_answer_for_a_folder_left_is_dropped() {
-        let dir = scratch("late");
-        std::fs::create_dir_all(dir.join("slow/inner")).unwrap();
-        std::fs::create_dir_all(dir.join("fast")).unwrap();
-        std::fs::write(dir.join("fast/f.txt"), "").unwrap();
-        let mut folder = Folder::new(dir.clone());
-        let slow = folder.go(dir.join("slow"), None);
-        let fast = folder.go(dir.join("fast"), None);
-        assert!(folder.done(fast.run()));
-        assert!(!folder.done(slow.run()), "the slow one came last, and is not shown");
-        assert_eq!(folder.entry().unwrap().name, "f.txt");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn rearranging_while_a_read_is_out_reads_again() {
-        let dir = scratch("rearrange");
-        std::fs::write(dir.join("a"), "").unwrap();
-        std::fs::write(dir.join(".b"), "").unwrap();
-        let mut folder = Folder::new(dir.clone());
-        let first = folder.go(dir.clone(), None);
-        folder.hidden = true;
-        let again = folder.rearrange();
-        assert!(!folder.done(first.run()));
-        assert!(folder.done(again.run()));
-        assert_eq!(folder.order.len(), 2, "both, the hidden one too");
-        // Going up chooses the folder it came from.
-        let up = folder
-            .go(dir.parent().unwrap().into(), dir.file_name().map(|n| n.to_string_lossy().into()));
-        assert!(folder.done(up.run()));
-        assert_eq!(folder.path().unwrap(), dir);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn fifty_thousand_entries_are_listed_off_the_ui_thread_in_time() {
-        let dir = scratch("many");
-        for i in 0..50_000 {
-            std::fs::File::create(dir.join(format!("file-{i:05}"))).unwrap();
-        }
-        let mut folder = Folder::new(dir.clone());
-        let job = folder.go(dir.clone(), None);
-        let started = Instant::now();
-        let reading = std::thread::spawn(move || job.run());
-        assert!(started.elapsed() < Duration::from_millis(50), "asking does not wait");
-        assert!(folder.done(reading.join().unwrap()));
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-        assert_eq!(folder.order.len(), 50_000);
-        assert_eq!(folder.entry().unwrap().name, "file-00000");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn odd_names_stay_one_word() {
-        assert_eq!(quote(Path::new("/home/a/it's here")), r"'/home/a/it'\''s here'");
+    fn a_drop_moves_within_a_disk_and_copies_across_unless_told() {
+        assert!(!drop_copies(false, false, Some(1), 1), "same disk: move");
+        assert!(drop_copies(false, false, Some(1), 2), "another disk: copy");
+        assert!(drop_copies(false, false, None, 2), "from another app: copy");
+        assert!(drop_copies(true, false, Some(1), 1), "ctrl copies");
+        assert!(!drop_copies(false, true, Some(1), 2), "shift moves");
     }
 }
