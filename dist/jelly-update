@@ -1,42 +1,83 @@
 #!/bin/sh
-# Updates Jelly from its repository and restarts it in place.
+# Updates Jelly from its repository. The new version starts at the next
+# log in: the running one is never swapped under you.
 #
-#   jelly-update          update if there is something new, then restart
+#   jelly-update          update if there is something new
 #   jelly-update check    only say whether there is something new
 #
+# How far it is goes to $XDG_STATE_HOME/jelly/update, which the shell shows
+# in Settings and on the island; what it did goes to update.log beside it.
+# In a terminal it asks for the password with sudo, elsewhere with pkexec.
 # install.sh writes where the repository is.
 set -eu
 repo=@REPO@
 cd "$repo"
+dir=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
+log=$dir/update.log
 
 say() {
-    notify-send -a Jelly -i system-software-update "$1" "${2:-}" 2>/dev/null || true
     echo "$1${2:+: $2}"
 }
 
-git fetch -q origin main
-new=$(git rev-list --count HEAD..origin/main)
-if [ "$new" -eq 0 ]; then
-    say "Jelly is up to date"
+if [ "${1:-}" = check ]; then
+    git fetch -q origin main
+    new=$(git rev-list --count HEAD..origin/main)
+    if [ "$new" -eq 0 ]; then say "Jelly is up to date"; else say "A Jelly update is ready" "$new new changes"; fi
     exit 0
 fi
-if [ "${1:-}" = check ]; then
-    say "A Jelly update is ready" "$new new changes"
+
+mkdir -p "$dir"
+# One update at a time: the shell reads a held lock as "still running".
+exec 9>>"$dir/update.lock"
+flock -w 3 9 || { say "Jelly is updating already"; exit 0; }
+
+# What it does now, for the shell: written whole, then named.
+step() {
+    echo "$1" >"$dir/update.new"
+    mv -f "$dir/update.new" "$dir/update"
+}
+fail() {
+    step "failed $1"
+    say "Jelly could not update" "$1; see $log"
+    exit 1
+}
+
+step checking
+date >"$log"
+git fetch -q origin main >>"$log" 2>&1 || fail "the repository cannot be reached"
+new=$(git rev-list --count HEAD..origin/main)
+# A build that failed, or a password not given, left the repository ahead
+# of what is installed: that is not up to date.
+installed=$(cat "$dir/installed" 2>/dev/null || git rev-parse HEAD)
+if [ "$new" -eq 0 ] && [ "$installed" = "$(git rev-parse HEAD)" ]; then
+    step current
+    say "Jelly is up to date"
     exit 0
 fi
 
 # Only a fast-forward: local work is never thrown away.
-if ! git merge -q --ff-only origin/main; then
-    say "Jelly could not update" "the repository has changes of its own"
-    exit 1
-fi
-say "Updating Jelly" "building $new new changes, this takes a while"
-if ! ./install.sh build >"${XDG_RUNTIME_DIR:-/tmp}/jelly-update.log" 2>&1; then
-    say "Jelly could not update" "the build failed; see jelly-update.log"
-    exit 1
-fi
-# Asks for the password in a window.
-pkexec sh -eu -c 'install -Dm755 -t /usr/local/bin "$1/target/release/jelly" "$1/target/release/jelly-shell"' sh "$repo"
-say "Jelly is updated" "restarting it now"
-sleep 2
-jelly msg restart
+git merge -q --ff-only origin/main >>"$log" 2>&1 || fail "the repository has changes of its own"
+step building
+say "Updating Jelly" "building, this takes a while"
+# Cargo draws its bar into the log as well: the shell reads N/M from it.
+CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 \
+    ./install.sh build >>"$log" 2>&1 || fail "the build failed"
+
+step installing
+say "Installing Jelly" "it asks for your password"
+# The updater comes along, so the next update is done by this one.
+sed "s|@REPO@|'$repo'|" dist/jelly-update >target/jelly-update
+copy='cd "$1" && install -Dm755 -t /usr/local/bin target/release/jelly target/release/jelly-shell target/jelly-update'
+if [ -t 0 ]; then ask=sudo; else ask=pkexec; fi
+got=0
+$ask sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 || got=$?
+case $got in
+0) ;;
+# What pkexec says: the dialog was dismissed, or the password refused.
+126) fail "no password was given" ;;
+127) fail "the password was not accepted" ;;
+*) fail "it could not be installed" ;;
+esac
+git rev-parse HEAD >"$dir/installed"
+step done
+say "Jelly is updated" "log out and in to use it"

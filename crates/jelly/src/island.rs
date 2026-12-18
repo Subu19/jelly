@@ -387,6 +387,7 @@ impl Island {
         shaders: &Shaders,
         look: Look,
         rung: Rung,
+        accent: [u8; 3],
         corner: Point<i32, Logical>,
         scale: f32,
     ) -> Option<GlassElement> {
@@ -395,7 +396,13 @@ impl Island {
         }
         let shapes: Vec<_> =
             self.centre.shapes().into_iter().map(|shape| on_output(shape, corner, scale)).collect();
-        let style = style(look, scale);
+        let mut style = style(look, scale);
+        // The music lights it from inside in the accent's colour.
+        let glow = self.centre.glow() * 0.35;
+        let accent = accent.map(|v| f32::from(v) / 255.0);
+        for (tint, accent) in style.tint.iter_mut().zip(accent) {
+            *tint += (accent - *tint) * glow;
+        }
         (!shapes.is_empty())
             .then(|| glass(shaders, self.centre_id.clone(), shapes, FUSE * scale, style, rung))
     }
@@ -629,6 +636,7 @@ impl Jelly {
             // A pill grown for a notice calls it up; it goes down after.
             let busy = pill.is_some_and(|pill| pill.h > BUSY);
             island.centre.set((bare && !busy).then_some(middle), island.home, jelly);
+            island.centre.liven(self.config.visualizer.amount());
             // Without motion it is where it goes at once, so the pill must
             // know now whether the master is home.
             if still {
@@ -974,6 +982,7 @@ impl Jelly {
             bare: self.bare(screen.id),
             width: screen.area().size.w as f32,
             height: screen.area().size.h as f32,
+            details: screen.details(self.is_primary(screen.id)),
         };
         let name = |win: &crate::state::Win| {
             let (app_id, title) = names(&win.window);

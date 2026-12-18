@@ -14,7 +14,7 @@ use smithay::{
             AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
             GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _,
             InputBackend, InputEvent, InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent,
-            PointerButtonEvent, PointerMotionEvent,
+            PointerButtonEvent, PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
         },
         session::Session,
     },
@@ -126,6 +126,12 @@ impl Jelly {
         }
         if slept {
             self.queue_redraw();
+        }
+        if let InputEvent::SwitchToggle { event } = &event {
+            if event.switch() == Some(Switch::Lid) {
+                self.on_lid(event.state() == SwitchState::On);
+            }
+            return;
         }
         if let InputEvent::Keyboard { event } = &event {
             if self.wakes_by_key(event.state()) {
@@ -239,6 +245,9 @@ impl Jelly {
 
     pub fn on_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
         self.take_own_keymap();
+        if self.trial_key(code, state == KeyState::Pressed) {
+            return;
+        }
         if self.lock.is_some() {
             return self.lock_key(code, state, time);
         }
@@ -454,7 +463,6 @@ impl Jelly {
             Action::Terminal => return self.spawn(&self.terminal()),
             // The same key closes them again; another changes the shell's.
             Action::Launcher
-            | Action::Settings
             | Action::Power
             | Action::Clipboard
             | Action::Emoji
@@ -470,10 +478,9 @@ impl Jelly {
                     // Without the shell, the same in a terminal.
                     Action::Wifi => (Panel::Wifi, Some(format!("{} -e nmtui", self.terminal()))),
                     Action::Bluetooth => {
-                        (Panel::Bluetooth, Some(format!("{} -e bluetui", self.terminal())))
+                        (Panel::Bluetooth, Some(format!("{} -e bluetoothctl", self.terminal())))
                     }
                     Action::Sound => (Panel::Sound, Some("pavucontrol".into())),
-                    Action::Settings => (Panel::Settings, None),
                     _ => (Panel::Notices, None),
                 };
                 if let Some(layer) = self.exclusive_layer() {
@@ -483,6 +490,15 @@ impl Jelly {
                     }
                 }
                 self.open_panel(panel, command);
+                return;
+            }
+            // Settings is a window of the shell's too: no panel is asked
+            // for, so nothing waits for one to come.
+            Action::Settings => {
+                if let Some(layer) = self.exclusive_layer() {
+                    self.dismiss_layer(&layer);
+                }
+                self.tell(&jelly_core::ipc::Event::Open(Panel::Settings));
                 return;
             }
             // Files is a window of the shell's, not a panel: a panel holding
@@ -717,6 +733,9 @@ impl Jelly {
         // Focus follows the pointer, but never reshuffles the deck, takes
         // the keys from an open menu or launcher, or moves during a drag.
         let calm = !self.pointer.is_grabbed() && self.layer_focus.is_none();
+        if calm {
+            self.hover_in_overview(location);
+        }
         let follow = found.window.filter(|_| calm && !self.desktop.deck_open());
         if let Some(id) = follow.filter(|id| self.desktop.focused() != Some(*id)) {
             self.desktop.focus_window(id);

@@ -1,11 +1,12 @@
 //! What `jelly msg` and the compositor say to each other: one JSON value per
 //! line, one reply per request.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::{Action, Adjust};
+use crate::outputs::{ModeInfo, OutputConfig, Transform};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
@@ -83,6 +84,15 @@ pub enum Request {
     /// Splits this many test drops out of the island, or takes them back
     /// with 0. A place to feel and tune the goo.
     Goo(u32),
+    /// Sets monitors this way for a while, by the keys of `[output]`, without
+    /// touching the config. The compositor asks on every monitor whether to
+    /// keep them, and puts everything back unless `KeepOutputs` or Enter
+    /// comes in time.
+    TryOutputs(BTreeMap<String, OutputConfig>),
+    KeepOutputs,
+    RevertOutputs,
+    /// Closes (`true`) or opens the laptop's lid. Only works in test runs.
+    Lid(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -129,6 +139,35 @@ pub struct OutputInfo {
     /// Glass on it is drawn at its best right now.
     #[serde(default)]
     pub full_glass: bool,
+    #[serde(flatten)]
+    pub details: MonitorDetails,
+}
+
+/// What a monitor is and how it is set, for the display settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorDetails {
+    /// From the monitor itself; empty when it does not say.
+    pub make: String,
+    pub model: String,
+    pub serial: String,
+    /// Width and height of the picture in millimetres, 0 when unknown.
+    pub size_mm: [i32; 2],
+    pub modes: Vec<ModeInfo>,
+    pub mode: Option<ModeInfo>,
+    pub scale: f64,
+    pub transform: Transform,
+    /// The top left corner, in logical pixels.
+    pub position: [i32; 2],
+    /// Its refresh rate can follow a fullscreen app.
+    pub vrr_supported: bool,
+    /// And it is allowed to.
+    pub vrr: bool,
+    pub enabled: bool,
+    /// The laptop's own panel.
+    pub builtin: bool,
+    /// The one the bar and island are meant for, when only one has them.
+    pub primary: bool,
 }
 
 /// What the shell shows and does.
@@ -148,6 +187,8 @@ pub enum Event {
     /// The focused monitor was pictured for the screenshot tool: show it,
     /// frozen, from this file.
     Frozen(PathBuf),
+    /// Monitor settings that were tried are kept (`true`) or were put back.
+    OutputsKept(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +201,7 @@ pub enum Panel {
     Wifi,
     Bluetooth,
     Sound,
+    /// A window of the shell's, not a panel: nothing waits for a panel.
     Settings,
 }
 
@@ -190,6 +232,8 @@ pub struct MonitorState {
     pub width: f32,
     #[serde(default)]
     pub height: f32,
+    #[serde(flatten)]
+    pub details: MonitorDetails,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

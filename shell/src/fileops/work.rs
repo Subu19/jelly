@@ -1,0 +1,873 @@
+//! The work of a job, on its own thread. The rules that keep data safe:
+//! nothing is overwritten without asking; a copy is written under a temporary
+//! name and renamed into place only when whole, so a cancelled or failed copy
+//! never leaves half a file under the real name; a moved file's original is
+//! deleted only after its copy is whole; links are copied as links and never
+//! followed when deleting.
+
+use std::{
+    collections::HashSet,
+    ffi::{OsStr, OsString},
+    fs::{self, File, FileTimes, Metadata},
+    io::{self, Read, Write},
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use super::{
+    drives,
+    job::{Answer, Choice, Clash, Failure, Inner, Job, State, Task, lock},
+    remove_tree, rename_new, say,
+    trash::{self, TrashItem},
+    undo::Done,
+};
+
+pub(super) enum Stop {
+    Cancelled,
+    Fatal(String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Copy,
+    Move,
+}
+
+/// Errors that would fail every file after this one too.
+fn fatal(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT | libc::EROFS))
+}
+
+/// Temporary names are short and plain, whatever the real name is.
+fn temporary(target: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!(".jelly-{}-{n}.part", std::process::id()))
+}
+
+/// A name split into its stem without any " (N)", that N, and its ending.
+fn split(name: &[u8], dir: bool) -> (&[u8], Option<u32>, &[u8]) {
+    let dot = if dir { None } else { name.iter().rposition(|&b| b == b'.').filter(|&at| at > 0) };
+    let mut at = dot.unwrap_or(name.len());
+    // "archive.tar.gz" keeps both of its endings.
+    if dot.is_some() && at > 4 && name[..at].ends_with(b".tar") {
+        at -= 4;
+    }
+    let (stem, ending) = name.split_at(at);
+    let number = stem.strip_suffix(b")").and_then(|inner| {
+        let open = inner.windows(2).rposition(|pair| pair == b" (")?;
+        let digits = &inner[open + 2..];
+        let all = !digits.is_empty() && digits.iter().all(u8::is_ascii_digit);
+        let n = std::str::from_utf8(digits).ok()?.parse().ok().filter(|_| all)?;
+        Some((open, n))
+    });
+    match number {
+        Some((open, n)) => (&stem[..open], Some(n), ending),
+        None => (stem, None, ending),
+    }
+}
+
+/// "name (2).txt" for "name.txt", and for "name (5).txt".
+pub(crate) fn numbered(name: &OsStr, dir: bool, n: u32) -> OsString {
+    let (stem, _, ending) = split(name.as_bytes(), dir);
+    OsString::from_vec([stem, format!(" ({n})").as_bytes(), ending].concat())
+}
+
+/// The first free "name (N)" beside `target`, counting on from its own N.
+pub(crate) fn free_name(target: &Path, dir: bool) -> PathBuf {
+    let name = target.file_name().unwrap_or_default();
+    let (_, n, _) = split(name.as_bytes(), dir);
+    (n.map_or(2, |n| n.saturating_add(1))..)
+        .map(|n| target.with_file_name(numbered(name, dir, n)))
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .expect("a free number")
+}
+
+/// Is `target` inside the folder `source`, or the folder itself?
+fn inside(target: &Path, source: &Path) -> bool {
+    let canon = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canon(target.parent().unwrap_or(target)).starts_with(canon(source))
+}
+
+/// The same path given twice is done once. By path, not inode: two hard
+/// links are two files to the person who chose them.
+fn unique(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    paths.iter().filter(|path| seen.insert(path.as_path())).cloned().collect()
+}
+
+fn checked_name(name: &OsStr) -> Result<(), String> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." {
+        return Err("A name cannot be empty, “.” or “..”".into());
+    }
+    if bytes.contains(&b'/') || bytes.contains(&0) {
+        return Err("A name cannot contain “/”".into());
+    }
+    Ok(())
+}
+
+/// Counts files and bytes in the background, so the job starts at once and
+/// its totals firm up while it runs. A root that is only renamed counts as
+/// one item and no bytes.
+fn count(job: &Job, roots: &[(PathBuf, bool)], bytes: bool) {
+    let (mut items, mut size, mut stack) = (0u64, 0u64, Vec::new());
+    for (root, walk) in roots {
+        if !walk {
+            items += 1;
+            continue;
+        }
+        stack.push(root.clone());
+        while let Some(path) = stack.pop() {
+            if job.cancelled.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            items += 1;
+            if meta.is_dir() {
+                stack.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()));
+            } else if meta.is_file() && bytes {
+                size += meta.len();
+            }
+            if items.is_multiple_of(1000) {
+                job.set(|info| (info.total_items, info.total_bytes) = (items, size));
+            }
+        }
+    }
+    job.set(|info| (info.total_items, info.total_bytes, info.counted) = (items, size, true));
+    job.nudge();
+}
+
+pub(super) struct Work<'a> {
+    inner: &'a Inner,
+    job: &'a Arc<Job>,
+    buf: Vec<u8>,
+    /// An answer given for every clash.
+    all: Option<Choice>,
+    /// Flush each copy to the disk, when its original will be deleted.
+    durable: bool,
+    /// Where the free space is checked once the total is known.
+    dest: Option<PathBuf>,
+    last: Instant,
+    last_bytes: u64,
+    speed: f64,
+    /// What happened, for undo.
+    copied: Vec<(PathBuf, PathBuf)>,
+    moved: Vec<(PathBuf, PathBuf)>,
+    trashed: Vec<TrashItem>,
+    renamed: Option<(PathBuf, PathBuf)>,
+    made: Option<(PathBuf, bool)>,
+}
+
+impl<'a> Work<'a> {
+    pub fn new(inner: &'a Inner, job: &'a Arc<Job>) -> Self {
+        Work {
+            inner,
+            job,
+            buf: Vec::new(),
+            all: None,
+            durable: false,
+            dest: None,
+            last: Instant::now(),
+            last_bytes: 0,
+            speed: 0.0,
+            copied: Vec::new(),
+            moved: Vec::new(),
+            trashed: Vec::new(),
+            renamed: None,
+            made: None,
+        }
+    }
+
+    /// What it did, for undo.
+    pub fn record(&mut self) -> Option<Done> {
+        let done = match &self.job.task {
+            Task::Copy { .. } | Task::CopyTo(_) => Done::Copied(std::mem::take(&mut self.copied)),
+            Task::Move { .. } | Task::Relocate(_) => Done::Moved(std::mem::take(&mut self.moved)),
+            Task::Trash(_) => Done::Trashed(std::mem::take(&mut self.trashed)),
+            Task::Rename { .. } => {
+                let (from, to) = self.renamed.take()?;
+                Done::Renamed(from, to)
+            }
+            Task::NewFolder { .. } | Task::NewFile { .. } => {
+                let (path, dir) = self.made.take()?;
+                Done::Made(path, dir)
+            }
+            _ => return None,
+        };
+        (!done.is_empty()).then_some(done)
+    }
+
+    pub fn go(&mut self) -> Result<(), Stop> {
+        let world = self.inner.world.clone();
+        let task = self.job.task.clone();
+        match task {
+            Task::Copy { sources, into } => {
+                let sources = unique(&sources);
+                let roots = sources.iter().map(|s| (s.clone(), true)).collect();
+                self.counting(roots, true, Some(into.clone()));
+                for source in sources {
+                    self.put_in(&source, &into, Mode::Copy)?;
+                }
+            }
+            Task::Move { sources, into } => {
+                let sources = unique(&sources);
+                let roots =
+                    sources.iter().map(|s| (s.clone(), !(world.same_fs)(s, &into))).collect();
+                self.counting(roots, true, Some(into.clone()));
+                for source in sources {
+                    self.put_in(&source, &into, Mode::Move)?;
+                }
+            }
+            Task::CopyTo(pairs) => {
+                self.counting(
+                    pairs.iter().map(|(from, _)| (from.clone(), true)).collect(),
+                    true,
+                    None,
+                );
+                for (from, to) in pairs {
+                    self.transfer(&from, to, Mode::Copy)?;
+                }
+            }
+            Task::Relocate(pairs) => self.relocate(&pairs)?,
+            Task::Trash(paths) => {
+                let paths = unique(&paths);
+                self.job.set(|info| (info.total_items, info.counted) = (paths.len() as u64, true));
+                for path in paths {
+                    self.check()?;
+                    self.current(&path);
+                    match trash::trash(&world, &path) {
+                        Ok(found) => self.trashed.push(found),
+                        Err(why) => self.fail_why(&path, why),
+                    }
+                    self.done(1, 0);
+                }
+            }
+            Task::Delete(paths) => {
+                let paths = unique(&paths);
+                self.counting(paths.iter().map(|p| (p.clone(), true)).collect(), false, None);
+                self.whole_count();
+                for path in paths {
+                    self.delete(&path)?;
+                }
+            }
+            Task::Restore(found) => {
+                let pairs: Vec<_> =
+                    found.iter().map(|f| (f.file.clone(), f.original.clone())).collect();
+                self.counting(
+                    pairs.iter().map(|(file, _)| (file.clone(), false)).collect(),
+                    false,
+                    None,
+                );
+                for found in found {
+                    if let Some(parent) = found.original.parent()
+                        && let Err(error) = fs::create_dir_all(parent)
+                    {
+                        self.fail(parent, error)?;
+                        continue;
+                    }
+                    self.transfer(&found.file, found.original.clone(), Mode::Move)?;
+                    // Only once nothing of it is left in the trash.
+                    if fs::symlink_metadata(&found.file).is_err() {
+                        let _ = fs::remove_file(&found.info);
+                    }
+                }
+            }
+            Task::Forget(found) => {
+                let files = found.iter().map(|f| (f.file.clone(), true)).collect();
+                self.counting(files, false, None);
+                self.whole_count();
+                for found in found {
+                    if self.delete(&found.file)? {
+                        let _ = fs::remove_file(&found.info);
+                    }
+                }
+            }
+            Task::EmptyTrash => {
+                let places = trash::places(&world);
+                let list = |dir: &Path| -> Vec<PathBuf> {
+                    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+                    entries.map(|entry| entry.path()).collect()
+                };
+                let files: Vec<PathBuf> =
+                    places.iter().flat_map(|p| list(&p.dir.join("files"))).collect();
+                self.counting(files.iter().map(|f| (f.clone(), true)).collect(), false, None);
+                self.whole_count();
+                for file in files {
+                    self.delete(&file)?;
+                }
+                for place in &places {
+                    for info in list(&place.dir.join("info")) {
+                        // An info file stays while its file could not be deleted.
+                        let name = info.file_stem().unwrap_or_default();
+                        if fs::symlink_metadata(place.dir.join("files").join(name)).is_err() {
+                            let _ = fs::remove_file(info);
+                        }
+                    }
+                }
+            }
+            Task::Size(paths) => {
+                let roots: Vec<_> = paths.iter().map(|p| (p.clone(), true)).collect();
+                count(self.job, &roots, true);
+            }
+            Task::NewFolder { inside, name } => self.make(&inside, &name, true)?,
+            Task::NewFile { inside, name } => self.make(&inside, &name, false)?,
+            Task::Rename { path, name } => self.rename(&path, &name),
+            Task::RemoveEmpty(path) => self.remove_empty(&path),
+            Task::Mount(id) => {
+                let point = drives::mount(&id).map_err(Stop::Fatal)?;
+                self.job.set(|info| info.made.push(point));
+            }
+            Task::Unmount(id) => drives::unmount(&id).map_err(Stop::Fatal)?,
+            Task::Eject(id) => drives::eject(&id).map_err(Stop::Fatal)?,
+        }
+        self.tick(true);
+        Ok(())
+    }
+
+    fn relocate(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Result<(), Stop> {
+        let world = self.inner.world.clone();
+        let roots = pairs
+            .iter()
+            .map(|(from, to)| (from.clone(), !(world.same_fs)(from, to.parent().unwrap_or(to))))
+            .collect();
+        self.counting(roots, true, None);
+        for (from, to) in pairs {
+            if fs::symlink_metadata(from).is_err() {
+                self.fail_why(from, "It is not there any more".into());
+                continue;
+            }
+            self.transfer(from, to.clone(), Mode::Move)?;
+        }
+        Ok(())
+    }
+
+    /// Starts counting on another thread and waits a moment for it, so the
+    /// free space is known before most jobs write anything.
+    fn counting(&mut self, roots: Vec<(PathBuf, bool)>, bytes: bool, dest: Option<PathBuf>) {
+        self.dest = dest;
+        let job = self.job.clone();
+        std::thread::spawn(move || count(&job, &roots, bytes));
+        let until = Instant::now() + Duration::from_millis(300);
+        let mut ctl = lock(&self.job.ctl);
+        while !lock(&self.job.info).counted && Instant::now() < until {
+            let left = until.saturating_duration_since(Instant::now());
+            ctl = self.job.wake.wait_timeout(ctl, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+
+    /// Deleting while counting would shrink what is counted, so the count
+    /// finishes first.
+    fn whole_count(&self) {
+        let mut ctl = lock(&self.job.ctl);
+        while !lock(&self.job.info).counted && !self.job.cancelled.load(Ordering::SeqCst) {
+            ctl = self.job.wake.wait(ctl).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+
+    // ---- progress, pausing, cancelling, asking ----
+
+    fn check(&mut self) -> Result<(), Stop> {
+        let cancelled = || self.job.cancelled.load(Ordering::SeqCst);
+        if lock(&self.job.ctl).paused && !cancelled() {
+            self.inner.emit(self.job.set(|info| info.state = State::Paused));
+            let mut ctl = lock(&self.job.ctl);
+            while ctl.paused && !cancelled() {
+                ctl = self.job.wake.wait(ctl).unwrap_or_else(|p| p.into_inner());
+            }
+            drop(ctl);
+            self.inner.emit(self.job.set(|info| info.state = State::Running));
+            (self.last, self.last_bytes) = (Instant::now(), lock(&self.job.info).done_bytes);
+        }
+        if cancelled() {
+            return Err(Stop::Cancelled);
+        }
+        self.space()?;
+        self.tick(false);
+        Ok(())
+    }
+
+    /// Once the total is known: is there room for what is left?
+    fn space(&mut self) -> Result<(), Stop> {
+        let Some(dest) = &self.dest else { return Ok(()) };
+        let (counted, need) = {
+            let info = lock(&self.job.info);
+            (info.counted, info.total_bytes.saturating_sub(info.done_bytes))
+        };
+        if !counted {
+            return Ok(());
+        }
+        let free = (self.inner.world.free_space)(dest);
+        self.dest = None;
+        match free {
+            Some(free) if need > free => Err(Stop::Fatal(format!(
+                "Not enough space: {} more is needed, {} is free",
+                super::human_size(need),
+                super::human_size(free)
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    fn tick(&mut self, now: bool) {
+        let elapsed = self.last.elapsed();
+        if !now && elapsed < Duration::from_millis(100) {
+            return;
+        }
+        let info = self.job.set(|info| {
+            let moved = info.done_bytes.saturating_sub(self.last_bytes) as f64;
+            let fresh = moved / elapsed.as_secs_f64().max(0.001);
+            self.speed = if self.speed == 0.0 { fresh } else { self.speed * 0.8 + fresh * 0.2 };
+            info.speed = self.speed as u64;
+            let left = info.total_bytes.saturating_sub(info.done_bytes) as f64;
+            info.eta = (info.counted && self.speed >= 1.0)
+                .then(|| Duration::from_secs_f64(left / self.speed));
+            self.last_bytes = info.done_bytes;
+        });
+        self.last = Instant::now();
+        self.inner.emit(info);
+    }
+
+    fn current(&self, path: &Path) {
+        self.job.set(|info| info.current = Some(path.to_path_buf()));
+    }
+
+    fn done(&self, items: u64, bytes: u64) {
+        self.job.set(|info| {
+            info.done_items += items;
+            info.done_bytes += bytes;
+        });
+    }
+
+    fn fail_why(&self, path: &Path, reason: String) {
+        self.job.set(|info| info.failures.push(Failure { path: path.to_path_buf(), reason }));
+    }
+
+    /// Lists the failure and goes on, unless every file after it would fail too.
+    fn fail(&self, path: &Path, error: io::Error) -> Result<(), Stop> {
+        if fatal(&error) {
+            return Err(Stop::Fatal(say(&error)));
+        }
+        self.fail_why(path, say(&error));
+        Ok(())
+    }
+
+    fn ask(
+        &mut self,
+        source: &Path,
+        target: &Path,
+        from: &Metadata,
+        there: &Metadata,
+    ) -> Result<Choice, Stop> {
+        // A folder against a file is always asked, and never replaced: that
+        // would delete the whole folder (or the file inside it being moved).
+        let kinds_differ = from.is_dir() != there.is_dir();
+        if let Some(choice) = self.all.filter(|_| !kinds_differ) {
+            return Ok(choice);
+        }
+        let clash = Clash {
+            source: source.to_path_buf(),
+            target: target.to_path_buf(),
+            source_dir: from.is_dir(),
+            target_dir: there.is_dir(),
+            source_size: from.len(),
+            target_size: there.len(),
+            source_modified: from.modified().ok(),
+            target_modified: there.modified().ok(),
+        };
+        lock(&self.job.ctl).answer = None;
+        self.inner.emit(self.job.set(|info| info.state = State::Asking(clash)));
+        let answer: Answer = {
+            let mut ctl = lock(&self.job.ctl);
+            loop {
+                if self.job.cancelled.load(Ordering::SeqCst) {
+                    return Err(Stop::Cancelled);
+                }
+                if let Some(answer) = ctl.answer.take() {
+                    break answer;
+                }
+                ctl = self.job.wake.wait(ctl).unwrap_or_else(|p| p.into_inner());
+            }
+        };
+        self.inner.emit(self.job.set(|info| info.state = State::Running));
+        if kinds_differ {
+            return Ok(if answer.choice == Choice::Skip { Choice::Skip } else { Choice::KeepBoth });
+        }
+        if answer.all {
+            self.all = Some(answer.choice);
+        }
+        Ok(answer.choice)
+    }
+
+    // ---- copying and moving ----
+
+    fn put_in(&mut self, source: &Path, folder: &Path, mode: Mode) -> Result<(), Stop> {
+        match source.file_name() {
+            Some(name) => self.transfer(source, folder.join(name), mode).map(drop),
+            None => {
+                self.fail_why(source, "It has no name to copy".into());
+                Ok(())
+            }
+        }
+    }
+
+    /// Puts `source` at `target`, asking first when something is there.
+    /// Returns where it ended up.
+    fn transfer(
+        &mut self,
+        source: &Path,
+        target: PathBuf,
+        mode: Mode,
+    ) -> Result<Option<PathBuf>, Stop> {
+        self.check()?;
+        self.current(source);
+        let meta = match fs::symlink_metadata(source) {
+            Ok(meta) => meta,
+            Err(error) => return self.fail(source, error).map(|()| None),
+        };
+        if meta.is_dir() && inside(&target, source) {
+            self.fail_why(source, "A folder cannot go inside itself".into());
+            return Ok(None);
+        }
+        let (mut target, mut replace) = (target, false);
+        match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return self.fail(&target, error).map(|()| None),
+            Ok(there) if (there.dev(), there.ino()) == (meta.dev(), meta.ino()) => {
+                if mode == Mode::Move {
+                    // Already where it should go.
+                    self.done(1, 0);
+                    return Ok(None);
+                }
+                target = free_name(&target, meta.is_dir());
+            }
+            Ok(there) => match self.ask(source, &target, &meta, &there)? {
+                Choice::Skip => {
+                    self.done(1, if meta.is_file() { meta.len() } else { 0 });
+                    return Ok(None);
+                }
+                Choice::KeepBoth => target = free_name(&target, meta.is_dir()),
+                Choice::Replace if meta.is_dir() && there.is_dir() => {
+                    self.merge(source, &target, mode)?;
+                    return Ok(Some(target));
+                }
+                Choice::Replace => replace = true,
+            },
+        }
+        let parent = target.parent().unwrap_or(&target);
+        if mode == Mode::Move && (self.inner.world.same_fs)(source, parent) {
+            let moved =
+                if replace { self.replace(source, &target) } else { rename_new(source, &target) };
+            match moved {
+                Ok(()) => {
+                    self.done(1, 0);
+                    self.moved.push((source.to_path_buf(), target.clone()));
+                    return Ok(Some(target));
+                }
+                // Not one disk after all (a bind mount): copy instead.
+                Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
+                Err(error) => return self.fail(source, error).map(|()| None),
+            }
+        }
+        self.durable = mode == Mode::Move;
+        let Some(whole) = self.place(source, &meta, &target, replace)? else { return Ok(None) };
+        match mode {
+            Mode::Copy => self.copied.push((source.to_path_buf(), target.clone())),
+            Mode::Move if whole => match remove_tree(source) {
+                Ok(()) => self.moved.push((source.to_path_buf(), target.clone())),
+                Err(error) => self.fail_why(
+                    source,
+                    format!("Copied, but the original could not be removed: {}", say(&error)),
+                ),
+            },
+            Mode::Move => {
+                self.fail_why(source, "Kept, because not all of it could be copied".into())
+            }
+        }
+        Ok(Some(target))
+    }
+
+    /// Replaces what is at `target` with `from`, by a rename on one disk.
+    /// Only ever a file over a file (folders merge, kinds that differ are
+    /// never replaced), which one rename does at once.
+    fn replace(&self, from: &Path, target: &Path) -> io::Result<()> {
+        fs::rename(from, target)
+    }
+
+    /// Both are folders: what is inside goes inside, each clash asked on its own.
+    fn merge(&mut self, source: &Path, target: &Path, mode: Mode) -> Result<(), Stop> {
+        self.done(1, 0);
+        let entries = match fs::read_dir(source) {
+            Ok(entries) => entries,
+            Err(error) => return self.fail(source, error),
+        };
+        for entry in entries {
+            match entry {
+                Ok(entry) => {
+                    self.transfer(&entry.path(), target.join(entry.file_name()), mode)?;
+                }
+                Err(error) => self.fail(source, error)?,
+            }
+        }
+        if mode == Mode::Move {
+            // Fails, rightly, while something skipped is still in it.
+            let _ = fs::remove_dir(source);
+        }
+        Ok(())
+    }
+
+    /// Copies under a temporary name, then renames into place. `None` when
+    /// nothing was placed; else whether all of it was copied.
+    fn place(
+        &mut self,
+        source: &Path,
+        meta: &Metadata,
+        target: &Path,
+        replace: bool,
+    ) -> Result<Option<bool>, Stop> {
+        let temp = temporary(target);
+        let whole = match self.copy(source, meta, &temp) {
+            Ok(whole) => whole,
+            Err(stop) => {
+                let _ = remove_tree(&temp);
+                return Err(stop);
+            }
+        };
+        if fs::symlink_metadata(&temp).is_err() {
+            return Ok(None);
+        }
+        let placed = if replace { self.replace(&temp, target) } else { rename_new(&temp, target) };
+        match placed {
+            Ok(()) => Ok(Some(whole)),
+            Err(error) => {
+                let _ = remove_tree(&temp);
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    self.fail_why(target, "Something else took its name meanwhile".into());
+                    return Ok(None);
+                }
+                self.fail(target, error).map(|()| None)
+            }
+        }
+    }
+
+    /// Copies one thing to a fresh name. Whether all of it was copied.
+    fn copy(&mut self, source: &Path, meta: &Metadata, to: &Path) -> Result<bool, Stop> {
+        self.check()?;
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            let made = fs::read_link(source).and_then(|link| std::os::unix::fs::symlink(link, to));
+            self.done(1, 0);
+            return made.map(|()| true).or_else(|error| self.fail(source, error).map(|()| false));
+        }
+        if kind.is_file() {
+            self.current(source);
+            return self.copy_file(source, meta, to);
+        }
+        if !kind.is_dir() {
+            self.fail_why(source, "Pipes, sockets and devices are not copied".into());
+            self.done(1, 0);
+            return Ok(false);
+        }
+        if let Err(error) = fs::create_dir(to) {
+            return self.fail(to, error).map(|()| false);
+        }
+        let mut whole = true;
+        match fs::read_dir(source) {
+            Ok(entries) => {
+                for entry in entries {
+                    let child = entry.and_then(|entry| {
+                        let path = entry.path();
+                        Ok((fs::symlink_metadata(&path)?, path, entry.file_name()))
+                    });
+                    match child {
+                        Ok((meta, path, name)) => {
+                            whole &= self.copy(&path, &meta, &to.join(name))?
+                        }
+                        Err(error) => {
+                            whole = false;
+                            self.fail(source, error)?;
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                whole = false;
+                self.fail(source, error)?;
+            }
+        }
+        // Last, so a read-only folder is filled first and keeps its time.
+        let _ = fs::set_permissions(to, meta.permissions());
+        if let Ok(folder) = File::open(to) {
+            let _ = folder.set_times(times(meta));
+        }
+        self.done(1, 0);
+        Ok(whole)
+    }
+
+    fn copy_file(&mut self, source: &Path, meta: &Metadata, to: &Path) -> Result<bool, Stop> {
+        let mut from = match File::open(source) {
+            Ok(file) => file,
+            Err(error) => return self.fail(source, error).map(|()| false),
+        };
+        let mut file =
+            match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to) {
+                Ok(file) => file,
+                Err(error) => return self.fail(to, error).map(|()| false),
+            };
+        if self.buf.is_empty() {
+            self.buf = vec![0; 1 << 20];
+        }
+        let mut copied = 0;
+        let written = loop {
+            self.check()?;
+            let read = match from.read(&mut self.buf) {
+                Ok(0) => break Ok(()),
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => break Err((source, error)),
+            };
+            if let Err(error) = file.write_all(&self.buf[..read]) {
+                break Err((to, error));
+            }
+            copied += read as u64;
+            self.done(0, read as u64);
+        };
+        let written = written.and_then(|()| {
+            if self.durable {
+                file.sync_all().map_err(|error| (to, error))?;
+            }
+            Ok(())
+        });
+        if let Err((path, error)) = written {
+            drop(file);
+            let _ = fs::remove_file(to);
+            // What it got so far no longer counts.
+            self.job.set(|info| info.done_bytes = info.done_bytes.saturating_sub(copied));
+            return self.fail(path, error).map(|()| false);
+        }
+        let _ = file.set_permissions(meta.permissions());
+        let _ = file.set_times(times(meta));
+        self.done(1, meta.len().saturating_sub(copied));
+        Ok(true)
+    }
+
+    // ---- deleting and the rest ----
+
+    /// Deletes for good, never following a link. Whether all of it went.
+    fn delete(&mut self, path: &Path) -> Result<bool, Stop> {
+        self.check()?;
+        self.current(path);
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) => return self.fail(path, error).map(|()| false),
+        };
+        let mut whole = true;
+        if meta.is_dir() {
+            match fs::read_dir(path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(entry) => whole &= self.delete(&entry.path())?,
+                            Err(error) => {
+                                whole = false;
+                                self.fail(path, error)?;
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    whole = false;
+                    self.fail(path, error)?;
+                }
+            }
+        }
+        if whole {
+            let gone = if meta.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path) };
+            if let Err(error) = gone {
+                whole = false;
+                self.fail(path, error)?;
+            }
+        }
+        self.done(1, 0);
+        Ok(whole)
+    }
+
+    fn make(&mut self, inside: &Path, name: &OsStr, dir: bool) -> Result<(), Stop> {
+        if let Err(why) = checked_name(name) {
+            return Err(Stop::Fatal(why));
+        }
+        let mut path = inside.join(name);
+        if fs::symlink_metadata(&path).is_ok() {
+            path = free_name(&path, dir);
+        }
+        let made = if dir {
+            fs::create_dir(&path)
+        } else {
+            fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop)
+        };
+        made.map_err(|error| Stop::Fatal(say(&error)))?;
+        self.done(1, 0);
+        self.made = Some((path.clone(), dir));
+        self.job.set(|info| info.made.push(path));
+        Ok(())
+    }
+
+    fn rename(&mut self, path: &Path, name: &OsStr) {
+        if let Err(why) = checked_name(name) {
+            return self.fail_why(path, why);
+        }
+        let target = path.with_file_name(name);
+        if target == path {
+            return;
+        }
+        match rename_new(path, &target) {
+            Ok(()) => {
+                self.done(1, 0);
+                self.renamed = Some((path.to_path_buf(), target.clone()));
+                self.job.set(|info| info.made.push(target));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                self.fail_why(path, format!("There is already a “{}” here", name.display()));
+            }
+            Err(error) => self.fail_why(path, say(&error)),
+        }
+    }
+
+    fn remove_empty(&mut self, path: &Path) {
+        let gone = match fs::symlink_metadata(path) {
+            Err(_) => Err("It is not there any more".to_string()),
+            Ok(meta) if meta.is_dir() => fs::remove_dir(path).map_err(|error| {
+                if error.raw_os_error() == Some(libc::ENOTEMPTY) {
+                    "Something has been put in it since".to_string()
+                } else {
+                    say(&error)
+                }
+            }),
+            Ok(meta) if meta.len() > 0 => Err("Something has been written in it since".into()),
+            Ok(_) => fs::remove_file(path).map_err(|error| say(&error)),
+        };
+        match gone {
+            Ok(()) => self.done(1, 0),
+            Err(why) => self.fail_why(path, why),
+        }
+    }
+}
+
+fn times(meta: &Metadata) -> FileTimes {
+    let mut times = FileTimes::new();
+    if let Ok(at) = meta.accessed() {
+        times = times.set_accessed(at);
+    }
+    if let Ok(at) = meta.modified() {
+        times = times.set_modified(at);
+    }
+    times
+}

@@ -13,6 +13,7 @@ use common::{App, SUPER, Session, code, idle, read_all, wait};
 use jelly_core::{
     desktop::Adjust,
     ipc::{Event, Panel, Reply, Request},
+    outputs::Transform,
 };
 
 const RED: [u8; 3] = [200, 60, 60];
@@ -535,6 +536,19 @@ fn a_panel_drawn_again_answers_the_request_for_another() {
     s.act("wifi");
     app.redraw(panel);
     idle(&mut [&mut app], Duration::from_millis(3500));
+    assert!(!s.log().contains("hangs"), "{}", s.log());
+}
+
+/// Settings is a window of the shell's: no panel comes, and none is waited
+/// for, so asking for it never makes Jelly think the shell hangs.
+#[test]
+fn settings_is_a_window_nobody_waits_for() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    s.act("settings");
+    assert_eq!(opened(&mut shell), Panel::Settings);
+    std::thread::sleep(Duration::from_millis(3500));
     assert!(!s.log().contains("hangs"), "{}", s.log());
 }
 
@@ -1119,6 +1133,184 @@ fn monitors_can_be_scaled() {
     wait(&mut [&mut app], || s.window("one").size == [1584, 884]);
 }
 
+#[test]
+fn the_config_places_turns_and_scales_each_monitor() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", Some((1600, 900)));
+    assert_eq!(s.outputs()[1].rect, [1600, 0, 1600, 900]);
+    // The desk stands on end above the laptop, which is twice as large.
+    let config = "look = 'minimal'\n[output.desk]\nposition = [0, -1600]\ntransform = '90'\n\
+        primary = true\n[output.'Jelly test-1']\nscale = 2\n";
+    std::fs::write(s.dir.join("config.toml"), config).unwrap();
+    wait(&mut [&mut app], || s.outputs()[1].rect == [0, 0, 900, 1600]);
+    let outputs = s.outputs();
+    assert_eq!(outputs[0].rect, [0, 1600, 800, 450]);
+    assert_eq!(outputs[1].details.transform, Transform::R90);
+    assert!(outputs[1].details.primary && !outputs[0].details.primary);
+    // Its window went along.
+    wait(&mut [&mut app], || s.window("one").rect.unwrap()[1] >= 1600);
+    // The pointer finds each window where its monitor now is.
+    s.act("focus up");
+    app.window(&mut s, "two");
+    wait(&mut [&mut app], || s.window("two").rect.is_some_and(|r| r[1] < 1600));
+    s.pointer(400, 1800);
+    assert_eq!(s.focused(), "one");
+    s.pointer(450, 800);
+    assert_eq!(s.focused(), "two");
+}
+
+#[test]
+fn monitors_say_what_they_are_and_how_they_are_set() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    s.monitor("desk", Some((2560, 1440)));
+    let outputs = s.outputs();
+    let (first, desk) = (&outputs[0].details, &outputs[1].details);
+    assert_eq!(
+        (desk.make.as_str(), desk.model.as_str(), desk.serial.as_str()),
+        ("Jelly", "desk", "")
+    );
+    let sizes: Vec<_> = desk.modes.iter().map(|m| (m.width, m.height, m.refresh)).collect();
+    assert_eq!(sizes, [(2560, 1440, 60_000), (1280, 720, 30_000)]);
+    assert!(desk.modes[0].preferred && !desk.modes[1].preferred);
+    assert_eq!(desk.mode, Some(desk.modes[0]));
+    assert_eq!((desk.position, desk.scale, desk.transform), ([1600, 0], 1.0, Transform::Normal));
+    assert!(desk.enabled && first.enabled && !desk.builtin && !desk.vrr_supported);
+    assert!(first.primary && !desk.primary);
+    // The shell hears the same.
+    loop {
+        let Event::State(state) = event(&mut shell) else { continue };
+        if state.monitors.len() == 2 {
+            assert_eq!(&state.monitors[1].details, desk);
+            break;
+        }
+    }
+}
+
+#[test]
+fn monitors_change_mode_and_turn_off_and_on_as_the_config_says() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", Some((1600, 900)));
+    s.act("focus right");
+    app.window(&mut s, "two");
+    let write = |s: &Session, text: &str| {
+        std::fs::write(s.dir.join("config.toml"), format!("look = 'minimal'\n{text}")).unwrap()
+    };
+    // A smaller mode: the laptop and its window shrink, the desk moves up.
+    write(&s, "[output.test-1]\nmode = '800x450@30'\n");
+    wait(&mut [&mut app], || s.outputs()[0].rect == [0, 0, 800, 450]);
+    let outputs = s.outputs();
+    assert_eq!((outputs[0].refresh, outputs[1].rect), (30_000, [800, 0, 1600, 900]));
+    wait(&mut [&mut app], || s.window("one").rect.unwrap()[2] <= 800);
+    s.act("focus left");
+    assert_eq!(s.screenshot().w, 800, "drawn at the new size");
+    // The desk off: it is still listed, and its window comes over.
+    write(&s, "[output.desk]\nenabled = false\n");
+    wait(&mut [&mut app], || !s.outputs()[1].details.enabled);
+    let outputs = s.outputs();
+    assert_eq!(outputs[0].rect, [0, 0, 1600, 900], "back to its own mode");
+    assert!(outputs[0].details.enabled && !outputs[1].on);
+    wait(&mut [&mut app], || s.window("two").rect.is_none_or(|r| r[0] < 1600));
+    // And back on, with its window.
+    write(&s, "");
+    wait(&mut [&mut app], || s.outputs()[1].details.enabled);
+    wait(&mut [&mut app], || s.window("two").rect.is_some_and(|r| r[0] >= 1600));
+}
+
+#[test]
+fn the_last_monitor_on_is_never_turned_off() {
+    let mut s = session!("[output.test-1]\nenabled = false\n");
+    let outputs = s.outputs();
+    assert!(outputs.len() == 1 && outputs[0].details.enabled);
+    assert!(s.log().contains("test-1 stays on"), "{}", s.log());
+}
+
+fn try_outputs(s: &mut Session, json: &str) {
+    assert_eq!(s.ask(&Request::TryOutputs(serde_json::from_str(json).unwrap())), Reply::Ok);
+}
+
+/// The next word on whether tried monitor settings were kept.
+fn kept(from: &mut BufReader<UnixStream>) -> bool {
+    loop {
+        if let Event::OutputsKept(kept) = event(from) {
+            return kept;
+        }
+    }
+}
+
+#[test]
+fn tried_monitor_settings_go_back_unless_kept() {
+    let Some(mut s) = Session::start_with("", &["--manual-time"], &[]) else { return };
+    let mut shell = subscribe(&s);
+    let mut app = App::open(&mut s, "one");
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30"}}"#);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    // The question is in the middle, on a dark band over the red window.
+    idle(&mut [&mut app], Duration::from_millis(100));
+    let dark = |[r, g, b]: [u8; 3]| r < 40 && g < 40 && b < 40;
+    assert!(dark(s.screenshot().at(400, 225 - 22)), "the band");
+    // Unanswered, it goes back when the time is up, and not before.
+    s.step(14_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    s.step(1_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 1600, 900]);
+    assert!(!kept(&mut shell));
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(!dark(s.screenshot().at(800, 450 - 22)), "the question is gone");
+    // Kept, it stays.
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30"}}"#);
+    assert_eq!(s.ask(&Request::KeepOutputs), Reply::Ok);
+    assert!(kept(&mut shell));
+    s.step(20_000);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    // Escape puts back what was there before the try.
+    try_outputs(&mut s, r#"{"test-1": {"mode": "800x450@30", "scale": 2}}"#);
+    assert_eq!(s.outputs()[0].rect, [0, 0, 400, 225]);
+    s.press("escape");
+    assert_eq!(s.outputs()[0].rect, [0, 0, 800, 450]);
+    assert!(!kept(&mut shell));
+    assert!(matches!(s.ask(&Request::RevertOutputs), Reply::Error(_)));
+}
+
+#[test]
+fn a_monitor_off_in_the_config_can_be_tried_on() {
+    let Some(mut s) =
+        Session::start_with("[output.desk]\nenabled = false\n", &["--manual-time"], &[])
+    else {
+        return;
+    };
+    s.monitor("desk", Some((1600, 900)));
+    assert!(!s.outputs()[1].details.enabled);
+    // The Displays page turns it on to try, and Escape turns it off again.
+    try_outputs(&mut s, r#"{"desk": {"enabled": true}}"#);
+    assert!(s.outputs()[1].details.enabled, "{:#?}", s.outputs());
+    assert_eq!(s.ask(&Request::RevertOutputs), Reply::Ok);
+    assert!(!s.outputs()[1].details.enabled);
+}
+
+#[test]
+fn a_closed_lid_turns_the_panel_off_beside_another_monitor_and_locks_alone() {
+    let mut s = session!("lid = 'lock'");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("eDP-1", Some((1600, 900)));
+    s.act("focus right");
+    app.window(&mut s, "panel");
+    assert_eq!(s.ask(&Request::Lid(true)), Reply::Ok);
+    let outputs = s.outputs();
+    assert!(outputs[0].details.enabled && !outputs[1].details.enabled, "{outputs:#?}");
+    wait(&mut [&mut app], || s.window("panel").rect.is_none_or(|r| r[0] < 1600));
+    assert!(!s.perf().locked);
+    assert_eq!(s.ask(&Request::Lid(false)), Reply::Ok);
+    assert!(s.outputs()[1].details.enabled);
+    wait(&mut [&mut app], || s.window("panel").rect.is_some_and(|r| r[0] >= 1600));
+    // The panel alone: closing locks, as the config says.
+    s.monitor("test-1", None);
+    assert_eq!(s.ask(&Request::Lid(true)), Reply::Ok);
+    assert!(s.outputs()[0].details.enabled && s.perf().locked);
+}
+
 // The shell
 
 /// Listens like the shell does.
@@ -1477,13 +1669,23 @@ fn the_real_shell_opens_files_as_a_window() {
     let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
         return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
     };
+    // Thumbnails, recent files and the like go here, never to a real home.
+    let xdg = std::env::temp_dir().join(format!("jelly-files-xdg-{}", std::process::id()));
+    std::fs::create_dir_all(&xdg).unwrap();
+    let xdg = xdg.to_str().unwrap();
     let env = [
         ("JELLY_SHELL", shell.to_str().unwrap()),
         // Never the live session's bus: its notices and portal stay its own.
         ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_CACHE_HOME", xdg),
+        ("XDG_DATA_HOME", xdg),
+        ("XDG_STATE_HOME", xdg),
     ];
     // Before the shell listens, the key falls back to a terminal: a harmless one.
     let Some(mut s) = Session::start_with("terminal = 'true'", &[], &env) else { return };
+    // Files opens in the session's home: one folder, with a note in it.
+    std::fs::create_dir_all(s.dir.join("00-inner")).unwrap();
+    std::fs::write(s.dir.join("00-inner/note.txt"), "hello from a test\n").unwrap();
     let files = |s: &mut Session| {
         s.windows().into_iter().filter(|w| w.app_id == "jelly-files").collect::<Vec<_>>()
     };
@@ -1496,6 +1698,24 @@ fn the_real_shell_opens_files_as_a_window() {
     }
     let window = &files(&mut s)[0];
     assert_eq!((window.role.as_str(), window.focused), ("float", true), "{window:?}");
+    // Every view, then into the folder (the title says so, so the keys
+    // arrived), Quick Look on the note and out again; it lives through all.
+    let alive = |s: &mut Session| assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+    for view in ["ctrl+2", "ctrl+3", "ctrl+1"] {
+        s.press(view);
+        std::thread::sleep(Duration::from_millis(300));
+        alive(&mut s);
+    }
+    s.press("return");
+    wait(&mut [], || files(&mut s).first().is_some_and(|w| w.title == "00-inner"));
+    // Read before Quick Look has a file to show.
+    std::thread::sleep(Duration::from_millis(300));
+    s.press("space");
+    std::thread::sleep(Duration::from_millis(500));
+    s.press("escape");
+    std::thread::sleep(Duration::from_millis(300));
+    alive(&mut s);
+    assert_eq!(files(&mut s).len(), 1);
     // Asked again, the same one comes forward.
     let mut app = App::open(&mut s, "other");
     wait(&mut [&mut app], || s.focused() == "other");
@@ -1509,6 +1729,28 @@ fn the_real_shell_opens_files_as_a_window() {
     assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
     s.act("files");
     wait(&mut [&mut app], || !files(&mut s).is_empty());
+    // Settings is a window the same way: one, in front, closed like any.
+    let settings = |s: &mut Session| {
+        s.windows().into_iter().filter(|w| w.app_id == "jelly-settings").collect::<Vec<_>>()
+    };
+    s.act("settings");
+    let started = Instant::now();
+    while !settings(&mut s).first().is_some_and(|w| w.focused) {
+        let windows = s.windows();
+        assert!(started.elapsed() < Duration::from_secs(30), "{windows:?}\n{}", s.log());
+        idle(&mut [&mut app], Duration::from_millis(100));
+    }
+    assert_eq!(settings(&mut s)[0].role, "float");
+    s.act("files");
+    wait(&mut [&mut app], || files(&mut s).first().is_some_and(|w| w.focused));
+    s.act("settings");
+    wait(&mut [&mut app], || settings(&mut s).first().is_some_and(|w| w.focused));
+    assert_eq!(settings(&mut s).len(), 1);
+    s.act("close");
+    wait(&mut [&mut app], || settings(&mut s).is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+    let _ = std::fs::remove_dir_all(xdg);
 }
 
 // Lock and idle
@@ -1688,6 +1930,8 @@ fn windows_are_dragged_between_workspaces() {
     s.drag(LEFT, (200, 450), (1200, 450));
     idle(&mut [&mut app], Duration::from_millis(50));
     assert!(s.perf().overview, "there may be more to move");
+    // A drag chooses no workspace on its way: 1 stays until the pointer moves.
+    assert_eq!(s.workspace(), 1);
     assert_eq!(s.window("one").role, "hidden");
     assert_eq!(s.window("two").role, "tile");
     s.press("2");
@@ -1860,7 +2104,7 @@ fn three_fingers_switch_workspaces_and_open_the_overview() {
 }
 
 #[test]
-fn swiping_down_on_a_window_in_the_overview_goes_to_it() {
+fn the_pointer_chooses_the_workspace_in_the_overview_and_swiping_down_goes_there() {
     let mut s = session!("look = 'solid'");
     let mut app = App::open(&mut s, "one");
     s.act("workspace 2");
@@ -1871,6 +2115,7 @@ fn swiping_down_on_a_window_in_the_overview_goes_to_it() {
     assert!(s.perf().overview);
     // 1 and 2 side by side at the top, a fresh one below.
     s.pointer(1200, 250);
+    assert_eq!(s.workspace(), 2, "chosen as soon as the pointer is over it");
     s.swipe(0.0, 300.0);
     s.lift(false, 0);
     assert!(!s.perf().overview);
@@ -2600,4 +2845,116 @@ fn a_window_opening_while_the_glass_flows_back_takes_it_to_the_bar() {
         s.step(300);
     }
     assert_eq!(s.screenshot().at(800, 450), wall, "no glass in the middle");
+}
+
+// The master hearing music
+
+/// What the shell sends at `at` seconds of a song: a kick at 120 bpm that
+/// jumps up and falls slowly, a sweep through the mids, hats on the eighths.
+fn song(at: f32) -> [f32; 4] {
+    let kick = (-(at % 0.5) / 0.12).exp();
+    let hat = 0.6 * (-(at % 0.25) / 0.05).exp();
+    let sweep = 0.5 + 0.5 * (at * std::f32::consts::TAU / 4.0).sin();
+    [0.25 + 0.75 * kick, 0.2 + 0.6 * sweep, 0.2 + 0.6 * (1.0 - sweep), hat]
+}
+
+/// Plays the song from `at` for `frames` frames of 16 ms, a beat every
+/// other frame, as the shell does about 30 times a second.
+fn play(s: &mut Session, from: usize, frames: usize) {
+    for frame in from..from + frames {
+        if frame % 2 == 0 {
+            assert_eq!(s.ask(&Request::Beat(song(frame as f32 * 0.016))), Reply::Ok);
+        }
+        s.step(16);
+    }
+}
+
+#[test]
+fn the_master_dances_to_music_and_rests_after() {
+    let Some((mut s, _app)) = bare_with_master() else { return };
+    // How much the breathing alone changes in a while.
+    s.pointer(10, 800);
+    let before = s.screenshot();
+    s.step(400);
+    let calm = s.screenshot().changed(&before);
+    let before = s.screenshot();
+    play(&mut s, 0, 25);
+    let loud = s.screenshot().changed(&before);
+    // Kicks push half as hard since blob-alive 26cfb66: twice, not three times.
+    assert!(loud > 2 * calm + 2000, "the music shows: {loud} pixels against {calm}");
+    comes_to_rest(&mut s);
+}
+
+/// The frame time on the GPU with the master idle and with it dancing:
+/// `cargo test --test session blob_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures, prints"]
+fn blob_costs() {
+    for loud in [false, true] {
+        let config = "centre = true\nlook = 'liquid'";
+        let Some(mut s) = Session::start_with(config, &["--manual-time"], &[]) else { return };
+        let mut app = App::connect(&s);
+        s.step(3000);
+        for frame in 0..300 {
+            if loud {
+                play(&mut s, frame, 1);
+            } else {
+                s.pointer(10 + frame as i32 % 2, 800);
+                s.step(16);
+            }
+            let drawn = s.perf().frames;
+            wait(&mut [&mut app], || s.perf().frames > drawn);
+        }
+        let perf = s.perf();
+        eprintln!(
+            "blob {}: gpu p50 {:.3} ms p95 {:.3} ms, cpu p50 {:.3} ms ({} frames)",
+            if loud { "dancing" } else { "idle" },
+            perf.gpu_ms_p50,
+            perf.gpu_ms_p95,
+            perf.cpu_ms_p50,
+            perf.frames
+        );
+    }
+}
+
+/// A contact sheet of the master over four seconds of the song and a
+/// second of silence after, to look at by eye:
+/// `cargo test --test session blob_sheet -- --ignored`, then open
+/// `blob-sheet.png` in the temporary folder (`/tmp/jelly-blob` on Linux).
+#[test]
+#[ignore = "draws a picture to look at"]
+fn blob_sheet() {
+    let config = "centre = true\nlook = 'liquid'";
+    let Some(mut s) = Session::start_with(config, &["--manual-time"], &[]) else { return };
+    s.step(3000);
+    let (cols, rows, cell, crop) = (8usize, 7usize, 320usize, 640usize);
+    let mut sheet = vec![0u8; cols * cell * rows * cell * 4];
+    for i in 0..cols * rows {
+        // A picture every 96 ms: 42 of the song, then silence.
+        if i < 42 {
+            play(&mut s, i * 6, 6);
+        } else {
+            s.step(96);
+        }
+        let shot = s.screenshot();
+        let h = shot.pixels.len() / 4 / shot.w as usize;
+        let (x0, y0) = ((shot.w as usize - crop) / 2, (h - crop) / 2);
+        let (cx, cy) = (i % cols * cell, i / cols * cell);
+        for y in 0..cell {
+            for x in 0..cell {
+                let from = ((y0 + y * 2) * shot.w as usize + x0 + x * 2) * 4;
+                let to = ((cy + y) * cols * cell + cx + x) * 4;
+                sheet[to..to + 4].copy_from_slice(&shot.pixels[from..from + 4]);
+            }
+        }
+    }
+    let dir = std::env::temp_dir().join("jelly-blob");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("blob-sheet.png");
+    let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let mut encoder = png::Encoder::new(file, (cols * cell) as u32, (rows * cell) as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&sheet).unwrap();
+    eprintln!("contact sheet: {}", path.display());
 }

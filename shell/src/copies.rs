@@ -1,8 +1,9 @@
-//! Remembers what was copied, text and pictures, and puts it back on the
+//! Remembers what was copied, text, pictures and files, and puts it back on the
 //! clipboard when asked. What an app copied stays there after the app has
 //! closed. Nothing is written to disk.
 
 use std::{
+    borrow::Cow,
     io::{Read, Write},
     os::{
         fd::{AsFd, AsRawFd},
@@ -24,7 +25,10 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_source_v1::{self as source, ZwlrDataControlSourceV1},
 };
 
-use crate::link::{News, Teller};
+use crate::{
+    fileops::clip::{self, FileCopy},
+    link::{News, Teller},
+};
 
 /// Longer texts are not worth a place in the list.
 const MOST_TEXT: u64 = 100_000;
@@ -48,7 +52,12 @@ const OURS: &str = "application/x-jelly-copy";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Copy {
     Text(String),
-    Image { picture: Arc<gpui::Image>, kind: String },
+    Image {
+        picture: Arc<gpui::Image>,
+        kind: String,
+    },
+    /// Files copied or cut in a file manager.
+    Files(FileCopy),
 }
 
 impl Copy {
@@ -56,14 +65,16 @@ impl Copy {
     pub fn size(&self) -> Option<(u32, u32)> {
         match self {
             Copy::Image { picture, .. } => png_size(&picture.bytes),
-            Copy::Text(_) => None,
+            Copy::Text(_) | Copy::Files(_) => None,
         }
     }
 
-    fn bytes(&self) -> &[u8] {
+    /// What to send when an app asks for it as `kind`.
+    fn bytes(&self, kind: &str) -> Cow<'_, [u8]> {
         match self {
-            Copy::Text(text) => text.as_bytes(),
-            Copy::Image { picture, .. } => &picture.bytes,
+            Copy::Text(text) => text.as_bytes().into(),
+            Copy::Image { picture, .. } => picture.bytes.as_slice().into(),
+            Copy::Files(files) => clip::bytes(files, kind).into(),
         }
     }
 
@@ -71,6 +82,7 @@ impl Copy {
         match self {
             Copy::Text(_) => TEXT_OFFERS.to_vec(),
             Copy::Image { kind, .. } => vec![kind.as_str()],
+            Copy::Files(_) => clip::OFFERS.to_vec(),
         }
     }
 }
@@ -80,10 +92,33 @@ impl Copy {
 pub struct Keeper {
     asks: mpsc::Sender<Copy>,
     wake: Arc<UnixStream>,
+    now: Now,
+}
+
+/// What the clipboard holds now, if it is something we can read, with a
+/// number that changes whenever it does. A paste that moves files trusts
+/// only this: a cut is acted on only while it is still what is there.
+type Now = Arc<std::sync::Mutex<(u64, Option<Copy>)>>;
+
+fn set_now(now: &Now, copy: Option<Copy>) {
+    let mut now = now.lock().unwrap_or_else(|e| e.into_inner());
+    *now = (now.0 + 1, copy);
 }
 
 impl Keeper {
+    /// What the clipboard holds now, unless that is still the `seen`th.
+    pub fn now_since(&self, seen: u64) -> Option<(u64, Option<Copy>)> {
+        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        (now.0 != seen).then(|| now.clone())
+    }
+
+    /// What the clipboard holds now.
+    pub fn now(&self) -> Option<Copy> {
+        self.now.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+    }
+
     pub fn keep(&self, copy: Copy) {
+        set_now(&self.now, Some(copy.clone()));
         if self.asks.send(copy).is_ok() {
             let _ = (&*self.wake).write(&[1]);
         }
@@ -140,6 +175,7 @@ struct Watcher {
     ours: Option<(ZwlrDataControlSourceV1, Copy)>,
     /// The last thing copied, to keep when its app goes.
     last: Option<Copy>,
+    now: Now,
 }
 
 /// Starts watching the clipboard. The keeper puts things back on it.
@@ -147,18 +183,21 @@ pub fn watch(tell: Teller) -> Keeper {
     let (asks, asked) = mpsc::channel();
     let (wake, woken) = UnixStream::pair().expect("a pair of sockets");
     let _ = woken.set_nonblocking(true);
+    let now = Now::default();
+    let watched = now.clone();
     std::thread::spawn(move || {
-        if let Err(error) = listen(tell, asked, woken) {
+        if let Err(error) = listen(tell, asked, woken, watched) {
             log::warn!("no memory of copies: {error}");
         }
     });
-    Keeper { asks, wake: Arc::new(wake) }
+    Keeper { asks, wake: Arc::new(wake), now }
 }
 
 fn listen(
     tell: Teller,
     asked: mpsc::Receiver<Copy>,
     mut woken: UnixStream,
+    now: Now,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The private connection belongs to the windows, this is a second one.
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
@@ -171,7 +210,7 @@ fn listen(
     let manager: ZwlrDataControlManagerV1 = globals.bind(&handle, 1..=2, ())?;
     let device = manager.get_data_device(&seat, &handle, ());
     let mut watcher =
-        Watcher { tell, manager, device: Some(device), offer: None, ours: None, last: None };
+        Watcher { tell, manager, device: Some(device), offer: None, ours: None, last: None, now };
     loop {
         queue.dispatch_pending(&mut watcher)?;
         connection.flush()?;
@@ -215,22 +254,30 @@ fn listen(
 }
 
 impl Watcher {
-    fn read(&self, connection: &Connection) -> Option<Copy> {
-        let (offer, kinds) = self.offer.as_ref()?;
-        let kind = pick(kinds)?;
+    /// Reads the offer as one kind.
+    fn receive(&self, connection: &Connection, kind: &str, most: u64) -> Option<Vec<u8>> {
+        let (offer, _) = self.offer.as_ref()?;
         let (ours, its) = UnixStream::pair().ok()?;
         offer.receive(kind.into(), its.as_fd());
         connection.flush().ok()?;
         drop(its);
         // An app that hangs must not stop us forever.
         ours.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-        let text = KINDS.contains(&kind);
-        let most = if text { MOST_TEXT } else { MOST_PICTURE };
         let mut bytes = Vec::new();
         ours.take(most + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > most || bytes.is_empty() {
-            return None;
+        (bytes.len() as u64 <= most && !bytes.is_empty()).then_some(bytes)
+    }
+
+    fn read(&self, connection: &Connection) -> Option<Copy> {
+        let (_, kinds) = self.offer.as_ref()?;
+        // Files first: file managers offer their paths as text too.
+        let files = clip::read(kinds, |kind| self.receive(connection, kind, MOST_TEXT));
+        if let Some(files) = files {
+            return Some(Copy::Files(files));
         }
+        let kind = pick(kinds)?;
+        let text = KINDS.contains(&kind);
+        let bytes = self.receive(connection, kind, if text { MOST_TEXT } else { MOST_PICTURE })?;
         if text {
             let text = String::from_utf8(bytes).ok()?;
             return (!text.trim().is_empty()).then_some(Copy::Text(text));
@@ -251,6 +298,7 @@ impl Watcher {
         if let Some((old, _)) = self.ours.replace((source, copy.clone())) {
             old.destroy();
         }
+        set_now(&self.now, Some(copy.clone()));
         self.last = Some(copy);
     }
 }
@@ -279,19 +327,20 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for Watcher {
                 if kinds.iter().any(|kind| kind == SECRET) {
                     // Not kept after the password manager clears it.
                     watcher.last = None;
-                    return;
+                    return set_now(&watcher.now, None);
                 }
-                if let Some(copy) = watcher.read(connection) {
+                let copy = watcher.read(connection);
+                set_now(&watcher.now, copy.clone());
+                if let Some(copy) = copy {
                     watcher.last = Some(copy.clone());
                     let _ = watcher.tell.unbounded_send(News::Copied(copy));
                 }
             }
             // The app that had the clipboard is gone: what it copied stays.
-            device::Event::Selection { id: None } => {
-                if let Some(copy) = watcher.last.clone() {
-                    watcher.own(copy, handle);
-                }
-            }
+            device::Event::Selection { id: None } => match watcher.last.clone() {
+                Some(copy) => watcher.own(copy, handle),
+                None => set_now(&watcher.now, None),
+            },
             device::Event::Finished => watcher.device = None,
             _ => {}
         }
@@ -339,7 +388,7 @@ impl Dispatch<ZwlrDataControlSourceV1, ()> for Watcher {
                 // A slow reader must not hold the clipboard up.
                 let copy = copy.clone();
                 std::thread::spawn(move || {
-                    let _ = std::fs::File::from(fd).write_all(copy.bytes());
+                    let _ = std::fs::File::from(fd).write_all(&copy.bytes(&mime_type));
                 });
             }
             source::Event::Cancelled => {

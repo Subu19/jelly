@@ -583,6 +583,7 @@ mod tests {
             class: String::new(),
             terminal: false,
             icon: Some("/icons/firefox.svg".into()),
+            mimes: Vec::new(),
         };
         let apps = [app];
         let mut n = Notice { icon: Some(Icon::Name("firefox".into())), ..Notice::default() };

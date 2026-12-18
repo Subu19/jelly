@@ -146,6 +146,23 @@ impl Jelly {
         places.iter().rev().find(|p| contains(p.rect, at)).map(|p| p.window)
     }
 
+    /// In the overview the workspace under the pointer is the chosen one,
+    /// as arrow keys choose it, so leaving goes there without a guess.
+    pub fn hover_in_overview(&mut self, at: Point<f64, Logical>) {
+        // Not while a button is held: a drag would choose cells on its way.
+        if !self.stage.overview() || self.drag.is_some() {
+            return;
+        }
+        let Some((output, number, _)) = self.cell_at(at) else { return };
+        let current = self.desktop.current_output();
+        if current == Some(output) && self.desktop.active_workspace(output) == Some(number) {
+            return;
+        }
+        self.desktop.focus_output(output);
+        self.desktop.apply(&Action::Workspace(number));
+        self.refresh();
+    }
+
     /// The cell a dragged window would land in.
     pub fn drop_cell(&self) -> Option<(OutputId, u8)> {
         self.drag.as_ref().filter(|drag| drag.started && self.stage.overview())?;
@@ -487,18 +504,6 @@ impl Jelly {
             return self.refresh();
         }
         let on = projected > 0.5;
-        // Coming out of the overview: to the window under the pointer, as a
-        // click would.
-        if !on && self.stage.overview() {
-            let at = self.pointer.current_location();
-            if let Some(id) = self.window_in_overview(at) {
-                if let Some((output, number, _)) = self.cell_at(at) {
-                    self.desktop.focus_output(output);
-                    self.desktop.apply(&Action::Workspace(number));
-                }
-                self.desktop.focus_window(id);
-            }
-        }
         self.stage.fling(Swipe::Zoom(shown_rate));
         self.set_overview(on);
     }

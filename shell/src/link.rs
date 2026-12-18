@@ -10,7 +10,7 @@ use std::{
 use futures::channel::mpsc::UnboundedSender;
 use jelly_core::{
     desktop::{Action, Adjust},
-    ipc::{Event, Panel, Request, State, socket_path},
+    ipc::{Event, OutputInfo, Panel, Reply, Request, State, socket_path},
 };
 
 use crate::{
@@ -27,6 +27,11 @@ pub enum News {
     Open(Panel),
     /// Open the Files window, or bring it forward.
     Files,
+    /// Show these in Files: folders, or with `items` files in theirs.
+    ShowFiles {
+        paths: Vec<std::path::PathBuf>,
+        items: bool,
+    },
     Adjust(Adjust),
     Clock(String),
     Battery(Battery),
@@ -36,18 +41,22 @@ pub enum News {
     CloseNotice(u32),
     Copied(crate::copies::Copy),
     Apps(Vec<AppEntry>),
-    /// Tagged by `radio::Watch`; `done`: the word of a job at its end.
-    Radio {
-        radios: crate::radio::Radios,
-        tag: u64,
-        done: bool,
-    },
+    /// What NetworkManager or BlueZ said, or a job's end.
+    Radio(crate::radio::Heard),
     System(crate::system::System),
+    /// polkit asks for a password, by the request's cookie.
+    Ask(String, crate::polkit::Asking),
+    /// The update of Jelly moved on.
+    Update(crate::update::Update),
     Audio(crate::audio::Levels),
     /// The screen is frozen in this picture for the screenshot tool.
     Frozen(std::path::PathBuf),
     /// A screenshot was taken, or why it was not, or not all of it.
     Picture(Option<String>),
+    /// Every monitor, off ones too, as the compositor answered.
+    Outputs(Vec<OutputInfo>),
+    /// Monitor settings that were tried are kept, or were put back.
+    OutputsKept(bool),
 }
 
 pub type Teller = UnboundedSender<News>;
@@ -79,6 +88,7 @@ fn connect() -> std::io::Result<UnixStream> {
 }
 
 pub fn start(tell: Teller) -> std::io::Result<Requests> {
+    let answers = tell.clone();
     let mut events = connect()?;
     events.write_all(b"\"Subscribe\"\n")?;
     std::thread::spawn(move || {
@@ -96,6 +106,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                     level: None,
                     text: if on { "caps lock on" } else { "caps lock off" }.into(),
                 }),
+                Ok(Ok(Event::OutputsKept(kept))) => News::OutputsKept(kept),
                 Ok(Err(error)) => {
                     log::warn!("did not understand the compositor: {error}");
                     continue;
@@ -111,14 +122,14 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
     });
     let (sender, requests) = channel();
     std::thread::spawn(move || {
-        if let Err(error) = send(&requests) {
+        if let Err(error) = send(&requests, &answers) {
             log::warn!("cannot reach the compositor: {error}");
         }
     });
     Ok(Requests(sender))
 }
 
-fn send(requests: &Receiver<Request>) -> std::io::Result<()> {
+fn send(requests: &Receiver<Request>, tell: &Teller) -> std::io::Result<()> {
     let mut stream = BufReader::new(connect()?);
     for request in requests {
         let line = serde_json::to_string(&request)? + "\n";
@@ -127,6 +138,10 @@ fn send(requests: &Receiver<Request>) -> std::io::Result<()> {
         stream.read_line(&mut reply)?;
         if reply.contains("Error") {
             log::warn!("the compositor refused: {}", reply.trim());
+        }
+        // The only answer anyone waits for: the monitors, for Settings.
+        if let Ok(Reply::Outputs(outputs)) = serde_json::from_str(&reply) {
+            let _ = tell.unbounded_send(News::Outputs(outputs));
         }
     }
     Ok(())

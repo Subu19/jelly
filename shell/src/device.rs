@@ -42,7 +42,7 @@ pub fn watch(tell: Teller) {
         let (mut clock, mut power) = (String::new(), None);
         loop {
             let now = Local::now();
-            let time = now.format("%H:%M").to_string();
+            let time = crate::known::clock(now, crate::known::twelve_hours());
             if time != clock {
                 clock = time;
                 if tell.unbounded_send(News::Clock(clock.clone())).is_err() {
@@ -215,8 +215,12 @@ mod tests {
             device.map(|name| Device { name: name.into(), connected: true, ..Device::default() });
         Radios {
             loaded: true,
-            wifi: Some(Wifi { on: true, networks: vec![network] }),
-            bluetooth: Some(Bluetooth { on: true, devices: device.into_iter().collect() }),
+            wifi: Some(Wifi { on: true, networks: vec![network], ..Wifi::default() }),
+            bluetooth: Some(Bluetooth {
+                on: true,
+                devices: device.into_iter().collect(),
+                ..Bluetooth::default()
+            }),
             ..Radios::default()
         }
     }

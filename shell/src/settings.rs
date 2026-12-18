@@ -1,7 +1,7 @@
 //! The settings app: a list of what is worth changing often, written into
 //! `config.toml` with its comments and everything else kept.
 
-use jelly_core::config::Config;
+use jelly_core::{config::Config, outputs::OutputConfig};
 use toml_edit::{DocumentMut, Item, Value};
 
 /// How a setting changes.
@@ -38,6 +38,9 @@ enum Current {
 }
 
 const LOOKS: &[&str] = &["liquid", "solid", "minimal"];
+const ACCELERATIONS: &[&str] = &["adaptive", "flat"];
+/// What closing the lid does, as `lid` takes it.
+pub const LIDS: &[&str] = &["suspend", "lock", "off", "nothing"];
 const ACCENTS: &[&str] =
     &["#ffb570", "#ff7a8a", "#c68be8", "#6aa7e8", "#6ad1d1", "#8fcf8a", "#e8c46a", "#dfe6ea"];
 
@@ -100,6 +103,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 get: |c| Current::Bool(c.night_light),
             },
             Setting {
+                path: &["night_light_kelvin"],
+                label: "Warmth",
+                kind: number(1000.0, 6500.0, 100.0, true, " K"),
+                get: |c| Current::Number(f64::from(c.night_kelvin)),
+            },
+            Setting {
                 path: &["gap"],
                 label: "Gap between windows",
                 kind: number(0.0, 32.0, 2.0, true, " px"),
@@ -134,6 +143,44 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 kind: Kind::Toggle,
                 get: |c| Current::Bool(c.touchpad.natural_scroll),
             },
+            Setting {
+                path: &["touchpad", "disable_while_typing"],
+                label: "Off while typing",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.touchpad.disable_while_typing),
+            },
+            Setting {
+                path: &["touchpad", "middle_click"],
+                label: "Middle click",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.touchpad.middle_click),
+            },
+            Setting {
+                path: &["touchpad", "speed"],
+                label: "Touchpad speed",
+                kind: number(-1.0, 1.0, 0.1, false, ""),
+                get: |c| Current::Number(c.touchpad.speed),
+            },
+            Setting {
+                path: &["touchpad", "acceleration"],
+                label: "Touchpad acceleration",
+                kind: Kind::Choice(ACCELERATIONS),
+                get: |c| Current::Text(format!("{:?}", c.touchpad.acceleration).to_lowercase()),
+            },
+            Setting {
+                path: &["touchpad", "mouse_speed"],
+                label: "Mouse speed",
+                kind: number(-1.0, 1.0, 0.1, false, ""),
+                get: |c| Current::Number(c.touchpad.mouse_speed),
+            },
+            Setting {
+                path: &["touchpad", "mouse_acceleration"],
+                label: "Mouse acceleration",
+                kind: Kind::Choice(ACCELERATIONS),
+                get: |c| {
+                    Current::Text(format!("{:?}", c.touchpad.mouse_acceleration).to_lowercase())
+                },
+            },
         ],
     ),
     (
@@ -150,6 +197,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Lock after",
                 kind: minutes(),
                 get: |c| Current::Number(f64::from(c.idle.lock_after)),
+            },
+            Setting {
+                path: &["lid"],
+                label: "When the lid closes",
+                kind: Kind::Choice(LIDS),
+                get: |c| Current::Text(format!("{:?}", c.lid).to_lowercase()),
             },
             Setting {
                 path: &["idle", "lock_before_sleep"],
@@ -193,6 +246,17 @@ fn set(doc: &mut DocumentMut, path: &[&str], value: Value) {
     }
 }
 
+/// Takes the value at the path away, if it is there.
+fn unset(doc: &mut DocumentMut, path: &[&str]) {
+    let Some((last, tables)) = path.split_last() else { return };
+    let mut table = doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+    for name in tables {
+        let Some(inner) = table.get_mut(name).and_then(Item::as_table_like_mut) else { return };
+        table = inner;
+    }
+    table.remove(last);
+}
+
 /// The config file as text, as Jelly reads it, and as it is being edited.
 pub struct Doc {
     doc: DocumentMut,
@@ -229,8 +293,12 @@ impl Doc {
     /// Puts a value at a path; keeps the file as it was if Jelly would not
     /// take it.
     fn put(&mut self, path: &[&str], value: Value) -> Result<(), String> {
+        self.edit(|doc| set(doc, path, value))
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut DocumentMut)) -> Result<(), String> {
         let before = self.doc.clone();
-        set(&mut self.doc, path, value);
+        change(&mut self.doc);
         let text = self.doc.to_string();
         match Config::parse(&text, any_key) {
             Ok(config) => {
@@ -319,16 +387,131 @@ impl Doc {
         Self::list(label).iter().map(rgb).collect()
     }
 
-    pub fn scale(&self, monitor: &str) -> f64 {
-        self.config.scale(monitor)
+    /// What `[output]` says about a monitor, by the most exact key there is.
+    pub fn output(&self, info: &jelly_core::ipc::OutputInfo) -> OutputConfig {
+        let d = &info.details;
+        self.config.output(&d.make, &d.model, &d.serial, &info.name)
     }
 
-    pub fn set_scale(&mut self, monitor: &str, scale: f64) -> Result<(), String> {
-        self.put(&["scale", monitor], Value::from(scale))
+    /// Writes a monitor's whole section, `[output."<key>"]`: what it does
+    /// not say is taken away, so no older line is left to mix in.
+    pub fn set_output(&mut self, key: &str, output: &OutputConfig) -> Result<(), String> {
+        let word = |text: String| Some(Value::from(text));
+        let fields: [(&str, Option<Value>); 7] = [
+            ("mode", output.mode.and_then(|mode| word(String::from(mode)))),
+            ("scale", output.scale.map(Value::from)),
+            (
+                "position",
+                output
+                    .position
+                    .map(|[x, y]| Value::Array([i64::from(x), i64::from(y)].into_iter().collect())),
+            ),
+            (
+                "transform",
+                output.transform.and_then(|t| {
+                    serde_json::to_value(t).ok()?.as_str().map(|t| Value::from(t.to_string()))
+                }),
+            ),
+            ("enabled", output.enabled.map(Value::from)),
+            ("vrr", output.vrr.map(Value::from)),
+            ("primary", output.primary.then(|| Value::from(true))),
+        ];
+        self.edit(|doc| {
+            // Only `[output."<key>"]` headers, no empty `[output]` above.
+            let outputs = doc.entry("output").or_insert(Item::Table(toml_edit::Table::new()));
+            if let Some(outputs) = outputs.as_table_mut() {
+                outputs.set_implicit(true);
+            }
+            for (field, value) in fields {
+                match value {
+                    Some(value) => set(doc, &["output", key, field], value),
+                    None => unset(doc, &["output", key, field]),
+                }
+            }
+        })
     }
 
-    pub fn hints(&self, actions: &[jelly_core::desktop::Action]) -> Vec<(String, &'static str)> {
-        self.config.hints(actions)
+    /// When night starts or ends, in minutes after midnight.
+    pub fn night_time(&self, from: bool) -> u32 {
+        if from { self.config.night_from } else { self.config.night_to }
+    }
+
+    pub fn set_night_time(&mut self, from: bool, minutes: u32) -> Result<(), String> {
+        let key = if from { "night_light_from" } else { "night_light_to" };
+        let minutes = minutes % (24 * 60);
+        self.put(&[key], Value::from(format!("{:02}:{:02}", minutes / 60, minutes % 60)))
+    }
+
+    /// The picture on the desktop; `None` is Jelly's own.
+    pub fn wallpaper(&self) -> Option<&std::path::Path> {
+        self.config.wallpaper.as_deref()
+    }
+
+    pub fn set_wallpaper(&mut self, path: Option<&std::path::Path>) -> Result<(), String> {
+        match path {
+            Some(path) => self.put(&["wallpaper"], Value::from(path.to_string_lossy().as_ref())),
+            None => self.edit(|doc| drop(doc.remove("wallpaper"))),
+        }
+    }
+
+    /// Keyboard layouts with their variants, as xkb pairs them: by place.
+    pub fn layouts(&self) -> Vec<(String, String)> {
+        let keys = &self.config.keyboard;
+        let variants: Vec<&str> = keys.variant.split(',').collect();
+        let layouts = keys.layout.split(',').map(str::trim).filter(|l| !l.is_empty());
+        let pair = |(at, layout): (usize, &str)| {
+            (layout.to_string(), variants.get(at).unwrap_or(&"").trim().to_string())
+        };
+        layouts.enumerate().map(pair).collect()
+    }
+
+    pub fn set_layouts(&mut self, layouts: &[(String, String)]) -> Result<(), String> {
+        let join = |part: fn(&(String, String)) -> &str| {
+            layouts.iter().map(part).collect::<Vec<_>>().join(",")
+        };
+        let (layout, variant) = (join(|l| &l.0), join(|l| &l.1));
+        // No variants at all: just commas, which would only puzzle a reader.
+        let variant = if variant.chars().all(|c| c == ',') { String::new() } else { variant };
+        self.edit(|doc| {
+            set(doc, &["keyboard", "layout"], Value::from(layout));
+            set(doc, &["keyboard", "variant"], Value::from(variant));
+        })
+    }
+
+    /// The xkb option that switches layouts, like `grp:alt_shift_toggle`.
+    pub fn switch(&self) -> Option<&str> {
+        self.config.keyboard.options.split(',').find(|o| o.starts_with("grp:"))
+    }
+
+    /// Changes only the switch among the options.
+    pub fn set_switch(&mut self, switch: &str) -> Result<(), String> {
+        let others = self.config.keyboard.options.split(',');
+        let others = others.filter(|o| !o.is_empty() && !o.starts_with("grp:"));
+        let options: Vec<&str> = others.chain([switch]).collect();
+        self.put(&["keyboard", "options"], Value::from(options.join(",")))
+    }
+
+    /// The command of the terminal or the launcher.
+    pub fn command(&self, key: &str) -> &str {
+        match key {
+            "terminal" => &self.config.terminal,
+            _ => &self.config.launcher,
+        }
+    }
+
+    pub fn set_command(&mut self, key: &str, command: &str) -> Result<(), String> {
+        match command.trim() {
+            "" => Err(format!("the {key} needs a command")),
+            command => self.put(&[key], Value::from(command)),
+        }
+    }
+
+    /// Every key and what it does, as the config says it: `spawn foot`.
+    pub fn bindings(&self) -> Vec<(String, String)> {
+        self.config
+            .bindings()
+            .map(|(keys, action)| (keys.to_string(), action.to_string()))
+            .collect()
     }
 
     /// Written beside and moved over it, so Jelly never reads half a file.
@@ -341,6 +524,18 @@ impl Doc {
             .map_err(|error| format!("not saved: {error}"))
     }
 }
+
+/// Every keyboard layout xkb knows, code and name, from its list.
+pub fn xkb_layouts(list: &str) -> Vec<(String, String)> {
+    let section = list.split("\n! ").find_map(|part| part.strip_prefix("layout\n"));
+    let pair = |line: &str| {
+        let (code, name) = line.trim().split_once(char::is_whitespace)?;
+        Some((code.to_string(), name.trim().to_string()))
+    };
+    section.map(|lines| lines.lines().filter_map(pair).collect()).unwrap_or_default()
+}
+
+pub const XKB_LIST: &str = "/usr/share/X11/xkb/rules/evdev.lst";
 
 /// A setting by its label.
 pub fn setting(label: &str) -> Option<&'static Setting> {
@@ -408,10 +603,67 @@ mod tests {
         assert!(!doc.on("Night light"));
         doc.flip("Night light").unwrap();
         assert!(doc.on("Night light"));
-        doc.set_scale("eDP-1", 1.25).unwrap();
-        assert_eq!(doc.scale("eDP-1"), 1.25);
         assert_eq!(doc.colors("Accent")[0], [0xff, 0xb5, 0x70]);
         doc.set_number("Lock after", 0.0).unwrap();
         assert_eq!(doc.shown_by("Lock after"), "never");
+        doc.set_level("Touchpad speed", 0.75).unwrap();
+        assert_eq!(doc.shown_by("Touchpad speed"), "0.5");
+        doc.set_choice("Mouse acceleration", 1).unwrap();
+        assert!(doc.text().contains("mouse_acceleration = \"flat\""), "{}", doc.text());
+    }
+
+    #[test]
+    fn layouts_keep_their_variants_and_the_switch_the_other_options() {
+        let text =
+            "[keyboard]\nlayout = 'us,de'\nvariant = ',nodeadkeys'\noptions = 'caps:escape'\n";
+        let mut doc = Doc::parse(text).unwrap();
+        let pair = |l: &str, v: &str| (l.to_string(), v.to_string());
+        assert_eq!(doc.layouts(), [pair("us", ""), pair("de", "nodeadkeys")]);
+        doc.set_layouts(&[pair("de", "nodeadkeys"), pair("fr", "")]).unwrap();
+        assert!(doc.text().contains("layout = \"de,fr\""), "{}", doc.text());
+        assert!(doc.text().contains("variant = \"nodeadkeys,\""), "{}", doc.text());
+        doc.set_layouts(&[pair("us", ""), pair("fr", "")]).unwrap();
+        assert!(doc.text().contains("variant = \"\""), "{}", doc.text());
+        assert_eq!(doc.switch(), None);
+        doc.set_switch("grp:alt_shift_toggle").unwrap();
+        doc.set_switch("grp:caps_toggle").unwrap();
+        assert_eq!(doc.switch(), Some("grp:caps_toggle"));
+        assert!(doc.text().contains("options = \"caps:escape,grp:caps_toggle\""), "{}", doc.text());
+        assert_eq!(Doc::parse("").unwrap().layouts(), []);
+        assert!(doc.set_command("terminal", " ").is_err());
+        doc.set_command("terminal", "foot").unwrap();
+        assert_eq!(doc.command("terminal"), "foot");
+    }
+
+    #[test]
+    fn night_hours_warmth_and_the_lid_are_written() {
+        let mut doc = Doc::parse("").unwrap();
+        assert_eq!((doc.night_time(true), doc.night_time(false)), (20 * 60, 7 * 60));
+        doc.set_night_time(false, 6 * 60 + 30).unwrap();
+        assert!(doc.text().contains("night_light_to = \"06:30\""), "{}", doc.text());
+        doc.set_number("Warmth", 2800.0).unwrap();
+        assert!(doc.text().contains("night_light_kelvin = 2800\n"), "{}", doc.text());
+        assert_eq!(doc.choice("When the lid closes"), 0);
+        doc.set_choice("When the lid closes", 2).unwrap();
+        assert!(doc.text().contains("lid = \"off\""), "{}", doc.text());
+    }
+
+    #[test]
+    fn xkb_layouts_are_read_from_their_section() {
+        let list = "! model\n  pc105  Generic 105-key PC\n\n! layout\n  us              English (US)\n  de              German\n\n! variant\n  intl            us: English (intl.)\n";
+        let pair = |c: &str, n: &str| (c.to_string(), n.to_string());
+        assert_eq!(xkb_layouts(list), [pair("us", "English (US)"), pair("de", "German")]);
+        assert_eq!(xkb_layouts(""), []);
+    }
+
+    #[test]
+    fn a_wallpaper_is_set_and_taken_away() {
+        let mut doc = Doc::parse("# mine\ngap = 4\n").unwrap();
+        assert_eq!(doc.wallpaper(), None);
+        doc.set_wallpaper(Some(std::path::Path::new("/home/me/sea.jpg"))).unwrap();
+        assert_eq!(doc.wallpaper(), Some(std::path::Path::new("/home/me/sea.jpg")));
+        assert!(doc.text().contains("wallpaper = \"/home/me/sea.jpg\""), "{}", doc.text());
+        doc.set_wallpaper(None).unwrap();
+        assert_eq!((doc.wallpaper(), doc.text().as_str()), (None, "# mine\ngap = 4\n"));
     }
 }

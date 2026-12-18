@@ -1,0 +1,916 @@
+//! Wi-Fi, the cable and VPNs through NetworkManager on the system bus.
+//!
+//! Passwords are asked in our own panel and handed over in the connection's
+//! settings, as `nmcli` does, rather than through a secret agent: it is far
+//! less code, and the only secrets we ask for are Wi-Fi passwords. A wrong
+//! one fails the activation, which says so in its reason; we then ask again.
+
+use std::{
+    collections::HashMap,
+    sync::mpsc::Receiver,
+    time::{Duration, Instant},
+};
+
+use zbus::{
+    MatchRule,
+    blocking::{Connection, MessageIterator},
+    message::Type,
+    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
+};
+
+use crate::{
+    link::{News, Teller},
+    radio::{self, Heard, Network, Security, Tree, WRONG_PASSWORD, Wifi, get, objects},
+};
+
+const NM: &str = "org.freedesktop.NetworkManager";
+const ROOT: &str = "/org/freedesktop";
+const NM_PATH: &str = "/org/freedesktop/NetworkManager";
+const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
+const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
+const CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
+const WIFI: &str = "802-11-wireless";
+
+const NOT_RUNNING: &str = "NetworkManager is not running";
+/// How long joining may take before we give up.
+const JOIN_FOR: Duration = Duration::from_secs(45);
+
+type Props = HashMap<String, OwnedValue>;
+type Settings = HashMap<String, HashMap<String, OwnedValue>>;
+
+/// A saved connection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    path: OwnedObjectPath,
+    id: String,
+    kind: String,
+    ssid: Vec<u8>,
+}
+
+/// How a network keeps strangers out, from an access point's flags.
+pub fn security(flags: u32, wpa: u32, rsn: u32) -> Security {
+    let keys = wpa | rsn;
+    match () {
+        // 802.1X, or WPA3 Enterprise Suite-B.
+        _ if keys & (0x200 | 0x2000) != 0 => Security::Enterprise,
+        _ if keys & 0x100 != 0 => Security::Psk,
+        _ if keys & 0x400 != 0 => Security::Sae,
+        _ if keys & (0x800 | 0x1000) != 0 => Security::Owe,
+        _ if flags & 1 != 0 => Security::Wep,
+        _ => Security::Open,
+    }
+}
+
+/// A network's name as shown; names that are not UTF-8 still show.
+pub fn name(ssid: &[u8]) -> String {
+    String::from_utf8_lossy(ssid).into_owned()
+}
+
+fn at<'t>(tree: &'t Tree, path: &str, interface: &str) -> Option<&'t Props> {
+    tree.iter().find(|(p, _)| p.as_str() == path)?.1.get(interface)
+}
+
+fn devices(tree: &Tree, kind: u32) -> impl Iterator<Item = (&OwnedObjectPath, &Props)> {
+    tree.iter()
+        .filter_map(|(path, all)| Some((path, all.get(DEVICE)?)))
+        .filter(move |(_, device)| get::<u32>(device, "DeviceType") == Some(kind))
+}
+
+fn wifi_device(tree: &Tree) -> Option<OwnedObjectPath> {
+    let mut found: Vec<_> = devices(tree, 2).map(|(path, _)| path.clone()).collect();
+    found.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    found.into_iter().next()
+}
+
+/// The access points of a device: path, SSID and its props.
+fn points<'t>(tree: &'t Tree, device: &str) -> Vec<(OwnedObjectPath, Vec<u8>, &'t Props)> {
+    let wireless = at(tree, device, WIRELESS);
+    let paths: Vec<OwnedObjectPath> =
+        wireless.and_then(|w| get(w, "AccessPoints")).unwrap_or_default();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let props = at(tree, path.as_str(), AP)?;
+            let ssid: Vec<u8> = get(props, "Ssid").unwrap_or_default();
+            Some((path, ssid, props))
+        })
+        .collect()
+}
+
+fn ap_security(props: &Props) -> Security {
+    let flag = |name| get::<u32>(props, name).unwrap_or(0);
+    security(flag("Flags"), flag("WpaFlags"), flag("RsnFlags"))
+}
+
+/// What there is, from NetworkManager's objects and the saved connections.
+/// `None` without a Wi-Fi device.
+// shortcut: a computer with a cable and no Wi-Fi shows "not available";
+// give the cable a panel of its own if one ever turns up.
+pub fn wifi(tree: &Tree, saved: &[Saved]) -> Option<Wifi> {
+    let manager = at(tree, NM_PATH, NM)?;
+    let device_path = wifi_device(tree)?;
+    let device = at(tree, device_path.as_str(), DEVICE)?;
+    let wireless = at(tree, device_path.as_str(), WIRELESS);
+    let state: u32 = get(device, "State").unwrap_or(0);
+    let active_ap: Option<OwnedObjectPath> = wireless.and_then(|w| get(w, "ActiveAccessPoint"));
+    let mut found: Vec<(Vec<u8>, Network)> = Vec::new();
+    for (path, ssid, props) in points(tree, device_path.as_str()) {
+        if ssid.is_empty() {
+            continue;
+        }
+        let network = Network {
+            ssid: name(&ssid),
+            signal: get(props, "Strength").unwrap_or(0),
+            security: ap_security(props),
+            active: active_ap.as_ref() == Some(&path) && state == 100,
+            known: saved.iter().any(|s| s.kind == WIFI && s.ssid == ssid),
+        };
+        match found.iter_mut().find(|(same, _)| *same == ssid) {
+            Some((_, same)) => {
+                same.active |= network.active;
+                same.signal = same.signal.max(network.signal);
+            }
+            None => found.push((ssid, network)),
+        }
+    }
+    let mut networks: Vec<Network> = found.into_iter().map(|(_, network)| network).collect();
+    networks.sort_by_key(|n| (!n.active, !n.known, std::cmp::Reverse(n.signal)));
+    let actives: Vec<(OwnedObjectPath, u32)> = tree
+        .values()
+        .filter_map(|all| all.get(ACTIVE))
+        .filter_map(|active| Some((get(active, "Connection")?, get(active, "State")?)))
+        .collect();
+    let vpns = saved
+        .iter()
+        .filter(|s| s.kind == "vpn" || s.kind == "wireguard")
+        .map(|s| (s.id.clone(), actives.iter().any(|(path, state)| *path == s.path && *state == 2)))
+        .collect();
+    let connectivity: u32 = get(manager, "Connectivity").unwrap_or(0);
+    let portal = (connectivity == 2).then(|| {
+        get(manager, "ConnectivityCheckUri").unwrap_or_else(|| "http://neverssl.com".into())
+    });
+    let mut wifi = Wifi {
+        on: get(manager, "WirelessEnabled").unwrap_or(false),
+        networks,
+        wired: devices(tree, 1).next().map(|(_, wired)| get::<u32>(wired, "State") == Some(100)),
+        vpns,
+        portal,
+        details: Vec::new(),
+    };
+    if state == 100 {
+        wifi.details = details(tree, device, wireless, active_ap.as_ref());
+    }
+    Some(wifi)
+}
+
+/// What a user looks for about the connection in use.
+fn details(
+    tree: &Tree,
+    device: &Props,
+    wireless: Option<&Props>,
+    ap: Option<&OwnedObjectPath>,
+) -> Vec<(&'static str, String)> {
+    let mut details = Vec::new();
+    let ap = ap.and_then(|ap| at(tree, ap.as_str(), AP));
+    if let Some(ap) = ap {
+        details.push(("Signal", format!("{}%", get::<u8>(ap, "Strength").unwrap_or(0))));
+        let security = match ap_security(ap) {
+            Security::Open => "none",
+            Security::Owe => "enhanced open",
+            Security::Psk => "WPA2",
+            Security::Sae => "WPA3",
+            Security::Enterprise => "WPA Enterprise",
+            Security::Wep => "WEP",
+        };
+        details.push(("Security", security.into()));
+        if let Some(mhz) = get::<u32>(ap, "Frequency") {
+            let band = match mhz {
+                ..3000 => "2.4 GHz",
+                ..5900 => "5 GHz",
+                _ => "6 GHz",
+            };
+            details.push(("Band", band.into()));
+        }
+    }
+    if let Some(rate) = wireless.and_then(|w| get::<u32>(w, "Bitrate")).filter(|r| *r > 0) {
+        details.push(("Speed", format!("{} Mb/s", rate / 1000)));
+    }
+    let ip4: Option<OwnedObjectPath> = get(device, "Ip4Config");
+    if let Some(ip4) = ip4.as_ref().and_then(|path| at(tree, path.as_str(), IP4)) {
+        let list =
+            |name| -> Vec<HashMap<String, OwnedValue>> { get(ip4, name).unwrap_or_default() };
+        let address = |entry: &HashMap<String, OwnedValue>| get::<String>(entry, "address");
+        for entry in list("AddressData").iter().take(1) {
+            let prefix = get::<u32>(entry, "prefix").map(|p| format!("/{p}")).unwrap_or_default();
+            details.extend(address(entry).map(|a| ("IP address", a + &prefix)));
+        }
+        let gateway: Option<String> = get(ip4, "Gateway");
+        details.extend(gateway.filter(|g| !g.is_empty()).map(|g| ("Router", g)));
+        let dns: Vec<String> = list("NameserverData").iter().filter_map(address).collect();
+        if !dns.is_empty() {
+            details.push(("DNS", dns.join(", ")));
+        }
+    }
+    let mac: Option<String> = get(device, "HwAddress");
+    details.extend(mac.map(|mac| ("MAC address", mac)));
+    details
+}
+
+fn settings(bus: &Connection, path: &OwnedObjectPath) -> Option<Settings> {
+    let reply = bus.call_method(Some(NM), path.as_str(), Some(CONNECTION), "GetSettings", &());
+    reply.ok()?.body().deserialize().ok()
+}
+
+fn saved(bus: &Connection) -> Vec<Saved> {
+    let reply = bus.call_method(Some(NM), SETTINGS_PATH, Some(SETTINGS), "ListConnections", &());
+    let paths: Vec<OwnedObjectPath> =
+        reply.ok().and_then(|reply| reply.body().deserialize().ok()).unwrap_or_default();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let settings = settings(bus, &path)?;
+            let connection = settings.get("connection")?;
+            Some(Saved {
+                id: get(connection, "id").unwrap_or_default(),
+                kind: get(connection, "type").unwrap_or_default(),
+                ssid: settings.get(WIFI).and_then(|w| get(w, "ssid")).unwrap_or_default(),
+                path,
+            })
+        })
+        .collect()
+}
+
+/// What there is now; `None` without NetworkManager or Wi-Fi.
+// shortcut: every saved connection's settings are read on every change;
+// keep them until a Settings signal if that ever shows on a profile.
+pub fn read(bus: &Connection) -> Option<Wifi> {
+    wifi(&objects(bus, NM, ROOT)?, &saved(bus))
+}
+
+/// Says what there is whenever NetworkManager says something changed.
+pub fn watch(bus: Connection, tell: Teller) {
+    let say = move |now, at| tell.unbounded_send(News::Radio(Heard::Wifi(now, at))).is_ok();
+    radio::follow(bus, NM, read, say);
+}
+
+/// What a NetworkManager error means, in plain words.
+fn plain(error: zbus::Error) -> String {
+    match &error {
+        zbus::Error::MethodError(name, text, _) => match name.as_str().rsplit('.').next() {
+            Some("PermissionDenied" | "NotAuthorized" | "AccessDenied") => {
+                "not allowed: ask whoever runs this computer".into()
+            }
+            Some("UnknownConnection" | "UnknownObject" | "ConnectionNotAvailable") => {
+                "that network is out of reach".into()
+            }
+            Some("ServiceUnknown" | "NameHasNoOwner") => NOT_RUNNING.into(),
+            _ => text.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "it did not work".into()),
+        },
+        _ => error.to_string(),
+    }
+}
+
+/// Why a device failed to connect, from its state reason.
+pub fn why(reason: u32) -> String {
+    match reason {
+        // No secrets, or the supplicant was turned away: the password.
+        7 | 8 => WRONG_PASSWORD,
+        9 | 10 => "Wi-Fi could not be set up",
+        11 => "it did not answer",
+        53 => "the network is out of reach",
+        _ => return format!("it did not connect (reason {reason})"),
+    }
+    .into()
+}
+
+pub fn power(bus: &Connection, on: bool) -> Result<(), String> {
+    radio::set(bus, NM, NM_PATH, NM, "WirelessEnabled", Value::from(on)).map_err(plain)
+}
+
+/// Asks Wi-Fi to look around; NetworkManager says when it has.
+pub fn scan(bus: &Connection) -> Result<(), String> {
+    let tree = objects(bus, NM, ROOT).ok_or(NOT_RUNNING)?;
+    let device = wifi_device(&tree).ok_or("there is no Wi-Fi here")?;
+    let options: HashMap<&str, Value> = HashMap::new();
+    let call =
+        bus.call_method(Some(NM), device.as_str(), Some(WIRELESS), "RequestScan", &(options,));
+    call.map(drop).map_err(plain)
+}
+
+/// The states a device goes through, from now on.
+fn states(bus: &Connection, device: &OwnedObjectPath) -> Result<Receiver<(u32, u32, u32)>, String> {
+    let rule = || -> zbus::Result<MatchRule<'static>> {
+        Ok(MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(NM)?
+            .path(device.to_string())?
+            .interface(DEVICE)?
+            .member("StateChanged")?
+            .build())
+    };
+    let signals =
+        MessageIterator::for_match_rule(rule().map_err(plain)?, bus, None).map_err(plain)?;
+    let (tell, states) = std::sync::mpsc::channel();
+    // shortcut: this thread ends at the next state change after the join;
+    // a quieter way needs an async timer.
+    std::thread::spawn(move || {
+        for message in signals.flatten() {
+            if let Ok(state) = message.body().deserialize::<(u32, u32, u32)>()
+                && tell.send(state).is_err()
+            {
+                return;
+            }
+        }
+    });
+    Ok(states)
+}
+
+/// Waits until the device is connected, or says why it is not.
+fn wait(states: Receiver<(u32, u32, u32)>) -> Result<(), String> {
+    let deadline = Instant::now() + JOIN_FOR;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match states.recv_timeout(left) {
+            Ok((100, ..)) => return Ok(()),
+            Ok((120, _, reason)) => return Err(why(reason)),
+            Ok(_) => {}
+            Err(_) => return Err("it did not answer in time".into()),
+        }
+    }
+}
+
+fn owned<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
+    OwnedValue::try_from(value.into()).expect("no file descriptors in settings")
+}
+
+fn key_management(security: Security) -> Option<&'static str> {
+    match security {
+        Security::Psk => Some("wpa-psk"),
+        Security::Sae => Some("sae"),
+        Security::Owe => Some("owe"),
+        _ => None,
+    }
+}
+
+/// The settings of a network not joined before.
+fn new_settings(
+    ssid: &str,
+    bytes: &[u8],
+    security: Security,
+    password: Option<&str>,
+    hidden: bool,
+) -> Settings {
+    let mut settings = Settings::new();
+    let connection = [("id", owned(ssid)), ("type", owned(WIFI))];
+    settings.insert("connection".into(), connection.map(|(k, v)| (k.to_string(), v)).into());
+    let wireless = [
+        ("ssid", owned(bytes.to_vec())),
+        ("mode", owned("infrastructure")),
+        ("hidden", owned(hidden)),
+    ];
+    settings.insert(WIFI.into(), wireless.map(|(k, v)| (k.to_string(), v)).into());
+    if let Some(keys) = key_management(security) {
+        let mut secure = HashMap::from([("key-mgmt".to_string(), owned(keys))]);
+        if let Some(password) = password.filter(|_| security.needs_password()) {
+            secure.insert("psk".into(), owned(password));
+        }
+        settings.insert("802-11-wireless-security".into(), secure);
+    }
+    settings
+}
+
+fn delete(bus: &Connection, path: &OwnedObjectPath) -> Result<(), String> {
+    let call = bus.call_method(Some(NM), path.as_str(), Some(CONNECTION), "Delete", &());
+    call.map(drop).map_err(plain)
+}
+
+/// Joins a network: a saved one as it is, or with a new password; one not
+/// seen before by its name and password. A join that fails leaves nothing
+/// saved behind, so a wrong password is not remembered.
+pub fn join(
+    bus: &Connection,
+    ssid: &str,
+    password: Option<&str>,
+    hidden: bool,
+) -> Result<(), String> {
+    let tree = objects(bus, NM, ROOT).ok_or(NOT_RUNNING)?;
+    let device = wifi_device(&tree).ok_or("there is no Wi-Fi here")?;
+    // The network as it is on the air: its bytes, its access point.
+    // shortcut: found by the name as shown, so two networks whose names are
+    // not UTF-8 and show the same are one.
+    let point = points(&tree, device.as_str())
+        .into_iter()
+        .filter(|(_, bytes, _)| !hidden && name(bytes) == ssid)
+        .max_by_key(|(_, _, props)| get::<u8>(props, "Strength").unwrap_or(0));
+    let typed = password.is_some_and(|p| !p.is_empty());
+    let (ap, bytes, security) = match point {
+        Some((path, bytes, props)) => (path, bytes, ap_security(props)),
+        None if typed => (root(), ssid.as_bytes().to_vec(), Security::Psk),
+        None => (root(), ssid.as_bytes().to_vec(), Security::Open),
+    };
+    match security {
+        Security::Enterprise => return Err("it needs a company login: not supported yet".into()),
+        Security::Wep => return Err("it uses old WEP security: not supported".into()),
+        _ => {}
+    }
+    let saved = saved(bus);
+    let known = saved.iter().find(|s| s.kind == WIFI && s.ssid == bytes);
+    let states = states(bus, &device)?;
+    let manager = Some(NM);
+    match known {
+        Some(known) => {
+            if let Some(password) = password {
+                remember(bus, &known.path, security, password)?;
+            }
+            let body = (&known.path, &device, &ap);
+            bus.call_method(Some(NM), NM_PATH, manager, "ActivateConnection", &body)
+                .map_err(plain)?;
+            wait(states)
+        }
+        None if security.needs_password() && !typed => Err(WRONG_PASSWORD.into()),
+        None => {
+            let settings = new_settings(ssid, &bytes, security, password, hidden);
+            let body = (settings, &device, &ap);
+            let reply = bus
+                .call_method(Some(NM), NM_PATH, manager, "AddAndActivateConnection", &body)
+                .map_err(plain)?;
+            let (created, _): (OwnedObjectPath, OwnedObjectPath) =
+                reply.body().deserialize().map_err(|e| e.to_string())?;
+            let joined = wait(states);
+            if joined.is_err() {
+                let _ = delete(bus, &created);
+            }
+            joined
+        }
+    }
+}
+
+fn root() -> OwnedObjectPath {
+    ObjectPath::from_static_str_unchecked("/").into()
+}
+
+/// Puts a new password in a saved connection.
+fn remember(
+    bus: &Connection,
+    path: &OwnedObjectPath,
+    security: Security,
+    password: &str,
+) -> Result<(), String> {
+    let mut settings = settings(bus, path).ok_or("that network is out of reach")?;
+    let secure = settings.entry("802-11-wireless-security".into()).or_default();
+    if !secure.contains_key("key-mgmt") {
+        secure.insert("key-mgmt".into(), owned(key_management(security).unwrap_or("wpa-psk")));
+    }
+    secure.insert("psk".into(), owned(password));
+    let call = bus.call_method(Some(NM), path.as_str(), Some(CONNECTION), "Update", &(settings,));
+    call.map(drop).map_err(plain)
+}
+
+fn active_of(tree: &Tree, device: &OwnedObjectPath) -> Option<OwnedObjectPath> {
+    get(at(tree, device.as_str(), DEVICE)?, "ActiveConnection")
+        .filter(|path: &OwnedObjectPath| path.as_str() != "/")
+}
+
+fn deactivate(bus: &Connection, active: &OwnedObjectPath) -> Result<(), String> {
+    let call = bus.call_method(Some(NM), NM_PATH, Some(NM), "DeactivateConnection", &(active,));
+    call.map(drop).map_err(plain)
+}
+
+/// Leaves the Wi-Fi network in use.
+pub fn leave(bus: &Connection, _ssid: &str) -> Result<(), String> {
+    let tree = objects(bus, NM, ROOT).ok_or(NOT_RUNNING)?;
+    let device = wifi_device(&tree).ok_or("there is no Wi-Fi here")?;
+    match active_of(&tree, &device) {
+        Some(active) => deactivate(bus, &active),
+        None => Ok(()),
+    }
+}
+
+/// Forgets every saved connection to this network.
+pub fn forget(bus: &Connection, ssid: &str) -> Result<(), String> {
+    let saved = saved(bus);
+    let mine = saved.iter().filter(|s| s.kind == WIFI && name(&s.ssid) == ssid);
+    mine.map(|s| delete(bus, &s.path)).collect()
+}
+
+pub fn vpn(bus: &Connection, id: &str, on: bool) -> Result<(), String> {
+    let saved = saved(bus);
+    let vpn = saved.iter().find(|s| s.id == id).ok_or("that VPN is gone")?;
+    if on {
+        let body = (&vpn.path, root(), root());
+        let call = bus.call_method(Some(NM), NM_PATH, Some(NM), "ActivateConnection", &body);
+        return call.map(drop).map_err(plain);
+    }
+    let tree = objects(bus, NM, ROOT).ok_or(NOT_RUNNING)?;
+    let active = tree.iter().find(|(_, all)| {
+        let to = all.get(ACTIVE).and_then(|a| get::<OwnedObjectPath>(a, "Connection"));
+        to.as_ref() == Some(&vpn.path)
+    });
+    match active {
+        Some((active, _)) => deactivate(bus, active),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::{
+        fakebus::{Bus, Fake, next, v},
+        radio::{Job, Radio},
+    };
+
+    const WIRED_DEV: &str = "/org/freedesktop/NetworkManager/Devices/1";
+    const WIFI_DEV: &str = "/org/freedesktop/NetworkManager/Devices/3";
+    const IP: &str = "/org/freedesktop/NetworkManager/IP4Config/1";
+    const RIGHT: &str = "right horse battery";
+
+    fn ap(n: u32) -> String {
+        format!("/org/freedesktop/NetworkManager/AccessPoint/{n}")
+    }
+
+    fn put_ap(fake: &Fake, n: u32, ssid: &[u8], strength: u8, rsn: u32) {
+        let props = vec![
+            ("Ssid", v(ssid.to_vec())),
+            ("Strength", v(strength)),
+            ("Flags", v(if rsn == 0 { 0u32 } else { 1u32 })),
+            ("WpaFlags", v(0u32)),
+            ("RsnFlags", v(rsn)),
+            ("Frequency", v(5180u32)),
+        ];
+        fake.put(&ap(n), AP, props);
+    }
+
+    fn path(text: &str) -> OwnedObjectPath {
+        ObjectPath::try_from(text.to_string()).unwrap().into()
+    }
+
+    type Store = Arc<Mutex<HashMap<String, Settings>>>;
+
+    fn copy(settings: &Settings) -> Settings {
+        settings
+            .iter()
+            .map(|(k, s)| {
+                (k.clone(), s.iter().map(|(n, v)| (n.clone(), v.try_clone().unwrap())).collect())
+            })
+            .collect()
+    }
+
+    /// Connects a saved connection, if its password is right: answers the
+    /// call at once and says how it went a moment later, as NM does.
+    fn activate(
+        fake: &Fake,
+        store: &Store,
+        call: &zbus::message::Message,
+        conn: &str,
+        ap_path: &str,
+        reply_both: bool,
+    ) {
+        let settings = copy(&store.lock().unwrap()[conn]);
+        let kind: String = get(&settings["connection"], "type").unwrap();
+        let n = fake.notes.lock().unwrap().len() + 10;
+        let active = format!("/org/freedesktop/NetworkManager/ActiveConnection/{n}");
+        if reply_both {
+            fake.ok(call, &(path(conn), path(&active)));
+        } else {
+            fake.ok(call, &(path(&active),));
+        }
+        fake.notes.lock().unwrap().insert(active.clone(), conn.into());
+        let props = |state: u32| {
+            vec![("Connection", v(ObjectPath::try_from(conn).unwrap())), ("State", v(state))]
+        };
+        if kind != WIFI {
+            fake.put(&active, ACTIVE, props(2));
+            return;
+        }
+        let psk: Option<String> =
+            settings.get("802-11-wireless-security").and_then(|s| get(s, "psk"));
+        let right = psk.is_none_or(|psk| psk == RIGHT);
+        std::thread::sleep(Duration::from_millis(50));
+        if right {
+            fake.put(&active, ACTIVE, props(2));
+            fake.set(
+                WIFI_DEV,
+                DEVICE,
+                "ActiveConnection",
+                v(ObjectPath::try_from(active.as_str()).unwrap()),
+            );
+            let ap_path = if ap_path == "/" { ap(1) } else { ap_path.to_string() };
+            fake.set(
+                WIFI_DEV,
+                WIRELESS,
+                "ActiveAccessPoint",
+                v(ObjectPath::try_from(ap_path).unwrap()),
+            );
+            fake.set(WIFI_DEV, DEVICE, "State", v(100u32));
+            fake.signal(WIFI_DEV, DEVICE, "StateChanged", &(100u32, 70u32, 0u32));
+        } else {
+            fake.signal(WIFI_DEV, DEVICE, "StateChanged", &(120u32, 60u32, 7u32));
+            fake.set(WIFI_DEV, DEVICE, "State", v(30u32));
+        }
+    }
+
+    /// A NetworkManager with Wi-Fi on, a cable plugged in, a saved home
+    /// network, a cafe that is open, and a few odd ones.
+    fn network_manager(bus: &Bus) -> (Arc<Fake>, Store) {
+        let store: Store = Arc::default();
+        let saved = store.clone();
+        let fake = Fake::serve(bus, NM, ROOT, move |fake, call| {
+            let header = call.header();
+            let member = header.member().map(|m| m.to_string()).unwrap_or_default();
+            let at_path = header.path().map(|p| p.to_string()).unwrap_or_default();
+            match member.as_str() {
+                "ListConnections" => {
+                    let paths: Vec<OwnedObjectPath> =
+                        saved.lock().unwrap().keys().map(|p| path(p)).collect();
+                    fake.ok(call, &paths);
+                }
+                "GetSettings" => {
+                    let settings = copy(&saved.lock().unwrap()[&at_path]);
+                    fake.ok(call, &settings);
+                }
+                "Update" => {
+                    let (settings,): (Settings,) = call.body().deserialize().unwrap();
+                    saved.lock().unwrap().insert(at_path, settings);
+                    fake.ok(call, &());
+                }
+                "Delete" => {
+                    saved.lock().unwrap().remove(&at_path);
+                    fake.remove(&at_path);
+                    fake.ok(call, &());
+                }
+                "AddAndActivateConnection" => {
+                    let (settings, _, ap_path): (Settings, OwnedObjectPath, OwnedObjectPath) =
+                        call.body().deserialize().unwrap();
+                    let n = saved.lock().unwrap().len() + 100;
+                    let conn = format!("{SETTINGS_PATH}/{n}");
+                    saved.lock().unwrap().insert(conn.clone(), settings);
+                    fake.put(&conn, CONNECTION, vec![("Unsaved", v(false))]);
+                    activate(fake, &saved, call, &conn, ap_path.as_str(), true);
+                }
+                "ActivateConnection" => {
+                    let (conn, _, ap_path): (OwnedObjectPath, OwnedObjectPath, OwnedObjectPath) =
+                        call.body().deserialize().unwrap();
+                    activate(fake, &saved, call, conn.as_str(), ap_path.as_str(), false);
+                }
+                "DeactivateConnection" => {
+                    let (active,): (OwnedObjectPath,) = call.body().deserialize().unwrap();
+                    fake.remove(active.as_str());
+                    fake.set(
+                        WIFI_DEV,
+                        DEVICE,
+                        "ActiveConnection",
+                        v(ObjectPath::try_from("/").unwrap()),
+                    );
+                    fake.set(
+                        WIFI_DEV,
+                        WIRELESS,
+                        "ActiveAccessPoint",
+                        v(ObjectPath::try_from("/").unwrap()),
+                    );
+                    fake.set(WIFI_DEV, DEVICE, "State", v(30u32));
+                    fake.ok(call, &());
+                }
+                "RequestScan" => {
+                    put_ap(fake, 9, b"Late", 30, 0);
+                    let mut points: Vec<OwnedObjectPath> =
+                        fake.read(WIFI_DEV, WIRELESS, "AccessPoints").unwrap();
+                    points.push(path(&ap(9)));
+                    fake.set(
+                        WIFI_DEV,
+                        WIRELESS,
+                        "AccessPoints",
+                        v(points
+                            .iter()
+                            .map(|p| ObjectPath::try_from(p.as_str()).unwrap())
+                            .collect::<Vec<_>>()),
+                    );
+                    fake.ok(call, &());
+                }
+                _ => return false,
+            }
+            true
+        });
+        let manager = vec![
+            ("WirelessEnabled", v(true)),
+            ("Connectivity", v(4u32)),
+            ("ConnectivityCheckUri", v("http://check.example/nm")),
+        ];
+        fake.put(NM_PATH, NM, manager);
+        fake.put(WIRED_DEV, DEVICE, vec![("DeviceType", v(1u32)), ("State", v(100u32))]);
+        put_ap(&fake, 1, b"Home", 80, 0x14c);
+        put_ap(&fake, 2, b"Cafe", 40, 0);
+        put_ap(&fake, 3, &[0x43, 0xff, 0x66], 20, 0x14c);
+        put_ap(&fake, 4, b"Corp", 60, 0x228);
+        let points: Vec<ObjectPath> =
+            (1..=4).map(|n| ObjectPath::try_from(ap(n)).unwrap()).collect();
+        let device = vec![
+            ("DeviceType", v(2u32)),
+            ("State", v(30u32)),
+            ("HwAddress", v("08:8F:C3:10:E0:A5")),
+            ("Ip4Config", v(ObjectPath::try_from(IP).unwrap())),
+            ("ActiveConnection", v(ObjectPath::try_from("/").unwrap())),
+        ];
+        fake.put(WIFI_DEV, DEVICE, device);
+        let wireless = vec![
+            ("AccessPoints", v(points)),
+            ("ActiveAccessPoint", v(ObjectPath::try_from("/").unwrap())),
+            ("Bitrate", v(150000u32)),
+        ];
+        fake.put(WIFI_DEV, WIRELESS, wireless);
+        let address = HashMap::from([
+            ("address", Value::from("192.168.1.5")),
+            ("prefix", Value::from(24u32)),
+        ]);
+        let dns = HashMap::from([("address", Value::from("1.1.1.1"))]);
+        let ip = vec![
+            ("AddressData", v(vec![address])),
+            ("Gateway", v("192.168.1.1")),
+            ("NameserverData", v(vec![dns])),
+        ];
+        fake.put(IP, IP4, ip);
+        let home = new_settings("Home", b"Home", Security::Psk, Some(RIGHT), false);
+        let conn = format!("{SETTINGS_PATH}/1");
+        store.lock().unwrap().insert(conn.clone(), home);
+        fake.put(&conn, CONNECTION, vec![("Unsaved", v(false))]);
+        let mut vpn = Settings::new();
+        vpn.insert(
+            "connection".into(),
+            HashMap::from([
+                ("id".to_string(), owned("Work")),
+                ("type".to_string(), owned("wireguard")),
+            ]),
+        );
+        store.lock().unwrap().insert(format!("{SETTINGS_PATH}/2"), vpn);
+        (fake, store)
+    }
+
+    type News = futures::channel::mpsc::UnboundedReceiver<crate::link::News>;
+
+    fn start() -> (Bus, Arc<Fake>, Store, Radio, News) {
+        let bus = Bus::new();
+        let (fake, store) = network_manager(&bus);
+        let (tell, mut news) = futures::channel::mpsc::unbounded();
+        let radio = Radio::on(bus.connect(), tell, false);
+        networks(&mut news, |w| !w.networks.is_empty());
+        (bus, fake, store, radio, news)
+    }
+
+    fn networks(news: &mut News, want: impl Fn(&Wifi) -> bool) -> Wifi {
+        let Heard::Wifi(Some(wifi), _) =
+            next(news, |h| matches!(h, Heard::Wifi(Some(w), _) if want(w)))
+        else {
+            unreachable!()
+        };
+        wifi
+    }
+
+    fn done(news: &mut News) -> Option<String> {
+        let Heard::Done { trouble, .. } = next(news, |h| matches!(h, Heard::Done { .. })) else {
+            unreachable!()
+        };
+        trouble
+    }
+
+    fn network<'w>(wifi: &'w Wifi, ssid: &str) -> Option<&'w Network> {
+        wifi.networks.iter().find(|n| n.ssid == ssid)
+    }
+
+    fn join(ssid: &str, password: Option<&str>, hidden: bool) -> Job {
+        Job::Join { ssid: ssid.into(), password: password.map(String::from), hidden }
+    }
+
+    #[test]
+    fn the_list_has_strength_security_the_cable_and_vpns() {
+        let (bus, _fake, _store, _radio, _news) = start();
+        let wifi = read(&bus.connect()).unwrap();
+        let names: Vec<&str> = wifi.networks.iter().map(|n| n.ssid.as_str()).collect();
+        assert_eq!(names, ["Home", "Corp", "Cafe", "C\u{fffd}f"], "known, then strongest");
+        let home = network(&wifi, "Home").unwrap();
+        assert!(home.known && home.security == Security::Psk && home.signal == 80);
+        assert_eq!(network(&wifi, "Corp").unwrap().security, Security::Enterprise);
+        assert_eq!(network(&wifi, "Cafe").unwrap().security, Security::Open);
+        assert_eq!(wifi.wired, Some(true));
+        assert_eq!(wifi.vpns, [("Work".to_string(), false)]);
+        assert!(wifi.on && wifi.portal.is_none());
+    }
+
+    #[test]
+    fn join_open_and_leave_and_see_details() {
+        let (_bus, _fake, _store, radio, mut news) = start();
+        radio.start(join("Cafe", None, false));
+        assert_eq!(done(&mut news), None);
+        let wifi = networks(&mut news, |w| network(w, "Cafe").is_some_and(|n| n.active && n.known));
+        let details: HashMap<_, _> = wifi.details.iter().cloned().collect();
+        assert_eq!(details["IP address"], "192.168.1.5/24");
+        assert_eq!(details["Router"], "192.168.1.1");
+        assert_eq!(details["DNS"], "1.1.1.1");
+        assert_eq!(details["Speed"], "150 Mb/s");
+        assert_eq!(details["Band"], "5 GHz");
+        assert_eq!(details["MAC address"], "08:8F:C3:10:E0:A5");
+        radio.start(Job::Leave("Cafe".into()));
+        assert_eq!(done(&mut news), None);
+        networks(&mut news, |w| w.networks.iter().all(|n| !n.active));
+    }
+
+    #[test]
+    fn a_wrong_password_leaves_nothing_saved_and_a_right_one_joins() {
+        let (_bus, _fake, store, radio, mut news) = start();
+        let secret = [0x43u8, 0xff, 0x66];
+        radio.start(join(&name(&secret), Some("wrong"), false));
+        assert_eq!(done(&mut news).as_deref(), Some(WRONG_PASSWORD));
+        assert_eq!(store.lock().unwrap().len(), 2, "the wrong one is not kept");
+        radio.start(join(&name(&secret), Some(RIGHT), false));
+        assert_eq!(done(&mut news), None);
+        let saved = store.lock().unwrap();
+        let ssids: Vec<Vec<u8>> =
+            saved.values().filter_map(|s| s.get(WIFI).and_then(|w| get(w, "ssid"))).collect();
+        assert!(ssids.contains(&secret.to_vec()), "its own bytes, not the name shown");
+    }
+
+    #[test]
+    fn a_saved_network_with_a_stale_password_asks_and_keeps_its_profile() {
+        let (_bus, _fake, store, radio, mut news) = start();
+        let conn = format!("{SETTINGS_PATH}/1");
+        store
+            .lock()
+            .unwrap()
+            .insert(conn.clone(), new_settings("Home", b"Home", Security::Psk, Some("old"), false));
+        radio.start(join("Home", None, false));
+        assert_eq!(done(&mut news).as_deref(), Some(WRONG_PASSWORD));
+        radio.start(join("Home", Some(RIGHT), false));
+        assert_eq!(done(&mut news), None);
+        assert!(store.lock().unwrap().contains_key(&conn), "the same profile, new password");
+    }
+
+    #[test]
+    fn enterprise_says_not_yet_and_hidden_networks_join_by_name() {
+        let (_bus, _fake, store, radio, mut news) = start();
+        radio.start(join("Corp", Some("x"), false));
+        assert_eq!(done(&mut news).as_deref(), Some("it needs a company login: not supported yet"));
+        radio.start(join("Secret", Some(RIGHT), true));
+        assert_eq!(done(&mut news), None);
+        let saved = store.lock().unwrap();
+        let hidden = saved.values().find(|s| {
+            s.get(WIFI).and_then(|w| get::<Vec<u8>>(w, "ssid")) == Some(b"Secret".to_vec())
+        });
+        assert_eq!(hidden.and_then(|s| get::<bool>(&s[WIFI], "hidden")), Some(true));
+    }
+
+    #[test]
+    fn forget_airplane_vpn_and_live_changes() {
+        let (_bus, fake, store, radio, mut news) = start();
+        radio.start(Job::Forget("Home".into()));
+        assert_eq!(done(&mut news), None);
+        assert_eq!(store.lock().unwrap().len(), 1);
+        networks(&mut news, |w| network(w, "Home").is_some_and(|n| !n.known));
+        radio.start(Job::Airplane(true));
+        assert_eq!(done(&mut news), None);
+        assert_eq!(fake.read::<bool>(NM_PATH, NM, "WirelessEnabled"), Some(false));
+        radio.start(Job::WifiPower(true));
+        assert_eq!(done(&mut news), None);
+        radio.start(Job::Vpn("Work".into(), true));
+        assert_eq!(done(&mut news), None);
+        networks(&mut news, |w| w.vpns == [("Work".to_string(), true)]);
+        // NetworkManager changes something by itself: the panel hears.
+        fake.set(NM_PATH, NM, "Connectivity", v(2u32));
+        let wifi = networks(&mut news, |w| w.portal.is_some());
+        assert_eq!(wifi.portal.as_deref(), Some("http://check.example/nm"));
+        fake.set(WIRED_DEV, DEVICE, "State", v(20u32));
+        networks(&mut news, |w| w.wired == Some(false));
+        radio.look();
+        networks(&mut news, |w| network(w, "Late").is_some());
+    }
+
+    #[test]
+    fn security_from_flags() {
+        // As read from a real access point: WPA2 with a password.
+        assert_eq!(security(3, 332, 332), Security::Psk);
+        assert_eq!(security(0, 0, 0), Security::Open);
+        assert_eq!(security(1, 0, 0), Security::Wep);
+        assert_eq!(security(1, 0, 0x400), Security::Sae);
+        assert_eq!(security(1, 0, 0x500), Security::Psk, "WPA2 and WPA3 together");
+        assert_eq!(security(1, 0, 0x200), Security::Enterprise);
+        assert_eq!(security(0, 0, 0x800), Security::Owe);
+    }
+
+    #[test]
+    fn names_that_are_not_utf8_still_show() {
+        assert_eq!(name(b"Home"), "Home");
+        assert_eq!(name(&[0x43, 0xff, 0x66]), "C\u{fffd}f");
+    }
+
+    #[test]
+    fn reasons_in_plain_words() {
+        assert_eq!(why(7), WRONG_PASSWORD);
+        assert_eq!(why(53), "the network is out of reach");
+        assert_eq!(why(99), "it did not connect (reason 99)");
+    }
+}

@@ -43,7 +43,7 @@ Some packages make it complete:
 | `xdg-desktop-portal-wlr`, `xdg-desktop-portal-gtk` | sharing the screen, file dialogs |
 | `polkit-kde-agent` | asking for your password when a program needs more rights |
 | `brightnessctl`, `wireplumber` | the brightness and volume keys |
-| `networkmanager`, `bluez-utils` | the Wi-Fi and Bluetooth panels |
+| `networkmanager`, `bluez` | the Wi-Fi and Bluetooth panels (`bluez-utils` only if the bar is not running) |
 | `pipewire-pulse`, `libpulse` | a volume for each app, the microphone dot, the music meter |
 | `power-profiles-daemon` | the power profiles |
 | `glib2`, `xdg-utils` | the trash and opening files from the files sheet |
@@ -166,7 +166,9 @@ find; Ctrl+H shows hidden files.
 ## Night light
 
 On in Settings → Display, or `night_light = true` in `config.toml`: from
-20:00 to 7:00 the screens get warmer.
+20:00 to 7:00 the screens get warmer. `night_light_from`, `night_light_to`
+and `night_light_kelvin` (3400 by default, 6500 is plain) change that; the
+same time for both means never.
 
 ## The master in the middle
 
@@ -204,8 +206,15 @@ that ask for blur, as Alacritty does here, get frosted glass behind them in
 the liquid look.
 
 Wi-Fi and Bluetooth open from the bar: arrows or J and K choose, Enter
-joins, leaves, connects or switches. A new network asks for its password
-right there. They use NetworkManager and BlueZ.
+joins, leaves, connects or switches, and Right (or the › button) opens the
+details: the address, router and DNS, battery, forget and rename. A new
+network asks for its password right there, and again if it was wrong; a
+hidden one is under "Other network…". The Bluetooth panel looks for devices
+while it is open, and pairs, trusts and connects one with a click; a code to
+confirm or type shows in the panel too. VPNs, the cable, airplane mode and a
+network's sign-in page are there as well. They talk to NetworkManager and
+BlueZ over D-Bus and change as the system does. Company (802.1X) Wi-Fi is not
+supported yet.
 
 Settings (Super+,) changes the look, accent, keyboard, touchpad and idle
 times in `config.toml`, keeping your comments, and Jelly applies them at once.
@@ -239,6 +248,12 @@ launcher = "rofi -show drun"
 startup = []           # commands that run when the session starts
 float = []             # more apps that float, by app id or title, * for any text: ["float-me", "*.exe"]
 # gpu = "/dev/dri/card1"
+night_light = false
+night_light_from = "20:00"
+night_light_to = "07:00"
+night_light_kelvin = 3400
+lid = "suspend"        # the lid closed, alone: "lock", "off" or "nothing" instead.
+                       # Beside another monitor the panel turns off, unless "nothing"
 
 [idle]                 # minutes, 0 is never
 screen_off_after = 10
@@ -258,6 +273,16 @@ natural_scroll = true
 
 [scale]                # by the name of the monitor, see `jelly msg outputs`
 # "eDP-1" = 1.5
+
+# One monitor, by "make model serial", "make model" or its name, the most
+# exact first. See `jelly msg outputs` for what each one says it is.
+# [output."eDP-1"]
+# mode = "2560x1440@165"   # or "2560x1440" for the fastest, or "preferred"
+# scale = 1.5
+# position = [0, 0]        # left out: to the right of the others
+# transform = "normal"     # 90, 180, 270, flipped, flipped-90, ...
+# vrr = true
+# primary = true           # where the bar goes when only one has it
 
 [display]              # turn one off if the graphics driver acts up
 direct = true
@@ -294,7 +319,7 @@ Jelly lowers the quality of the glass by itself when the GPU is late.
 
 ## What is missing
 
-- Pairing new Bluetooth devices in Jelly itself (bluetui does it), a tray.
+- A tray. Company (802.1X) Wi-Fi.
 - Dragging files in the files sheet.
 - Sharing a single window. Only whole monitors can be shared.
 - Other lock screens. Jelly has its own.

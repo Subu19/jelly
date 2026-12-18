@@ -4,17 +4,25 @@
 mod apps;
 mod audio;
 mod bar;
+mod bluez;
 mod controls;
 mod copies;
 mod device;
+mod displays;
+#[cfg(test)]
+mod fakebus;
+mod fileops;
 mod files;
 mod find;
+mod known;
 mod link;
 mod media;
+mod netman;
 mod notices;
 mod pages;
 mod panel;
 mod pill;
+mod polkit;
 mod portal;
 mod radio;
 mod settings;
@@ -22,6 +30,8 @@ mod shot;
 mod sum;
 mod system;
 mod theme;
+mod update;
+mod walls;
 
 use std::{
     collections::HashMap,
@@ -83,6 +93,8 @@ pub struct Model {
     /// The radios as shown: what the system says, with a job's intent.
     pub radios: radio::Radios,
     radio_watch: radio::Watch,
+    /// NetworkManager and BlueZ; `None` without a system bus.
+    radio: Option<radio::Radio>,
     pub system: system::System,
     /// Do not disturb: new notices wait in the list unless critical.
     /// Kept across restarts: see `set_quiet`.
@@ -105,8 +117,6 @@ pub struct Model {
     panel_anchor: Anchor,
     drop: Option<WindowHandle<DropView>>,
     panel_opens: bool,
-    /// The page the settings sheet opens on.
-    pub settings_page: usize,
     /// What plays, in bands: only the pill and the middle watch it.
     pub audio: Entity<audio::Heard>,
     listener: audio::Listener,
@@ -119,6 +129,27 @@ pub struct Model {
     /// The Files window, and whether it is on its way.
     files: Option<WindowHandle<files::FilesView>>,
     files_opens: bool,
+    /// How the update of Jelly goes, as `jelly-update` writes it.
+    pub update: update::Update,
+    /// The password dialog, and whether it is on its way.
+    ask: Option<WindowHandle<polkit::AskView>>,
+    ask_opens: bool,
+    /// A request polkit took back before its dialog was up.
+    refused: Option<String>,
+    /// The Settings window, and whether it is on its way.
+    settings: Option<WindowHandle<ControlView>>,
+    settings_opens: bool,
+    /// The monitors for the Displays page, and changes being tried. Kept
+    /// here, not in the window: a trial may end after Settings is closed,
+    /// and what was kept must still be written.
+    pub displays: displays::Displays,
+    /// Small copies of the wallpapers, made once while the shell runs.
+    pub thumbs: HashMap<PathBuf, std::sync::Arc<gpui::Image>>,
+    /// Asked to be shown in Files while its window was on its way.
+    files_shows: Vec<(Vec<std::path::PathBuf>, bool)>,
+    /// Copies, moves and the trash: one for the whole shell, so jobs and
+    /// undo outlive the Files window.
+    pub engine: fileops::Engine,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -139,15 +170,7 @@ impl Open {
 
 /// Panels that are switches and sliders rather than a list to search.
 fn controls(panel: Panel) -> bool {
-    matches!(
-        panel,
-        Panel::Wifi
-            | Panel::Bluetooth
-            | Panel::Sound
-            | Panel::Power
-            | Panel::Notices
-            | Panel::Settings
-    )
+    matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Sound | Panel::Power | Panel::Notices)
 }
 
 /// A transparent surface at the top of the screen.
@@ -215,8 +238,14 @@ impl Model {
                 self.state = state;
                 self.keep_pills(cx);
             }
+            // Settings is a window, like Files.
+            News::Open(Panel::Settings) => return self.open_settings(None, cx),
             News::Open(panel) => return self.open_panel(panel, cx),
             News::Files => return self.open_files(cx),
+            News::ShowFiles { paths, items } => {
+                self.files_shows.push((paths, items));
+                return self.open_files(cx);
+            }
             News::Adjust(what) => return self.adjust(what),
             News::Clock(clock) => self.clock = clock.into(),
             News::Battery(battery) => {
@@ -288,15 +317,40 @@ impl Model {
             News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
-            News::Radio { radios, tag, done } => {
-                if let Some((job, tag)) = self.radio_watch.heard(radios, tag, done) {
-                    radio::start(job, tag, self.tell.clone());
+            News::Radio(heard) => {
+                let asks = matches!(heard, radio::Heard::Ask(_));
+                if let Some(job) = self.radio_watch.heard(heard) {
+                    self.start_radio(job);
                 }
                 let radios = self.radio_watch.shown();
                 let news = device::joined(&self.radios, &radios);
                 self.radios = radios;
+                // A device asks while nothing shows: the Bluetooth panel
+                // opens, or the question would wait unseen and time out.
+                if asks && !self.panel.is_some_and(|open| open.alive(cx)) {
+                    return self.open_panel(Panel::Bluetooth, cx);
+                }
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
+                }
+            }
+            News::Ask(cookie, asking) => return self.ask_password(cookie, asking, cx),
+            News::Update(update) => {
+                if update == self.update {
+                    return;
+                }
+                self.update = update;
+                if self.update == update::Update::Current {
+                    let icon = crate::theme::icons::CHECK;
+                    let text = "Jelly is up to date".into();
+                    self.hear(News::Flash(Flash { icon, level: None, text }), cx);
+                }
+                match self.update.notice() {
+                    Some(notice) => self.add_notice(notice, cx),
+                    None => {
+                        let told = self.shelf.close(update::NOTICE, Closed::Asked);
+                        self.tell_apps(told, cx);
+                    }
                 }
             }
             News::System(system) => {
@@ -305,6 +359,15 @@ impl Model {
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
                 }
+            }
+            News::Outputs(outputs) => self.displays.heard(outputs),
+            News::OutputsKept(kept) => {
+                let path = settings::config_path();
+                let written = path.map(|path| self.displays.settle(kept, &path));
+                if let Some(Err(error)) = written {
+                    self.displays.said = Some(error);
+                }
+                self.requests.send(Request::Outputs);
             }
         }
         self.keep_bubble(cx);
@@ -493,8 +556,11 @@ impl Model {
     /// Reads again what a page of the settings shows.
     pub fn refresh_for(&mut self, page: usize, _: &mut Context<Self>) {
         match page {
-            1 | 2 => self.look_around(),
-            3 | 4 | 6 => system::refresh(self.tell.clone()),
+            3 | 6 => system::refresh(self.tell.clone()),
+            4 => {
+                system::refresh(self.tell.clone());
+                self.requests.send(Request::Outputs);
+            }
             _ => {}
         }
     }
@@ -513,6 +579,16 @@ impl Model {
         }
     }
 
+    /// Updates Jelly, unless it is updating already.
+    pub fn start_update(&mut self, cx: &mut Context<Self>) {
+        if self.update.running() {
+            return;
+        }
+        update::start(self.tell.clone());
+        // Seen at once; the updater says the rest.
+        self.hear(News::Update(update::Update::Checking), cx);
+    }
+
     pub fn change(&mut self, command: String) {
         system::change(command, self.tell.clone());
     }
@@ -521,18 +597,72 @@ impl Model {
     /// The switch shows the new state at once and keeps it while the job
     /// runs; a click meanwhile waits its turn.
     pub fn radio(&mut self, job: radio::Job) {
-        if let Some((job, tag)) = self.radio_watch.ask(job) {
-            radio::start(job, tag, self.tell.clone());
+        if let Some(job) = self.radio_watch.ask(job) {
+            self.start_radio(job);
         }
         self.radios = self.radio_watch.shown();
     }
 
-    /// Reads Wi-Fi and Bluetooth again, unless a job runs: it reads them at
-    /// its end, and a look begun now could show them half done.
-    fn look_around(&self) {
-        if let Some(tag) = self.radio_watch.look() {
-            radio::refresh(self.tell.clone(), tag);
+    fn start_radio(&mut self, job: radio::Job) {
+        match &self.radio {
+            Some(radio) => radio.start(job),
+            None => {
+                let trouble = Some("there is no system bus".to_string());
+                if let Some(next) = self.radio_watch.heard(radio::Heard::Done { job, trouble }) {
+                    self.start_radio(next);
+                }
+            }
         }
+    }
+
+    /// Puts a question in the Wi-Fi or Bluetooth panel.
+    pub fn ask(&mut self, question: radio::Question) {
+        self.radio_watch.put(Some(question));
+        self.radios = self.radio_watch.shown();
+    }
+
+    /// The user answered the question in the panel.
+    pub fn answer(&mut self, answer: radio::Answer) {
+        use radio::{Answer, Job, Question};
+        match (self.radio_watch.take(), answer) {
+            (Some(Question::Password { ssid, hidden, .. }), Answer::Text(password)) => {
+                self.radio(Job::Join { ssid, password: Some(password), hidden })
+            }
+            // A hidden network asks its password next; none for an open one.
+            (Some(Question::Hidden), Answer::Text(ssid)) if !ssid.trim().is_empty() => {
+                let ssid = ssid.trim().to_string();
+                self.radio_watch.put(Some(Question::Password { ssid, hidden: true, again: false }));
+            }
+            (Some(Question::Rename { address, .. }), Answer::Text(name))
+                if !name.trim().is_empty() =>
+            {
+                self.radio(Job::Rename(address, name))
+            }
+            (Some(Question::Pairing { id, .. }), answer) => {
+                if let Some(radio) = &self.radio {
+                    radio.answer(id, answer);
+                }
+            }
+            _ => {}
+        }
+        self.radios = self.radio_watch.shown();
+    }
+
+    /// Devices and networks are looked for while it is held.
+    pub fn scan(&self) -> Option<radio::Scan> {
+        self.radio.as_ref().map(radio::Radio::scan)
+    }
+
+    /// Wi-Fi looks around once.
+    pub fn look(&self) {
+        if let Some(radio) = &self.radio {
+            radio.look();
+        }
+    }
+
+    pub fn show_unnamed(&mut self) {
+        self.radio_watch.show_unnamed();
+        self.radios = self.radio_watch.shown();
     }
 
     /// The panel on screen now, if any.
@@ -544,17 +674,83 @@ impl Model {
         open.filter(|open| open.alive(cx)).and(showing)
     }
 
+    /// polkit wants a password: Jelly's dialog, on the panel's glass, in
+    /// place of the panel. Esc, Super+W, a click away or another panel
+    /// close it, and the request is cancelled.
+    fn ask_password(&mut self, cookie: String, asking: polkit::Asking, cx: &mut Context<Self>) {
+        let alive = self.ask.filter(|window| window.update(cx, |_, _, _| ()).is_ok());
+        let polkit::Asking::Open { message, user, answers } = asking else {
+            let closing = matches!(asking, polkit::Asking::Close);
+            let heard = alive.map(|window| {
+                window.update(cx, |view, window, cx| {
+                    let mine = view.cookie == cookie;
+                    if mine {
+                        view.hear(asking, window, cx);
+                    }
+                    mine
+                })
+            });
+            if closing && !matches!(heard, Some(Ok(true))) {
+                self.refused = Some(cookie);
+            }
+            return;
+        };
+        // shortcut: one request at a time; another while one shows is
+        // cancelled. Queue them if two programs ever ask at once.
+        if alive.is_some() || self.ask_opens || self.refused.as_ref() == Some(&cookie) {
+            return;
+        }
+        if let Some(open) = self.panel.take() {
+            let _ = match open {
+                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
+                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+            };
+        }
+        self.ask_opens = true;
+        let model = cx.entity();
+        let surface = Surface {
+            name: jelly_core::ipc::PANEL,
+            size: polkit::SIZE,
+            below: TOP + PILL_HEIGHT + 14.0,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+            anchor: Anchor::empty(),
+            side: 12.0,
+        };
+        let asked = (message, user, answers);
+        let mine = cookie.clone();
+        let view = move |window: &mut Window, cx: &mut Context<polkit::AskView>| {
+            polkit::AskView::new(mine, asked, window, cx)
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, cx| {
+                model.ask_opens = false;
+                if model.refused.as_ref() == Some(&cookie) {
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                } else {
+                    model.ask = Some(window);
+                }
+            });
+        });
+    }
+
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        // A panel asked for puts the password dialog away.
+        if let Some(window) = self.ask.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
         self.showing = Some(panel);
         if panel == Panel::Launcher {
             // The list on show now is the old one; the fresh one swaps in when read.
             let tell = self.tell.clone();
             std::thread::spawn(move || tell.unbounded_send(News::Apps(apps::load())));
         }
-        if matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Settings) {
-            self.look_around();
+        if matches!(panel, Panel::Wifi | Panel::Bluetooth) {
+            // Sorted afresh by strength, then kept in place while open.
+            self.radio_watch.fresh();
         }
-        if matches!(panel, Panel::Sound | Panel::Power | Panel::Settings) {
+        if matches!(panel, Panel::Sound | Panel::Power) {
             system::refresh(self.tell.clone());
         }
         // Status panels hang below their icons, the rest below the master.
@@ -562,8 +758,6 @@ impl Model {
             Panel::Wifi | Panel::Bluetooth | Panel::Notices | Panel::Power | Panel::Sound => {
                 Anchor::TOP | Anchor::RIGHT
             }
-            // The settings sheet floats in the middle of the screen.
-            Panel::Settings => Anchor::empty(),
             // On an empty workspace the master is in the middle, and the
             // launcher grows out of it there.
             _ if self.state.monitors.iter().any(|m| m.focused && m.bare) => Anchor::empty(),
@@ -578,8 +772,7 @@ impl Model {
                     open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
                 }
                 Open::Controls(open) if controls(panel) => {
-                    let page = std::mem::take(&mut self.settings_page);
-                    open.update(cx, |view, window, cx| view.show(panel, page, window, cx)).is_ok()
+                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
                 }
                 _ => false,
             };
@@ -614,7 +807,7 @@ impl Model {
             let view = {
                 let model = model.clone();
                 move |window: &mut Window, cx: &mut Context<ControlView>| {
-                    ControlView::new(model, panel, window, cx)
+                    ControlView::new(model, panel, 0, window, cx)
                 }
             };
             return open(surface, cx, view, move |window, cx| {
@@ -645,6 +838,7 @@ impl Model {
         if let Some(window) = self.files
             && window.update(cx, |_, _, _| ()).is_ok()
         {
+            self.show_in_files(cx);
             let shown = self.state.windows.iter().find(|w| w.app_id == files::APP_ID);
             if let Some(shown) = shown {
                 self.requests.send(Request::FocusWindow(shown.id));
@@ -653,6 +847,8 @@ impl Model {
         }
         self.files_opens = true;
         let (requests, keeper, (w, h)) = (self.requests.clone(), self.keeper.clone(), files::SIZE);
+        let engine = self.engine.clone();
+        let accent = self.state.accent;
         let opened = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -669,14 +865,19 @@ impl Model {
                 window_background: WindowBackgroundAppearance::Blurred,
                 ..WindowOptions::default()
             },
-            move |window, cx| cx.new(|cx| files::FilesView::new(requests, keeper, window, cx)),
+            move |window, cx| {
+                cx.new(|cx| files::FilesView::new(requests, keeper, engine, accent, window, cx))
+            },
         );
         cx.spawn(async move |model, cx| {
             let opened = opened.await;
             let _ = model.update(cx, |model, cx| {
                 model.files_opens = false;
                 match opened {
-                    Ok(window) => model.files = Some(window),
+                    Ok(window) => {
+                        model.files = Some(window);
+                        model.show_in_files(cx);
+                    }
                     // Unlike a bar, not worth losing the shell over.
                     Err(error) => {
                         log::error!("could not open Files: {error}");
@@ -688,6 +889,72 @@ impl Model {
             });
         })
         .detach();
+    }
+
+    /// Settings is a window too, at a page if one is asked for. There is
+    /// one: asked again, it comes to the front.
+    pub fn open_settings(&mut self, page: Option<usize>, cx: &mut Context<Self>) {
+        if self.settings_opens {
+            return;
+        }
+        // Sorted afresh by strength, then kept in place while open.
+        self.radio_watch.fresh();
+        system::refresh(self.tell.clone());
+        self.requests.send(Request::Outputs);
+        if let Some(window) = self.settings
+            && window.update(cx, |view, _, cx| page.inspect(|page| view.turn_to(*page, cx))).is_ok()
+        {
+            let shown = self.state.windows.iter().find(|w| w.app_id == controls::APP_ID);
+            if let Some(shown) = shown {
+                self.requests.send(Request::FocusWindow(shown.id));
+            }
+            return;
+        }
+        self.settings_opens = true;
+        let (model, (w, h)) = (cx.entity(), controls::SETTINGS_SIZE);
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Settings".into()),
+                    ..TitlebarOptions::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: Size::new(px(w), px(h)),
+                })),
+                kind: WindowKind::Normal,
+                app_id: Some(controls::APP_ID.into()),
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..WindowOptions::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| ControlView::new(model, Panel::Settings, page.unwrap_or(0), window, cx))
+            },
+        );
+        cx.spawn(async move |model, cx| {
+            let opened = opened.await;
+            let _ = model.update(cx, |model, cx| {
+                model.settings_opens = false;
+                match opened {
+                    Ok(window) => model.settings = Some(window),
+                    Err(error) => {
+                        log::error!("could not open Settings: {error}");
+                        let icon = crate::theme::icons::SETTINGS;
+                        let text = "Settings did not open".into();
+                        model.hear(News::Flash(Flash { icon, level: None, text }), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What was asked to be shown, into the Files window that is open.
+    fn show_in_files(&mut self, cx: &mut Context<Self>) {
+        let Some(window) = self.files else { return };
+        for (paths, items) in std::mem::take(&mut self.files_shows) {
+            let _ = window.update(cx, |view, window, cx| view.show(paths, items, window, cx));
+        }
     }
 
     pub fn adjust(&mut self, what: Adjust) {
@@ -757,8 +1024,9 @@ impl Model {
     /// Answers the apps, and fits the pill and the drop to what is left.
     pub fn tell_apps(&mut self, told: impl IntoIterator<Item = Told>, cx: &mut Context<Self>) {
         for told in told {
-            // 0 is the shell's own.
-            if let Some(bus) = self.bus.clone().filter(|_| told.id != 0) {
+            // 0 and the update's are the shell's own.
+            let own = [0, update::NOTICE].contains(&told.id);
+            if let Some(bus) = self.bus.clone().filter(|_| !own) {
                 std::thread::spawn(move || notices::report(&bus, &told));
             }
         }
@@ -858,13 +1126,18 @@ impl Model {
     }
 }
 
-fn state_path(name: &str) -> Option<PathBuf> {
+pub fn state_path(name: &str) -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
     let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state"));
     Some(state.or_else(home)?.join("jelly").join(name))
 }
 
 fn main() {
+    // `jelly-shell --open PATH...`: asks the running shell to show them.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--open") {
+        std::process::exit(files::bus::open(&args[1..]));
+    }
     // Jelly hands its connection over without close-on-exec, so the shell
     // can take it; the programs the shell runs must not, or they keep it
     // open after the shell is gone.
@@ -892,17 +1165,21 @@ fn main() {
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
     let _portal = portal::serve(requests.clone());
+    let _agent = polkit::serve(tell.clone(), &requests);
+    let _file_manager = files::bus::serve(tell.clone());
+    let engine = fileops::Engine::new(fileops::World::real());
     std::thread::spawn({
         let tell = tell.clone();
-        move || {
-            // Ready before a panel asks, so it never waits on a cold start.
-            radio::refresh(tell.clone(), 0);
-            tell.unbounded_send(News::Apps(apps::load()))
-        }
+        move || tell.unbounded_send(News::Apps(apps::load()))
     });
+    // Live from the start, so a panel never waits on a cold start.
+    let radio = radio::Radio::system(&tell);
     let quiet = state_path("quiet").is_some_and(|path| path.exists());
     let used = state_path("apps.json").and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    // Known before the first look, so an old end is not news again.
+    let update = update::load();
+    update::watch(tell.clone(), update.clone());
     gpui_platform::application().run(move |cx: &mut App| {
         let model: Entity<Model> = cx.new(|cx| Model {
             audio: cx.new(|_| audio::Heard::default()),
@@ -921,6 +1198,7 @@ fn main() {
             apps: Vec::new(),
             radios: radio::Radios::default(),
             radio_watch: radio::Watch::default(),
+            radio,
             system: system::System::default(),
             quiet,
             listening: false,
@@ -941,9 +1219,18 @@ fn main() {
             shot: None,
             files: None,
             files_opens: false,
+            files_shows: Vec::new(),
+            engine,
             showing: None,
             panel_opens: false,
-            settings_page: 0,
+            update,
+            ask: None,
+            ask_opens: false,
+            refused: None,
+            settings: None,
+            settings_opens: false,
+            displays: displays::Displays::default(),
+            thumbs: HashMap::new(),
         });
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

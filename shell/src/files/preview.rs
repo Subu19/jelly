@@ -1,0 +1,911 @@
+//! Looking at a file without opening it: the preview pane beside the
+//! folder, Quick Look over it on Space, and Properties. What they read
+//! comes off the UI thread.
+
+use std::{
+    io::Read,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::SystemTime,
+};
+
+use gpui::{
+    AnyElement, Context, MouseButton, SharedString, Window, div, img, prelude::*, px, relative,
+};
+
+use super::{
+    FilesView, Overlay, Peek,
+    chrome::{button, picture},
+    icons::{fallback, glyph as g, mime},
+    model::{Kind, count_text, date_text, size_text},
+};
+use crate::fileops::{Choice, Clash, Failure};
+use crate::theme::{icon, ink, lit, pressed, quiet};
+
+/// Text files are read this far for a preview.
+const PEEK: usize = 64 * 1024;
+
+/// The first part of a file as text, if it is text: binary has a NUL in
+/// its first bytes.
+pub fn peek_text(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::with_capacity(PEEK);
+    file.by_ref().take(PEEK as u64).read_to_end(&mut bytes).ok()?;
+    if bytes.iter().take(4096).any(|&b| b == 0) {
+        return None;
+    }
+    // A cut in the middle of a letter is dropped, not shown as a box.
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => {
+            let good = error.utf8_error().valid_up_to();
+            if good + 4 < error.as_bytes().len() {
+                return None;
+            }
+            String::from_utf8_lossy(&error.as_bytes()[..good]).into_owned()
+        }
+    };
+    Some(text.replace('\t', "    "))
+}
+
+/// Properties of one file or folder.
+pub struct Props {
+    pub path: PathBuf,
+    pub stop: Arc<AtomicBool>,
+    pub meta: Option<Result<Meta, String>>,
+    /// Bytes and files counted so far, and whether the count is done.
+    pub size: (u64, u64, bool),
+    pub default_app: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Meta {
+    pub dir: bool,
+    pub link: Option<PathBuf>,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+    pub created: Option<SystemTime>,
+    pub mode: u32,
+    pub owner: String,
+}
+
+/// `rwxr-x---` from a mode.
+pub fn mode_text(mode: u32) -> String {
+    let mut out = String::new();
+    for shift in [6, 3, 0] {
+        let bits = (mode >> shift) & 7;
+        out.push(if bits & 4 != 0 { 'r' } else { '-' });
+        out.push(if bits & 2 != 0 { 'w' } else { '-' });
+        out.push(if bits & 1 != 0 { 'x' } else { '-' });
+    }
+    out
+}
+
+/// Bytes and files below a folder, counted as they come; stops when told.
+pub fn count(dir: &Path, stop: &AtomicBool, mut tell: impl FnMut(u64, u64)) -> (u64, u64) {
+    let (mut bytes, mut files) = (0u64, 0u64);
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        if stop.load(Relaxed) {
+            break;
+        }
+        for item in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(meta) = item.metadata() else { continue };
+            if meta.is_dir() {
+                todo.push(item.path());
+            } else {
+                (bytes, files) = (bytes + meta.len(), files + 1);
+                if files % 2000 == 0 {
+                    tell(bytes, files);
+                }
+            }
+        }
+    }
+    (bytes, files)
+}
+
+fn owner(uid: u32) -> String {
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    passwd
+        .lines()
+        .find_map(|line| {
+            let mut parts = line.split(':');
+            let name = parts.next()?;
+            (parts.nth(1)? == uid.to_string()).then(|| name.to_string())
+        })
+        .unwrap_or_else(|| uid.to_string())
+}
+
+impl Props {
+    pub fn start(path: PathBuf, cx: &mut Context<FilesView>) -> Props {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (for_meta, for_count, stop_count) = (path.clone(), path.clone(), stop.clone());
+        let work = cx.background_executor().spawn(async move {
+            let link = std::fs::read_link(&for_meta).ok();
+            let meta = std::fs::metadata(&for_meta).map_err(|e| super::model::trouble(&e))?;
+            let name = for_meta.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let kind = mime(&name, meta.is_dir());
+            let default = std::process::Command::new("xdg-mime")
+                .args(["query", "default", kind])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|id| !id.is_empty() && !kind.is_empty());
+            Ok::<_, String>((
+                Meta {
+                    dir: meta.is_dir(),
+                    link,
+                    size: meta.len(),
+                    modified: meta.modified().ok(),
+                    accessed: meta.accessed().ok(),
+                    created: meta.created().ok(),
+                    mode: meta.permissions().mode(),
+                    owner: owner(meta.uid()),
+                },
+                default,
+            ))
+        });
+        let same = path.clone();
+        cx.spawn(async move |view, cx| {
+            let done = work.await;
+            let _ = view.update(cx, |view, cx| {
+                let apps = view.apps.clone();
+                let Some(Overlay::Props(props)) = &mut view.overlay else { return };
+                if props.path != same {
+                    return;
+                }
+                let dir = done.as_ref().is_ok_and(|(m, _)| m.dir);
+                match done {
+                    Ok((meta, default)) => {
+                        if !meta.dir {
+                            props.size = (meta.size, 1, true);
+                        }
+                        props.default_app = default.map(|id| {
+                            apps.iter().find(|a| a.id == id).map_or(id, |a| a.name.clone())
+                        });
+                        props.meta = Some(Ok(meta));
+                    }
+                    Err(why) => props.meta = Some(Err(why)),
+                }
+                if dir {
+                    view.count_props(for_count.clone(), stop_count.clone(), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        Props { path, stop, meta: None, size: (0, 0, false), default_app: None }
+    }
+}
+
+impl FilesView {
+    fn count_props(&mut self, dir: PathBuf, stop: Arc<AtomicBool>, cx: &mut Context<Self>) {
+        let (send, mut heard) = futures::channel::mpsc::unbounded();
+        let same = dir.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let tell = send.clone();
+                let (bytes, files) = count(&dir, &stop, |b, f| {
+                    let _ = tell.unbounded_send((b, f, false));
+                });
+                let _ = send.unbounded_send((bytes, files, true));
+            })
+            .detach();
+        cx.spawn(async move |view, cx| {
+            use futures::StreamExt;
+            while let Some(size) = heard.next().await {
+                let alive = view.update(cx, |view, cx| {
+                    if let Some(Overlay::Props(props)) = &mut view.overlay
+                        && props.path == same
+                    {
+                        props.size = size;
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Reads what the preview shows of the chosen file, once per file.
+    pub(super) fn peek_chosen(&mut self, cx: &mut Context<Self>) {
+        let pane = self.pane();
+        let Some(entry) = pane.folder.entry() else { return };
+        let path = pane.folder.dir.join(&entry.name);
+        if self.peek.as_ref().is_some_and(|(p, _)| *p == path) {
+            return;
+        }
+        let (dir, kind, size) = (entry.dir, entry.kind, entry.size);
+        self.peek = Some((path.clone(), Peek::Coming));
+        let wanted = path.clone();
+        let work = cx.background_executor().spawn(async move {
+            if dir {
+                return Peek::Folder(std::fs::read_dir(&path).map_or(0, |list| list.count()));
+            }
+            let texty = matches!(kind, Kind::Text | Kind::Code | Kind::Other);
+            match texty && size < 50_000_000 {
+                true => peek_text(&path).map_or(Peek::Nothing, |t| Peek::Text(t.into())),
+                false => Peek::Nothing,
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let peek = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.peek.as_ref().is_some_and(|(p, _)| *p == wanted) {
+                    view.peek = Some((wanted, peek));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn peek_for(&self, path: &Path) -> Option<&Peek> {
+        self.peek.as_ref().filter(|(p, _)| p == path).map(|(_, peek)| peek)
+    }
+
+    /// Beside the folder: the chosen file large, what it is, and its first
+    /// lines; or what the selection adds up to.
+    pub(super) fn preview_pane(&mut self, _width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let pane = self.pane();
+        let mut col = div()
+            .id("preview")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.0))
+            .p(px(14.0));
+        if pane.sel.len() > 1 {
+            let f = &pane.folder;
+            let size: u64 =
+                f.entries.iter().filter(|e| pane.sel.has(&e.name)).map(|e| e.size).sum();
+            return col
+                .justify_center()
+                .child(icon(g::DOCUMENTS, 56.0, quiet()))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .child(format!("{} selected", count_text(pane.sel.len()))),
+                )
+                .child(div().text_size(px(12.5)).text_color(quiet()).child(size_text(size)))
+                .into_any_element();
+        }
+        let Some(entry) = pane.folder.entry().cloned() else {
+            return col.child(div().text_color(quiet()).child("Nothing chosen")).into_any_element();
+        };
+        let dir = pane.folder.dir.clone();
+        let path = dir.join(&entry.name);
+        // A thumbnail, not the picture: arrowing through photos never
+        // keeps a dozen full-size ones in memory.
+        let thumb =
+            (entry.kind == Kind::Image).then(|| self.want_thumb(path.clone(), cx)).flatten();
+        let big: AnyElement = match thumb {
+            Some(thumb) => img(thumb)
+                .w_full()
+                .h(px(200.0))
+                .object_fit(gpui::ObjectFit::Contain)
+                .rounded(px(8.0))
+                .into_any_element(),
+            None => {
+                let theme = self.theme.find(&entry.name, entry.dir, entry.kind, None, true);
+                picture(theme, fallback(entry.kind), 96.0)
+            }
+        };
+        col = col
+            .child(big)
+            .child(
+                div()
+                    .w_full()
+                    .text_center()
+                    .text_size(px(14.5))
+                    .line_clamp(3)
+                    .child(SharedString::from(entry.shown().to_string())),
+            )
+            .child(div().text_size(px(12.5)).text_color(quiet()).child(entry.kind_text.clone()));
+        let fact = |label: &'static str, value: SharedString| {
+            div()
+                .w_full()
+                .flex()
+                .text_size(px(12.5))
+                .child(div().w(px(80.0)).flex_none().text_color(quiet()).child(label))
+                .child(div().flex_1().min_w_0().truncate().child(value))
+        };
+        if !entry.dir {
+            col = col.child(fact("Size", entry.size_text.clone()));
+        }
+        col = col.child(fact("Modified", entry.date_text.clone()));
+        if let Some(within) = entry.within() {
+            col = col.child(fact("Where", within.to_string().into()));
+        }
+        match self.peek_for(&path) {
+            Some(Peek::Folder(n)) => col = col.child(fact("Holds", count_text(*n).into())),
+            Some(Peek::Text(text)) => {
+                let lines: String = text.lines().take(60).collect::<Vec<_>>().join("\n");
+                col = col.child(
+                    div()
+                        .w_full()
+                        .mt(px(6.0))
+                        .p(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(gpui::black().opacity(0.3))
+                        .font_family("monospace")
+                        .text_size(px(11.5))
+                        .text_color(ink())
+                        .child(lines),
+                );
+            }
+            _ => {}
+        }
+        col.into_any_element()
+    }
+
+    pub(super) fn overlay_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let card = match self.overlay.as_ref()? {
+            Overlay::Look => self.look_view(window, cx)?,
+            Overlay::Props(_) => self.props_view(cx),
+            Overlay::Keys => keys_view(),
+            Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
+            Overlay::Failures(title, failures) => self.failures_view(title, failures),
+            Overlay::Confirm(words, _) => self.confirm_view(words, cx),
+        };
+        Some(
+            div()
+                .id("overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::black().opacity(0.45))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|view, _, _, cx| {
+                        cx.stop_propagation();
+                        if !matches!(view.overlay, Some(Overlay::Clash(..))) {
+                            view.close_overlay();
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    fn card(&self) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("card")
+            .flex()
+            .flex_col()
+            .rounded(px(18.0))
+            .bg(gpui::Hsla::from(gpui::rgb(0x14171a)).opacity(0.96))
+            .border_1()
+            .border_color(gpui::white().opacity(0.12))
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    /// Quick Look: the file large, over the folder. Pictures at full size
+    /// with zoom (+ and -), text in a monospace view, the rest as a big
+    /// icon with what is known of it. Arrows go to the next file.
+    fn look_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pane = self.pane();
+        let entry = pane.folder.entry()?.clone();
+        let path = pane.folder.dir.join(&entry.name);
+        let size = window.viewport_size();
+        let (w, h) = (f32::from(size.width) * 0.82, f32::from(size.height) * 0.84);
+        let zoom = self.look_zoom;
+        let body: AnyElement = match (entry.kind, self.peek_for(&path)) {
+            (Kind::Image, _) => div()
+                .id("look-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .child(
+                    img(path.clone())
+                        .w(relative(zoom))
+                        .h(relative(zoom))
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .into_any_element(),
+            (_, Some(Peek::Text(text))) => {
+                let text = text.clone();
+                div()
+                    .id("look-text")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(gpui::black().opacity(0.3))
+                    .font_family("monospace")
+                    .text_size(px(13.0))
+                    .children(
+                        text.lines()
+                            .take(2000)
+                            .map(|l| div().min_h(px(17.0)).child(SharedString::from(l.to_string())))
+                            .collect::<Vec<_>>(),
+                    )
+                    .into_any_element()
+            }
+            (_, peek) => {
+                let theme = self.theme.find(&entry.name, entry.dir, entry.kind, None, true);
+                let mut col = div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .child(picture(theme, fallback(entry.kind), 160.0))
+                    .child(div().text_color(quiet()).child(entry.kind_text.clone()));
+                if let Some(Peek::Folder(n)) = peek {
+                    col = col.child(div().text_color(quiet()).child(count_text(*n)));
+                }
+                if !entry.dir {
+                    col = col.child(div().text_color(quiet()).child(entry.size_text.clone()));
+                }
+                col.child(div().text_color(quiet()).child(entry.date_text.clone()))
+                    .into_any_element()
+            }
+        };
+        let open =
+            button("look-open", g::FORWARD, false).on_click(cx.listener(|view, _, window, cx| {
+                view.overlay = None;
+                view.open(window, cx);
+            }));
+        let close =
+            button("look-close", g::CLOSE, false).on_click(cx.listener(|view, _, _, cx| {
+                view.overlay = None;
+                cx.notify();
+            }));
+        let zoomed = if zoom > 1.0 { format!("  ·  {:.0}%", zoom * 100.0) } else { String::new() };
+        Some(
+            self.card()
+                .w(px(w))
+                .h(px(h))
+                .p(px(12.0))
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(15.0))
+                                .child(SharedString::from(entry.shown().to_string())),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(quiet())
+                                .child(format!("{}  {}{zoomed}", entry.kind_text, entry.size_text)),
+                        )
+                        .child(open)
+                        .child(close),
+                )
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    fn props_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(Overlay::Props(props)) = &self.overlay else { return div().into_any_element() };
+        let name = props.path.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
+        let now = chrono::Local::now();
+        let when = |t: Option<SystemTime>| {
+            t.map_or_else(|| "—".to_string(), |t| super::model::date_text(t, now))
+        };
+        let row = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .gap(px(12.0))
+                .text_size(px(13.0))
+                .child(div().w(px(110.0)).flex_none().text_color(quiet()).child(label))
+                .child(div().flex_1().min_w_0().child(value))
+        };
+        let mut rows = div().flex().flex_col().gap(px(8.0));
+        let where_ = props.path.parent().map_or(String::new(), |p| p.display().to_string());
+        match &props.meta {
+            None => rows = rows.child(div().text_color(quiet()).child("reading…")),
+            Some(Err(why)) => rows = rows.child(div().child(why.clone())),
+            Some(Ok(meta)) => {
+                let kind = Kind::of(&name, meta.dir).text(&name);
+                let (bytes, files, done) = props.size;
+                let size = match (meta.dir, done) {
+                    (false, _) => format!("{} ({bytes} bytes)", size_text(bytes)),
+                    (true, true) => format!("{}, {}", size_text(bytes), count_text(files as usize)),
+                    (true, false) => {
+                        format!("{}, {} so far…", size_text(bytes), count_text(files as usize))
+                    }
+                };
+                rows = rows
+                    .child(row("Kind", kind))
+                    .child(row("Size", size))
+                    .child(row("Where", where_))
+                    .children(meta.link.as_ref().map(|l| row("Points to", l.display().to_string())))
+                    .child(row("Modified", when(meta.modified)))
+                    .child(row("Opened", when(meta.accessed)))
+                    .child(row("Created", when(meta.created)))
+                    .child(row(
+                        "Permissions",
+                        format!("{}  ·  {}", mode_text(meta.mode), meta.owner),
+                    ));
+                if !meta.dir {
+                    let app = props.default_app.clone().unwrap_or_else(|| "—".into());
+                    rows = rows.child(row("Opens with", app));
+                }
+            }
+        }
+        let close =
+            button("props-close", g::CLOSE, false).on_click(cx.listener(|view, _, _, cx| {
+                view.close_overlay();
+                cx.notify();
+            }));
+        self.card()
+            .w(px(460.0))
+            .p(px(20.0))
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(16.0)).child(name))
+                    .child(close),
+            )
+            .child(rows)
+            .into_any_element()
+    }
+
+    /// A name taken where a file is going: both side by side, newer marked,
+    /// and what to do, for this one or for every clash after it.
+    fn clash_view(&mut self, clash: Clash, all: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = clash.target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let choice = |id: &'static str, words: &'static str, answer: Option<Choice>| {
+            div()
+                .id(id)
+                .px(px(14.0))
+                .py(px(7.0))
+                .rounded_full()
+                .cursor_pointer()
+                .bg(gpui::white().opacity(0.08))
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
+                .child(words)
+                .on_click(cx.listener(move |view, _, _, cx| view.answer(answer, cx)))
+        };
+        let now = chrono::Local::now();
+        let newer = match (clash.source_modified, clash.target_modified) {
+            (Some(s), Some(t)) if s != t => Some(s > t),
+            _ => None,
+        };
+        let side = |words: &'static str, dir: bool, size: u64, when: Option<SystemTime>, new| {
+            let size = if dir { "folder".to_string() } else { size_text(size) };
+            let when = when.map_or(String::new(), |w| date_text(w, now));
+            let mark = if new == Some(true) { " · newer" } else { "" };
+            div()
+                .flex()
+                .gap(px(8.0))
+                .child(div().w(px(64.0)).text_color(quiet()).child(words))
+                .child(format!("{size} · {when}{mark}"))
+        };
+        let accent = self.accent;
+        self.card()
+            .w(px(480.0))
+            .p(px(20.0))
+            .gap(px(12.0))
+            .child(div().text_size(px(15.0)).child(format!("“{name}” is already there")))
+            .child(
+                div().text_size(px(12.5)).text_color(quiet()).truncate().child(
+                    clash.target.parent().map_or(String::new(), |p| p.display().to_string()),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .text_size(px(13.0))
+                    .child(side(
+                        "Coming",
+                        clash.source_dir,
+                        clash.source_size,
+                        clash.source_modified,
+                        newer,
+                    ))
+                    .child(side(
+                        "There",
+                        clash.target_dir,
+                        clash.target_size,
+                        clash.target_modified,
+                        newer.map(|n| !n),
+                    )),
+            )
+            .child(
+                div()
+                    .id("clash-all")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(13.0))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(px(14.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(quiet())
+                            .when(all, |b| b.bg(accent).border_color(accent)),
+                    )
+                    .child("Do this for every clash  A")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(Overlay::Clash(_, _, all)) = &mut view.overlay {
+                            *all = !*all;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .text_size(px(13.0))
+                    .child(choice("clash-replace", "Replace  R", Some(Choice::Replace)))
+                    .child(choice("clash-skip", "Skip  S", Some(Choice::Skip)))
+                    .child(choice("clash-both", "Keep both  K", Some(Choice::KeepBoth)))
+                    .child(choice("clash-cancel", "Stop  Esc", None)),
+            )
+            .into_any_element()
+    }
+
+    /// What a job could not do, each with why.
+    fn failures_view(&self, title: &str, failures: &[Failure]) -> AnyElement {
+        let mut list = div()
+            .id("failures")
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .max_h(px(320.0))
+            .overflow_y_scroll();
+        for failure in failures.iter().take(200) {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_size(px(13.0))
+                    .child(div().truncate().child(failure.path.display().to_string()))
+                    .child(div().text_color(quiet()).child(failure.reason.clone())),
+            );
+        }
+        self.card()
+            .w(px(520.0))
+            .p(px(20.0))
+            .gap(px(12.0))
+            .child(div().text_size(px(15.0)).child(format!(
+                "{}: {} not done",
+                title,
+                count_text(failures.len())
+            )))
+            .child(list)
+            .child(div().text_size(px(12.0)).text_color(quiet()).child("Esc closes"))
+            .into_any_element()
+    }
+
+    /// Asked before what cannot be undone.
+    fn confirm_view(&self, words: &str, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, words: &'static str, go: bool| {
+            div()
+                .id(id)
+                .px(px(14.0))
+                .py(px(7.0))
+                .rounded_full()
+                .cursor_pointer()
+                .bg(if go {
+                    crate::theme::alarm().opacity(0.35)
+                } else {
+                    gpui::white().opacity(0.08)
+                })
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
+                .child(words)
+                .on_click(cx.listener(move |view, _, _, cx| match go {
+                    true => view.confirmed(cx),
+                    false => {
+                        view.overlay = None;
+                        cx.notify();
+                    }
+                }))
+        };
+        self.card()
+            .w(px(420.0))
+            .p(px(20.0))
+            .gap(px(16.0))
+            .child(div().text_size(px(15.0)).child(words.to_string()))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .text_size(px(13.0))
+                    .child(button("confirm-no", "Cancel  Esc", false))
+                    .child(button("confirm-yes", "Delete  Enter", true)),
+            )
+            .into_any_element()
+    }
+}
+
+/// `?`: every key, so nothing needs the mouse.
+fn keys_view() -> AnyElement {
+    const KEYS: [(&str, &str); 34] = [
+        ("Enter", "open"),
+        ("Space", "Quick Look"),
+        ("arrows, h j k l", "move (letters type ahead)"),
+        ("Shift + arrows", "select a range"),
+        ("Ctrl+A", "select all"),
+        ("Backspace, Alt+↑", "up a folder"),
+        ("Alt+← / Alt+→", "back / forward"),
+        ("Ctrl+L", "type a path, Tab completes"),
+        ("Ctrl+F, /", "search; Enter: subfolders"),
+        ("Esc", "end the search, clear"),
+        ("Ctrl+1 / 2 / 3", "grid / list / columns"),
+        ("Ctrl + / Ctrl −", "bigger / smaller icons"),
+        ("Ctrl+H", "hidden files"),
+        ("Ctrl+I", "preview pane"),
+        ("Alt+Enter", "properties"),
+        ("F2", "rename"),
+        ("Delete, Shift+Delete", "to the trash, delete for good"),
+        ("Ctrl+C / X / V", "copy / cut / paste"),
+        ("Ctrl+Shift+C", "copy path"),
+        ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
+        ("Ctrl+Shift+N", "new folder"),
+        ("Ctrl+T / Ctrl+W", "new tab / close tab"),
+        ("Ctrl+Tab", "next tab"),
+        ("F3", "split in two"),
+        ("Tab", "the other pane"),
+        ("F5 / F6 in a split", "copy / move to the other pane"),
+        ("F5, Ctrl+R", "read again"),
+        ("F4", "terminal here"),
+        ("Menu, Shift+F10", "the menu"),
+        ("Ctrl+N", "new window"),
+        ("~", "home"),
+        ("Drag + Ctrl", "copy"),
+        ("Drag + Shift", "move"),
+        ("?", "these keys"),
+    ];
+    let mut grid = div().flex().flex_wrap().gap_y(px(6.0));
+    for (keys, what) in KEYS {
+        grid = grid.child(
+            div()
+                .w(relative(0.5))
+                .flex()
+                .gap(px(10.0))
+                .text_size(px(13.0))
+                .child(div().w(px(150.0)).flex_none().text_color(ink()).child(keys))
+                .child(div().flex_1().text_color(quiet()).child(what)),
+        );
+    }
+    div()
+        .id("keys")
+        .w(px(720.0))
+        .p(px(22.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .rounded(px(18.0))
+        .bg(gpui::Hsla::from(gpui::rgb(0x14171a)).opacity(0.96))
+        .border_1()
+        .border_color(gpui::white().opacity(0.12))
+        .child(div().text_size(px(16.0)).child("Keys"))
+        .child(grid)
+        .into_any_element()
+}
+
+/// What follows the pointer while dragging.
+pub struct DragView {
+    words: SharedString,
+}
+
+impl DragView {
+    pub fn files(paths: &[PathBuf]) -> DragView {
+        let words = match paths {
+            [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            _ => count_text(paths.len()),
+        };
+        DragView { words: words.into() }
+    }
+
+    pub fn pin(path: &Path) -> DragView {
+        DragView {
+            words: path.file_name().unwrap_or_default().to_string_lossy().into_owned().into(),
+        }
+    }
+
+    pub fn none() -> DragView {
+        DragView { words: SharedString::default() }
+    }
+}
+
+impl gpui::Render for DragView {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.words.is_empty() {
+            return div();
+        }
+        let held = window.modifiers();
+        let how = if held.control {
+            "Copy"
+        } else if held.shift {
+            "Move"
+        } else {
+            ""
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(6.0))
+            .rounded_full()
+            .bg(gpui::Hsla::from(gpui::rgb(0x16191c)).opacity(0.92))
+            .border_1()
+            .border_color(gpui::white().opacity(0.15))
+            .text_size(px(13.0))
+            .text_color(ink())
+            .child(self.words.clone())
+            .when(!how.is_empty(), |b| b.child(div().text_color(quiet()).child(how)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::model::tests::scratch;
+
+    #[test]
+    fn text_is_peeked_and_binary_is_not() {
+        let dir = scratch("peek");
+        std::fs::write(dir.join("a.txt"), "hello\tthere\nwörld").unwrap();
+        std::fs::write(dir.join("b.bin"), [0u8, 1, 2, 3]).unwrap();
+        assert_eq!(peek_text(&dir.join("a.txt")).unwrap(), "hello    there\nwörld");
+        assert!(peek_text(&dir.join("b.bin")).is_none());
+        // Cut in the middle of a letter at the end: the half is dropped.
+        let mut long = "x".repeat(PEEK - 1).into_bytes();
+        long.extend("ö".as_bytes());
+        std::fs::write(dir.join("c.txt"), &long).unwrap();
+        assert_eq!(peek_text(&dir.join("c.txt")).unwrap().len(), PEEK - 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn modes_read_like_ls_and_folders_are_counted() {
+        assert_eq!(mode_text(0o754), "rwxr-xr--");
+        let dir = scratch("count");
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/one"), "12345").unwrap();
+        std::fs::write(dir.join("a/b/two"), "123").unwrap();
+        assert_eq!(count(&dir, &AtomicBool::new(false), |_, _| {}), (8, 2));
+        assert_eq!(count(&dir, &AtomicBool::new(true), |_, _| {}), (0, 0), "stopped at once");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
