@@ -294,6 +294,14 @@ pub fn power(bus: &Connection, on: bool) -> Result<(), String> {
 
 /// Asks Wi-Fi to look around; NetworkManager says when it has.
 pub fn scan(bus: &Connection) -> Result<(), String> {
+    // Only when it needs no password: a dialog just to look around, put away
+    // unanswered, counts as a wrong password and can lock the account.
+    let allowed = bus.call_method(Some(NM), NM_PATH, Some(NM), "GetPermissions", &());
+    let allowed: HashMap<String, String> =
+        allowed.and_then(|reply| reply.body().deserialize()).map_err(plain)?;
+    if allowed.get("org.freedesktop.NetworkManager.wifi.scan").map(String::as_str) != Some("yes") {
+        return Ok(());
+    }
     let tree = objects(bus, NM, ROOT).ok_or(NOT_RUNNING)?;
     let device = wifi_device(&tree).ok_or("there is no Wi-Fi here")?;
     let options: HashMap<&str, Value> = HashMap::new();
@@ -678,6 +686,16 @@ mod tests {
                     fake.set(WIFI_DEV, DEVICE, "State", v(30u32));
                     fake.ok(call, &());
                 }
+                "GetPermissions" => {
+                    let scan = if fake.read::<bool>(NM_PATH, NM, "ScanNeedsAuth") == Some(true) {
+                        "auth"
+                    } else {
+                        "yes"
+                    };
+                    let allowed =
+                        HashMap::from([("org.freedesktop.NetworkManager.wifi.scan", scan)]);
+                    fake.ok(call, &allowed);
+                }
                 "RequestScan" => {
                     put_ap(fake, 9, b"Late", 30, 0);
                     let mut points: Vec<OwnedObjectPath> =
@@ -887,6 +905,23 @@ mod tests {
         networks(&mut news, |w| w.wired == Some(false));
         radio.look();
         networks(&mut news, |w| network(w, "Late").is_some());
+    }
+
+    /// A scan that would ask for a password is not made.
+    #[test]
+    fn no_scan_that_needs_a_password() {
+        let (bus, fake, _store, _radio, _news) = start();
+        let late = || {
+            let points: Vec<OwnedObjectPath> =
+                fake.read(WIFI_DEV, WIRELESS, "AccessPoints").unwrap();
+            points.iter().any(|p| p.as_str() == ap(9))
+        };
+        fake.set(NM_PATH, NM, "ScanNeedsAuth", v(true));
+        assert_eq!(scan(&bus.connect()), Ok(()));
+        assert!(!late(), "it scanned");
+        fake.set(NM_PATH, NM, "ScanNeedsAuth", v(false));
+        assert_eq!(scan(&bus.connect()), Ok(()));
+        assert!(late(), "it did not scan");
     }
 
     #[test]

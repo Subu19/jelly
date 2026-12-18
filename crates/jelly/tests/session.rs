@@ -1740,6 +1740,9 @@ fn the_real_shell_opens_files_as_a_window() {
     }
     let window = &files(&mut s)[0];
     assert_eq!((window.role.as_str(), window.focused), ("float", true), "{window:?}");
+    // Under test it never asks the real system for a password.
+    assert!(s.log().contains("a test: not the password dialog"), "{}", s.log());
+    assert!(!s.log().contains("Jelly is not the password dialog"), "{}", s.log());
     // Every view, then into the folder (the title says so, so the keys
     // arrived), Quick Look on the note and out again; it lives through all.
     let alive = |s: &mut Session| assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());

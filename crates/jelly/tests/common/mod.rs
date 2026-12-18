@@ -118,6 +118,8 @@ impl Session {
         command.args(["--headless", "1600x900", "--test", "--config"]);
         command.arg(dir.join("config.toml")).args(args);
         command.env("XDG_RUNTIME_DIR", &dir).env("HOME", &dir).env_remove("RUST_LOG");
+        // The shell stays off the real system bus: no password asks, no radios.
+        command.env("JELLY_TEST", "1");
         for name in
             ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_CONFIG_HOME", "JELLY_SHELL"]
         {
