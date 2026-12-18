@@ -267,6 +267,8 @@ fn a_see_through_card_never_shows_the_card_behind_it() {
     }
     let settle = |s: &mut Session, app: &mut App| {
         idle(&mut [app], Duration::from_millis(60));
+        // Twice: some motion only starts once another has ended.
+        s.step(2000);
         s.step(2000);
         idle(&mut [app], Duration::from_millis(60));
     };
@@ -275,25 +277,26 @@ fn a_see_through_card_never_shows_the_card_behind_it() {
         s.act("deck");
     }
     settle(&mut s, &mut app);
+    let [x, y, w, h] = s.window("solid").rect.unwrap();
+    let (x, y) = (x + w / 2, y + h / 2);
+    let before = s.screenshot().at(x, y);
     s.act("deck");
     assert_eq!(s.focused(), "clear");
-    let [x, y, w, h] = s.window("clear").rect.unwrap();
-    let (x, y) = (x + w / 2, y + h / 2);
     let mut seen = Vec::new();
     for ms in (16..=800).step_by(16) {
         idle(&mut [&mut app], Duration::from_millis(5));
         s.step(16);
-        // Before this the solid card still fades out in front, as it should.
-        if ms >= 250 {
-            seen.push((ms, s.screenshot().at(x, y)));
-        }
+        seen.push((ms, s.screenshot().at(x, y)));
     }
     settle(&mut s, &mut app);
     let rest = s.screenshot().at(x, y);
     assert!(rest[2] > rest[0] + 40, "the clear card is in front: {rest:?}");
+    // The solid card fades out in front of the clear one, so the color goes
+    // from the one towards the other and never past it: what is past it
+    // came through the clear card from behind.
     for (ms, color) in seen {
-        let near = color.iter().zip(rest).all(|(a, b)| a.abs_diff(b) <= 12);
-        assert!(near, "{ms} ms: {color:?}, at rest {rest:?}");
+        let past = (0..3).any(|c| color[c].abs_diff(before[c]) > rest[c].abs_diff(before[c]) + 4);
+        assert!(!past, "{ms} ms: {color:?}, from {before:?} to {rest:?}");
     }
 }
 
