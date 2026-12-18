@@ -18,6 +18,7 @@ use gpui::{
 use jelly_core::{
     desktop::Action,
     ipc::{Panel, Request},
+    spring::{Spring, Tuning},
 };
 
 use crate::{
@@ -51,17 +52,61 @@ const PRESSED: f32 = 3.0;
 const HOVERED: f32 = 4.0;
 const HOVERED_THUMB: f32 = 5.0;
 
-/// Where the knobs of a panel are; the compositor makes them glass. `None`
-/// in a normal window, which has no glass knobs: there they are drawn here.
-type Knobs = Option<Rc<RefCell<Vec<[f32; 5]>>>>;
+/// Where the knobs are. On the island the compositor makes them glass and
+/// moves them on its springs; a normal window has no glass knobs, so there
+/// they are drawn here, on springs of their own: across, and in width.
+#[derive(Clone)]
+enum Knobs {
+    Glass(Rc<RefCell<Vec<[f32; 5]>>>),
+    Drawn(Rc<RefCell<HashMap<(usize, usize), Moving>>>),
+}
 
-/// Puts a knob where `at` says, from the bounds of what it sits in.
-fn spot(knobs: &Knobs, at: impl Fn(Bounds<Pixels>) -> [f32; 5] + 'static) -> impl IntoElement {
+/// A drawn knob on its way, from the left of what it sits in.
+struct Moving {
+    left: Spring,
+    width: Spring,
+    when: Instant,
+}
+
+impl Moving {
+    /// One step towards where it goes; `true` while it is still on its way.
+    fn glide(&mut self, left: f32, width: f32, now: Instant) -> bool {
+        // A long pause, as when the window was hidden, is one frame.
+        let dt = now.duration_since(self.when).as_secs_f32().min(0.05);
+        self.when = now;
+        let tuning = Tuning::SMOOTH;
+        self.left.step(left, tuning, dt) | self.width.step(width, tuning, dt)
+    }
+}
+
+/// Puts a knob where `at` says, from the bounds of what it sits in. `key`
+/// names it, so a drawn one can move from where it was.
+fn spot(
+    knobs: &Knobs,
+    key: (usize, usize),
+    at: impl Fn(Bounds<Pixels>) -> [f32; 5] + 'static,
+) -> impl IntoElement {
     let knobs = knobs.clone();
     canvas(
         move |bounds, window, _| {
             let [x, y, w, h, kind] = at(bounds);
-            let Some(knobs) = &knobs else { return Some(([x, y, w, h], kind)) };
+            let knobs = match &knobs {
+                Knobs::Drawn(moving) => {
+                    let left = f32::from(bounds.left());
+                    let mut moving = moving.borrow_mut();
+                    let now = Instant::now();
+                    let knob = moving.entry(key).or_insert_with(|| Moving {
+                        left: Spring::new(x - left),
+                        width: Spring::new(w),
+                        when: now,
+                    });
+                    if knob.glide(x - left, w, now) {
+                        window.request_animation_frame();
+                    }
+                    return Some(([left + knob.left.value, y, knob.width.value, h], kind));
+                }
+                Knobs::Glass(knobs) => knobs,
+            };
             if let Some([x, y, w, h]) = clip([x, y, w, h], seen(window)) {
                 knobs.borrow_mut().push([x, y, w, h, kind]);
             }
@@ -268,7 +313,7 @@ impl ControlView {
             hovering: None,
             held: HashMap::new(),
             requests,
-            knobs: (!own).then(Rc::default),
+            knobs: if own { Knobs::Drawn(Rc::default()) } else { Knobs::Glass(Rc::default()) },
             sent: Rc::default(),
             about: Vec::new(),
             size: (0.0, 0.0),
@@ -839,7 +884,16 @@ impl ControlView {
         (self.stop, self.asking) = (0, None);
         self.query.clear();
         self.held.clear();
+        self.still();
         cx.notify();
+    }
+
+    /// Other lines are shown: their knobs start where they are, not from
+    /// where the last ones were.
+    fn still(&self) {
+        if let Knobs::Drawn(moving) = &self.knobs {
+            moving.borrow_mut().clear();
+        }
     }
 
     /// Words typed into the search of Settings; empty shows the page again.
@@ -847,6 +901,7 @@ impl ControlView {
         self.query = query;
         (self.stop, self.asking, self.side) = (0, None, self.query.is_empty() && self.side);
         self.held.clear();
+        self.still();
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
@@ -1034,6 +1089,7 @@ impl ControlView {
                             self.hovering == Some((at, 100)),
                             accent,
                             &self.knobs,
+                            (at, 100),
                         )
                         .on_hover(
                             cx.listener(move |view, on: &bool, _, cx| {
@@ -1076,6 +1132,7 @@ impl ControlView {
                         self.hovering == Some((at, 101)),
                         accent,
                         &self.knobs,
+                        (at, 101),
                     )
                     .on_hover(
                         cx.listener(move |view, on: &bool, _, cx| view.hover((at, 101), *on, cx)),
@@ -1165,7 +1222,7 @@ impl ControlView {
                         .size_full(),
                     )
                     .child(track)
-                    .child(spot(&self.knobs, move |b| {
+                    .child(spot(&self.knobs, (at, 0), move |b| {
                         let (x, y, w, h) = edges(b);
                         let (tw, th) = (38.0, 24.0);
                         let middle = (x + level * w).clamp(x + tw / 2.0, x + w - tw / 2.0);
@@ -1211,7 +1268,7 @@ impl ControlView {
             Line::Choice { options, chosen, .. } => {
                 let (n, now) = (options.len().max(1) as f32, *chosen as f32);
                 // The chosen part is a raised piece of clear glass.
-                let mark = spot(&self.knobs, move |b| {
+                let mark = spot(&self.knobs, (at, 200), move |b| {
                     let (x, y, w, h) = edges(b);
                     let part = w / n;
                     [x + now * part + 3.0, y + 3.0, part - 6.0, h - 6.0, CLEAR]
@@ -1356,7 +1413,7 @@ impl ControlView {
                                     .items_center()
                                     .justify_center()
                                     .when(here, |b| b.bg(accent.opacity(0.4)))
-                                    .child(spot(&self.knobs, move |b| {
+                                    .child(spot(&self.knobs, (at, part), move |b| {
                                         let (x, y, w, h) = edges(b);
                                         [x, y, w, h, kind]
                                     }))
@@ -1599,7 +1656,7 @@ impl ControlView {
 impl Drop for ControlView {
     fn drop(&mut self) {
         // Its knobs go with it.
-        if self.knobs.is_some() {
+        if matches!(self.knobs, Knobs::Glass(_)) {
             self.requests.send(Request::Knobs(Vec::new()));
         }
     }
@@ -1614,6 +1671,7 @@ fn toggle(
     hovered: bool,
     accent: Hsla,
     knobs: &Knobs,
+    key: (usize, usize),
 ) -> gpui::Stateful<gpui::Div> {
     let kind = if hovered { HOVERED_THUMB } else { THUMB };
     div()
@@ -1631,7 +1689,7 @@ fn toggle(
         .cursor_pointer()
         .hover(|b| b.border_color(gpui::white().opacity(0.4)))
         .active(|b| b.border_color(ink()))
-        .child(spot(knobs, move |b| {
+        .child(spot(knobs, key, move |b| {
             let (x, y, w, h) = edges(b);
             let (kw, kh) = (28.0, 22.0);
             let left = if on { x + w - kw - 3.0 } else { x + 3.0 };
@@ -1728,7 +1786,7 @@ impl Render for ControlView {
             self.size = size;
             window.resize(Size::new(px(size.0), px(size.1)));
         }
-        if let Some(knobs) = &self.knobs {
+        if let Knobs::Glass(knobs) = &self.knobs {
             knobs.borrow_mut().clear();
         }
         let body = self.body(&lines, accent, cx);
@@ -1737,7 +1795,7 @@ impl Render for ControlView {
             (self.knobs.clone(), self.sent.clone(), self.requests.clone());
         let flush = canvas(
             move |_, _, _| {
-                let Some(knobs) = &knobs else { return };
+                let Knobs::Glass(knobs) = &knobs else { return };
                 let now = knobs.borrow().clone();
                 if *sent.borrow() != now {
                     requests.send(Request::Knobs(now.clone()));
@@ -1824,6 +1882,23 @@ impl Render for ControlView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drawn_knob_glides_to_its_place_and_rests() {
+        let start = Instant::now();
+        let mut knob = Moving { left: Spring::new(3.0), width: Spring::new(28.0), when: start };
+        let mut now = start;
+        assert!(knob.glide(17.0, 28.0, now + Duration::from_millis(16)), "it sets off");
+        assert!(knob.left.value > 3.0 && knob.left.value < 17.0, "not there at once");
+        for _ in 0..200 {
+            now += Duration::from_millis(16);
+            if !knob.glide(17.0, 28.0, now) {
+                break;
+            }
+        }
+        assert!((knob.left.value - 17.0).abs() < 0.01, "{}", knob.left.value);
+        assert!(!knob.glide(17.0, 28.0, now + Duration::from_millis(16)), "and rests");
+    }
 
     #[test]
     fn in_settings_typing_searches_and_tab_goes_between_pages_and_page() {
