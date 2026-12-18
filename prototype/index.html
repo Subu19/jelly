@@ -103,6 +103,28 @@
   .places div { padding: 9px 14px; border-radius: 14px; margin: 2px 6px; cursor: pointer; font-size: 13px; transition: background .15s, transform .3s cubic-bezier(.34,1.56,.64,1); }
   .places div:hover { background: rgba(255,255,255,.12); transform: translateX(3px); }
   .places div.on { background: rgba(255,255,255,.18); }
+  .fbar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 16px; font-size: 13.5px; }
+  .fbar small { margin-left: auto; opacity: .5; font-size: 12px; }
+  .fbar .typed { color: var(--accent); font-weight: 650; }
+  .fcol { position: relative; padding: 8px; }
+  .fhead { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; opacity: .55; padding: 6px 10px 8px; height: 20px; white-space: nowrap; overflow: hidden; }
+  .frow { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border-radius: 12px; position: relative; z-index: 2; cursor: pointer;
+    font-size: 13px; white-space: nowrap; overflow: hidden; transition: transform .3s cubic-bezier(.34,1.56,.64,1); }
+  .frow:hover { transform: translateX(3px); }
+  .frow b { margin-left: auto; opacity: .45; font-weight: 400; }
+  .frow.on { font-weight: 650; }
+  .fcol .lens { position: absolute; left: 8px; right: 8px; height: 36px; border-radius: 12px; z-index: 1;
+    background: color-mix(in srgb, var(--accent) 42%, transparent); box-shadow: inset 0 1px 0 rgba(255,255,255,.35);
+    transition: top .45s cubic-bezier(.34,1.45,.55,1); }
+  .fi { width: 18px; height: 22px; border-radius: 5px; flex: none; box-shadow: inset 0 1px 0 rgba(255,255,255,.55); position: relative; }
+  .fi.folder { width: 22px; height: 17px; border-radius: 5px; margin-top: 3px; }
+  .fi.folder::before { content: ""; position: absolute; left: 0; top: -4px; width: 10px; height: 6px; border-radius: 3px 3px 0 0; background: inherit; }
+  .fspine { writing-mode: vertical-rl; transform: rotate(180deg); font-weight: 650; font-size: 12.5px; opacity: .8; display: flex; align-items: center;
+    justify-content: flex-end; height: 100%; width: 100%; padding: 16px 0; box-sizing: border-box; cursor: pointer; }
+  .fprev { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 100%; padding: 18px; box-sizing: border-box; text-align: center; }
+  .fprev .fi { width: 76px; height: 92px; border-radius: 18px; margin-bottom: 8px; box-shadow: inset 0 2px 0 rgba(255,255,255,.6), 0 10px 30px rgba(0,0,0,.35); }
+  .fprev .fi.folder { width: 96px; height: 74px; border-radius: 16px; }
+  .fprev kbd { font: 11px Inter, Cantarell, sans-serif; opacity: .55; margin-top: 6px; }
   .blobface { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center; }
   @keyframes eq { from { height: 3px } to { height: 14px } }
 </style>
@@ -654,61 +676,101 @@ function focusDir(dx, dy) {
   if (best) focused = best;
 }
 
-// ---------- files: a window made of glass pieces ----------
-const TREE = { Home: { Projects: { jelly: { crates: {}, prototype: { 'index.html': 0, 'run.sh': 0 }, docs: {}, 'README.md': 0, 'Cargo.toml': 0 }, 'rust-glass': {}, dotfiles: {} },
-  Documents: { Taxes: {}, 'report.pdf': 0, 'notes.md': 0 }, Downloads: { 'cachyos.iso': 0, 'wallpaper.png': 0 }, Pictures: { Screenshots: {}, 'goo-split.gif': 0 }, Music: { 'Heat Waves.flac': 0, 'Gooey.flac': 0 } } };
-const measure = document.createElement('canvas').getContext('2d');
-measure.font = '600 13px Inter, Cantarell, sans-serif';
+// ---------- files: columns of glass that pour out of each other ----------
+const TREE = { Home: { Projects: { jelly: { crates: { jelly: {}, 'jelly-core': {}, 'jelly-glass': {} }, prototype: { 'index.html': 0, 'run.sh': 0 }, docs: { media: { 'goo-split.gif': 0 }, 'cleanup.md': 0 }, 'README.md': 0, 'Cargo.toml': 0 },
+  'rust-glass': { src: {}, 'README.md': 0 }, dotfiles: { 'alacritty.toml': 0 } },
+  Documents: { Taxes: { '2026.pdf': 0 }, 'report.pdf': 0, 'notes.md': 0 }, Downloads: { 'cachyos.iso': 0, 'wallpaper.png': 0 },
+  Pictures: { Screenshots: { 'shot-1.png': 0, 'shot-2.png': 0 }, 'goo-split.gif': 0 }, Music: { 'Heat Waves.flac': 0, 'Gooey.flac': 0, 'Youth.flac': 0 } } };
 const pieces = new Map();
-function dirAt(path) { let d = TREE; for (const p of path) d = d[p]; return d; }
+function dirAt(path) { let d = TREE.Home; for (const p of path) d = d[p]; return d; }
+const KINDS = { md: 'doc', txt: 'doc', rs: 'code', toml: 'code', html: 'code', sh: 'code', png: 'image', gif: 'image', flac: 'music', pdf: 'pdf', iso: 'disk' };
+const KCOL = { folder: ['#9ad0ff', '#4678f0'], doc: ['#ffffff', '#c8d2dc'], code: ['#8af0c0', '#2aa37a'], image: ['#ffb8d8', '#c04bd6'],
+  music: ['#ffa0d4', '#a64bf0'], pdf: ['#ffa494', '#c0392b'], disk: ['#e0e6ec', '#7a8590'] };
+const kindOf = (name, v) => v ? 'folder' : KINDS[name.split('.').pop()] || 'doc';
+const fileIcon = k => `<span class="fi ${k}" style="background:linear-gradient(160deg,${KCOL[k][0]},${KCOL[k][1]})"></span>`;
+function listOf(dir, filter) {
+  const all = Object.entries(dir).sort((a, b) => (!!b[1] - !!a[1]) || a[0].localeCompare(b[0]));
+  return filter ? all.filter(([n]) => n.toLowerCase().includes(filter)) : all;
+}
+const COL_W = 230, SPINE = 46, COL_GAP = 20, PREV_W = 250, ROW = 36, HEAD = 42;
+function filesState(win) { return win.files || (win.files = { path: ['Projects', 'jelly'], sel: 0, filter: '' }); }
+function filesColumns(win) {
+  const f = filesState(win), cols = [];
+  for (let d = 0; d <= f.path.length; d++) {
+    const last = d === f.path.length, list = listOf(dirAt(f.path.slice(0, d)), last ? f.filter : '');
+    if (last) f.sel = clamp(f.sel, 0, Math.max(list.length - 1, 0));
+    cols.push({ name: d ? f.path[d - 1] : 'Home', list, sel: last ? f.sel : list.findIndex(e => e[0] === f.path[d]) });
+  }
+  return cols;
+}
 function filesPieces(win, w, h) {
-  const f = win.files || (win.files = { path: ['Home', 'Projects', 'jelly'], sel: 0 });
-  const out = [];
-  let x = 16;
-  f.path.forEach((name, i) => {
-    const cw = measure.measureText(name).width + 34;
-    out.push({ id: 'crumb' + i, rect: { x, y: 14, w: cw, h: 36 }, radius: 18, fuse: i ? 14 : 0.5, frost: 0.4, parent: i ? 'crumb' + (i - 1) : null,
-      html: `<div class="crumb" data-crumb="${i}">${name}</div>` });
-    x += cw + 6;
+  const f = filesState(win), cols = filesColumns(win), out = [];
+  const last = cols[cols.length - 1], chosen = last.list[f.sel];
+  const preview = chosen && !chosen[1];
+  // Older columns shrink to spines when the window runs out of room.
+  const room = w - 32 - (preview ? PREV_W + COL_GAP : 0);
+  let full = Math.max(1, Math.floor((room + COL_GAP) / (COL_W + COL_GAP)));
+  while (full < cols.length && (cols.length - full) * (SPINE + COL_GAP) + full * (COL_W + COL_GAP) > room + COL_GAP && full > 1) full--;
+  const typed = f.filter ? `<span class="typed">${f.filter}</span>` : `<span class="dim">~/${f.path.join('/')}</span>`;
+  out.push({ id: 'bar', rect: { x: 16, y: 14, w: w - 32, h: 40 }, radius: 20, fuse: 0.5, frost: 0.5,
+    html: `<div class="fbar">${svg('search', 16)}${typed}<small>type to filter · ← → ↑ ↓ · Enter opens</small></div>` });
+  let x = 16, hang = 68;
+  cols.forEach((c, d) => {
+    const spine = d < cols.length - full, cw = spine ? SPINE : COL_W;
+    const ch = spine ? Math.min(h - 84, 220) : Math.min(h - 84, HEAD + 8 + Math.max(c.list.length, 1) * ROW);
+    // Each column hangs from the row that opened it, as far as the window lets it.
+    const top = clamp(hang, 68, Math.max(68, h - 16 - ch));
+    out.push({ id: 'col' + d, rect: { x, y: top, w: cw, h: ch }, radius: spine ? 23 : 22, fuse: d ? 14 : 0.5, frost: 1, parent: d ? 'bridge' + (d - 1) : null,
+      sel: spine ? -1 : c.sel,
+      html: spine ? `<div class="fspine" data-col="${d}" data-i="${c.sel}">${c.name}</div>`
+        : `<div class="fcol"><div class="fhead">${c.name}</div><i class="lens"></i>${c.list.map(([n, v], i) =>
+          `<div class="frow" data-col="${d}" data-i="${i}">${fileIcon(kindOf(n, v))}<span>${n}</span>${v ? '<b>›</b>' : ''}</div>`).join('') || '<div class="frow dim">Empty</div>'}</div>` });
+    // A bridge of glass from the chosen row into what it opens.
+    const next = d < cols.length - 1 || preview;
+    if (next && c.sel >= 0) {
+      const y = spine ? top + 20 : top + HEAD + c.sel * ROW + 3;
+      hang = y - 14;
+      out.push({ id: 'bridge' + d, rect: { x: x + cw - 26, y, w: 26 + COL_GAP + 26, h: 30 }, radius: 15, fuse: 16, frost: 0.6, parent: 'col' + d, html: '' });
+    }
+    x += cw + COL_GAP;
   });
-  const places = ['Home', 'Documents', 'Downloads', 'Pictures', 'Music'];
-  out.push({ id: 'places', rect: { x: 16, y: 64, w: 160, h: places.length * 40 + 16 }, radius: 24, fuse: 0.5, frost: 0.7,
-    html: `<div class="places" style="padding:8px 0">${places.map(p => `<div data-place="${p}" class="${(f.path[1] ?? 'Home') === p || (p === 'Home' && f.path.length === 1) ? 'on' : ''}">${p}</div>`).join('')}</div>` });
-  const entries = Object.entries(dirAt(f.path));
-  f.sel = clamp(f.sel, 0, Math.max(entries.length - 1, 0));
-  out.push({ id: 'card', rect: { x: 192, y: 64, w: Math.max(w - 208, 60), h: Math.max(h - 80, 60) }, radius: 28, fuse: 0.5, frost: 1,
-    html: `<div class="tiles">${entries.map(([n, v], i) => `<div class="tile ${i === f.sel ? 'sel' : ''}" data-entry="${i}">${v ? '<div class="fold"></div>' : '<div class="doc"></div>'}<span>${n}</span></div>`).join('') || '<div class="dim" style="padding:20px">Empty</div>'}</div>` });
+  if (preview) {
+    const [n] = chosen, k = kindOf(n, 0);
+    out.push({ id: 'preview:' + n, rect: { x, y: clamp(hang, 68, Math.max(68, h - 296)), w: PREV_W, h: 280 }, radius: 26, fuse: 14, frost: 1, parent: 'bridge' + (cols.length - 1),
+      html: `<div class="fprev">${fileIcon(k)}<div style="font-weight:700;font-size:15px">${n}</div><div class="dim" style="font-size:12.5px">${k} · ${(n.length * 37) % 900 + 12} KB · today</div><kbd>Enter opens</kbd></div>` });
+  }
   return out;
 }
-function filesOpen(win, i) {
-  const f = win.files, entries = Object.entries(dirAt(f.path)), e = entries[i];
+function filesChoose(win, d, i) {
+  const f = filesState(win), cols = filesColumns(win), e = cols[d]?.list[i];
   if (!e) return;
-  if (e[1]) { f.path = [...f.path, e[0]]; f.sel = 0; } else notify('Files', `Opened ${e[0]}`, '#3a6cf0');
+  f.filter = '';
+  if (e[1]) { f.path = [...f.path.slice(0, d), e[0]]; f.sel = 0; }
+  else { f.path = f.path.slice(0, d); f.sel = listOf(dirAt(f.path), '').findIndex(x => x[0] === e[0]); }
 }
 function filesKey(e, act) {
-  const win = focused; if (!win || win.kind !== 'files' || win.ws !== current || openPanel || masterMode === 'search') return false;
-  const f = win.files; if (!f) return false;
-  const cols = Math.max(1, Math.floor((win.w.v - 208 - 28) / 118));
-  const keys = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols };
-  if (!(e.key in keys) && e.key !== 'Enter' && e.key !== 'Backspace') return false;
+  const win = focused; if (!win || win.kind !== 'files' || win.ws !== current || openPanel || settingsOpen || masterMode === 'search') return false;
+  const known = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Enter', 'Backspace'].includes(e.key) || (e.key.length === 1 && !e.ctrlKey && !e.metaKey);
+  if (!known) return false;
   if (!act) return true;
-  if (e.key in keys) f.sel += keys[e.key];
-  else if (e.key === 'Enter') filesOpen(win, f.sel);
-  else if (f.path.length > 1) f.path = f.path.slice(0, -1);
   e.preventDefault();
+  const f = filesState(win), cols = filesColumns(win), last = cols[cols.length - 1], chosen = last.list[f.sel];
+  if (e.key === 'ArrowDown') f.sel++;
+  else if (e.key === 'ArrowUp') f.sel = Math.max(f.sel - 1, 0);
+  else if ((e.key === 'ArrowRight' || e.key === 'Enter') && chosen?.[1]) filesChoose(win, cols.length - 1, f.sel);
+  else if (e.key === 'Enter' && chosen) notify('Files', `Opened ${chosen[0]}`, '#3a6cf0');
+  else if (e.key === 'ArrowLeft' || (e.key === 'Backspace' && !f.filter)) {
+    if (f.path.length) { const up = f.path.pop(); f.sel = listOf(dirAt(f.path), '').findIndex(x => x[0] === up); f.filter = ''; }
+  } else if (e.key === 'Backspace') { f.filter = f.filter.slice(0, -1); f.sel = 0; }
+  else if (e.key.length === 1) { f.filter += e.key.toLowerCase(); f.sel = 0; }
   return true;
 }
 ui.addEventListener('click', e => {
-  const host = e.target.closest('[data-win]'); if (!host) return;
-  const win = windows.find(w => w.id === +host.dataset.win); if (!win) return;
-  const c = e.target.closest('[data-crumb]'), pl = e.target.closest('[data-place]'), en = e.target.closest('[data-entry]');
-  if (c) win.files.path = win.files.path.slice(0, +c.dataset.crumb + 1);
-  else if (pl) win.files.path = pl.dataset.place === 'Home' ? ['Home'] : ['Home', pl.dataset.place];
-  else if (en) win.files.sel = +en.dataset.entry;
+  const host = e.target.closest('[data-win]'), row = e.target.closest('[data-col]'); if (!host || !row) return;
+  const win = windows.find(w => w.id === +host.dataset.win); if (win) filesChoose(win, +row.dataset.col, +row.dataset.i);
 });
 ui.addEventListener('dblclick', e => {
-  const host = e.target.closest('[data-win]'), en = e.target.closest('[data-entry]'); if (!host || !en) return;
-  const win = windows.find(w => w.id === +host.dataset.win); if (win) filesOpen(win, +en.dataset.entry);
+  const row = e.target.closest('.frow[data-col]'); if (row) notify('Files', `Opened ${row.textContent.replace('›', '').trim()}`, '#3a6cf0');
 });
 // Moves every piece of every glass window, and lists the glass they make.
 function stepPieces(dt) {
@@ -733,7 +795,14 @@ function stepPieces(dt) {
       }
       pc.parent = sp.parent; pc.win = win; pc.leaving = false;
       pc.body.target = target; pc.body.radius = sp.radius;
-      if (pc.html !== sp.html) { if (pc.html) pc.el.dataset.fade = now(); pc.el.innerHTML = sp.html; pc.html = sp.html; }
+      if (pc.html !== sp.html) { if (pc.html && !sp.id.startsWith('col')) pc.el.dataset.fade = now(); pc.el.innerHTML = sp.html; pc.html = sp.html; pc.sel = undefined; }
+      if (sp.sel !== undefined && pc.sel !== sp.sel) {
+        // The lens slides to the chosen row; nothing else is redrawn.
+        const lens = pc.el.querySelector('.lens');
+        if (lens) { lens.style.display = sp.sel < 0 ? 'none' : ''; lens.style.top = 8 + HEAD - 8 + sp.sel * ROW + 'px'; }
+        pc.el.querySelectorAll('.frow').forEach((r, i) => r.classList.toggle('on', i === sp.sel));
+        pc.sel = sp.sel;
+      }
       stepBody(pc.body, 0.34, TUNE.damping, dt);
       ride(pc.el, pc.body, target.w, target.h, shown);
       pc.el.style.opacity = +pc.el.style.opacity * clamp(win.alpha.v, 0, 1);
@@ -955,7 +1024,7 @@ function shapes() {
   return list.slice(0, MAX);
 }
 function drawGlass() {
-  if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + 'px'; cv.style.height = H + 'px'; }
   gl.viewport(0, 0, cv.width, cv.height);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, back);
   gl.generateMipmap(gl.TEXTURE_2D);
@@ -1142,7 +1211,7 @@ const demo = new URLSearchParams(location.search).get('demo');
 if (demo) setTimeout(() => {
   if (demo === 'search') { openSearch(); searchInput.value = 'te'; updateResults(); }
   else if (demo === 'settings') openSettings();
-  else if (demo === 'files') goWorkspace(1);
+  else if (demo === 'files') { goWorkspace(1); const f = windows.find(w => w.kind === 'files'); focused = f; filesState(f).sel = 4; }
   else if (demo === 'empty') goWorkspace(3);
   else if (demo === 'music') { goWorkspace(3); media = true; }
   else if (demo === 'note') notify();
