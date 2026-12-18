@@ -252,7 +252,7 @@ fn short(text: &str, most: usize) -> SharedString {
 }
 
 impl Render for PillView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let levels = model.audio.read(cx).0;
         let accent = color(model.state.accent);
@@ -266,7 +266,11 @@ impl Render for PillView {
         } else if let Some(notice) = peek.filter(|_| monitor.focused) {
             grown(notice, &self.model, accent)
         } else if let Some(track) = model.track.as_ref().filter(|_| self.hovered) {
-            playing(track, levels, &self.model, accent)
+            // Never narrower than it was when the pointer came: a long title
+            // makes the pill at rest wider than its controls, and shrinking
+            // from under the pointer on its edge would end the hover.
+            let now = window.viewport_size().width;
+            playing(track, levels, &self.model, accent).min_w(now).flex().justify_center()
         } else {
             let row = div()
                 .flex()
