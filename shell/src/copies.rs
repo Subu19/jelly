@@ -92,10 +92,33 @@ impl Copy {
 pub struct Keeper {
     asks: mpsc::Sender<Copy>,
     wake: Arc<UnixStream>,
+    now: Now,
+}
+
+/// What the clipboard holds now, if it is something we can read, with a
+/// number that changes whenever it does. A paste that moves files trusts
+/// only this: a cut is acted on only while it is still what is there.
+type Now = Arc<std::sync::Mutex<(u64, Option<Copy>)>>;
+
+fn set_now(now: &Now, copy: Option<Copy>) {
+    let mut now = now.lock().unwrap_or_else(|e| e.into_inner());
+    *now = (now.0 + 1, copy);
 }
 
 impl Keeper {
+    /// What the clipboard holds now, unless that is still the `seen`th.
+    pub fn now_since(&self, seen: u64) -> Option<(u64, Option<Copy>)> {
+        let now = self.now.lock().unwrap_or_else(|e| e.into_inner());
+        (now.0 != seen).then(|| now.clone())
+    }
+
+    /// What the clipboard holds now.
+    pub fn now(&self) -> Option<Copy> {
+        self.now.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+    }
+
     pub fn keep(&self, copy: Copy) {
+        set_now(&self.now, Some(copy.clone()));
         if self.asks.send(copy).is_ok() {
             let _ = (&*self.wake).write(&[1]);
         }
@@ -152,6 +175,7 @@ struct Watcher {
     ours: Option<(ZwlrDataControlSourceV1, Copy)>,
     /// The last thing copied, to keep when its app goes.
     last: Option<Copy>,
+    now: Now,
 }
 
 /// Starts watching the clipboard. The keeper puts things back on it.
@@ -159,18 +183,21 @@ pub fn watch(tell: Teller) -> Keeper {
     let (asks, asked) = mpsc::channel();
     let (wake, woken) = UnixStream::pair().expect("a pair of sockets");
     let _ = woken.set_nonblocking(true);
+    let now = Now::default();
+    let watched = now.clone();
     std::thread::spawn(move || {
-        if let Err(error) = listen(tell, asked, woken) {
+        if let Err(error) = listen(tell, asked, woken, watched) {
             log::warn!("no memory of copies: {error}");
         }
     });
-    Keeper { asks, wake: Arc::new(wake) }
+    Keeper { asks, wake: Arc::new(wake), now }
 }
 
 fn listen(
     tell: Teller,
     asked: mpsc::Receiver<Copy>,
     mut woken: UnixStream,
+    now: Now,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The private connection belongs to the windows, this is a second one.
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
@@ -183,7 +210,7 @@ fn listen(
     let manager: ZwlrDataControlManagerV1 = globals.bind(&handle, 1..=2, ())?;
     let device = manager.get_data_device(&seat, &handle, ());
     let mut watcher =
-        Watcher { tell, manager, device: Some(device), offer: None, ours: None, last: None };
+        Watcher { tell, manager, device: Some(device), offer: None, ours: None, last: None, now };
     loop {
         queue.dispatch_pending(&mut watcher)?;
         connection.flush()?;
@@ -271,6 +298,7 @@ impl Watcher {
         if let Some((old, _)) = self.ours.replace((source, copy.clone())) {
             old.destroy();
         }
+        set_now(&self.now, Some(copy.clone()));
         self.last = Some(copy);
     }
 }
@@ -299,19 +327,20 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for Watcher {
                 if kinds.iter().any(|kind| kind == SECRET) {
                     // Not kept after the password manager clears it.
                     watcher.last = None;
-                    return;
+                    return set_now(&watcher.now, None);
                 }
-                if let Some(copy) = watcher.read(connection) {
+                let copy = watcher.read(connection);
+                set_now(&watcher.now, copy.clone());
+                if let Some(copy) = copy {
                     watcher.last = Some(copy.clone());
                     let _ = watcher.tell.unbounded_send(News::Copied(copy));
                 }
             }
             // The app that had the clipboard is gone: what it copied stays.
-            device::Event::Selection { id: None } => {
-                if let Some(copy) = watcher.last.clone() {
-                    watcher.own(copy, handle);
-                }
-            }
+            device::Event::Selection { id: None } => match watcher.last.clone() {
+                Some(copy) => watcher.own(copy, handle),
+                None => set_now(&watcher.now, None),
+            },
             device::Event::Finished => watcher.device = None,
             _ => {}
         }

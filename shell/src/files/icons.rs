@@ -198,7 +198,7 @@ pub mod glyph {
             ).as_bytes();)*
         };
     }
-    pub use crate::theme::icons::{CLOSE, FILE, FIND, FOLDER};
+    pub use crate::theme::icons::{CLOSE, FILE, FIND, FOLDER, PAUSE, PLAY};
     glyphs! {
         HOME = r#"<path d="M3 9.500L10 3.500l7 6M5 8v8h10V8"/><path d="M8.500 16v-4h3v4"/>"#;
         DESKTOP = r#"<rect x="2.500" y="3.500" width="15" height="10" rx="2"/><path d="M7 17h6M10 13.500V17"/>"#;

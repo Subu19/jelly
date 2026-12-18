@@ -12,8 +12,9 @@ use gpui::{
 use super::{
     Band, Dragged, Field, FilesView, Menu, MenuOn, Overlay, PREVIEW, PinDrag, SIDEBAR, View, Which,
     icons::glyph as g,
-    model::{Ask, Kind, Line, Sort, band_hits, free_name, quote, segments, size_text},
+    model::{Kind, Line, Sort, Source, band_hits, free_name, quote, segments, size_text},
 };
+use crate::fileops::{State, Task};
 use crate::theme::{alarm, faint, icon, ink, lit, pressed, quiet};
 
 /// What a menu item does.
@@ -44,6 +45,12 @@ pub enum Act {
     Compress,
     Extract,
     Back,
+    Undo,
+    Redo,
+    Restore,
+    Forget,
+    EmptyTrash,
+    OpenTrash,
 }
 
 pub struct Item {
@@ -166,7 +173,10 @@ impl FilesView {
 
     fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let here = self.pane().folder.dir.clone();
-        let recent = self.pane().folder.recent();
+        // In a list, no folder in the sidebar is where one is.
+        let listed = self.pane().folder.listed();
+        let recent = matches!(self.pane().folder.source, Source::Recent(_));
+        let in_trash = self.pane().folder.trash();
         let head = |words: &'static str| {
             div()
                 .px(px(10.0))
@@ -187,7 +197,7 @@ impl FilesView {
             .gap(px(1.0))
             .child(head("Favourites"));
         for (at, place) in self.places.clone().into_iter().enumerate() {
-            let on = place.path == here && !recent;
+            let on = place.path == here && !listed;
             let name = place.name.into();
             bar = bar.child(self.place(("fav", at), place.icon, name, place.path, on, false, cx));
         }
@@ -212,7 +222,7 @@ impl FilesView {
         }
         for (at, path) in self.prefs.pins.clone().into_iter().enumerate() {
             let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
-            let on = path == here && !recent;
+            let on = path == here && !listed;
             bar = bar.child(self.place(("pin", at), g::PIN, name.into(), path, on, true, cx));
         }
         bar = bar.child(head("Places"));
@@ -220,11 +230,28 @@ impl FilesView {
             self.place_row("recent", g::RECENT, "Recent".into(), recent)
                 .on_click(cx.listener(|view, _, window, cx| view.recent(window, cx))),
         );
-        let trash = self.dirs.trash();
-        let on = here == trash;
-        bar = bar.child(self.place("trash", g::TRASH, "Trash".into(), trash, on, false, cx));
+        let accent = self.accent;
+        bar = bar.child(
+            self.place_row("trash", g::TRASH, "Trash".into(), in_trash)
+                .on_click(cx.listener(|view, _, window, cx| view.show_trash(window, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                        view.open_menu(MenuOn::Trash, Some(event.position), cx);
+                    }),
+                )
+                .drag_over::<Dragged>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
+                .on_drop(cx.listener(|view, dragged: &Dragged, _, cx| {
+                    let paths = view.drag_paths(dragged);
+                    view.start(Task::Trash(paths), None, cx);
+                }))
+                .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                    view.start(Task::Trash(paths.paths().to_vec()), None, cx);
+                })),
+        );
         bar = bar.child(head("Devices"));
-        let on = here == Path::new("/");
+        let on = here == Path::new("/") && !listed;
         bar = bar.child(self.place(
             "root",
             g::DRIVE,
@@ -234,30 +261,40 @@ impl FilesView {
             false,
             cx,
         ));
-        for (at, drive) in self.actions.drives().into_iter().enumerate() {
+        let drives = self.drives.iter().filter(|d| !d.system).cloned().enumerate();
+        for (at, drive) in drives.collect::<Vec<_>>() {
+            let name: SharedString = match (drive.label.is_empty(), drive.size) {
+                (false, _) => drive.label.clone().into(),
+                (true, 0) => drive.device.display().to_string().into(),
+                (true, size) => format!("{} drive", size_text(size)).into(),
+            };
+            let id = drive.id.clone();
             match drive.mount.clone() {
                 Some(mount) => {
-                    let on = here == mount;
-                    let name = drive.name.into();
-                    let id = drive.id.clone();
+                    let on = here == mount && !listed;
                     let row = self.place(("drive", at), g::DRIVE, name, mount, on, false, cx);
-                    bar = bar.child(row.when(drive.removable, |row| {
+                    let task = match drive.ejectable {
+                        true => Task::Eject(id),
+                        false => Task::Unmount(id),
+                    };
+                    let away = drive.removable || drive.ejectable;
+                    bar = bar.child(row.when(away, |row| {
                         row.child(button(("eject", at), g::EJECT, false).size(px(22.0)).on_click(
                             cx.listener(move |view, _, _, cx| {
                                 cx.stop_propagation();
-                                view.start(Ask::Eject { drive: id.clone() }, cx)
+                                view.start(task.clone(), None, cx)
                             }),
                         ))
                     }));
                 }
+                // Opened on a click, and gone to once it is.
                 None => {
-                    let id = drive.id.clone();
                     bar = bar.child(
-                        self.place_row(("drive", at), g::DRIVE, drive.name.into(), false)
-                            .opacity(0.7)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.start(Ask::Mount { drive: id.clone() }, cx)
-                            })),
+                        self.place_row(("drive", at), g::DRIVE, name, false).opacity(0.7).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.start(Task::Mount(id.clone()), Some(super::Then::Go), cx)
+                            }),
+                        ),
                     );
                 }
             }
@@ -424,8 +461,8 @@ impl FilesView {
                 .into_any_element();
         }
         let folder = &self.pane().folder;
-        if folder.recent() {
-            return bar.px(px(14.0)).child("Recent").into_any_element();
+        if let Some(label) = folder.label() {
+            return bar.px(px(14.0)).child(label).into_any_element();
         }
         let way = segments(&folder.dir, &self.dirs.home);
         let last = way.len() - 1;
@@ -527,8 +564,8 @@ impl FilesView {
         for at in 0..self.tabs.len() {
             let tab = &self.tabs[at];
             let folder = &tab.panes[tab.active].folder;
-            let name = if folder.recent() {
-                "Recent".to_string()
+            let name = if let Some(label) = folder.label() {
+                label.to_string()
             } else {
                 folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
             };
@@ -613,12 +650,24 @@ impl FilesView {
             left += &format!(" · “{}”", self.ahead.0);
         }
         let mut right = div().flex_1().flex().justify_end().items_center().gap(px(8.0)).min_w_0();
-        if let Some((&job, (what, done, total))) = self.jobs.iter().next() {
-            let part =
-                if *total > 0 { (*done as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
-            let more = self.jobs.len() - 1;
-            let words = if more > 0 { format!("{what} (+{more})") } else { what.clone() };
+        if let Some(job) = self.jobs.first() {
+            let (done, total) = match job.total_bytes {
+                0 => (job.done_items, job.total_items),
+                bytes => (job.done_bytes, bytes),
+            };
+            let part = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+            let mut words = job.task.title();
+            if job.speed > 0 {
+                words += &format!(" · {}/s", size_text(job.speed));
+            }
+            if let Some(eta) = job.eta.filter(|eta| eta.as_secs() >= 5) {
+                words += &format!(" · {} left", eta_text(eta.as_secs()));
+            }
+            if self.jobs.len() > 1 {
+                words += &format!(" (+{})", self.jobs.len() - 1);
+            }
             let fill = div().h_full().w(gpui::relative(part.max(0.04))).rounded_full();
+            let (id, paused) = (job.id, job.state == State::Paused);
             right = right.child(div().truncate().child(words)).child(
                 div()
                     .w(px(120.0))
@@ -626,12 +675,18 @@ impl FilesView {
                     .flex_none()
                     .rounded_full()
                     .bg(faint())
-                    .child(fill.bg(self.accent)),
+                    .child(fill.bg(if paused { quiet() } else { self.accent })),
+            );
+            let glyph = if paused { g::PLAY } else { g::PAUSE };
+            right = right.child(
+                button("pause-job", glyph, false)
+                    .size(px(20.0))
+                    .on_click(cx.listener(move |view, _, _, _| view.engine.pause(id, !paused))),
             );
             right = right.child(
                 button("cancel-job", g::CLOSE, false)
                     .size(px(20.0))
-                    .on_click(cx.listener(move |view, _, _, _| view.actions.cancel(job))),
+                    .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
             );
         } else if let Some(trouble) = &folder.trouble {
             right = right.child(div().truncate().text_color(alarm()).child(trouble.clone()));
@@ -678,12 +733,29 @@ impl FilesView {
     fn menu_items(&self, on: &MenuOn) -> Vec<Item> {
         let pane = self.pane();
         let folder = &pane.folder;
-        let fixed = folder.search.is_none() && !folder.recent();
+        let fixed = folder.search.is_none() && !folder.listed();
         let path = folder.path();
         let hidden = if self.prefs.hidden { "Hide hidden files" } else { "Show hidden files" };
-        let paste =
-            Item { on: self.actions.can_paste() && fixed, ..item("Paste", "Ctrl+V", Act::Paste) };
+        let paste = Item { on: self.can_paste() && fixed, ..item("Paste", "Ctrl+V", Act::Paste) };
+        let trash = folder.trash();
+        let undo = |label: Option<String>, words: &str, keys, act| match label {
+            Some(label) => item(format!("{words} {label}"), keys, act),
+            None => Item { on: false, ..item(words.to_string(), keys, act) },
+        };
         match on {
+            MenuOn::Files if trash => vec![
+                item("Put back", "", Act::Restore),
+                item("Delete for good", "Del", Act::Forget),
+                item("Copy", "Ctrl+C", Act::Copy),
+                item("Properties", "Alt+Enter", Act::Props),
+            ],
+            MenuOn::Empty if trash => vec![
+                Item { on: !folder.entries.is_empty(), ..item("Empty trash", "", Act::EmptyTrash) },
+                item("Sort by…", "", Act::SortMenu),
+            ],
+            MenuOn::Trash => {
+                vec![item("Open", "", Act::OpenTrash), item("Empty trash", "", Act::EmptyTrash)]
+            }
             MenuOn::Files => {
                 let Some(entry) = folder.entry() else { return Vec::new() };
                 let path = path.unwrap_or_default();
@@ -700,9 +772,9 @@ impl FilesView {
                 if entry.dir {
                     items.push(paste);
                 }
-                items.push(Item { on: !folder.recent(), ..item("Rename", "F2", Act::Rename) });
+                items.push(Item { on: !folder.listed(), ..item("Rename", "F2", Act::Rename) });
                 items.push(Item {
-                    on: !folder.recent(),
+                    on: !folder.listed(),
                     ..item("Move to trash", "Del", Act::Trash)
                 });
                 items.push(item("Copy path", "Ctrl+Shift+C", Act::CopyPath));
@@ -720,6 +792,8 @@ impl FilesView {
                 Item { on: fixed, ..item("New folder", "Ctrl+Shift+N", Act::NewFolder) },
                 Item { on: fixed, ..item("New file", "", Act::NewFile) },
                 paste,
+                undo(self.engine.undo_label(), "Undo", "Ctrl+Z", Act::Undo),
+                undo(self.engine.redo_label(), "Redo", "Ctrl+Shift+Z", Act::Redo),
                 item("Sort by…", "", Act::SortMenu),
                 item("Grid", "Ctrl+1", Act::View(View::Grid)),
                 item("List", "Ctrl+2", Act::View(View::List)),
@@ -869,7 +943,13 @@ impl FilesView {
             Act::Copy => self.clip(false, cx),
             Act::Paste => self.paste(cx),
             Act::Rename => self.start_rename(cx),
-            Act::Trash => self.trash(cx),
+            Act::Trash => self.trash(false, cx),
+            Act::Undo => self.undo(false, cx),
+            Act::Redo => self.undo(true, cx),
+            Act::Restore => self.restore(cx),
+            Act::Forget => self.trash(true, cx),
+            Act::EmptyTrash => self.empty_trash(cx),
+            Act::OpenTrash => self.show_trash(window, cx),
             Act::CopyPath => self.copy_path(),
             Act::Terminal => self.terminal_here(),
             Act::Props => self.open_props(cx),
@@ -1010,10 +1090,11 @@ impl FilesView {
     /// Keeps what depends on the cursor in step: the columns beside it and
     /// the preview's text. Cheap when nothing changed.
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
+        self.sync_cut();
         let columns = self.prefs.view == View::Columns;
         let mut jobs = Vec::new();
         for pane in self.tabs[self.tab].panes.iter_mut() {
-            if !columns || pane.folder.search.is_some() || pane.folder.recent() {
+            if !columns || pane.folder.search.is_some() || pane.folder.listed() {
                 continue;
             }
             let (sort, rev, hidden) = (pane.folder.sort, pane.folder.rev, pane.folder.hidden);
@@ -1059,5 +1140,14 @@ pub fn picture(source: Option<PathBuf>, glyph: (&'static [u8], Hsla), size: f32)
             .justify_center()
             .child(icon(glyph.0, size * 0.8, glyph.1))
             .into_any_element(),
+    }
+}
+
+/// A time left, roughly: "40 s", "3 min", "2 h 5 min".
+fn eta_text(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{} min", secs.div_ceil(60)),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
     }
 }

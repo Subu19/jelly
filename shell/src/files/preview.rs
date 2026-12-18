@@ -18,11 +18,12 @@ use gpui::{
 };
 
 use super::{
-    Answer, FilesView, Overlay, Peek,
+    FilesView, Overlay, Peek,
     chrome::{button, picture},
     icons::{fallback, glyph as g, mime},
-    model::{Kind, count_text, size_text},
+    model::{Kind, count_text, date_text, size_text},
 };
+use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{icon, ink, lit, pressed, quiet};
 
 /// Text files are read this far for a preview.
@@ -357,7 +358,9 @@ impl FilesView {
             Overlay::Look => self.look_view(window, cx)?,
             Overlay::Props(_) => self.props_view(cx),
             Overlay::Keys => keys_view(),
-            Overlay::Clash(_, path) => self.clash_view(path.clone(), cx),
+            Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
+            Overlay::Failures(title, failures) => self.failures_view(title, failures),
+            Overlay::Confirm(words, _) => self.confirm_view(words, cx),
         };
         Some(
             div()
@@ -575,9 +578,11 @@ impl FilesView {
             .into_any_element()
     }
 
-    fn clash_view(&mut self, path: PathBuf, cx: &mut Context<Self>) -> AnyElement {
-        let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        let choice = |id: &'static str, words: &'static str, answer: Answer| {
+    /// A name taken where a file is going: both side by side, newer marked,
+    /// and what to do, for this one or for every clash after it.
+    fn clash_view(&mut self, clash: Clash, all: bool, cx: &mut Context<Self>) -> AnyElement {
+        let name = clash.target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let choice = |id: &'static str, words: &'static str, answer: Option<Choice>| {
             div()
                 .id(id)
                 .px(px(14.0))
@@ -590,26 +595,162 @@ impl FilesView {
                 .child(words)
                 .on_click(cx.listener(move |view, _, _, cx| view.answer(answer, cx)))
         };
+        let now = chrono::Local::now();
+        let newer = match (clash.source_modified, clash.target_modified) {
+            (Some(s), Some(t)) if s != t => Some(s > t),
+            _ => None,
+        };
+        let side = |words: &'static str, dir: bool, size: u64, when: Option<SystemTime>, new| {
+            let size = if dir { "folder".to_string() } else { size_text(size) };
+            let when = when.map_or(String::new(), |w| date_text(w, now));
+            let mark = if new == Some(true) { " · newer" } else { "" };
+            div()
+                .flex()
+                .gap(px(8.0))
+                .child(div().w(px(64.0)).text_color(quiet()).child(words))
+                .child(format!("{size} · {when}{mark}"))
+        };
+        let accent = self.accent;
         self.card()
-            .w(px(440.0))
+            .w(px(480.0))
             .p(px(20.0))
-            .gap(px(14.0))
+            .gap(px(12.0))
             .child(div().text_size(px(15.0)).child(format!("“{name}” is already there")))
             .child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(quiet())
-                    .child(path.parent().map_or(String::new(), |p| p.display().to_string())),
+                div().text_size(px(12.5)).text_color(quiet()).truncate().child(
+                    clash.target.parent().map_or(String::new(), |p| p.display().to_string()),
+                ),
             )
             .child(
                 div()
                     .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .text_size(px(13.0))
+                    .child(side(
+                        "Coming",
+                        clash.source_dir,
+                        clash.source_size,
+                        clash.source_modified,
+                        newer,
+                    ))
+                    .child(side(
+                        "There",
+                        clash.target_dir,
+                        clash.target_size,
+                        clash.target_modified,
+                        newer.map(|n| !n),
+                    )),
+            )
+            .child(
+                div()
+                    .id("clash-all")
+                    .flex()
+                    .items_center()
                     .gap(px(8.0))
                     .text_size(px(13.0))
-                    .child(choice("clash-replace", "Replace  R", Answer::Replace))
-                    .child(choice("clash-skip", "Skip  S", Answer::Skip))
-                    .child(choice("clash-both", "Keep both  K", Answer::KeepBoth))
-                    .child(choice("clash-cancel", "Cancel  Esc", Answer::Cancel)),
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(px(14.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(quiet())
+                            .when(all, |b| b.bg(accent).border_color(accent)),
+                    )
+                    .child("Do this for every clash  A")
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(Overlay::Clash(_, _, all)) = &mut view.overlay {
+                            *all = !*all;
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .text_size(px(13.0))
+                    .child(choice("clash-replace", "Replace  R", Some(Choice::Replace)))
+                    .child(choice("clash-skip", "Skip  S", Some(Choice::Skip)))
+                    .child(choice("clash-both", "Keep both  K", Some(Choice::KeepBoth)))
+                    .child(choice("clash-cancel", "Stop  Esc", None)),
+            )
+            .into_any_element()
+    }
+
+    /// What a job could not do, each with why.
+    fn failures_view(&self, title: &str, failures: &[Failure]) -> AnyElement {
+        let mut list = div()
+            .id("failures")
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .max_h(px(320.0))
+            .overflow_y_scroll();
+        for failure in failures.iter().take(200) {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_size(px(13.0))
+                    .child(div().truncate().child(failure.path.display().to_string()))
+                    .child(div().text_color(quiet()).child(failure.reason.clone())),
+            );
+        }
+        self.card()
+            .w(px(520.0))
+            .p(px(20.0))
+            .gap(px(12.0))
+            .child(div().text_size(px(15.0)).child(format!(
+                "{}: {} not done",
+                title,
+                count_text(failures.len())
+            )))
+            .child(list)
+            .child(div().text_size(px(12.0)).text_color(quiet()).child("Esc closes"))
+            .into_any_element()
+    }
+
+    /// Asked before what cannot be undone.
+    fn confirm_view(&self, words: &str, cx: &mut Context<Self>) -> AnyElement {
+        let button = |id: &'static str, words: &'static str, go: bool| {
+            div()
+                .id(id)
+                .px(px(14.0))
+                .py(px(7.0))
+                .rounded_full()
+                .cursor_pointer()
+                .bg(if go {
+                    crate::theme::alarm().opacity(0.35)
+                } else {
+                    gpui::white().opacity(0.08)
+                })
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
+                .child(words)
+                .on_click(cx.listener(move |view, _, _, cx| match go {
+                    true => view.confirmed(cx),
+                    false => {
+                        view.overlay = None;
+                        cx.notify();
+                    }
+                }))
+        };
+        self.card()
+            .w(px(420.0))
+            .p(px(20.0))
+            .gap(px(16.0))
+            .child(div().text_size(px(15.0)).child(words.to_string()))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .text_size(px(13.0))
+                    .child(button("confirm-no", "Cancel  Esc", false))
+                    .child(button("confirm-yes", "Delete  Enter", true)),
             )
             .into_any_element()
     }
@@ -634,10 +775,10 @@ fn keys_view() -> AnyElement {
         ("Ctrl+I", "preview pane"),
         ("Alt+Enter", "properties"),
         ("F2", "rename"),
-        ("Delete", "move to the trash"),
+        ("Delete, Shift+Delete", "to the trash, delete for good"),
         ("Ctrl+C / X / V", "copy / cut / paste"),
         ("Ctrl+Shift+C", "copy path"),
-        ("Ctrl+Z", "undo"),
+        ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
         ("Ctrl+Shift+N", "new folder"),
         ("Ctrl+T / Ctrl+W", "new tab / close tab"),
         ("Ctrl+Tab", "next tab"),

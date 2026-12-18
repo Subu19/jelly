@@ -39,10 +39,6 @@ impl Dirs {
         self.config.join("jelly/files.toml")
     }
 
-    pub fn trash(&self) -> PathBuf {
-        self.data.join("Trash/files")
-    }
-
     pub fn recent(&self) -> PathBuf {
         self.data.join("recently-used.xbel")
     }

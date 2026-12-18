@@ -6,6 +6,7 @@
 //! view builds only what is on screen, so a folder of fifty thousand is as
 //! quick as one of five.
 
+pub mod bus;
 mod chrome;
 pub mod icons;
 pub mod model;
@@ -32,14 +33,23 @@ use jelly_core::desktop::Action;
 use self::{
     icons::Theme,
     model::{
-        AHEAD, Actions, Answer, Ask, Folder, Grid, Heard, History, JobId, Line, Mode, Selection,
-        Source, Stub, count_text, free_name, jump, letter_moves, quote, resolve,
+        AHEAD, Folder, Grid, History, Line, Mode, Selection, Source, count_text, jump,
+        letter_moves, quote, resolve,
     },
     places::{Dirs, ICON_SIZES, Place, Prefs, View, favourites},
     preview::DragView,
     watch::Watch,
 };
-use crate::{apps::AppEntry, copies::Keeper, link::Requests, theme::color};
+use crate::{
+    apps::AppEntry,
+    copies::{Copy, Keeper},
+    fileops::{
+        Answer, Choice, Clash, Engine, Failure, JobId, JobInfo, State, Task, clip::FileCopy,
+        drives::Drive, trash::TrashItem,
+    },
+    link::Requests,
+    theme::color,
+};
 
 pub const APP_ID: &str = "jelly-files";
 /// Asked for on opening; the compositor floats it at a size of its own.
@@ -100,15 +110,26 @@ impl Pane {
     /// The paths selected, or the one under the cursor when none are.
     fn chosen_paths(&self) -> Vec<PathBuf> {
         let f = &self.folder;
+        // What is in the trash is where the trash keeps it.
+        let path = |e: &model::Entry| match &e.trashed {
+            Some(item) => item.file.clone(),
+            None => f.dir.join(&e.name),
+        };
         if self.sel.is_empty() {
-            return f.path().into_iter().collect();
+            return f.entry().map(path).into_iter().collect();
         }
-        f.order
-            .iter()
-            .map(|&i| &f.entries[i])
-            .filter(|e| self.sel.has(&e.name))
-            .map(|e| f.dir.join(&e.name))
-            .collect()
+        f.order.iter().map(|&i| &f.entries[i]).filter(|e| self.sel.has(&e.name)).map(path).collect()
+    }
+
+    /// In the trash view, what is chosen as the engine knows it.
+    fn chosen_trashed(&self) -> Vec<TrashItem> {
+        let f = &self.folder;
+        let entries = f.order.iter().map(|&i| &f.entries[i]).enumerate();
+        let chosen = entries.filter(|(row, e)| match self.sel.is_empty() {
+            true => *row == f.chosen,
+            false => self.sel.has(&e.name),
+        });
+        chosen.filter_map(|(_, e)| e.trashed.as_deref().cloned()).collect()
     }
 }
 
@@ -130,7 +151,21 @@ enum Overlay {
     Look,
     Props(preview::Props),
     Keys,
-    Clash(JobId, PathBuf),
+    /// A job asks what to do; and whether the answer is for every clash.
+    Clash(JobId, Clash, bool),
+    /// What a finished job could not do.
+    Failures(String, Vec<Failure>),
+    /// Something that cannot be undone, asked first.
+    Confirm(String, Task),
+}
+
+/// What to do once a job is done.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    /// Choose what it made, and start renaming it.
+    Choose { rename: bool },
+    /// Go to what it made: a drive just mounted.
+    Go,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +175,7 @@ enum MenuOn {
     Place(PathBuf, bool),
     OpenWith,
     Sort,
+    Trash,
 }
 
 struct Menu {
@@ -197,7 +233,8 @@ pub struct FilesView {
     accent: Hsla,
     dirs: Dirs,
     mode: Mode,
-    actions: Arc<dyn Actions>,
+    engine: Engine,
+    drives: Vec<Drive>,
     prefs: Prefs,
     places: Vec<Place>,
     theme: Arc<Theme>,
@@ -213,8 +250,13 @@ pub struct FilesView {
     pressed_item: bool,
     /// Type-ahead so far, and when its last key came.
     ahead: (String, Instant),
-    /// Jobs running, by what they are doing.
-    jobs: HashMap<JobId, (String, u64, u64)>,
+    /// Jobs not finished, oldest first, as the engine last told.
+    jobs: Vec<JobInfo>,
+    then: HashMap<JobId, Then>,
+    /// Paths cut onto the clipboard and still there, shown faded, and
+    /// which change of the clipboard that was.
+    cut: HashSet<PathBuf>,
+    clip_seen: u64,
     /// A word in the status bar for a while, and whether it is a warning.
     note: Option<(String, bool, Instant)>,
     thumbs: HashMap<PathBuf, Thumb>,
@@ -247,6 +289,7 @@ impl FilesView {
     pub fn new(
         requests: Requests,
         keeper: Keeper,
+        engine: Engine,
         accent: [u8; 3],
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -254,7 +297,6 @@ impl FilesView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let dirs = Dirs::from_env();
-        let (heard_send, mut heard) = unbounded();
         let mut listening = Vec::new();
         let watch = Watch::new().map(|(watch, mut changed)| {
             listening.push(cx.spawn(async move |view, cx| {
@@ -267,13 +309,31 @@ impl FilesView {
             }));
             watch
         });
-        listening.push(cx.spawn(async move |view, cx| {
-            while let Some(heard) = heard.next().await {
-                if view.update(cx, |view, cx| view.heard(heard, cx)).is_err() {
+        let mut news = engine.subscribe();
+        listening.push(cx.spawn_in(window, async move |view, cx| {
+            while let Some(info) = news.next().await {
+                let alive = view.update_in(cx, |view, window, cx| view.job_news(info, window, cx));
+                if alive.is_err() {
                     break;
                 }
             }
         }));
+        let (tell, mut drives) = unbounded();
+        // shortcut: the watch's thread ends at the next change after the
+        // window closes, not at once; one thread a window, fine as it is.
+        crate::fileops::drives::watch(move |list| tell.unbounded_send(list).is_ok());
+        listening.push(cx.spawn(async move |view, cx| {
+            while let Some(list) = drives.next().await {
+                let shown = view.update(cx, |view, cx| {
+                    view.drives = list;
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        }));
+        let jobs = engine.jobs().into_iter().filter(|job| !job.finished()).collect();
         let mut view = FilesView {
             requests,
             keeper,
@@ -283,7 +343,8 @@ impl FilesView {
             theme: Arc::default(),
             apps: Arc::default(),
             mode: Mode::Browse,
-            actions: Arc::new(Stub::new(heard_send)),
+            engine,
+            drives: Vec::new(),
             tabs: Vec::new(),
             tab: 0,
             next_pane: 0,
@@ -293,7 +354,10 @@ impl FilesView {
             band: None,
             pressed_item: false,
             ahead: (String::new(), Instant::now()),
-            jobs: HashMap::new(),
+            jobs,
+            then: HashMap::new(),
+            cut: HashSet::new(),
+            clip_seen: u64::MAX,
             note: None,
             thumbs: HashMap::new(),
             thumb_queue: Vec::new(),
@@ -551,8 +615,8 @@ impl FilesView {
     /// After going anywhere: the title, the free space and the watch.
     fn went(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = &self.pane().folder;
-        let title = if folder.recent() {
-            "Recent".to_string()
+        let title = if let Some(label) = folder.label() {
+            label.to_string()
         } else {
             folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
         };
@@ -618,7 +682,7 @@ impl FilesView {
             let id = pane.id;
             for which in [Which::Main, Which::Above, Which::Inside] {
                 let folder = pane.folder(which);
-                if folder.dir == dir && folder.search.is_none() && !folder.recent() {
+                if folder.dir == dir && folder.search.is_none() && !folder.listed() {
                     jobs.push((id, which, folder.reread()));
                 }
             }
@@ -628,12 +692,58 @@ impl FilesView {
         }
     }
 
+    /// Reads every trash view again.
+    fn reread_trash(&mut self, cx: &mut Context<Self>) {
+        let mut jobs = Vec::new();
+        for pane in self.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
+            if pane.folder.trash() && pane.folder.search.is_none() {
+                jobs.push((pane.id, pane.folder.reread()));
+            }
+        }
+        for (pane, job) in jobs {
+            self.ask(pane, Which::Main, job, cx);
+        }
+    }
+
+    fn show_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_source(PathBuf::from("/"), Source::Trash, None, window, cx);
+    }
+
+    /// Asked from outside, such as a browser's "Show in folder": each
+    /// folder in a tab, each file chosen in its folder. A window just
+    /// opened for it shows the first in its own tab.
+    pub fn show(
+        &mut self,
+        paths: Vec<PathBuf>,
+        items: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            let (dir, keep) = match (items, path.parent()) {
+                (true, Some(parent)) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    (parent.to_path_buf(), name)
+                }
+                _ => (path, None),
+            };
+            let fresh = self.tabs.len() == 1 && !self.pane().history.can_back();
+            if fresh {
+                self.go(dir, keep, window, cx);
+            } else {
+                // Chosen once the new tab has read its folder.
+                self.after = keep.map(|name| (name, false));
+                self.new_tab(dir, window, cx);
+            }
+        }
+    }
+
     fn up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = &self.pane().folder;
         if folder.search.is_some() {
             return self.end_search(cx);
         }
-        if folder.recent() {
+        if folder.listed() {
             return self.go(self.dirs.home.clone(), None, window, cx);
         }
         let Some(parent) = folder.dir.parent().map(Path::to_path_buf) else { return };
@@ -746,6 +856,9 @@ impl FilesView {
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.pane();
         let Some(entry) = pane.folder.entry() else { return };
+        if pane.folder.trash() {
+            return self.say("Put it back to open it.".into(), false);
+        }
         let path = pane.folder.dir.join(&entry.name);
         if entry.dir {
             self.go(path, None, window, cx);
@@ -811,55 +924,114 @@ impl FilesView {
 
     // The engine.
 
-    fn start(&mut self, ask: Ask, cx: &mut Context<Self>) {
-        let what = match &ask {
-            Ask::Clip { paths, cut: false } => format!("Copied {}", count_text(paths.len())),
-            Ask::Clip { paths, cut: true } => format!("Cut {}", count_text(paths.len())),
-            Ask::Paste { .. } => "Pasting".into(),
-            Ask::Transfer { paths, copy: true, .. } => {
-                format!("Copying {}", count_text(paths.len()))
-            }
-            Ask::Transfer { paths, .. } => format!("Moving {}", count_text(paths.len())),
-            Ask::Trash { paths } => format!("Moving {} to the trash", count_text(paths.len())),
-            Ask::Rename { .. } => "Renaming".into(),
-            Ask::NewFolder { .. } | Ask::NewFile { .. } => "Making it".into(),
-            Ask::Undo => "Undoing".into(),
-            Ask::Mount { .. } => "Mounting".into(),
-            Ask::Eject { .. } => "Ejecting".into(),
-        };
-        let job = self.actions.start(ask);
-        self.jobs.insert(job, (what, 0, 0));
+    fn start(&mut self, task: Task, then: Option<Then>, cx: &mut Context<Self>) {
+        let job = self.engine.start(task);
+        if let Some(then) = then {
+            self.then.insert(job, then);
+        }
         cx.notify();
     }
 
-    fn heard(&mut self, heard: Heard, cx: &mut Context<Self>) {
-        match heard {
-            Heard::Progress { job, what, done, total } => {
-                self.jobs.insert(job, (what, done, total));
+    /// News of a job from the engine: how far it is, a question, or its end.
+    fn job_news(&mut self, info: JobInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.jobs.retain(|job| job.id != info.id);
+        if !info.finished() {
+            if let State::Asking(clash) = &info.state
+                && !matches!(self.overlay, Some(Overlay::Clash(..)))
+            {
+                self.close_overlay();
+                self.overlay = Some(Overlay::Clash(info.id, clash.clone(), false));
             }
-            Heard::Clash { job, path } => self.overlay = Some(Overlay::Clash(job, path)),
-            Heard::Ended { job, result, changed } => {
-                self.jobs.remove(&job);
-                match result {
-                    Ok(said) => self.say(said, false),
-                    Err(why) => {
-                        self.after = None;
-                        self.say(why, true)
+            self.jobs.push(info);
+            return cx.notify();
+        }
+        self.engine.clear_finished();
+        if matches!(self.overlay, Some(Overlay::Clash(job, ..)) if job == info.id) {
+            self.overlay = None;
+        }
+        let then = self.then.remove(&info.id);
+        match &info.state {
+            State::Failed(why) => self.say(why.clone(), true),
+            State::Cancelled => self.say(format!("Stopped: {}", info.task.title()), false),
+            _ if !info.failures.is_empty() => {
+                let (n, first) = (info.failures.len(), &info.failures[0]);
+                let name = first.path.file_name().unwrap_or_default().to_string_lossy();
+                let more = if n > 1 { format!(" and {} more", n - 1) } else { String::new() };
+                self.say(format!("“{name}”{more}: {}", first.reason), true);
+                if n > 1 && !matches!(self.overlay, Some(Overlay::Clash(..))) {
+                    self.close_overlay();
+                    self.overlay =
+                        Some(Overlay::Failures(info.task.title(), info.failures.clone()));
+                }
+            }
+            _ => {
+                let made = info.made.first().cloned();
+                match (then, made) {
+                    (Some(Then::Choose { rename }), Some(made)) => {
+                        let name = made.file_name().unwrap_or_default().to_string_lossy();
+                        self.after = Some((name.into_owned(), rename));
                     }
+                    (Some(Then::Go), Some(made)) => self.go(made, None, window, cx),
+                    _ => {}
                 }
-                for dir in changed {
-                    self.reread(&dir, cx);
+                if let Some(words) = done_words(&info.task) {
+                    self.say(words, false);
                 }
             }
+        }
+        for dir in touched(&info.task) {
+            self.reread(&dir, cx);
+        }
+        if matches!(
+            info.task,
+            Task::Trash(_)
+                | Task::Restore(_)
+                | Task::Forget(_)
+                | Task::EmptyTrash
+                | Task::Relocate(_)
+        ) {
+            self.reread_trash(cx);
         }
         cx.notify();
     }
 
-    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        if let Some(Overlay::Clash(job, _)) = self.overlay.take() {
-            self.actions.answer(job, answer);
+    /// The answer to a clash; `None` stops the job.
+    fn answer(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
+        let Some(Overlay::Clash(job, _, all)) = self.overlay.take() else { return };
+        match choice {
+            Some(choice) => self.engine.answer(job, Answer { choice, all }),
+            None => self.engine.cancel(job),
+        }
+        // Another job may be waiting with a question of its own.
+        let next = self.jobs.iter().find_map(|other| match &other.state {
+            State::Asking(clash) if other.id != job => Some((other.id, clash.clone())),
+            _ => None,
+        });
+        if let Some((other, clash)) = next {
+            self.overlay = Some(Overlay::Clash(other, clash, false));
         }
         cx.notify();
+    }
+
+    fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let started = if redo { self.engine.redo() } else { self.engine.undo() };
+        match started {
+            Ok(_) => cx.notify(),
+            Err(why) => self.say(why, false),
+        }
+    }
+
+    /// Asks before something that cannot be undone.
+    fn confirm(&mut self, words: String, task: Task, cx: &mut Context<Self>) {
+        self.close_overlay();
+        self.overlay = Some(Overlay::Confirm(words, task));
+        cx.notify();
+    }
+
+    fn confirmed(&mut self, cx: &mut Context<Self>) {
+        if let Some(Overlay::Confirm(_, task)) = self.overlay.take() {
+            self.start(task, None, cx);
+        }
     }
 
     /// A job made or renamed something: once the active pane has read it,
@@ -885,30 +1057,106 @@ impl FilesView {
         self.note = Some((words, warn, Instant::now()));
     }
 
-    fn trash(&mut self, cx: &mut Context<Self>) {
-        let paths = self.pane().chosen_paths();
-        if !paths.is_empty() && !self.pane().folder.recent() {
-            self.start(Ask::Trash { paths }, cx);
+    /// Delete: to the trash. Shift+Delete, or Delete in the trash: gone for
+    /// good, asked first.
+    fn trash(&mut self, forever: bool, cx: &mut Context<Self>) {
+        let pane = self.pane();
+        if pane.folder.trash() {
+            let items = pane.chosen_trashed();
+            if !items.is_empty() {
+                let words = format!("Delete {} for good?", count_text(items.len()));
+                self.confirm(words, Task::Forget(items), cx);
+            }
+            return;
+        }
+        let paths = pane.chosen_paths();
+        if paths.is_empty() || pane.folder.listed() {
+            return;
+        }
+        if forever {
+            let words = format!(
+                "Delete {} for good? It does not go to the trash.",
+                count_text(paths.len())
+            );
+            self.confirm(words, Task::Delete(paths), cx);
+        } else {
+            self.start(Task::Trash(paths), None, cx);
         }
     }
 
+    /// Back where they were deleted from.
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let items = self.pane().chosen_trashed();
+        if !items.is_empty() {
+            self.start(Task::Restore(items), None, cx);
+        }
+    }
+
+    fn empty_trash(&mut self, cx: &mut Context<Self>) {
+        let words = "Empty the trash? Everything in it is deleted for good.".to_string();
+        self.confirm(words, Task::EmptyTrash, cx);
+    }
+
+    /// Onto the clipboard, where any file manager can paste them.
     fn clip(&mut self, cut: bool, cx: &mut Context<Self>) {
         let paths = self.pane().chosen_paths();
-        if !paths.is_empty() {
-            self.start(Ask::Clip { paths, cut }, cx);
+        // Moved out of the trash, they would leave their record behind.
+        if paths.is_empty() || (cut && self.pane().folder.trash()) {
+            return;
         }
+        let words = format!("{} {}", if cut { "Cut" } else { "Copied" }, count_text(paths.len()));
+        self.keeper.keep(Copy::Files(FileCopy { paths, cut }));
+        self.say(words, false);
+        cx.notify();
     }
 
+    /// What the clipboard holds now. A cut moves only while it is still
+    /// there; whatever replaced it is what gets pasted.
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let into = self.pane().folder.dir.clone();
-        self.start(Ask::Paste { into }, cx);
+        let folder = &self.pane().folder;
+        if folder.listed() || folder.search.is_some() {
+            return;
+        }
+        let into = folder.dir.clone();
+        let Some(Copy::Files(files)) = self.keeper.now() else {
+            return self.say("No files to paste".into(), false);
+        };
+        let sources = files.paths;
+        let task =
+            if files.cut { Task::Move { sources, into } } else { Task::Copy { sources, into } };
+        self.start(task, None, cx);
+    }
+
+    fn can_paste(&self) -> bool {
+        matches!(self.keeper.now(), Some(Copy::Files(_)))
+    }
+
+    /// The cut files, while they are still on the clipboard.
+    fn sync_cut(&mut self) {
+        let Some((seen, now)) = self.keeper.now_since(self.clip_seen) else { return };
+        self.clip_seen = seen;
+        self.cut = match now {
+            Some(Copy::Files(FileCopy { paths, cut: true })) => paths.into_iter().collect(),
+            _ => HashSet::new(),
+        };
+    }
+
+    fn transfer(
+        &mut self,
+        sources: Vec<PathBuf>,
+        into: PathBuf,
+        copy: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let task = if copy { Task::Copy { sources, into } } else { Task::Move { sources, into } };
+        self.start(task, None, cx);
     }
 
     /// F5 and F6 in a split: the selection to the other pane.
     fn to_other(&mut self, copy: bool, cx: &mut Context<Self>) {
         let (Some(into), paths) = (self.other_dir(), self.pane().chosen_paths()) else { return };
         if !paths.is_empty() {
-            self.start(Ask::Transfer { paths, into, copy }, cx);
+            self.transfer(paths, into, copy, cx);
         }
     }
 
@@ -934,7 +1182,7 @@ impl FilesView {
         let (ctrl, shift) = (held.control, held.shift);
         if let Some(into_dev) = into_dev {
             let copy = drop_copies(ctrl, shift, from_dev, into_dev);
-            return self.start(Ask::Transfer { paths, into, copy }, cx);
+            return self.transfer(paths, into, copy, cx);
         }
         let target = into.clone();
         let work = cx.background_executor().spawn(async move {
@@ -945,7 +1193,7 @@ impl FilesView {
             let into_dev = work.await;
             let _ = view.update(cx, |view, cx| {
                 let copy = drop_copies(ctrl, shift, from_dev, into_dev);
-                view.start(Ask::Transfer { paths, into, copy }, cx);
+                view.transfer(paths, into, copy, cx);
             });
         })
         .detach();
@@ -953,21 +1201,22 @@ impl FilesView {
 
     fn new_folder(&mut self, file: bool, cx: &mut Context<Self>) {
         let folder = &self.pane().folder;
-        if folder.search.is_some() || folder.recent() {
+        if folder.search.is_some() || folder.listed() {
             return;
         }
-        let names: HashSet<&str> = folder.entries.iter().map(|e| e.name.as_str()).collect();
-        let base = if file { "New file.txt" } else { "New folder" };
-        let name = free_name(base, |n| names.contains(n));
-        let path = folder.dir.join(&name);
-        self.start(if file { Ask::NewFile { path } } else { Ask::NewFolder { path } }, cx);
+        let inside = folder.dir.clone();
+        // A name taken is numbered by the engine.
+        let task = match file {
+            true => Task::NewFile { inside, name: "New file.txt".into() },
+            false => Task::NewFolder { inside, name: "New folder".into() },
+        };
         // Once it is there, it is chosen with its name ready to type over.
-        self.after = Some((name, true));
+        self.start(task, Some(Then::Choose { rename: true }), cx);
     }
 
     fn start_rename(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.pane().folder.entry() else { return };
-        if self.pane().folder.recent() {
+        if self.pane().folder.listed() {
             return;
         }
         let name = entry.name.clone();
@@ -984,8 +1233,8 @@ impl FilesView {
         let path = self.pane().folder.dir.join(&name);
         let new = line.text.trim().to_string();
         if !new.is_empty() && Some(new.as_str()) != path.file_name().and_then(|n| n.to_str()) {
-            self.after = Some((new.clone(), false));
-            self.start(Ask::Rename { path, name: new }, cx);
+            let task = Task::Rename { path, name: new.into() };
+            self.start(task, Some(Then::Choose { rename: false }), cx);
         }
         cx.notify();
     }
@@ -1007,7 +1256,7 @@ impl FilesView {
     /// Looks through every folder below for the query, results coming in
     /// as they are found.
     fn search_below(&mut self, query: String, cx: &mut Context<Self>) {
-        if query.is_empty() || self.pane().folder.recent() {
+        if query.is_empty() || self.pane().folder.listed() {
             return;
         }
         let pane = self.pane_mut();
@@ -1145,14 +1394,21 @@ impl FilesView {
                 Overlay::Look => return self.look_key(key, ctrl, window, cx),
                 Overlay::Clash(..) => {
                     let answer = match key {
-                        "r" => Answer::Replace,
-                        "s" => Answer::Skip,
-                        "k" | "enter" => Answer::KeepBoth,
-                        "escape" => Answer::Cancel,
+                        "r" => Some(Choice::Replace),
+                        "s" => Some(Choice::Skip),
+                        "k" | "enter" => Some(Choice::KeepBoth),
+                        "escape" => None,
+                        "a" => {
+                            if let Some(Overlay::Clash(_, _, all)) = &mut self.overlay {
+                                *all = !*all;
+                            }
+                            return cx.notify();
+                        }
                         _ => return,
                     };
                     return self.answer(answer, cx);
                 }
+                Overlay::Confirm(..) if key == "enter" => return self.confirmed(cx),
                 _ if key == "escape" || key == "enter" || typed == Some("?") => {
                     self.close_overlay();
                     return cx.notify();
@@ -1215,9 +1471,10 @@ impl FilesView {
             "c" if ctrl => self.clip(false, cx),
             "x" if ctrl => self.clip(true, cx),
             "v" if ctrl => self.paste(cx),
-            "z" if ctrl => self.start(Ask::Undo, cx),
+            "z" if ctrl => self.undo(shift, cx),
+            "y" if ctrl => self.undo(true, cx),
             "f2" => self.start_rename(cx),
-            "delete" => self.trash(cx),
+            "delete" => self.trash(shift, cx),
             "f4" => self.terminal_here(),
             "f10" if shift => self.open_menu(MenuOn::Files, None, cx),
             "menu" => self.open_menu(MenuOn::Files, None, cx),
@@ -1576,5 +1833,62 @@ mod tests {
         assert!(drop_copies(false, false, None, 2), "from another app: copy");
         assert!(drop_copies(true, false, Some(1), 1), "ctrl copies");
         assert!(!drop_copies(false, true, Some(1), 2), "shift moves");
+    }
+}
+
+/// The folders a job changed, to read again if shown.
+fn touched(task: &Task) -> Vec<PathBuf> {
+    let parent = |p: &PathBuf| p.parent().map(Path::to_path_buf);
+    let mut dirs: Vec<PathBuf> = match task {
+        Task::Copy { into, .. } => vec![into.clone()],
+        Task::Move { sources, into } => {
+            sources.iter().filter_map(parent).chain([into.clone()]).collect()
+        }
+        Task::Trash(paths) | Task::Delete(paths) => paths.iter().filter_map(parent).collect(),
+        Task::NewFolder { inside, .. } | Task::NewFile { inside, .. } => vec![inside.clone()],
+        Task::Rename { path, .. } | Task::RemoveEmpty(path) => parent(path).into_iter().collect(),
+        Task::Restore(items) => items.iter().filter_map(|i| parent(&i.original)).collect(),
+        Task::Relocate(pairs) | Task::CopyTo(pairs) => {
+            pairs.iter().flat_map(|(from, to)| [parent(from), parent(to)]).flatten().collect()
+        }
+        _ => Vec::new(),
+    };
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// What the status bar says when a job is done; small ones say nothing,
+/// what they made shows for itself.
+fn done_words(task: &Task) -> Option<String> {
+    let n = |count: usize| count_text(count);
+    Some(match task {
+        Task::Copy { sources, .. } => format!("Copied {}", n(sources.len())),
+        Task::Move { sources, .. } => format!("Moved {}", n(sources.len())),
+        Task::Trash(paths) => format!("Moved {} to the trash · Ctrl+Z puts back", n(paths.len())),
+        Task::Delete(paths) => format!("Deleted {} for good", n(paths.len())),
+        Task::Restore(items) => format!("Put back {}", n(items.len())),
+        Task::Forget(items) => format!("Deleted {} for good", n(items.len())),
+        Task::EmptyTrash => "The trash is empty".into(),
+        Task::Unmount(_) | Task::Eject(_) => "Safe to remove".into(),
+        Task::Relocate(_) | Task::CopyTo(_) | Task::RemoveEmpty(_) => "Done".into(),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod engine_tests {
+    use super::*;
+
+    #[test]
+    fn a_job_reads_again_the_folders_it_changed_once_each() {
+        let p = PathBuf::from;
+        let moved = Task::Move { sources: vec![p("/a/x"), p("/a/y")], into: p("/b") };
+        assert_eq!(touched(&moved), [p("/a"), p("/b")]);
+        let back = Task::Relocate(vec![(p("/t/files/x"), p("/a/x"))]);
+        assert_eq!(touched(&back), [p("/a"), p("/t/files")]);
+        let made = Task::NewFolder { inside: p("/c"), name: "New folder".into() };
+        assert_eq!(touched(&made), [p("/c")]);
+        assert!(touched(&Task::Mount("sdb1".into())).is_empty());
     }
 }

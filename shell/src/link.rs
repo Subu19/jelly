@@ -27,6 +27,11 @@ pub enum News {
     Open(Panel),
     /// Open the Files window, or bring it forward.
     Files,
+    /// Show these in Files: folders, or with `items` files in theirs.
+    ShowFiles {
+        paths: Vec<std::path::PathBuf>,
+        items: bool,
+    },
     Adjust(Adjust),
     Clock(String),
     Battery(Battery),

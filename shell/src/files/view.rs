@@ -32,7 +32,7 @@ impl FilesView {
         let pane = &tab.panes[at];
         let (id, folder) = (pane.id, &pane.folder);
         let into = folder.dir.clone();
-        let fixed = folder.search.is_none() && !folder.recent();
+        let fixed = folder.search.is_none() && !folder.listed();
         let accent = self.accent;
         let dev = pane.dev;
         let note = self.empty_note(folder);
@@ -122,7 +122,9 @@ impl FilesView {
             ("Nothing found", format!("No name below here holds “{query}”."))
         } else if !folder.filter.is_empty() {
             ("Nothing matches", format!("No name here holds “{}”. Esc shows all.", folder.filter))
-        } else if folder.recent() {
+        } else if folder.trash() {
+            ("The trash is empty", "What you delete waits here until it is emptied.".into())
+        } else if folder.listed() {
             ("Nothing recent", "Files you open show up here.".into())
         } else {
             ("Empty folder", "Drop files here, or make a new folder with Ctrl+Shift+N.".into())
@@ -189,6 +191,8 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let accent = self.accent;
+        // Cut and not pasted yet: faded, as everywhere.
+        let el = el.when(self.cut.contains(&dir.join(&entry.name)), |b| b.opacity(0.5));
         let pane_id = self.tabs[self.tab].panes[pane].id;
         let dragged = Dragged {
             pane: pane_id,
@@ -295,10 +299,6 @@ impl FilesView {
         }
     }
 
-    fn cut_dim(&self, _entry: &Entry) -> bool {
-        false
-    }
-
     // The grid.
 
     fn grid_view(&mut self, pane: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -359,7 +359,6 @@ impl FilesView {
                 .when(selected, |b| b.bg(accent.opacity(0.28)))
                 .when(cursor && !selected, |b| b.border_1().border_color(accent.opacity(0.5)))
                 .when(!selected, |b| b.hover(|b| b.bg(lit())))
-                .when(self.cut_dim(&entry), |b| b.opacity(0.5))
                 .child(picture)
                 .child(self.name_view(&entry, true));
             let tile = self.item_events(tile, pane, item, &entry, &folder_dir, cx);
@@ -381,7 +380,7 @@ impl FilesView {
     fn list_view(&mut self, pane: usize, cx: &mut Context<Self>) -> AnyElement {
         let (id, count, scroll, searching) = {
             let p = &self.tabs[self.tab].panes[pane];
-            let many = p.folder.search.is_some() || p.folder.recent();
+            let many = p.folder.search.is_some() || p.folder.listed();
             (p.id, p.folder.order.len(), p.scroll.clone(), many)
         };
         let tab = self.tab;
@@ -494,7 +493,7 @@ impl FilesView {
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
         let widths = self.prefs.widths;
         let accent = self.accent;
-        let many = p.folder.search.is_some() || p.folder.recent();
+        let many = p.folder.search.is_some() || p.folder.listed();
         let picture = self.entry_picture(&dir, &entry, 18.0, cx);
         let small = |w: f32| {
             div()

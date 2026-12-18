@@ -120,6 +120,11 @@ pub struct Model {
     /// The Files window, and whether it is on its way.
     files: Option<WindowHandle<files::FilesView>>,
     files_opens: bool,
+    /// Asked to be shown in Files while its window was on its way.
+    files_shows: Vec<(Vec<std::path::PathBuf>, bool)>,
+    /// Copies, moves and the trash: one for the whole shell, so jobs and
+    /// undo outlive the Files window.
+    pub engine: fileops::Engine,
 }
 
 /// The open panel: a list to search, or switches and sliders.
@@ -218,6 +223,10 @@ impl Model {
             }
             News::Open(panel) => return self.open_panel(panel, cx),
             News::Files => return self.open_files(cx),
+            News::ShowFiles { paths, items } => {
+                self.files_shows.push((paths, items));
+                return self.open_files(cx);
+            }
             News::Adjust(what) => return self.adjust(what),
             News::Clock(clock) => self.clock = clock.into(),
             News::Battery(battery) => {
@@ -646,6 +655,7 @@ impl Model {
         if let Some(window) = self.files
             && window.update(cx, |_, _, _| ()).is_ok()
         {
+            self.show_in_files(cx);
             let shown = self.state.windows.iter().find(|w| w.app_id == files::APP_ID);
             if let Some(shown) = shown {
                 self.requests.send(Request::FocusWindow(shown.id));
@@ -654,6 +664,7 @@ impl Model {
         }
         self.files_opens = true;
         let (requests, keeper, (w, h)) = (self.requests.clone(), self.keeper.clone(), files::SIZE);
+        let engine = self.engine.clone();
         let accent = self.state.accent;
         let opened = cx.open_window(
             WindowOptions {
@@ -672,7 +683,7 @@ impl Model {
                 ..WindowOptions::default()
             },
             move |window, cx| {
-                cx.new(|cx| files::FilesView::new(requests, keeper, accent, window, cx))
+                cx.new(|cx| files::FilesView::new(requests, keeper, engine, accent, window, cx))
             },
         );
         cx.spawn(async move |model, cx| {
@@ -680,7 +691,10 @@ impl Model {
             let _ = model.update(cx, |model, cx| {
                 model.files_opens = false;
                 match opened {
-                    Ok(window) => model.files = Some(window),
+                    Ok(window) => {
+                        model.files = Some(window);
+                        model.show_in_files(cx);
+                    }
                     // Unlike a bar, not worth losing the shell over.
                     Err(error) => {
                         log::error!("could not open Files: {error}");
@@ -692,6 +706,14 @@ impl Model {
             });
         })
         .detach();
+    }
+
+    /// What was asked to be shown, into the Files window that is open.
+    fn show_in_files(&mut self, cx: &mut Context<Self>) {
+        let Some(window) = self.files else { return };
+        for (paths, items) in std::mem::take(&mut self.files_shows) {
+            let _ = window.update(cx, |view, window, cx| view.show(paths, items, window, cx));
+        }
     }
 
     pub fn adjust(&mut self, what: Adjust) {
@@ -869,6 +891,11 @@ fn state_path(name: &str) -> Option<PathBuf> {
 }
 
 fn main() {
+    // `jelly-shell --open PATH...`: asks the running shell to show them.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--open") {
+        std::process::exit(files::bus::open(&args[1..]));
+    }
     // Jelly hands its connection over without close-on-exec, so the shell
     // can take it; the programs the shell runs must not, or they keep it
     // open after the shell is gone.
@@ -896,6 +923,8 @@ fn main() {
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
     let _portal = portal::serve(requests.clone());
+    let _file_manager = files::bus::serve(tell.clone());
+    let engine = fileops::Engine::new(fileops::World::real());
     std::thread::spawn({
         let tell = tell.clone();
         move || {
@@ -945,6 +974,8 @@ fn main() {
             shot: None,
             files: None,
             files_opens: false,
+            files_shows: Vec::new(),
+            engine,
             showing: None,
             panel_opens: false,
             settings_page: 0,

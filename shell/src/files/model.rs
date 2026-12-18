@@ -1,7 +1,7 @@
 //! What the Files window knows, apart from how it looks: a folder's entries
 //! and their order, where it has been, what is selected, how a grid lays out
 //! and where a rubber band lands, the line being typed, the search through
-//! subfolders, and the small handle to the engine that copies and moves.
+//! subfolders. The engine that copies and moves is `crate::fileops`.
 //! Nothing here draws, and everything that reads the disk is only ever run
 //! off the UI thread.
 
@@ -18,8 +18,9 @@ use std::{
 };
 
 use chrono::{DateTime, Datelike, Local};
-use futures::channel::mpsc::UnboundedSender;
 use gpui::SharedString;
+
+use crate::fileops::trash::TrashItem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -116,6 +117,8 @@ pub struct Entry {
     pub size_text: SharedString,
     pub date_text: SharedString,
     pub kind_text: SharedString,
+    /// In the trash view: what it is in the trash.
+    pub trashed: Option<Arc<TrashItem>>,
 }
 
 impl Entry {
@@ -153,6 +156,7 @@ impl Entry {
             date_text: modified.map_or_else(SharedString::default, |m| date_text(m, now).into()),
             kind_text: kind.text(&name).into(),
             name,
+            trashed: None,
         }
     }
 }
@@ -603,6 +607,8 @@ pub enum Source {
     Dir,
     /// Recently used files, from this list of them.
     Recent(PathBuf),
+    /// Everything in every trash, under its old path below `/`.
+    Trash,
 }
 
 /// Work for the background: read the folder (unless its entries come
@@ -638,6 +644,9 @@ impl Job {
             (Some(entries), _) => Ok(entries),
             (None, Source::Dir) => read(&self.dir).map(Arc::new).map_err(|e| trouble(&e)),
             (None, Source::Recent(list)) => Ok(Arc::new(recent(list))),
+            (None, Source::Trash) => {
+                Ok(Arc::new(trashed(&crate::fileops::trash::list(&crate::fileops::World::real()))))
+            }
         };
         let order = entries.as_ref().map_or_else(
             |_| Vec::new(),
@@ -674,6 +683,20 @@ pub fn recent(list: &Path) -> Vec<Entry> {
         found.push(Entry::at(&path, name, now));
     }
     found
+}
+
+/// The trash as entries: named by the path they came from, without its
+/// first slash, so they show where they were; read from where they are now.
+pub fn trashed(items: &[TrashItem]) -> Vec<Entry> {
+    let now = Local::now();
+    let entries = items.iter().map(|item| {
+        let name = item.original.to_string_lossy().trim_start_matches('/').to_string();
+        let mut entry = Entry::at(&item.file, name, now);
+        entry.kind_text = format!("Deleted {}", item.deleted.replace('T', " ")).into();
+        entry.trashed = Some(Arc::new(item.clone()));
+        entry
+    });
+    entries.collect()
 }
 
 /// Percent escapes and the XML ones, as a file URI in XML has them.
@@ -913,8 +936,22 @@ impl Folder {
         self.entry().map(|e| self.dir.join(&e.name))
     }
 
-    pub fn recent(&self) -> bool {
-        matches!(self.source, Source::Recent(_))
+    /// Not a folder on disk but a list: Recent or the trash.
+    pub fn listed(&self) -> bool {
+        self.source != Source::Dir
+    }
+
+    /// What a list is called, where a folder shows its name.
+    pub fn label(&self) -> Option<&'static str> {
+        match self.source {
+            Source::Dir => None,
+            Source::Recent(_) => Some("Recent"),
+            Source::Trash => Some("Trash"),
+        }
+    }
+
+    pub fn trash(&self) -> bool {
+        self.source == Source::Trash
     }
 }
 
@@ -938,182 +975,6 @@ pub struct Pick {
     pub folders: bool,
     /// Saving: the name field, filled with this.
     pub save: Option<String>,
-}
-
-// The engine.
-
-/// Something the window asks the file engine to do. Each runs as a job off
-/// the UI thread; the engine answers with [`Heard`] messages.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Ask {
-    /// Onto the file clipboard, to be pasted as copies or moved.
-    Clip {
-        paths: Vec<PathBuf>,
-        cut: bool,
-    },
-    Paste {
-        into: PathBuf,
-    },
-    /// A drop, or to the other pane.
-    Transfer {
-        paths: Vec<PathBuf>,
-        into: PathBuf,
-        copy: bool,
-    },
-    Rename {
-        path: PathBuf,
-        name: String,
-    },
-    NewFolder {
-        path: PathBuf,
-    },
-    NewFile {
-        path: PathBuf,
-    },
-    Trash {
-        paths: Vec<PathBuf>,
-    },
-    Undo,
-    Mount {
-        drive: String,
-    },
-    Eject {
-        drive: String,
-    },
-}
-
-pub type JobId = u64;
-
-/// What the engine tells the window about a job, in order.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Heard {
-    #[allow(dead_code)] // The engine sends it.
-    /// `done` of `total` (bytes or items, whichever the engine counts);
-    /// `total` is 0 while it is still counting.
-    Progress { job: JobId, what: String, done: u64, total: u64 },
-    #[allow(dead_code)] // The engine sends it.
-    /// This name is taken where it is going; the window asks the person
-    /// and replies with [`Actions::answer`].
-    Clash { job: JobId, path: PathBuf },
-    /// Over: what happened, in a few words, or why it failed. `changed`
-    /// are the folders it changed, read again if shown.
-    Ended { job: JobId, result: Result<String, String>, changed: Vec<PathBuf> },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer {
-    Replace,
-    Skip,
-    KeepBoth,
-    Cancel,
-}
-
-/// A disk the sidebar lists under Devices.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Drive {
-    pub id: String,
-    pub name: String,
-    pub mount: Option<PathBuf>,
-    pub removable: bool,
-}
-
-/// The file engine, as the window sees it. Every call returns at once.
-pub trait Actions: Send + Sync {
-    fn start(&self, ask: Ask) -> JobId;
-    fn answer(&self, job: JobId, answer: Answer);
-    fn cancel(&self, job: JobId);
-    /// Something is on the file clipboard.
-    fn can_paste(&self) -> bool;
-    fn drives(&self) -> Vec<Drive>;
-}
-
-/// Until the engine lands: the trash goes through `gio`, new folders and
-/// files and renames are made here (never over anything), and the rest
-/// says it is not there yet.
-pub struct Stub {
-    heard: UnboundedSender<Heard>,
-    next: std::sync::atomic::AtomicU64,
-}
-
-impl Stub {
-    pub fn new(heard: UnboundedSender<Heard>) -> Stub {
-        Stub { heard, next: 1.into() }
-    }
-}
-
-/// Runs a small change on a thread of its own and says how it went.
-fn small(heard: UnboundedSender<Heard>, job: JobId, work: impl FnOnce() -> Ended + Send + 'static) {
-    std::thread::spawn(move || {
-        let (result, changed) = work();
-        let _ = heard.unbounded_send(Heard::Ended { job, result, changed });
-    });
-}
-
-type Ended = (Result<String, String>, Vec<PathBuf>);
-
-fn parent(path: &Path) -> Vec<PathBuf> {
-    path.parent().map(Path::to_path_buf).into_iter().collect()
-}
-
-impl Actions for Stub {
-    fn start(&self, ask: Ask) -> JobId {
-        let job = self.next.fetch_add(1, Relaxed);
-        let heard = self.heard.clone();
-        match ask {
-            Ask::Trash { paths } => small(heard, job, move || {
-                let changed: Vec<PathBuf> = paths.iter().flat_map(|p| parent(p)).collect();
-                for path in &paths {
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let output = std::process::Command::new("gio").arg("trash").arg(path).output();
-                    let why = match output {
-                        Ok(output) if output.status.success() => continue,
-                        Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                        Err(error) => format!("gio: {error}"),
-                    };
-                    return (Err(format!("{name} stays: not moved to the trash. {why}")), changed);
-                }
-                (Ok(format!("{} moved to the trash", count_text(paths.len()))), changed)
-            }),
-            Ask::Rename { path, name } => small(heard, job, move || {
-                let to = path.with_file_name(&name);
-                let result = if name.contains('/') || name.is_empty() {
-                    Err("A name cannot hold a slash.".into())
-                } else if to.symlink_metadata().is_ok() {
-                    Err(format!("{name} is already there."))
-                } else {
-                    std::fs::rename(&path, &to)
-                        .map(|_| format!("Renamed to {name}"))
-                        .map_err(|e| trouble(&e))
-                };
-                (result, parent(&path))
-            }),
-            Ask::NewFolder { path } => small(heard, job, move || {
-                let made = std::fs::create_dir(&path).map(|_| "New folder".into());
-                (made.map_err(|e| trouble(&e)), parent(&path))
-            }),
-            Ask::NewFile { path } => small(heard, job, move || {
-                let made = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
-                (made.map(|_| "New file".into()).map_err(|e| trouble(&e)), parent(&path))
-            }),
-            _ => {
-                let result = Err("Copying, moving and undo are not here yet.".into());
-                let _ = heard.unbounded_send(Heard::Ended { job, result, changed: Vec::new() });
-            }
-        }
-        job
-    }
-
-    fn answer(&self, _: JobId, _: Answer) {}
-
-    fn cancel(&self, _: JobId) {}
-
-    fn can_paste(&self) -> bool {
-        false
-    }
-
-    fn drives(&self) -> Vec<Drive> {
-        Vec::new()
-    }
 }
 
 pub fn count_text(count: usize) -> String {
@@ -1157,6 +1018,7 @@ pub mod tests {
             size_text: Default::default(),
             date_text: Default::default(),
             kind_text: kind.text(name).into(),
+            trashed: None,
         }
     }
 
@@ -1475,29 +1337,23 @@ pub mod tests {
     }
 
     #[test]
-    fn the_stub_renames_and_makes_folders_but_never_over_anything() {
-        let dir = scratch("stub");
-        std::fs::write(dir.join("a"), "").unwrap();
-        std::fs::write(dir.join("b"), "").unwrap();
-        let (send, mut heard) = futures::channel::mpsc::unbounded();
-        let stub = Stub::new(send);
-        let mut next = || loop {
-            if let Ok(heard) = heard.try_recv() {
-                return heard;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+    fn the_trash_shows_where_things_were_and_reads_them_where_they_are() {
+        let dir = scratch("trashed");
+        std::fs::write(dir.join("note.txt.2"), "hi").unwrap();
+        let item = TrashItem {
+            original: PathBuf::from("/home/a/Docs/note.txt"),
+            deleted: "2026-12-01T10:20:00".into(),
+            size: 2,
+            dir: false,
+            file: dir.join("note.txt.2"),
+            info: dir.join("note.txt.2.trashinfo"),
         };
-        stub.start(Ask::Rename { path: dir.join("a"), name: "b".into() });
-        assert!(matches!(next(), Heard::Ended { result: Err(_), .. }), "b is taken");
-        stub.start(Ask::Rename { path: dir.join("a"), name: "c".into() });
-        assert!(matches!(next(), Heard::Ended { result: Ok(_), .. }));
-        assert!(dir.join("c").exists() && !dir.join("a").exists());
-        stub.start(Ask::NewFolder { path: dir.join("new") });
-        let Heard::Ended { changed, .. } = next() else { panic!() };
-        assert!(dir.join("new").is_dir());
-        assert_eq!(changed, [dir.clone()]);
-        stub.start(Ask::Paste { into: dir.clone() });
-        assert!(matches!(next(), Heard::Ended { result: Err(_), .. }), "not yet");
+        let entries = trashed(std::slice::from_ref(&item));
+        let entry = &entries[0];
+        assert_eq!((entry.shown(), entry.within()), ("note.txt", Some("home/a/Docs")));
+        assert_eq!((entry.size, entry.kind), (2, Kind::Text), "from the file in the trash");
+        assert_eq!(entry.kind_text, "Deleted 2026-12-01 10:20:00");
+        assert_eq!(entry.trashed.as_deref(), Some(&item));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

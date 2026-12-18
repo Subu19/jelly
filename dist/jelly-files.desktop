@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Jelly's file manager
+Icon=system-file-manager
+Exec=jelly-shell --open %U
+MimeType=inode/directory;
+Categories=System;FileTools;FileManager;
+# Jelly's launcher has Files of its own; this is here to open folders.
+NoDisplay=true
+StartupNotify=false
