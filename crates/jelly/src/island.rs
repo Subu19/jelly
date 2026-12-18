@@ -485,6 +485,11 @@ impl Jelly {
     // Glass
 
     fn is_shell(&self, layer: &LayerSurface) -> bool {
+        // Test runs have no shell: a test client stands in for it with
+        // surfaces named like its own.
+        if self.options.test && layer.namespace().starts_with("jelly-") {
+            return true;
+        }
         let client = layer.wl_surface().client();
         client.is_some_and(|c| c.get_data::<ClientState>().is_some_and(|data| data.shell))
     }
