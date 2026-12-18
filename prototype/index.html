@@ -1,0 +1,860 @@
+<!DOCTYPE html>
+<!-- Jelly look-and-feel prototype. Throwaway: everything here is fake.
+     The glass shader and the goo physics follow the real ones in
+     crates/jelly-glass and crates/jelly-core/src/goo.rs. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Jelly prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #fff;
+    font-family: Inter, Cantarell, "DejaVu Sans", system-ui, sans-serif; user-select: none; cursor: default; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  #ui { position: fixed; inset: 0; pointer-events: none; }
+  .hit { position: absolute; pointer-events: auto; }
+  .content { position: absolute; left: 0; top: 0; pointer-events: none; opacity: 0;
+    text-shadow: 0 1px 2px rgba(0,0,0,.35); box-sizing: border-box; will-change: transform, opacity, clip-path; }
+  .content.live { pointer-events: auto; }
+  svg.i { width: 18px; height: 18px; stroke: #fff; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .center { display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .clock { font-size: 14px; font-weight: 600; letter-spacing: .2px; }
+  .dim { opacity: .62; }
+  .ws { position: absolute; display: flex; align-items: center; }
+  .ws b { width: 30px; text-align: center; font-size: 13px; font-weight: 600; position: relative; z-index: 2; opacity: .7; transition: opacity .2s; }
+  .ws b.on { opacity: 1; }
+  .ws b.has::after { content: ""; position: absolute; left: 13px; bottom: -6px; width: 4px; height: 4px; border-radius: 2px; background: #fff; opacity: .5; }
+  #lens { position: absolute; height: 26px; border-radius: 13px; z-index: 1;
+    background: linear-gradient(180deg, rgba(255,181,112,.55), rgba(255,140,80,.38));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 2px 8px rgba(255,140,60,.35); }
+  /* panels */
+  .panel { padding: 16px; font-size: 13.5px; }
+  .panel h3 { margin: 0 0 12px; font-size: 15px; font-weight: 650; display: flex; align-items: center; justify-content: space-between; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 12px; transition: background .15s, transform .25s cubic-bezier(.34,1.56,.64,1); }
+  .row:hover { background: rgba(255,255,255,.12); transform: scale(1.015); }
+  .row:active { transform: scale(.98); }
+  .row .grow { flex: 1; }
+  .row small { opacity: .6; font-size: 12px; }
+  .sep { height: 1px; background: rgba(255,255,255,.12); margin: 8px 4px; }
+  .tog { width: 40px; height: 24px; border-radius: 12px; background: rgba(255,255,255,.22); position: relative; transition: background .25s; flex: none; cursor: pointer; }
+  .tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 10px; background: #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,.3); transition: left .38s cubic-bezier(.34,1.7,.5,1), width .18s; }
+  .tog:active::after { width: 25px; }
+  .tog.on { background: #ffb570; }
+  .tog.on::after { left: 18px; }
+  .tog.on:active::after { left: 13px; }
+  .slider { height: 28px; border-radius: 14px; background: rgba(255,255,255,.16); position: relative; overflow: hidden; cursor: pointer;
+    transition: transform .3s cubic-bezier(.34,1.56,.64,1); }
+  .slider:active { transform: scaleY(1.18); }
+  .slider .fill { position: absolute; inset: 0 auto 0 0; background: rgba(255,255,255,.9); border-radius: 14px; }
+  .slider svg { position: absolute; left: 8px; top: 5px; stroke: #333; z-index: 2; }
+  .seg { display: flex; position: relative; background: rgba(255,255,255,.12); border-radius: 12px; padding: 3px; }
+  .seg span { flex: 1; text-align: center; padding: 7px 0; font-size: 12.5px; position: relative; z-index: 2; cursor: pointer; }
+  .seg i { position: absolute; top: 3px; bottom: 3px; border-radius: 9px; background: rgba(255,255,255,.28);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.35); transition: left .45s cubic-bezier(.34,1.56,.64,1); }
+  .bars { display: inline-flex; gap: 2px; align-items: flex-end; height: 12px; }
+  .bars u { width: 3px; background: #fff; border-radius: 1px; opacity: .3; }
+  .bars u.on { opacity: 1; }
+  .avatar { width: 32px; height: 32px; border-radius: 16px; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+  .search { display: flex; align-items: center; gap: 12px; padding: 0 18px; height: 100%; }
+  .search input { flex: 1; background: none; border: 0; outline: 0; color: #fff; font: inherit; font-size: 19px; }
+  .search input::placeholder { color: rgba(255,255,255,.5); }
+  .result { display: flex; align-items: center; gap: 12px; padding: 0 12px; height: 52px; border-radius: 14px; margin: 0 8px;
+    transition: background .15s; cursor: pointer; }
+  .result.sel { background: rgba(255,255,255,.18); }
+  .result .ico { width: 32px; height: 32px; border-radius: 9px; flex: none; }
+  .result kbd { margin-left: auto; font: 11px Inter, Cantarell, sans-serif; opacity: .55; }
+  #hints { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 9px 16px; border-radius: 18px;
+    background: rgba(10,14,18,.55); font-size: 12.5px; display: flex; gap: 18px; transition: opacity .5s; white-space: nowrap; }
+  #hints b { font-weight: 650; color: #ffb570; margin-right: 5px; }
+  .vol { display: flex; align-items: center; gap: 10px; width: 100%; padding: 0 16px; box-sizing: border-box; }
+  .vol .track { flex: 1; height: 6px; border-radius: 3px; background: rgba(255,255,255,.25); overflow: hidden; }
+  .vol .track div { height: 100%; background: #fff; border-radius: 3px; transition: width .25s cubic-bezier(.34,1.56,.64,1); }
+  .eq { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
+  .eq u { width: 3px; background: #ffb570; border-radius: 1px; animation: eq .9s ease-in-out infinite alternate; }
+  .eq u:nth-child(2) { animation-delay: -.3s } .eq u:nth-child(3) { animation-delay: -.6s }
+  @keyframes eq { from { height: 3px } to { height: 14px } }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="ui"></div>
+<div id="hints"></div>
+<script>
+"use strict";
+// ---------- basics ----------
+const ACCENT = [255, 181, 112];
+const dpr = window.devicePixelRatio || 1;
+let W = innerWidth, H = innerHeight;
+const ui = document.getElementById('ui');
+const now = () => performance.now() / 1000;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+
+const ICON = {
+  wifi: '<path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5 12a10 10 0 0 1 14 0"/><path d="M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r=".6" fill="#fff"/>',
+  bt: '<path d="M7 7l10 10-5 4V3l5 4L7 17"/>',
+  sound: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/>',
+  battery: '<rect x="2" y="7" width="18" height="10" rx="3"/><path d="M22 11v2"/><rect x="4.5" y="9.5" width="11" height="5" rx="1.2" fill="#fff" stroke="none"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+  lock: '<rect x="6" y="11" width="12" height="9" rx="2"/><path d="M9 11V8a3 3 0 0 1 6 0v3"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  play: '<path d="M8 5v14l11-7z" fill="#fff"/>',
+};
+const svg = (name, size = 18) => `<svg class="i" viewBox="0 0 24 24" style="width:${size}px;height:${size}px">${ICON[name]}</svg>`;
+
+// ---------- springs ----------
+// Same model as jelly-core: response is about how long it takes, damping 1
+// never overshoots.
+function S(v) { return { v, vel: 0 }; }
+function step(s, target, response, damping, dt) {
+  const k = (2 * Math.PI / response) ** 2, c = 4 * Math.PI * damping / response;
+  let t = Math.min(dt, 0.1);
+  while (t > 0) { const h = Math.min(t, 1 / 480); s.vel += (-(s.v - target) * k - s.vel * c) * h; s.v += s.vel * h; t -= h; }
+}
+function Body(r, radius) { return { x: S(r.x), y: S(r.y), w: S(r.w), h: S(r.h), radius, target: { ...r } }; }
+function stepBody(b, resp, damp, dt) {
+  const t = b.target;
+  step(b.x, t.x, resp, damp, dt); step(b.y, t.y, resp, damp, dt);
+  step(b.w, t.w, resp, damp, dt); step(b.h, t.h, resp, damp, dt);
+}
+const rectOf = b => ({ x: b.x.v, y: b.y.v, w: Math.max(b.w.v, 1), h: Math.max(b.h.v, 1) });
+const centerOf = r => [r.x + r.w / 2, r.y + r.h / 2];
+
+// ---------- goo: the master blob and its drops ----------
+const TUNE = { response: 0.38, damping: 0.72, neck: 36, snap: 0.9, stagger: 0.035, shake: 3 };
+const REST_NECK = 4, LANDED = 6;
+const master = Body({ x: 0, y: 10, w: 210, h: 36 }, 18);
+const drops = new Map();
+
+function bud(rect) {
+  const m = rectOf(master), [cx, cy] = centerOf(m);
+  const w = Math.min(rect.w, m.w) * 0.6, h = Math.min(rect.h, m.h) * 0.6;
+  return { x: cx - w / 2, y: cy - h / 2, w, h };
+}
+function openDrop(id, rect, radius, opts = {}) {
+  const d = drops.get(id);
+  if (d) { d.body.target = { ...rect }; d.body.radius = radius; d.leaving = false; Object.assign(d, opts); return d; }
+  const waiting = [...drops.values()].filter(x => !x.snapped && !x.leaving).length;
+  const b = Body(bud(rect), radius); b.target = { ...rect };
+  const nd = { id, body: b, neck: S(TUNE.neck), snapped: false, leaving: false, wait: TUNE.stagger * waiting, stay: false, ...opts };
+  drops.set(id, nd);
+  return nd;
+}
+function closeDrop(id) {
+  const d = drops.get(id); if (!d || d.leaving) return;
+  d.body.target = bud(d.body.target); d.leaving = true;
+}
+function gap(a, b) {
+  const [ax, ay] = centerOf(a), [bx, by] = centerOf(b);
+  const dx = Math.max(Math.abs(ax - bx) - (a.w + b.w) / 2, 0), dy = Math.max(Math.abs(ay - by) - (a.h + b.h) / 2, 0);
+  return Math.hypot(dx, dy);
+}
+function stepGoo(dt) {
+  stepBody(master, 0.34, 0.68, dt);
+  const m = rectOf(master);
+  for (const d of [...drops.values()]) {
+    let t = dt - Math.max(d.wait, 0); d.wait = Math.max(-t, 0);
+    if (t <= 0) continue;
+    if (d.leaving) stepBody(d.body, 0.22, 1, t); else stepBody(d.body, TUNE.response, TUNE.damping, t);
+    const r = rectOf(d.body), [cx, cy] = centerOf(r), [tx, ty] = centerOf(d.body.target);
+    const dist = Math.hypot(cx - tx, cy - ty), g = gap(m, r);
+    let reach;
+    if (d.leaving) reach = dist > 18 && g < TUNE.neck ? TUNE.neck : REST_NECK;
+    else {
+      if (!d.stay && !d.snapped && (g > TUNE.neck * TUNE.snap || dist < LANDED)) {
+        d.snapped = true;
+        // Both shake as the neck lets go.
+        const kick = TUNE.shake * 90;
+        master.w.vel += kick; master.h.vel -= kick * 0.5;
+        d.body.w.vel -= kick * 0.6; d.body.h.vel += kick * 0.6;
+      }
+      reach = d.snapped ? REST_NECK : (d.neckWidth ?? TUNE.neck);
+    }
+    step(d.neck, reach, 0.10, 1, t);
+    if (d.leaving && dist < LANDED) { drops.delete(d.id); d.onGone?.(); }
+  }
+}
+// Squash and stretch along the way it moves, keeping the area.
+function jellied(b) {
+  const r = rectOf(b);
+  const sx = clamp(Math.abs(b.x.vel) / 5000, 0, 0.14), sy = clamp(Math.abs(b.y.vel) / 5000, 0, 0.14);
+  const fx = (1 + sx) / (1 + sy), fy = (1 + sy) / (1 + sx);
+  const [cx, cy] = centerOf(r);
+  return { x: cx - r.w * fx / 2, y: cy - r.h * fy / 2, w: r.w * fx, h: r.h * fy };
+}
+
+// ---------- the bar ----------
+const BAR_Y = 10, BAR_H = 36;
+const WS_COUNT = 5;
+const sats = []; // small pieces of glass that live on their own: workspaces and icons
+function Sat(id, rect, radius, onClick) {
+  const s = { id, body: Body(rect, radius), base: { ...rect }, hover: false, press: false, onClick };
+  s.hit = el('div', 'hit');
+  s.hit.addEventListener('mouseenter', () => s.hover = true);
+  s.hit.addEventListener('mouseleave', () => { s.hover = false; s.press = false; });
+  s.hit.addEventListener('mousedown', e => { s.press = true; e.stopPropagation(); });
+  s.hit.addEventListener('mouseup', e => { if (s.press) onClick?.(e); s.press = false; });
+  ui.appendChild(s.hit);
+  sats.push(s);
+  return s;
+}
+const wsSat = Sat('ws', { x: 12, y: BAR_Y, w: WS_COUNT * 30 + 12, h: BAR_H }, 18, null);
+wsSat.content = el('div', 'ws'); ui.appendChild(wsSat.content);
+const lensEl = el('div'); lensEl.id = 'lens'; wsSat.content.appendChild(lensEl);
+const wsLabels = [];
+for (let i = 0; i < WS_COUNT; i++) {
+  const b = el('b', '', String(i + 1)); b.style.pointerEvents = 'auto'; b.style.cursor = 'pointer';
+  b.addEventListener('mousedown', e => { e.stopPropagation(); goWorkspace(i); });
+  wsSat.content.appendChild(b); wsLabels.push(b);
+}
+wsSat.content.style.pointerEvents = 'auto';
+const lens = S(0), lensW = S(30);
+
+const ICONS = [
+  { id: 'wifi', icon: 'wifi', w: 36 },
+  { id: 'bt', icon: 'bt', w: 36 },
+  { id: 'sound', icon: 'sound', w: 36 },
+  { id: 'battery', icon: 'battery', w: 70, label: '87%' },
+  { id: 'bell', icon: 'bell', w: 36 },
+];
+const iconSats = {};
+function placeIcons() {
+  let x = W - 12;
+  for (const ic of [...ICONS].reverse()) {
+    x -= ic.w;
+    const s = iconSats[ic.id] || (iconSats[ic.id] = Sat(ic.id, { x, y: BAR_Y, w: ic.w, h: BAR_H }, 18, () => togglePanel(ic.id)));
+    s.base = { x, y: BAR_Y, w: ic.w, h: BAR_H };
+    if (!s.content) {
+      s.content = el('div', 'content center', svg(ic.icon) + (ic.label ? `<span style="font-size:12.5px;font-weight:600">${ic.label}</span>` : ''));
+      s.content.style.opacity = 1; ui.appendChild(s.content);
+    }
+    x -= 8;
+  }
+}
+iconSats.sound && 0;
+
+// ---------- master content ----------
+const masterHit = el('div', 'hit'); ui.appendChild(masterHit);
+const masterContent = el('div', 'content center'); masterContent.style.opacity = 1; ui.appendChild(masterContent);
+let masterMode = 'clock', masterHover = false, masterPress = false;
+masterHit.addEventListener('mouseenter', () => masterHover = true);
+masterHit.addEventListener('mouseleave', () => { masterHover = false; masterPress = false; });
+masterHit.addEventListener('mousedown', e => { masterPress = true; e.stopPropagation(); });
+masterHit.addEventListener('mouseup', () => { if (masterPress && masterMode !== 'search') openSearch(); masterPress = false; });
+let volume = 62, volumeUntil = 0, media = false;
+function masterTarget() {
+  let w = 210, h = BAR_H;
+  if (masterMode === 'search') { w = 640; h = 52; }
+  else if (now() < volumeUntil) w = 300;
+  else if (media) w = 330;
+  if (masterHover && masterMode !== 'search') { w += 14; h += 2; }
+  if (masterPress) { w -= 10; h -= 3; }
+  let x = W / 2 - w / 2, y = BAR_Y - (h - BAR_H) / 2 * (masterMode === 'search' ? 0 : 1);
+  // It leans towards the pointer when it is near.
+  if (masterMode !== 'search') {
+    const dx = mouse[0] - W / 2, dy = mouse[1] - (BAR_Y + BAR_H / 2);
+    const near = smooth(220, 40, Math.hypot(dx, dy));
+    x += clamp(dx * 0.05, -8, 8) * near; y += clamp(dy * 0.05, -3, 5) * near;
+  }
+  return { x, y, w, h };
+}
+let shownMode = '';
+function renderMaster() {
+  const mode = masterMode === 'search' ? 'search' : now() < volumeUntil ? 'volume' : media ? 'media' : 'clock';
+  if (mode === shownMode && mode !== 'clock' && mode !== 'volume') return;
+  const d = new Date();
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const day = d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  let html;
+  if (mode === 'clock') html = `<span class="clock">${time}</span><span class="dim" style="font-size:13px">${day}</span>`;
+  else if (mode === 'volume') html = `<div class="vol">${svg('sound')}<div class="track"><div style="width:${volume}%"></div></div><span style="font-size:12px;width:28px">${volume}</span></div>`;
+  else if (mode === 'media') html = `<span class="eq"><u></u><u></u><u></u></span><span style="font-size:13px;font-weight:600">Glass Animals</span><span class="dim" style="font-size:13px">Heat Waves</span><span class="clock" style="margin-left:6px">${time}</span>`;
+  else html = '';
+  if (mode === 'search') { masterContent.innerHTML = ''; masterContent.appendChild(searchBox); }
+  else if (masterContent.innerHTML !== html) masterContent.innerHTML = html;
+  if (mode !== shownMode) { masterContent.style.transition = 'none'; masterContent.dataset.fade = now(); }
+  shownMode = mode;
+}
+
+// ---------- panels: drops that leave the master for an icon ----------
+let openPanel = null;
+const panelEl = el('div', 'content panel'); ui.appendChild(panelEl);
+panelEl.addEventListener('mousedown', e => e.stopPropagation());
+const PANEL_W = { wifi: 330, bt: 330, sound: 340, battery: 320, bell: 360 };
+const state = { wifi: true, bt: true, dnd: false, power: 1, bright: 70, apps: { Zen: 80, Spotify: 55 }, mic: 40, net: 'Home 5G', notes: [] };
+function panelHTML(id) {
+  const tog = (key) => `<div class="tog ${state[key] ? 'on' : ''}" data-tog="${key}"></div>`;
+  const bars = n => `<span class="bars">${[4, 7, 10, 12].map((h, i) => `<u class="${i < n ? 'on' : ''}" style="height:${h}px"></u>`).join('')}</span>`;
+  const slider = (key, val, icon) => `<div class="slider" data-slider="${key}"><div class="fill" style="width:${val}%"></div>${svg(icon, 16)}</div>`;
+  if (id === 'wifi') return `<h3>Wi-Fi ${tog('wifi')}</h3>` + (state.wifi ? [['Home 5G', 4, 1], ['Cafe Guest', 3, 0], ['Neighbours', 2, 1], ['Phone hotspot', 3, 1]].map(([n, s, l]) =>
+    `<div class="row" data-net="${n}"><span class="grow">${n}${state.net === n ? ' <small>· connected</small>' : ''}</span>${l ? svg('lock', 14) : ''}${bars(s)}</div>`).join('') +
+    `<div class="sep"></div><div class="row"><span class="grow dim">Network settings…</span></div>` : `<div class="row dim">Wi-Fi is off</div>`);
+  if (id === 'bt') return `<h3>Bluetooth ${tog('bt')}</h3>` + (state.bt ? [['Sony WH-1000XM5', '80%', 1], ['Keychron K2', '', 1], ['Pixel 8', '', 0]].map(([n, b, c]) =>
+    `<div class="row"><span class="grow">${n}${c ? ' <small>· connected</small>' : ''}</span><small>${b}</small></div>`).join('') +
+    `<div class="sep"></div><div class="row"><span class="grow dim">Pair a new device…</span></div>` : `<div class="row dim">Bluetooth is off</div>`);
+  if (id === 'sound') return `<h3>Sound <small class="dim">${volume}%</small></h3>${slider('volume', volume, 'sound')}
+    <div style="height:10px"></div>
+    <div class="row"><span class="grow">Speakers</span>${svg('check', 16)}</div><div class="row"><span class="grow">Sony WH-1000XM5</span></div>
+    <div class="sep"></div>` + Object.entries(state.apps).map(([n, v]) => `<div style="display:flex;align-items:center;gap:10px;margin:8px 4px"><small style="width:60px">${n}</small><div style="flex:1">${slider('app:' + n, v, 'sound')}</div></div>`).join('') +
+    `<div style="display:flex;align-items:center;gap:10px;margin:8px 4px"><small style="width:60px">Mic</small><div style="flex:1">${slider('mic', state.mic, 'mic')}</div></div>`;
+  if (id === 'battery') return `<div style="display:flex;align-items:baseline;gap:10px;margin:2px 4px 14px"><span style="font-size:34px;font-weight:700">87%</span><span class="dim">3 h 20 min left</span></div>
+    <div class="seg" data-seg="power"><i style="left:calc(${state.power} * (100% - 6px) / 3 + 3px);width:calc((100% - 6px) / 3)"></i><span>Saver</span><span>Balanced</span><span>Performance</span></div>
+    <div style="height:14px"></div>${slider('bright', state.bright, 'sun')}`;
+  if (id === 'bell') return `<h3>Notifications <span style="display:flex;align-items:center;gap:8px;font-size:12px;font-weight:500"><span class="dim">Do not disturb</span>${tog('dnd')}</span></h3>` +
+    (state.notes.length ? state.notes.slice().reverse().map(n => `<div class="row"><div class="avatar" style="background:${n.color}">${n.from[0]}</div><span class="grow"><b style="font-weight:600">${n.from}</b><br><small>${n.text}</small></span><small>${n.time}</small></div>`).join('') +
+    `<div class="sep"></div><div class="row" data-clear="1"><span class="grow dim">Clear all</span></div>` : `<div class="row dim">Nothing new</div>`);
+  return '';
+}
+const PANEL_H = { wifi: 252, bt: 230, sound: 330, battery: 160, bell: 0 };
+function panelHeight(id) {
+  if (id === 'bell') return Math.max(120, 70 + state.notes.length * 58 + (state.notes.length ? 46 : 0));
+  if (id === 'wifi' && !state.wifi) return 100;
+  if (id === 'bt' && !state.bt) return 100;
+  return PANEL_H[id];
+}
+function panelRect(id) {
+  const s = iconSats[id], w = PANEL_W[id], h = panelHeight(id);
+  const [cx] = centerOf(s.base);
+  const x = clamp(cx - w / 2, 12, W - 12 - w);
+  return { x, y: BAR_Y + BAR_H + 12, w, h };
+}
+function togglePanel(id) {
+  if (openPanel === id) return closePanel();
+  if (masterMode === 'search') closeSearch();
+  const fresh = !drops.has('panel') || drops.get('panel').leaving;
+  openPanel = id;
+  openDrop('panel', panelRect(id), 26);
+  panelEl.innerHTML = panelHTML(id);
+  panelEl.style.width = PANEL_W[id] + 'px';
+  if (!fresh) panelEl.dataset.fade = now();
+}
+function closePanel() { if (!openPanel) return; openPanel = null; closeDrop('panel'); }
+function refreshPanel() {
+  if (!openPanel) return;
+  panelEl.innerHTML = panelHTML(openPanel);
+  openDrop('panel', panelRect(openPanel), 26);
+}
+panelEl.addEventListener('click', e => {
+  const t = e.target.closest('[data-tog],[data-net],[data-clear],[data-seg] span');
+  if (!t) return;
+  if (t.dataset.tog) { state[t.dataset.tog] = !state[t.dataset.tog]; t.classList.toggle('on'); setTimeout(refreshPanel, 260); }
+  else if (t.dataset.net) { state.net = t.dataset.net; refreshPanel(); }
+  else if (t.dataset.clear) { state.notes = []; refreshPanel(); }
+  else { const seg = t.parentElement; state.power = [...seg.querySelectorAll('span')].indexOf(t); seg.querySelector('i').style.left = `calc(${state.power} * (100% - 6px) / 3 + 3px)`; }
+});
+// Sliders follow the pointer while it is held.
+let sliding = null;
+panelEl.addEventListener('mousedown', e => { const s = e.target.closest('[data-slider]'); if (s) { sliding = s; slideTo(e); } });
+addEventListener('mousemove', e => sliding && slideTo(e));
+addEventListener('mouseup', () => sliding = null);
+function slideTo(e) {
+  const r = sliding.getBoundingClientRect(), v = Math.round(clamp((e.clientX - r.left) / r.width, 0, 1) * 100);
+  sliding.querySelector('.fill').style.width = v + '%';
+  const k = sliding.dataset.slider;
+  if (k === 'volume') { volume = v; volumeUntil = now() + 1.2; const sm = panelEl.querySelector('h3 small'); if (sm) sm.textContent = v + '%'; }
+  else if (k.startsWith('app:')) state.apps[k.slice(4)] = v; else state[k] = v;
+}
+
+// ---------- search: the master opens into a field, results hang below it ----------
+const searchBox = el('div', 'search', svg('search', 22) + '<input placeholder="Search apps, files, settings…  or type a sum">');
+const searchInput = searchBox.querySelector('input');
+const resultsEl = el('div', 'content'); resultsEl.style.paddingTop = '8px'; ui.appendChild(resultsEl);
+resultsEl.addEventListener('mousedown', e => e.stopPropagation());
+const APPS = [
+  { name: 'Terminal', kind: 'terminal', color: 'linear-gradient(135deg,#2b3640,#0f1418)', about: 'Alacritty' },
+  { name: 'Browser', kind: 'browser', color: 'linear-gradient(135deg,#ff9a5a,#e0466a)', about: 'Zen' },
+  { name: 'Files', kind: 'files', color: 'linear-gradient(135deg,#5ab0ff,#3a6cf0)', about: 'yazi' },
+  { name: 'Music', kind: 'music', color: 'linear-gradient(135deg,#ff6a9a,#a64bf0)', about: 'Spotify' },
+  { name: 'Settings', kind: 'settings', color: 'linear-gradient(135deg,#9aa6b0,#56606a)', about: 'Jelly' },
+  { name: 'Notes', kind: 'notes', color: 'linear-gradient(135deg,#ffd76a,#f0a03a)', about: 'Text' },
+];
+let results = [], selected = 0;
+function updateResults() {
+  const q = searchInput.value.trim().toLowerCase();
+  results = [];
+  if (/^[\d\s+\-*/().]+$/.test(q) && /\d/.test(q)) { try { const v = Function('return (' + q + ')')(); if (Number.isFinite(v)) results.push({ name: String(+v.toFixed(6)), about: 'Copy', color: 'linear-gradient(135deg,#7be0b0,#2aa37a)', sum: true }); } catch (_) {} }
+  results.push(...APPS.filter(a => !q || a.name.toLowerCase().includes(q) || a.about.toLowerCase().includes(q)));
+  if (q && 'wi-fi wifi'.includes(q)) results.push({ name: 'Wi-Fi', about: 'Setting', color: 'linear-gradient(135deg,#5ab0ff,#3a6cf0)', panel: 'wifi' });
+  if (q && 'bluetooth'.includes(q)) results.push({ name: 'Bluetooth', about: 'Setting', color: 'linear-gradient(135deg,#5ab0ff,#3a6cf0)', panel: 'bt' });
+  if (q.length > 1) results.push({ name: `report-${q}.pdf`, about: '~/Documents', color: 'linear-gradient(135deg,#ff7a6a,#c0392b)' });
+  results = results.slice(0, 6);
+  selected = clamp(selected, 0, Math.max(results.length - 1, 0));
+  resultsEl.innerHTML = results.map((r, i) => `<div class="result ${i === selected ? 'sel' : ''}" data-i="${i}"><div class="ico" style="background:${r.color}"></div><div><div style="font-size:14.5px;font-weight:600">${r.name}</div><small class="dim" style="font-size:12px">${r.about}</small></div>${i < 9 ? `<kbd>Alt+${i + 1}</kbd>` : ''}</div>`).join('');
+  if (masterMode === 'search') openDrop('results', resultsRect(), 26, { stay: true, neckWidth: 30 });
+}
+function resultsRect() { const h = 16 + results.length * 52; return { x: W / 2 - 320, y: BAR_Y + 52 + 10, w: 640, h: Math.max(h, 40) }; }
+resultsEl.addEventListener('mousemove', e => { const r = e.target.closest('.result'); if (r && +r.dataset.i !== selected) { selected = +r.dataset.i; updateResults(); } });
+resultsEl.addEventListener('click', e => { const r = e.target.closest('.result'); if (r) runResult(+r.dataset.i); });
+searchInput.addEventListener('input', () => { selected = 0; updateResults(); });
+function openSearch() {
+  closePanel();
+  masterMode = 'search'; searchInput.value = ''; selected = 0;
+  updateResults();
+  setTimeout(() => searchInput.focus(), 30);
+}
+function closeSearch() { if (masterMode !== 'search') return; masterMode = 'clock'; closeDrop('results'); searchInput.blur(); }
+function runResult(i) {
+  const r = results[i]; if (!r) return;
+  closeSearch();
+  if (r.panel) setTimeout(() => togglePanel(r.panel), 120);
+  else if (r.kind) openWindow(r.kind);
+  else if (r.sum) notify('Copied', r.name, '#2aa37a');
+}
+
+// ---------- notifications: bud off the master, sit beside it, go back ----------
+let noteTimer = 0, noteN = 0;
+const noteEl = el('div', 'content'); ui.appendChild(noteEl);
+noteEl.addEventListener('mousedown', e => { e.stopPropagation(); closeDrop('note'); });
+const NOTES = [['Ana', 'Lunch at 1? 🍜', '#e0466a'], ['Build', 'jelly: 112 tests passed', '#2aa37a'], ['Calendar', 'Standup in 10 min', '#3a6cf0'], ['Spotify', 'Now playing: Heat Waves', '#a64bf0']];
+function notify(from, text, color) {
+  if (!from) { [from, text, color] = NOTES[noteN++ % NOTES.length]; }
+  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  state.notes.push({ from, text, color, time }); if (state.notes.length > 5) state.notes.shift();
+  if (openPanel === 'bell') refreshPanel();
+  if (state.dnd) return;
+  noteEl.innerHTML = `<div style="display:flex;align-items:center;gap:12px;padding:0 16px;height:64px"><div class="avatar" style="background:${color}">${from[0]}</div><div style="flex:1;min-width:0"><div style="font-weight:650;font-size:13.5px">${from}</div><div class="dim" style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${text}</div></div><small class="dim">now</small></div>`;
+  noteEl.style.width = '320px';
+  const m = masterTarget();
+  openDrop('note', { x: W / 2 + 105 + 16, y: BAR_Y, w: 320, h: 64 }, 26);
+  clearTimeout(noteTimer); noteTimer = setTimeout(() => closeDrop('note'), 4200);
+}
+
+// ---------- windows: fake apps, tiled like dwindle ----------
+const GAP = 10, TOP = BAR_Y + BAR_H + 12;
+let current = 0, focused = null, nextId = 1;
+const view = S(0);
+const windows = [];
+function openWindow(kind, ws = current, instant = false) {
+  const w = { id: nextId++, kind, ws, x: S(0), y: S(0), w: S(0), h: S(0), alpha: S(instant ? 1 : 0), gone: false, born: !instant };
+  windows.push(w); focused = w;
+  layout(instant);
+  return w;
+}
+function closeWindow(w) {
+  if (!w) return; w.gone = true;
+  const list = windows.filter(x => x.ws === w.ws && !x.gone);
+  focused = list[list.length - 1] || null;
+  layout();
+}
+function layout(instant) {
+  for (let ws = 0; ws < WS_COUNT; ws++) {
+    const list = windows.filter(x => x.ws === ws && !x.gone);
+    let r = { x: 12, y: TOP, w: W - 24, h: H - TOP - 12 };
+    list.forEach((win, i) => {
+      let mine = r;
+      if (i < list.length - 1) {
+        if (r.w >= r.h) { const a = (r.w - GAP) / 2; mine = { ...r, w: a }; r = { ...r, x: r.x + a + GAP, w: r.w - a - GAP }; }
+        else { const a = (r.h - GAP) / 2; mine = { ...r, h: a }; r = { ...r, y: r.y + a + GAP, h: r.h - a - GAP }; }
+      }
+      win.target = mine;
+      if (instant) { win.x.v = mine.x; win.y.v = mine.y; win.w.v = mine.w; win.h.v = mine.h; }
+      else if (win.born) {
+        // Zooms in from where it will be.
+        win.born = false;
+        win.x.v = mine.x + mine.w * 0.06; win.y.v = mine.y + mine.h * 0.06; win.w.v = mine.w * 0.88; win.h.v = mine.h * 0.88;
+      }
+    });
+  }
+  wsLabels.forEach((b, i) => b.classList.toggle('has', windows.some(x => x.ws === i && !x.gone)));
+}
+function stepWindows(dt) {
+  step(view, current, 0.42, 0.86, dt);
+  for (const w of [...windows]) {
+    let t = w.target;
+    if (w.gone) t = { x: t.x + t.w * 0.06, y: t.y + t.h * 0.06, w: t.w * 0.88, h: t.h * 0.88 };
+    step(w.x, t.x, 0.36, 0.78, dt); step(w.y, t.y, 0.36, 0.78, dt);
+    step(w.w, t.w, 0.36, 0.78, dt); step(w.h, t.h, 0.36, 0.78, dt);
+    step(w.alpha, w.gone ? 0 : 1, w.gone ? 0.16 : 0.24, 1, dt);
+    w.focus = w.focus ?? 0; w.focus += ((w === focused ? 1 : 0) - w.focus) * Math.min(dt * 10, 1);
+    if (w.gone && w.alpha.v < 0.02) windows.splice(windows.indexOf(w), 1);
+  }
+}
+function goWorkspace(i) {
+  if (i === current) return;
+  current = i;
+  const list = windows.filter(x => x.ws === i && !x.gone);
+  focused = list[list.length - 1] || null;
+}
+function windowAt(x, y) {
+  for (let i = windows.length - 1; i >= 0; i--) {
+    const w = windows[i]; if (w.gone || w.ws !== current) continue;
+    if (x >= w.x.v && x <= w.x.v + w.w.v && y >= w.y.v && y <= w.y.v + w.h.v) return w;
+  }
+  return null;
+}
+function focusDir(dx, dy) {
+  if (!focused) return;
+  const [fx, fy] = centerOf(focused.target);
+  let best = null, bd = 1e9;
+  for (const w of windows) {
+    if (w === focused || w.gone || w.ws !== current) continue;
+    const [x, y] = centerOf(w.target), vx = x - fx, vy = y - fy;
+    if (vx * dx + vy * dy <= 0) continue;
+    const d = Math.hypot(vx, vy) + Math.abs(vx * dy - vy * dx);
+    if (d < bd) { bd = d; best = w; }
+  }
+  if (best) focused = best;
+}
+
+// ---------- the picture behind the glass: wallpaper and windows ----------
+const back = document.createElement('canvas');
+const bctx = back.getContext('2d');
+const wall = document.createElement('canvas');
+function paintWall() {
+  wall.width = W * dpr; wall.height = H * dpr;
+  const c = wall.getContext('2d'); c.scale(dpr, dpr);
+  const g = c.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#1a1030'); g.addColorStop(1, '#0c1a24');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  const blob = (x, y, r, col) => { const rg = c.createRadialGradient(x, y, 0, x, y, r); rg.addColorStop(0, col); rg.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = rg; c.fillRect(0, 0, W, H); };
+  blob(W * .78, H * .12, W * .42, 'rgba(255,138,80,.85)');
+  blob(W * .18, H * .78, W * .40, 'rgba(46,196,182,.65)');
+  blob(W * .55, H * .92, W * .35, 'rgba(192,75,214,.6)');
+  blob(W * .12, H * .05, W * .25, 'rgba(255,210,90,.55)');
+  blob(W * .45, H * .02, W * .22, 'rgba(90,140,255,.55)');
+  // Fine lines show how the glass bends.
+  c.strokeStyle = 'rgba(255,255,255,.07)'; c.lineWidth = 1.2;
+  for (let i = -H; i < W; i += 46) { c.beginPath(); c.moveTo(i, 0); c.bezierCurveTo(i + 120, H * .3, i - 60, H * .7, i + 200, H); c.stroke(); }
+}
+const MONO = '13px "JetBrainsMono NF", "DejaVu Sans Mono", monospace';
+const TERM = [
+  ['~ ', '❯ ', 'fastfetch'], ['', '', '         ▄▄▄       subu@cachy'], ['', '', '       ▄█████▄     OS: CachyOS x86_64'], ['', '', '      ███████▀     Kernel: 7.3.4-1-cachyos'],
+  ['', '', '      ▀█████▄      WM: Jelly (Wayland)'], ['', '', '        ▀▀▀▀       Shell: fish'], ['', '', ''], ['~/Projects/jelly ', '❯ ', 'cargo test --workspace'],
+  ['', '', '   Compiling jelly v0.1.0'], ['', '', '    Finished test [optimized] in 4.21s'], ['', '', 'test result: ok. 112 passed; 0 failed'], ['~/Projects/jelly ', '❯ ', '▍'],
+];
+function drawApp(c, kind, w, h) {
+  if (kind === 'terminal') {
+    c.fillStyle = 'rgba(15,20,24,.9)'; c.fillRect(0, 0, w, h);
+    c.font = MONO; let y = 30;
+    for (const [dir, p, cmd] of TERM) {
+      let x = 18;
+      if (dir) { c.fillStyle = '#5ab0ff'; c.fillText(dir, x, y); x += c.measureText(dir).width; }
+      if (p) { c.fillStyle = '#ffb570'; c.fillText(p, x, y); x += c.measureText(p).width; }
+      c.fillStyle = cmd.startsWith('test result') ? '#7be0b0' : '#dfe6ea'; c.fillText(cmd, x, y); y += 21;
+      if (y > h - 10) break;
+    }
+  } else if (kind === 'browser') {
+    c.fillStyle = '#16191e'; c.fillRect(0, 0, w, h);
+    c.fillStyle = '#22262c'; c.fillRect(0, 0, w, 46);
+    c.fillStyle = '#2e333a'; c.beginPath(); c.roundRect(w * .2, 9, w * .6, 28, 14); c.fill();
+    c.fillStyle = '#9aa6b0'; c.font = '13px Inter, Cantarell, sans-serif'; c.textAlign = 'center'; c.fillText('jelly.dev — a desktop that feels alive', w / 2, 28); c.textAlign = 'left';
+    const g = c.createLinearGradient(0, 60, w, 300); g.addColorStop(0, '#ff9a5a'); g.addColorStop(1, '#e0466a');
+    c.fillStyle = g; c.beginPath(); c.roundRect(24, 66, w - 48, Math.min(220, h * .35), 18); c.fill();
+    c.fillStyle = '#fff'; c.font = '700 30px Inter, Cantarell, sans-serif'; c.fillText('Liquid, fast, yours.', 52, 66 + Math.min(220, h * .35) / 2 + 10);
+    const cy = 66 + Math.min(220, h * .35) + 20, cw = (w - 48 - 32) / 3;
+    for (let i = 0; i < 3; i++) { c.fillStyle = '#22262c'; c.beginPath(); c.roundRect(24 + i * (cw + 16), cy, cw, Math.max(h - cy - 24, 0), 14); c.fill();
+      c.fillStyle = '#3a414a'; for (let j = 0; j < 5; j++) c.fillRect(40 + i * (cw + 16), cy + 24 + j * 22, cw * (0.5 + 0.4 * ((i + j) % 3) / 2), 9); }
+  } else if (kind === 'files') {
+    c.fillStyle = '#171b20'; c.fillRect(0, 0, w, h); c.fillStyle = '#1f242a'; c.fillRect(0, 0, 170, h);
+    c.font = '13px Inter, Cantarell, sans-serif';
+    ['Home', 'Documents', 'Downloads', 'Pictures', 'Music', 'Projects'].forEach((n, i) => { if (i === 5) { c.fillStyle = 'rgba(255,181,112,.25)'; c.beginPath(); c.roundRect(8, 20 + i * 34, 154, 28, 8); c.fill(); } c.fillStyle = '#dfe6ea'; c.fillText(n, 22, 39 + i * 34); });
+    const names = ['jelly', 'rust-glass', 'dotfiles', 'notes', 'site', 'photos', 'scripts', 'games'];
+    names.forEach((n, i) => { const cols = Math.max(1, Math.floor((w - 200) / 120)); const x = 200 + (i % cols) * 120, y = 24 + Math.floor(i / cols) * 120; if (y > h - 90) return;
+      c.fillStyle = '#5ab0ff'; c.beginPath(); c.roundRect(x + 14, y + 10, 72, 54, 8); c.fill(); c.fillStyle = '#7cc2ff'; c.beginPath(); c.roundRect(x + 14, y + 4, 34, 14, 5); c.fill();
+      c.fillStyle = '#dfe6ea'; c.textAlign = 'center'; c.fillText(n, x + 50, y + 86); c.textAlign = 'left'; });
+  } else if (kind === 'music') {
+    c.fillStyle = '#140f1c'; c.fillRect(0, 0, w, h);
+    const s = Math.min(h - 60, w * .42); const g = c.createLinearGradient(30, 30, 30 + s, 30 + s); g.addColorStop(0, '#ff6a9a'); g.addColorStop(1, '#a64bf0');
+    c.fillStyle = g; c.beginPath(); c.roundRect(30, 30, s, s, 18); c.fill();
+    c.font = '600 18px Inter, Cantarell, sans-serif'; c.fillStyle = '#fff'; c.fillText('Heat Waves', 30, s + 56);
+    c.font = '13px Inter, Cantarell, sans-serif';
+    ['Heat Waves', 'Gooey', 'Tangerine', 'Youth', 'Dreamland', 'Space Ghost Coast to Coast'].forEach((n, i) => { c.fillStyle = i === 0 ? '#ffb570' : '#dfe6ea'; c.fillText(`${i + 1}   ${n}`, s + 60, 50 + i * 34); });
+  } else if (kind === 'settings') {
+    c.fillStyle = '#171b20'; c.fillRect(0, 0, w, h); c.fillStyle = '#1f242a'; c.fillRect(0, 0, 190, h);
+    c.font = '13px Inter, Cantarell, sans-serif';
+    ['Wi-Fi', 'Bluetooth', 'Sound', 'Display', 'Look', 'Keyboard', 'Touchpad', 'Power'].forEach((n, i) => { if (i === 4) { c.fillStyle = 'rgba(255,181,112,.3)'; c.beginPath(); c.roundRect(8, 16 + i * 36, 174, 30, 9); c.fill(); } c.fillStyle = '#dfe6ea'; c.fillText(n, 24, 36 + i * 36); });
+    c.font = '600 22px Inter, Cantarell, sans-serif'; c.fillStyle = '#fff'; c.fillText('Look', 220, 48);
+    c.font = '13px Inter, Cantarell, sans-serif';
+    ['Liquid glass', 'Jelly', 'Accent', 'Corners', 'Gaps'].forEach((n, i) => { const y = 80 + i * 52; if (y > h - 40) return; c.fillStyle = '#1f242a'; c.beginPath(); c.roundRect(214, y, w - 238, 42, 10); c.fill(); c.fillStyle = '#dfe6ea'; c.fillText(n, 232, y + 26);
+      c.fillStyle = '#ffb570'; c.beginPath(); c.roundRect(w - 80, y + 10, 40, 22, 11); c.fill(); c.fillStyle = '#fff'; c.beginPath(); c.arc(w - 51, y + 21, 9, 0, 7); c.fill(); });
+  } else {
+    c.fillStyle = '#1c1a14'; c.fillRect(0, 0, w, h); c.font = '15px Inter, Cantarell, sans-serif'; c.fillStyle = '#efe6d0';
+    ['Ideas for Jelly', '', '• every menu is a drop of the island', '• keys shown on screen', '• glass that bends, not blurs'].forEach((t, i) => c.fillText(t, 26, 40 + i * 26));
+  }
+}
+function paintBack() {
+  if (back.width !== W * dpr) { back.width = W * dpr; back.height = H * dpr; }
+  const c = bctx; c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.drawImage(wall, 0, 0, W, H);
+  const list = windows.filter(w => Math.abs(w.ws - view.v) < 1);
+  // The focused window is drawn last, on top while things move.
+  list.sort((a, b) => (a === focused) - (b === focused));
+  for (const w of list) {
+    const x = w.x.v + (w.ws - view.v) * (W + 40), y = w.y.v, ww = Math.max(w.w.v, 2), hh = Math.max(w.h.v, 2);
+    c.save(); c.globalAlpha = clamp(w.alpha.v, 0, 1);
+    c.shadowColor = `rgba(0,0,0,${0.28 + 0.27 * w.focus})`; c.shadowBlur = 18 + 22 * w.focus; c.shadowOffsetY = 6 + 6 * w.focus;
+    c.fillStyle = '#000'; c.beginPath(); c.roundRect(x, y, ww, hh, 14); c.fill();
+    c.shadowColor = 'transparent';
+    c.beginPath(); c.roundRect(x, y, ww, hh, 14); c.clip();
+    c.drawImage(wall, 0, 0, W, H);
+    c.translate(x, y); drawApp(c, w.kind, ww, hh);
+    // Windows not in use rest a little lower in the light.
+    c.fillStyle = `rgba(0,0,0,${0.16 * (1 - w.focus)})`; c.fillRect(0, 0, ww, hh);
+    c.strokeStyle = `rgba(255,255,255,${0.08 + 0.1 * w.focus})`; c.lineWidth = 1; c.beginPath(); c.roundRect(0.5, 0.5, ww - 1, hh - 1, 14); c.stroke();
+    c.restore();
+  }
+}
+
+// ---------- the glass ----------
+const cv = document.getElementById('gl');
+const gl = cv.getContext('webgl2', { antialias: false, alpha: false });
+const MAX = 16;
+const VS = `#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p, 0., 1.); }`;
+const FS = `#version 300 es
+precision highp float;
+uniform sampler2D bg; uniform vec2 res; uniform int n; uniform float scale;
+uniform vec4 box[${MAX}]; uniform vec4 extra[${MAX}];
+out vec4 o;
+float rbox(vec2 p, vec4 b, float r){ r = min(r, min(b.z, b.w)); vec2 q = abs(p - b.xy) - b.zw + r; return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r; }
+float field(vec2 p){
+  float d = 1e5;
+  for (int i = 0; i < ${MAX}; i++) {
+    if (i >= n) break;
+    float b = rbox(p, box[i], extra[i].x);
+    if (i == 0) { d = b; continue; }
+    // Each shape says how far it reaches to merge: the neck of a drop.
+    float k = max(extra[i].y, 0.01);
+    float h = clamp(0.5 + 0.5 * (b - d) / k, 0., 1.);
+    d = mix(b, d, h) - k * h * (1. - h);
+  }
+  return d;
+}
+// How frosted the nearest shape wants to be.
+float fill(vec2 p){
+  float f = 0.;
+  for (int i = 0; i < ${MAX}; i++) {
+    if (i >= n) break;
+    float b = rbox(p, box[i], extra[i].x);
+    f = max(f, extra[i].z * 2. * smoothstep(24., 0., b));
+  }
+  return f;
+}
+vec3 blurred(vec2 p, float lod){
+  vec3 c = vec3(0.);
+  for (int i = 0; i < 4; i++) { vec2 o = vec2(i == 0 ? 1. : i == 1 ? -1. : 0., i == 2 ? 1. : i == 3 ? -1. : 0.) * 3. * scale; c += textureLod(bg, (p + o) / res, lod).rgb; }
+  return c / 4.;
+}
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, res.y - gl_FragCoord.y);
+  vec3 base = texture(bg, p / res).rgb;
+  float d = field(p);
+  if (d > 40. * scale) { o = vec4(base, 1.); return; }
+  // A soft shadow under the glass.
+  float sd = field(p - vec2(0., 6. * scale));
+  base *= 1. - 0.32 * exp(-max(sd, 0.) / (10. * scale)) * step(0., d);
+  if (d > 1.) { o = vec4(base, 1.); return; }
+  float e = 1. * scale;
+  vec2 g = vec2(field(p + vec2(e, 0.)) - field(p - vec2(e, 0.)), field(p + vec2(0., e)) - field(p - vec2(0., e)));
+  vec2 nrm = normalize(g + 1e-5);
+  float depth = -d;
+  float B = 20. * scale;
+  float t = clamp(depth / B, 0., 1.);
+  float bev = 1. - sqrt(max(1. - (1. - t) * (1. - t), 0.)); // 1 at the rim, 0 inside
+  // Near the rim it looks further in along the surface: what is behind bends.
+  vec2 off = -nrm * bev * 26. * scale;
+  // Panels are frosted more, so what is written on them reads well.
+  float frost = clamp(smoothstep(.5, 1.5, fill(p)), 0., 1.);
+  float lod = mix(2.2, 5.0, frost);
+  vec3 col = vec3(blurred(p + off * 1.12, lod).r, blurred(p + off, lod).g, blurred(p + off * 0.88, lod).b);
+  float luma = dot(col, vec3(.299, .587, .114));
+  col = mix(vec3(luma), col, mix(1.3, 1.1, frost));
+  col = mix(col * 0.86 + 0.035, col * 0.42 + vec3(0.045, 0.05, 0.06), frost);
+  // Light from the top left on the bevel, a thin bright rim, a faint glow below.
+  vec2 light = normalize(vec2(-0.5, -1.));
+  col += pow(1. - t, 3.) * max(dot(nrm, light), 0.) * 0.38;
+  col += pow(1. - t, 3.) * max(dot(nrm, -light), 0.) * 0.10;
+  col += exp(-depth / (1.1 * scale)) * 0.22;
+  float a = smoothstep(.8, -.8, d);
+  o = vec4(mix(base, col, a), 1.);
+}`;
+function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+gl.useProgram(prog);
+const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+const U = n => gl.getUniformLocation(prog, n);
+const uRes = U('res'), uN = U('n'), uBox = U('box'), uExtra = U('extra'), uScale = U('scale');
+
+function shapes() {
+  const list = [];
+  const add = (r, radius, fuse, frost) => list.push([r, radius, fuse, frost]);
+  add(jellied(master), Math.min(master.radius, master.h.v / 2) + (masterMode === 'search' ? 8 : 0), 0, 0);
+  // Drops frost as they grow into panels.
+  for (const d of drops.values()) add(jellied(d.body), Math.min(d.body.radius, d.body.h.v / 2), Math.max(d.neck.v, REST_NECK), smooth(60, 110, d.body.h.v));
+  for (const s of sats) add(jellied(s.body), Math.min(s.body.radius, s.body.h.v / 2), 0.5, 0);
+  return list.slice(0, MAX);
+}
+function drawGlass() {
+  if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, back);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  const list = shapes(), boxes = new Float32Array(MAX * 4), extras = new Float32Array(MAX * 4);
+  list.forEach(([r, radius, fuse, frost], i) => {
+    boxes.set([(r.x + r.w / 2) * dpr, (r.y + r.h / 2) * dpr, r.w / 2 * dpr, r.h / 2 * dpr], i * 4);
+    extras.set([radius * dpr, fuse * dpr, frost, 0], i * 4);
+  });
+  gl.uniform2f(uRes, cv.width, cv.height); gl.uniform1i(uN, list.length); gl.uniform1f(uScale, dpr);
+  gl.uniform4fv(uBox, boxes); gl.uniform4fv(uExtra, extras);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+// ---------- content rides on its glass ----------
+function ride(elm, body, targetW, targetH, show) {
+  const r = jellied(body), [cx, cy] = centerOf(r);
+  const fit = Math.min(r.w / targetW, r.h / targetH);
+  let op = show ? smooth(0.72, 0.97, fit) : 0;
+  const since = now() - (+elm.dataset.fade || 0);
+  if (since < 0.25) op *= smooth(0, 0.25, since);
+  elm.style.width = targetW + 'px'; elm.style.height = targetH + 'px';
+  elm.style.transform = `translate(${cx - targetW / 2}px, ${cy - targetH / 2}px)`;
+  const ix = Math.max((targetW - r.w) / 2, 0), iy = Math.max((targetH - r.h) / 2, 0);
+  elm.style.clipPath = `inset(${iy}px ${ix}px round ${Math.min(body.radius, r.h / 2)}px)`;
+  elm.style.opacity = op;
+  elm.classList.toggle('live', op > 0.5);
+}
+
+// ---------- input ----------
+let mouse = [-999, -999];
+addEventListener('mousemove', e => {
+  mouse = [e.clientX, e.clientY];
+  // Focus follows the pointer, like the real one.
+  const w = windowAt(e.clientX, e.clientY); if (w && !sliding) focused = w;
+});
+addEventListener('mousedown', e => {
+  if (masterMode === 'search') closeSearch();
+  else if (openPanel) closePanel();
+  const w = windowAt(e.clientX, e.clientY); if (w) focused = w;
+});
+iconSats.sound;
+addEventListener('wheel', e => {
+  const s = iconSats.sound;
+  const over = s && mouse[0] >= s.base.x && mouse[0] <= s.base.x + s.base.w && mouse[1] <= BAR_Y + BAR_H + 4;
+  if (over || e.altKey) changeVolume(e.deltaY < 0 ? 5 : -5);
+}, { passive: true });
+function changeVolume(by) {
+  volume = clamp(volume + by, 0, 100); volumeUntil = now() + 1.2;
+  if (openPanel === 'sound') { const f = panelEl.querySelector('[data-slider=volume] .fill'); if (f) f.style.width = volume + '%'; const sm = panelEl.querySelector('h3 small'); if (sm) sm.textContent = volume + '%'; }
+}
+addEventListener('keydown', e => {
+  if (e.key === 'Alt') { altDown = now(); }
+  if (e.key === 'Escape') {
+    if (masterMode === 'search') closeSearch(); else if (openPanel) closePanel(); else closeDrop('note');
+    e.preventDefault(); return;
+  }
+  if (masterMode === 'search') {
+    if (e.key === 'ArrowDown') { selected = Math.min(selected + 1, results.length - 1); updateResults(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { selected = Math.max(selected - 1, 0); updateResults(); e.preventDefault(); }
+    else if (e.key === 'Enter') { runResult(selected); e.preventDefault(); }
+    else if (e.altKey && /^Digit[1-9]$/.test(e.code)) { runResult(+e.code.slice(5) - 1); e.preventDefault(); }
+    return;
+  }
+  if (!e.altKey) return;
+  const k = e.code;
+  e.preventDefault();
+  if (k === 'Space') openSearch();
+  else if (k === 'Enter') openWindow('terminal');
+  else if (k === 'KeyQ') closeWindow(focused);
+  else if (/^Digit[1-5]$/.test(k)) { const i = +k.slice(5) - 1; if (e.shiftKey && focused) { focused.ws = i; layout(); goWorkspace(i); } else goWorkspace(i); }
+  else if (k === 'KeyH' || k === 'ArrowLeft') focusDir(-1, 0);
+  else if (k === 'KeyL' || k === 'ArrowRight') focusDir(1, 0);
+  else if (k === 'KeyK' || k === 'ArrowUp') focusDir(0, -1);
+  else if (k === 'KeyJ' || k === 'ArrowDown') focusDir(0, 1);
+  else if (k === 'KeyN') notify();
+  else if (k === 'KeyM') media = !media;
+  else if (k === 'KeyW') togglePanel('wifi');
+  else if (k === 'KeyB') togglePanel('bt');
+  else if (k === 'KeyS') togglePanel('sound');
+  else if (k === 'KeyP') togglePanel('battery');
+  else if (k === 'KeyC') togglePanel('bell');
+  else if (k === 'Equal') changeVolume(5);
+  else if (k === 'Minus') changeVolume(-5);
+});
+let altDown = 0;
+addEventListener('keyup', e => { if (e.key === 'Alt') altDown = 0; });
+addEventListener('resize', () => { W = innerWidth; H = innerHeight; paintWall(); placeIcons(); layout(true); });
+
+// Keys on screen: at the start, and while Alt is held.
+const HINTS = [['Alt+Space', 'search'], ['Alt+Enter', 'terminal'], ['Alt+1–5', 'workspace'], ['Alt+H J K L', 'focus'], ['Alt+Q', 'close'],
+  ['Alt+W B S P C', 'wifi · bt · sound · power · notices'], ['Alt+N', 'notify'], ['Alt+M', 'music'], ['Esc', 'back']];
+const hintsEl = document.getElementById('hints');
+hintsEl.innerHTML = HINTS.map(([k, v]) => `<span><b>${k}</b>${v}</span>`).join('');
+const started = now();
+
+// ---------- every frame ----------
+let last = now();
+let warp = 0;
+function frame() {
+  const t = now(), dt = Math.min(t - last, 1 / 20); last = t;
+  // Screenshots skip ahead to where things rest.
+  for (; warp > 0; warp--) update(1 / 120, t);
+  update(dt, t);
+  paintBack();
+  drawGlass();
+  requestAnimationFrame(frame);
+}
+function update(dt, t) {
+  master.target = masterTarget();
+  stepGoo(dt);
+  for (const s of sats) {
+    const b = s.base, lift = s.press ? -3 : s.hover ? 3 : 0;
+    s.body.target = { x: b.x - lift, y: b.y - lift / 2, w: b.w + 2 * lift, h: b.h + lift };
+    stepBody(s.body, 0.3, 0.62, dt);
+    const r = rectOf(s.body);
+    Object.assign(s.hit.style, { left: b.x + 'px', top: b.y + 'px', width: b.w + 'px', height: b.h + 'px' });
+    if (s.content && s !== wsSat) { const [cx, cy] = centerOf(r); Object.assign(s.content.style, { width: b.w + 'px', height: b.h + 'px', transform: `translate(${cx - b.w / 2}px, ${cy - b.h / 2}px)` }); }
+  }
+  // Workspaces: numbers stay, the lens slides.
+  const wr = rectOf(wsSat.body);
+  Object.assign(wsSat.content.style, { left: wr.x + 6 + 'px', top: wr.y + 'px', height: wr.h + 'px' });
+  step(lens, current * 30, 0.34, 0.66, dt);
+  wsLabels.forEach((b, i) => b.classList.toggle('on', i === current));
+  Object.assign(lensEl.style, { left: lens.v - 2 + 'px', width: '34px', top: (wr.h - 26) / 2 + 'px' });
+  lensEl.style.transform = `scaleX(${1 + clamp(Math.abs(lens.vel) / 900, 0, 0.35)})`;
+  // The master and what it holds.
+  const mr = rectOf(master);
+  Object.assign(masterHit.style, { left: mr.x + 'px', top: mr.y + 'px', width: mr.w + 'px', height: mr.h + 'px' });
+  renderMaster();
+  const mt = master.target;
+  ride(masterContent, master, Math.max(mt.w, 40), mt.h, true);
+  masterContent.style.opacity = Math.min(+masterContent.style.opacity, 1);
+  const p = drops.get('panel');
+  if (p) ride(panelEl, p.body, p.body.target.w, p.body.target.h, !!openPanel && p.snapped); else panelEl.style.opacity = 0;
+  const r = drops.get('results');
+  if (r) ride(resultsEl, r.body, r.body.target.w, r.body.target.h, masterMode === 'search'); else resultsEl.style.opacity = 0;
+  const n = drops.get('note');
+  if (n) ride(noteEl, n.body, 320, 64, !n.leaving && n.snapped); else noteEl.style.opacity = 0;
+  stepWindows(dt);
+  hintsEl.style.opacity = (t - started < 7 || (altDown && t - altDown > 0.4)) ? 1 : 0;
+}
+
+// ---------- start ----------
+paintWall(); placeIcons();
+openWindow('terminal', 0, true); openWindow('browser', 0, true);
+openWindow('files', 1, true); openWindow('music', 2, true); openWindow('notes', 2, true);
+focused = windows[0];
+layout(true);
+current = 0;
+requestAnimationFrame(frame);
+
+// For screenshots: ?demo=wifi|search|note|sound
+const demo = new URLSearchParams(location.search).get('demo');
+if (demo) setTimeout(() => {
+  if (demo === 'search') { openSearch(); searchInput.value = 'te'; updateResults(); }
+  else if (demo === 'note') notify();
+  else togglePanel(demo);
+  warp = new URLSearchParams(location.search).has('mid') ? 14 : 400;
+}, 300);
+</script>
+</body>
+</html>
