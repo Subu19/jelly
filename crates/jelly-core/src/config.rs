@@ -191,6 +191,8 @@ pub struct Config {
     pub shell: bool,
     /// On an empty workspace the master comes down to the middle.
     pub centre: bool,
+    /// The pointer in the top left corner opens the overview.
+    pub hot_corner: bool,
     /// Commands that run when the session starts.
     pub startup: Vec<String>,
     /// Apps that float, by app id or title, with `*` for any text. Added to
@@ -231,6 +233,7 @@ struct File {
     power_menu: String,
     shell: bool,
     centre: bool,
+    hot_corner: bool,
     startup: Vec<String>,
     float: Vec<String>,
     gpu: Option<PathBuf>,
@@ -258,6 +261,7 @@ impl Default for File {
             power_menu: POWER_MENU.into(),
             shell: true,
             centre: true,
+            hot_corner: true,
             startup: Vec::new(),
             float: Vec::new(),
             gpu: None,
@@ -478,6 +482,7 @@ impl Config {
             power_menu: file.power_menu,
             shell: file.shell,
             centre: file.centre,
+            hot_corner: file.hot_corner,
             startup: file.startup,
             float: file.float,
             gpu: file.gpu,

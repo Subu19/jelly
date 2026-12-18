@@ -197,6 +197,10 @@ impl Jelly {
                 self.swipe_moved((dx, dy).into());
                 Reply::Ok
             }
+            Request::Pinch(scale) if testing => {
+                self.pinched(scale);
+                Reply::Ok
+            }
             Request::SwipeEnd if testing => {
                 self.swipe_ended(false);
                 Reply::Ok

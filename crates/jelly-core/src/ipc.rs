@@ -45,6 +45,8 @@ pub enum Request {
         dy: f64,
     },
     SwipeEnd,
+    /// Three or more fingers pinched to this scale and let go.
+    Pinch(f64),
     /// Lets milliseconds pass for everything that moves. Only works in test
     /// runs.
     Step(u64),

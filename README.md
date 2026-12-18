@@ -78,7 +78,14 @@ wide. Some windows float by themselves: those that belong to another window or
 have a fixed size, file pickers, password prompts, small
 settings tools, picture-in-picture players and games (Steam, Proton and Wine,
 Minecraft, Lutris, Heroic). Add your own with `float` below. On the touchpad, three fingers sideways change the workspace, and
-three fingers up show all of them.
+three fingers up show all of them. A pinch with three fingers opens
+them too, and pushing the pointer into the top left corner does the same
+(`hot_corner = false` turns that off).
+
+With the mouse: scroll on the workspace numbers to switch, scroll on the
+sound icon for the volume and on the battery for the brightness, click the
+sound icon for outputs and the microphone (right click mutes), and click the
+clock for search.
 
 Pictures go to `~/Pictures` and the clipboard.
 

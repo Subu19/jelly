@@ -1385,6 +1385,36 @@ fn closing_a_dragged_window_moves_nothing_else() {
 }
 
 #[test]
+fn a_pinch_opens_and_closes_the_overview() {
+    let mut s = session!("");
+    assert_eq!(s.ask(&Request::Pinch(0.95)), Reply::Ok);
+    assert!(!s.perf().overview, "too small a pinch");
+    assert_eq!(s.ask(&Request::Pinch(0.6)), Reply::Ok);
+    assert!(s.perf().overview);
+    assert_eq!(s.ask(&Request::Pinch(0.6)), Reply::Ok);
+    assert!(s.perf().overview, "pinching in again keeps it");
+    assert_eq!(s.ask(&Request::Pinch(1.5)), Reply::Ok);
+    assert!(!s.perf().overview);
+}
+
+#[test]
+fn the_top_left_corner_opens_the_overview() {
+    let mut s = session!("");
+    s.pointer(400, 400);
+    s.pointer(0, 0);
+    assert!(s.perf().overview);
+    s.pointer(3, 2);
+    assert!(s.perf().overview, "staying in the corner does nothing more");
+    s.pointer(400, 400);
+    s.pointer(0, 0);
+    assert!(!s.perf().overview, "again closes it");
+    let mut off = session!("hot_corner = false");
+    off.pointer(400, 400);
+    off.pointer(0, 0);
+    assert!(!off.perf().overview);
+}
+
+#[test]
 fn three_fingers_switch_workspaces_and_open_the_overview() {
     let mut s = session!("look = 'solid'");
     let mut app = App::open(&mut s, "one");

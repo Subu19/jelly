@@ -183,6 +183,19 @@ impl Jelly {
                 let event = GestureSwipeEndEvent { serial, time, cancelled };
                 pointer.gesture_swipe_end(self, &event);
             }
+            // Three fingers or more are ours; two zoom in apps.
+            InputEvent::GesturePinchBegin { event } if event.fingers() >= 3 => {
+                self.pinch = Some(1.0);
+            }
+            InputEvent::GesturePinchUpdate { event } if self.pinch.is_some() => {
+                self.pinch = Some(event.scale());
+            }
+            InputEvent::GesturePinchEnd { event } if self.pinch.is_some() => {
+                let scale = self.pinch.take().unwrap_or(1.0);
+                if !event.cancelled() {
+                    self.pinched(scale);
+                }
+            }
             InputEvent::GesturePinchBegin { event } => {
                 let (time, fingers) = (Event::time(&event), event.fingers());
                 let event = GesturePinchBeginEvent { serial, time, fingers };
@@ -641,8 +654,40 @@ impl Jelly {
         pointer.frame(self);
     }
 
+    /// A pinch with three or more fingers ended: in opens the overview, out
+    /// closes it.
+    pub fn pinched(&mut self, scale: f64) {
+        let over = self.stage.overview();
+        if scale < 0.8 && !over || scale > 1.25 && over {
+            self.set_overview(!over);
+        }
+    }
+
+    /// The pointer pushed into the top left corner of a monitor opens or
+    /// closes the overview, once until it leaves.
+    fn hot_corner(&mut self, at: Point<f64, Logical>) {
+        let near = |reach: f64| {
+            self.screens.iter().any(|screen| {
+                let corner = screen.area().loc.to_f64();
+                at.x - corner.x < reach
+                    && at.y - corner.y < reach
+                    && at.x >= corner.x
+                    && at.y >= corner.y
+            })
+        };
+        if !near(24.0) {
+            self.in_corner = false;
+        } else if near(1.0) && !std::mem::replace(&mut self.in_corner, true) {
+            let calm = !self.pointer.is_grabbed() && self.lock.is_none();
+            if self.config.hot_corner && calm {
+                self.set_overview(!self.stage.overview());
+            }
+        }
+    }
+
     pub fn move_pointer(&mut self, to: Point<f64, Logical>, time: InputTime) {
         let location = self.clamp_to_screens(to);
+        self.hot_corner(location);
         let found = self.under(location);
         // Focus follows the pointer, but never reshuffles the deck, takes
         // the keys from an open menu or launcher, or moves during a drag.
