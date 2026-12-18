@@ -89,11 +89,37 @@ clock for search.
 
 Pictures go to `~/Pictures` and the clipboard.
 
+## The island
+
+The pill at the top is alive, like the island of a phone. A new
+notification grows the pill itself into it for six seconds (click for the
+app's action, right click to dismiss), then it shrinks back to a bell with a
+count. Volume, brightness, the charger, a network joined, a Bluetooth device,
+a screenshot, Do not disturb and a new power profile flash inside it. Hover
+it while music plays for the title and the buttons. With a notice and music
+at once, the music buds off into a round drop beside it. An orange dot means
+something records from the microphone. Everything that opens pours out of
+it, and the glass stretches toward what is born from it and wobbles when
+they part.
+
+## The files sheet
+
+Super+Y opens your home as glass columns in the middle of the screen. Click
+opens a folder, double click opens a file, right click has Open, Terminal
+here, Copy path and Move to trash. With keys: arrows, Enter, and type to
+find; Ctrl+H shows hidden files.
+
+## Night light
+
+On in Settings → Display, or `night_light = true` in `config.toml`: from
+20:00 to 7:00 the screens get warmer.
+
 ## The master in the middle
 
 On an empty workspace the pill's glass comes down to the middle of the
-screen with the time and date, and small drops orbit it, touching it now and
-then. Typing anything searches; a click on it does too. It stops moving
+screen, so there is still one master: the launcher and settings grow out of
+it there, and a notification calls it back up. It carries the time and
+date, and small drops orbit it, touching it now and then. Typing anything searches; a click on it does too. It stops moving
 twelve seconds after the last thing you do, so an idle desktop draws
 nothing. Turn it off with `centre = false`.
 
@@ -202,8 +228,8 @@ Jelly lowers the quality of the glass by itself when the GPU is late.
 
 ## What is missing
 
-- Pairing new Bluetooth devices in Jelly itself (bluetui does it), a tray,
-  night light.
+- Pairing new Bluetooth devices in Jelly itself (bluetui does it), a tray.
+- Dragging files in the files sheet.
 - Sharing a single window. Only whole monitors can be shared.
 - Other lock screens. Jelly has its own.
 - Touchscreens, drawing tablets and pinch gestures.
