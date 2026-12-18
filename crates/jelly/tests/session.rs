@@ -1930,11 +1930,10 @@ fn windows_are_dragged_between_workspaces() {
     s.drag(LEFT, (200, 450), (1200, 450));
     idle(&mut [&mut app], Duration::from_millis(50));
     assert!(s.perf().overview, "there may be more to move");
-    // The pointer, left over 2, chose 2: the window moved shows, 1 hides.
-    assert_eq!(s.workspace(), 2);
-    let w = s.windows();
-    assert_eq!(s.window("one").role, "tile", "{w:#?}");
-    assert_eq!(s.window("two").role, "hidden");
+    // A drag chooses no workspace on its way: 1 stays until the pointer moves.
+    assert_eq!(s.workspace(), 1);
+    assert_eq!(s.window("one").role, "hidden");
+    assert_eq!(s.window("two").role, "tile");
     s.press("2");
     assert_eq!(s.focused(), "one");
 

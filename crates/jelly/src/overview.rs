@@ -149,6 +149,7 @@ impl Jelly {
     /// In the overview the workspace under the pointer is the chosen one,
     /// as arrow keys choose it, so leaving goes there without a guess.
     pub fn hover_in_overview(&mut self, at: Point<f64, Logical>) {
+        // Not while a button is held: a drag would choose cells on its way.
         if !self.stage.overview() || self.drag.is_some() {
             return;
         }
