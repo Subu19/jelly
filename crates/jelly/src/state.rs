@@ -230,6 +230,8 @@ pub struct Jelly {
     /// Who wants to hear of changes, and whether it is our shell.
     pub listeners: Vec<(UnixStream, bool)>,
     pub shell_pid: Option<u32>,
+    /// The shell's own connection, cut when the shell ends.
+    pub shell_client: Option<smithay::reexports::wayland_server::Client>,
     /// When the shell was asked for a panel that has not come yet, and the
     /// command that does the same.
     pub unanswered: Option<(Instant, Option<String>)>,
@@ -419,6 +421,7 @@ impl Jelly {
             shell_starts: Vec::new(),
             listeners: Vec::new(),
             shell_pid: None,
+            shell_client: None,
             unanswered: None,
             asked_panel: None,
             caps_lock: false,

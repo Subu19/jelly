@@ -678,6 +678,14 @@ fn used_path() -> Option<PathBuf> {
 }
 
 fn main() {
+    // Jelly hands its connection over without close-on-exec, so the shell
+    // can take it; the programs the shell runs must not, or they keep it
+    // open after the shell is gone.
+    let socket = std::env::var("WAYLAND_SOCKET").ok().and_then(|fd| fd.parse::<i32>().ok());
+    if let Some(fd) = socket {
+        // SAFETY: only sets a flag on a descriptor; a bad one just fails.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("error,jelly_shell=warn,wgpu_hal=off"),
     )

@@ -396,6 +396,12 @@ impl Jelly {
             if let ChannelEvent::Msg(how) = event {
                 warn!("{PROGRAM} ended: {}", how.unwrap_or_else(|error| error.to_string()));
                 jelly.shell_pid = None;
+                // Whatever still holds its socket, its surfaces go with it:
+                // a dead shell's pill must never stay on the bar.
+                if let Some(client) = jelly.shell_client.take() {
+                    let reason = smithay::reexports::wayland_server::backend::DisconnectReason::ConnectionClosed;
+                    jelly.dh.backend_handle().kill_client(client.id(), reason);
+                }
                 jelly.start_shell();
             }
         });
@@ -409,7 +415,7 @@ impl Jelly {
     fn run_shell(&mut self, program: &PathBuf) -> Result<Child, Box<dyn std::error::Error>> {
         let (ours, its) = UnixStream::pair()?;
         let data = ClientState { shell: true, ..ClientState::default() };
-        self.dh.insert_client(ours, Arc::new(data))?;
+        self.shell_client = Some(self.dh.insert_client(ours, Arc::new(data))?);
         let mut command = Command::new(program);
         self.give_env(&mut command);
         use std::os::fd::AsRawFd;
@@ -531,6 +537,7 @@ impl Jelly {
                     let [px, py] = place.center();
                     let [mx, my] = middle.center();
                     let centred = (px - mx).abs() < 60.0 && (py - my).abs() < 200.0;
+                    let was_open = island.panel.shown() && !island.panel.going();
                     if !island.panel.shown() {
                         island.from_centre = down && centred;
                         let (from, radius) = source(centred);
@@ -547,7 +554,14 @@ impl Jelly {
                         }
                     }
                     island.from_centre &= centred && down;
+                    // Switching panels or pages: the glass is at once where
+                    // the new one is, never morphing from one into the other.
+                    let switched = was_open && island.panel.place() != place;
                     island.panel.set(Some(place), PANEL_RADIUS, jelly);
+                    if switched {
+                        island.panel.settle();
+                        island.knob_panes.clear();
+                    }
                 }
                 None => {
                     let (to, radius) = source(island.from_centre);

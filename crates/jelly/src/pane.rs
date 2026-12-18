@@ -83,6 +83,11 @@ impl Pane {
         self.going = false;
     }
 
+    /// On its way back home.
+    pub fn going(&self) -> bool {
+        self.going
+    }
+
     /// Flows back into `home` like a drop, and is gone once there.
     pub fn swallow(&mut self, home: Rect, radius: f32) {
         if self.shown() && !self.going {
