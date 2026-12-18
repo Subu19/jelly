@@ -168,11 +168,15 @@ fn run(seconds: u32, args: &[&str], input: Option<&str>) -> Result<String, Strin
     }
 }
 
-/// Asks both services what there is. Takes a moment: call it off the UI.
-pub fn load() -> Radios {
+/// Asks both services what there is. With `scan`, Wi-Fi looks around
+/// again first, which takes seconds; without, it says what it saw last.
+/// Call it off the UI.
+pub fn load(scan: bool) -> Radios {
     let wifi = run(5, &["nmcli", "radio", "wifi"], None).ok().map(|state| {
         let on = state.trim() == "enabled";
-        let list = &["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"];
+        let rescan = if scan { "yes" } else { "no" };
+        let fields = "IN-USE,SSID,SIGNAL,SECURITY";
+        let list = &["nmcli", "-t", "-f", fields, "dev", "wifi", "list", "--rescan", rescan];
         let list = if on { run(12, list, None).unwrap_or_default() } else { String::new() };
         let saved = run(5, &["nmcli", "-t", "-f", "NAME,TYPE", "con", "show"], None);
         Wifi { on, networks: networks(&list, &saved.unwrap_or_default()) }
@@ -228,7 +232,11 @@ pub fn work(job: &Job) -> Result<(), String> {
 
 /// Loads them in the background and tells the model.
 pub fn refresh(tell: crate::link::Teller) {
-    std::thread::spawn(move || tell.unbounded_send(crate::link::News::Radio(load())));
+    std::thread::spawn(move || {
+        // What is known shows at once; a fresh look around follows.
+        let _ = tell.unbounded_send(crate::link::News::Radio(load(false)));
+        tell.unbounded_send(crate::link::News::Radio(load(true)))
+    });
 }
 
 /// Does the job in the background, then loads them again.
@@ -238,7 +246,7 @@ pub fn start(job: Job, tell: crate::link::Teller) {
         if let Some(trouble) = &trouble {
             log::warn!("{job:?}: {trouble}");
         }
-        tell.unbounded_send(crate::link::News::Radio(Radios { trouble, ..load() }))
+        tell.unbounded_send(crate::link::News::Radio(Radios { trouble, ..load(false) }))
     });
 }
 

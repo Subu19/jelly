@@ -807,7 +807,11 @@ fn main() {
     let _portal = portal::serve(requests.clone());
     std::thread::spawn({
         let tell = tell.clone();
-        move || tell.unbounded_send(News::Apps(apps::load()))
+        move || {
+            // Ready before a panel asks, so it never waits on a cold start.
+            radio::refresh(tell.clone());
+            tell.unbounded_send(News::Apps(apps::load()))
+        }
     });
     let used = used_path().and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
