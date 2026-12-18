@@ -20,6 +20,7 @@ use std::{
 use chrono::{DateTime, Datelike, Local};
 use gpui::SharedString;
 
+use super::pick::{Ask, Filter};
 use crate::fileops::trash::TrashItem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -622,6 +623,8 @@ pub struct Job {
     rev: bool,
     hidden: bool,
     filter: String,
+    /// A file chooser's filter: only files it lets through show.
+    only: Option<Arc<Filter>>,
     /// The name to choose once done.
     keep: Option<String>,
 }
@@ -648,10 +651,13 @@ impl Job {
                 Ok(Arc::new(trashed(&crate::fileops::trash::list(&crate::fileops::World::real()))))
             }
         };
-        let order = entries.as_ref().map_or_else(
+        let mut order = entries.as_ref().map_or_else(
             |_| Vec::new(),
             |e| arrange(e, self.sort, self.rev, self.hidden, &self.filter),
         );
+        if let (Some(only), Ok(entries)) = (&self.only, &entries) {
+            order.retain(|&i| entries[i].dir || only.lets(&entries[i].name));
+        }
         Done { asked: self.asked, entries, order, keep: self.keep }
     }
 }
@@ -793,6 +799,8 @@ pub struct Folder {
     pub rev: bool,
     pub hidden: bool,
     pub filter: String,
+    /// A file chooser's filter: only files it lets through show.
+    pub only: Option<Arc<Filter>>,
     asked: u64,
     /// A read is on its way.
     pub reading: bool,
@@ -817,6 +825,7 @@ impl Folder {
             rev: false,
             hidden: false,
             filter: String::new(),
+            only: None,
             asked: 0,
             reading: false,
             trouble: None,
@@ -840,6 +849,7 @@ impl Folder {
             rev: self.rev,
             hidden: self.hidden,
             filter: self.filter.clone(),
+            only: self.only.clone(),
             keep,
         }
     }
@@ -955,26 +965,13 @@ impl Folder {
     }
 }
 
-/// What the window is for. A file chooser is the same window, asked with
-/// a title, filters and buttons; only browsing is built so far.
+/// What the window is for: browsing, or answering an app that asked for
+/// a file (see `pick`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Mode {
     #[default]
     Browse,
-    #[allow(dead_code)] // The file chooser portal will ask for it.
-    Pick(Pick),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // The file chooser portal will fill it in.
-pub struct Pick {
-    pub title: String,
-    /// A name and the patterns it lets through, such as `Images`, `*.png`.
-    pub filters: Vec<(String, Vec<String>)>,
-    pub multiple: bool,
-    pub folders: bool,
-    /// Saving: the name field, filled with this.
-    pub save: Option<String>,
+    Pick(Box<Ask>),
 }
 
 pub fn count_text(count: usize) -> String {
@@ -1237,6 +1234,32 @@ pub mod tests {
         assert!(folder.done(fast.run()));
         assert!(!folder.done(slow.run()), "the slow one came last, and is not shown");
         assert_eq!(folder.entry().unwrap().name, "f.txt");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_chooser_shows_folders_and_only_the_files_its_filter_lets_through() {
+        let dir = scratch("only");
+        std::fs::create_dir_all(dir.join("Holiday")).unwrap();
+        for name in ["sea.PNG", "notes.txt", "cat.jpg"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        let mut folder = Folder::new(dir.clone());
+        let pictures = Filter::globs("Pictures", &["*.png", "*.jpg"]);
+        folder.only = Some(Arc::new(pictures));
+        let read = folder.go(dir.clone(), None);
+        assert!(folder.done(read.run()));
+        assert_eq!(names(&folder.entries, &folder.order), ["Holiday", "cat.jpg", "sea.PNG"]);
+        // Another filter chosen: the same entries, sorted and filtered again.
+        folder.only = Some(Arc::new(Filter::globs("Text", &["*.txt"])));
+        let again = folder.rearrange();
+        assert!(folder.done(again.run()));
+        assert_eq!(names(&folder.entries, &folder.order), ["Holiday", "notes.txt"]);
+        // Choosing a folder: no file at all.
+        folder.only = Some(Arc::new(Filter::folders()));
+        let again = folder.rearrange();
+        assert!(folder.done(again.run()));
+        assert_eq!(names(&folder.entries, &folder.order), ["Holiday"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

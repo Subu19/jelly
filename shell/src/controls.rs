@@ -31,11 +31,16 @@ use crate::{
     pages::{self, Act, Detail, Do, Line, Pick, Slide, Tail, Typing, World},
     radio::{Answer, Field, Job, Question, Scan},
     settings::{self, Doc},
-    theme::{color, icon, icons, ink, lit, pressed, quiet},
+    theme::{
+        BODY, CAPTION, CARD_RADIUS, DISPLAY, HEADLINE, ICON, ICON_LARGE, ICON_SMALL, LABEL,
+        LIST_INSET, PANE_RADIUS, PANEL_INSET, PANEL_ROW_RADIUS, ROW_RADIUS, S1, S2, S3, TITLE,
+        WINDOW_INSET, chosen, color, focus_ring, icon, icons, ink, lit, nested, pane, pressed,
+        quiet, rule, smoke, well,
+    },
     walls,
 };
 
-const PAD: f32 = 14.0;
+const PAD: f32 = PANEL_INSET;
 /// The Settings window: a window of its own, which floats, tiles and closes
 /// like any other.
 pub const APP_ID: &str = "jelly-settings";
@@ -462,22 +467,37 @@ impl ControlView {
         .detach();
     }
 
-    /// A picture typed: a folder joins the ones looked in.
-    fn use_path(&mut self, typed: &str, cx: &mut Context<Self>) {
-        let path = walls::expand(typed.trim());
-        if path.is_dir() {
-            if !self.folders.contains(&path) {
-                self.folders.push(path);
-            }
-            self.typing = None;
-            self.note = None;
-            return self.find_walls(cx);
-        }
-        if !path.is_file() || !walls::is_picture(&path) {
+    /// "Choose a picture…": Files, as a chooser of pictures, starting in
+    /// the folder of the wallpaper in use.
+    fn choose_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let now = match &self.doc {
+            Some(Ok(doc)) => doc.wallpaper().and_then(|p| Some(PathBuf::from(p).parent()?.into())),
+            _ => None,
+        };
+        let start = now.or_else(|| self.folders.iter().find(|f| f.is_dir()).cloned());
+        let (answer, picked) = futures::channel::oneshot::channel();
+        let ask = crate::files::pick::Ask::picture(start);
+        self.model.update(cx, |model, cx| model.pick(ask, answer, cx));
+        cx.spawn(async move |view, cx| {
+            let Ok(Some(picked)) = picked.await else { return };
+            let Some(path) = picked.paths.into_iter().next() else { return };
+            let _ = view.update(cx, |view, cx| view.use_picture(path, cx));
+        })
+        .detach();
+    }
+
+    /// A picture chosen: it is the wallpaper, and its folder joins the
+    /// ones looked in, so its neighbours show to choose from too.
+    fn use_picture(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        // A path typed in Files with Ctrl+L can be anything.
+        if !walls::is_picture(&path) {
             self.note = Some(format!("not a picture Jelly can show: {}", path.display()));
             return cx.notify();
         }
-        self.typing = None;
+        if let Some(folder) = path.parent().filter(|f| !self.folders.iter().any(|k| k == f)) {
+            self.folders.push(folder.to_path_buf());
+        }
+        self.note = None;
         self.save(|doc| doc.set_wallpaper(Some(&path)), cx);
         // Its small copy, from wherever it is.
         self.find_walls(cx);
@@ -759,6 +779,7 @@ impl ControlView {
                     model.hear(News::Flash(flash), cx);
                 });
             }
+            Act::Wallpaper => self.choose_wallpaper(cx),
             Act::Type(kind) => {
                 let now = match (&self.doc, kind) {
                     (Some(Ok(doc)), Typing::Command(key)) => doc.command(key).to_string(),
@@ -1194,7 +1215,6 @@ impl ControlView {
         if let Some((kind, mut typed)) = self.typing.clone() {
             match (key, kind) {
                 ("escape", _) => (self.typing, self.note) = (None, None),
-                ("enter" | "return", Typing::Path) => return self.use_path(&typed, cx),
                 ("enter" | "return", Typing::Layout) => {
                     let first =
                         pages::find_layouts(&self.layouts, &typed).first().map(|l| l.0.clone());
@@ -1214,7 +1234,6 @@ impl ControlView {
                         self.typing = None;
                     }
                 }
-                ("tab", Typing::Path) => self.typing = Some((kind, walls::complete(&typed))),
                 ("backspace", _) => {
                     typed.pop();
                     self.typing = Some((kind, typed));
@@ -1376,20 +1395,16 @@ impl ControlView {
         accent: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ring = |el: gpui::Div, on: bool| {
-            el.border_2().border_color(if on {
-                accent.opacity(0.9)
-            } else {
-                gpui::transparent_black()
-            })
-        };
+        let ring = |el: gpui::Div, on: bool| focus_ring(el, on, accent);
+        // Rows sit 4 px inside a window's card, 12 px inside a panel's glass.
+        let row_radius = if self.window { ROW_RADIUS } else { PANEL_ROW_RADIUS };
         match line {
             Line::Head { title, value, switch } => {
-                let mut right = div().flex().items_center().gap(px(10.0));
+                let mut right = div().flex().items_center().gap(px(S3));
                 if let Some(value) = value {
                     right = right.child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(LABEL))
                             .text_color(quiet())
                             .child(SharedString::from(value.clone())),
                     );
@@ -1420,8 +1435,8 @@ impl ControlView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(6.0))
-                    .text_size(px(16.0))
+                    .px(px(S3))
+                    .text_size(px(HEADLINE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(SharedString::from(title.clone()))
                     .child(right)
@@ -1439,7 +1454,7 @@ impl ControlView {
                         w.child(
                             div()
                                 .truncate()
-                                .text_size(px(12.0))
+                                .text_size(px(CAPTION))
                                 .text_color(quiet())
                                 .child(SharedString::from(about.clone())),
                         )
@@ -1452,13 +1467,13 @@ impl ControlView {
                         .my(px(1.0))
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
-                        .px(px(10.0))
-                        .rounded_full()
-                        .when_some(*picture, |row, picture| row.child(icon(picture, 18.0, quiet())))
+                        .gap(px(S3))
+                        .px(px(S3))
+                        .rounded(px(row_radius))
+                        .when_some(*picture, |row, picture| row.child(icon(picture, ICON, quiet())))
                         .child(words)
                         .child(tail)
-                        .when(focus.is_some(), |row| row.bg(accent.opacity(0.22)))
+                        .when(focus.is_some(), |row| row.bg(chosen(accent)))
                         .when(clickable, |row| {
                             row.hover(|row| row.bg(lit()))
                                 .active(|row| row.bg(pressed()))
@@ -1473,9 +1488,10 @@ impl ControlView {
                 .h(px(height(line)))
                 .flex()
                 .items_end()
-                .pb(px(4.0))
-                .px(px(6.0))
-                .text_size(px(12.5))
+                .pb(px(S1))
+                .px(px(S3))
+                .text_size(px(CAPTION))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(quiet())
                 .child(SharedString::from(text.clone()))
                 .into_any_element(),
@@ -1494,9 +1510,9 @@ impl ControlView {
                     .right_0()
                     .top(px(11.0))
                     .h(px(6.0))
-                    .rounded(px(3.0))
+                    .rounded_full()
                     .bg(gpui::white().opacity(0.16))
-                    .child(div().h_full().w(gpui::relative(level)).rounded(px(3.0)).bg(accent));
+                    .child(div().h_full().w(gpui::relative(level)).rounded_full().bg(accent));
                 let bar = div()
                     .id(("slider", at))
                     .relative()
@@ -1546,12 +1562,12 @@ impl ControlView {
                         .h(px(height(line)))
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
-                        .px(px(6.0))
-                        .rounded(px(17.0)),
+                        .gap(px(S3))
+                        .px(px(S3 - 2.0))
+                        .rounded(px(row_radius)),
                     focus.is_some(),
                 )
-                .child(icon(picture, 18.0, quiet()))
+                .child(icon(picture, ICON, quiet()))
                 .child(div().flex_1().child(bar))
                 .into_any_element()
             }
@@ -1563,13 +1579,8 @@ impl ControlView {
                     let part = w / n;
                     [x + now * part + 3.0, y + 3.0, part - 6.0, h - 6.0, CLEAR]
                 });
-                let mut seg = div()
-                    .relative()
-                    .h(px(36.0))
-                    .flex()
-                    .rounded_full()
-                    .bg(gpui::white().opacity(0.12))
-                    .child(mark);
+                let mut seg =
+                    div().relative().h(px(36.0)).flex().rounded_full().bg(well()).child(mark);
                 for (i, option) in options.iter().enumerate() {
                     let to = match &line {
                         Line::Choice { to, .. } => to.clone(),
@@ -1583,7 +1594,7 @@ impl ControlView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(13.0))
+                            .text_size(px(LABEL))
                             .text_color(if i == *chosen { ink() } else { quiet() })
                             .cursor_pointer()
                             // Exactly where the chosen one's glass lies.
@@ -1607,21 +1618,22 @@ impl ControlView {
                     );
                 }
                 ring(
-                    div().h(px(height(line))).flex().items_center().p(px(2.0)).rounded(px(15.0)),
+                    // Round all the way, as the capsule in it.
+                    div().h(px(height(line))).flex().items_center().p(px(2.0)).rounded_full(),
                     focus.is_some(),
                 )
                 .child(div().flex_1().child(seg))
                 .into_any_element()
             }
             Line::Swatches { colors, chosen } => {
-                let mut row = div().flex().gap(px(10.0)).items_center();
+                let mut row = div().flex().gap(px(S3)).items_center();
                 for (i, rgb) in colors.iter().enumerate() {
                     let here = Some(i) == *chosen;
                     row = row.child(
                         div()
                             .id(("swatch", i))
                             .size(px(26.0))
-                            .rounded(px(13.0))
+                            .rounded_full()
                             .bg(color(*rgb))
                             .border_2()
                             .border_color(if here { ink() } else { gpui::transparent_black() })
@@ -1634,7 +1646,12 @@ impl ControlView {
                     );
                 }
                 ring(
-                    div().h(px(height(line))).flex().items_center().px(px(6.0)).rounded(px(14.0)),
+                    div()
+                        .h(px(height(line)))
+                        .flex()
+                        .items_center()
+                        .px(px(S3 - 2.0))
+                        .rounded(px(row_radius)),
                     focus.is_some(),
                 )
                 .child(row)
@@ -1644,24 +1661,24 @@ impl ControlView {
                 .h(px(height(line)))
                 .flex()
                 .items_end()
-                .gap(px(12.0))
-                .px(px(6.0))
-                .pb(px(10.0))
+                .gap(px(S3))
+                .px(px(S3))
+                .pb(px(S3))
                 .child(
                     div()
-                        .text_size(px(38.0))
+                        .text_size(px(DISPLAY))
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(SharedString::from(text.clone())),
                 )
                 .child(
-                    div().pb(px(6.0)).text_color(quiet()).child(SharedString::from(about.clone())),
+                    div().pb(px(S2)).text_color(quiet()).child(SharedString::from(about.clone())),
                 )
                 .into_any_element(),
             Line::Note(text) => div()
                 .h(px(height(line)))
                 .flex()
                 .items_center()
-                .px(px(10.0))
+                .px(px(S3))
                 .text_color(quiet())
                 .child(SharedString::from(text.clone()))
                 .into_any_element(),
@@ -1669,12 +1686,12 @@ impl ControlView {
                 .h(px(height(line)))
                 .flex()
                 .items_center()
-                .px(px(4.0))
-                .child(div().h(px(1.0)).flex_1().bg(gpui::white().opacity(0.12)))
+                .px(px(S3))
+                .child(div().h(px(1.0)).flex_1().bg(rule()))
                 .into_any_element(),
             Line::Buttons(buttons) => {
                 let mut row =
-                    div().h(px(height(line))).flex().items_center().justify_between().px(px(2.0));
+                    div().h(px(height(line))).flex().items_center().justify_between().px(px(S1));
                 for (part, (picture, words, _)) in buttons.iter().enumerate() {
                     let here = focus == Some(part);
                     let kind = match () {
@@ -1691,27 +1708,27 @@ impl ControlView {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(px(S1))
                             .cursor_pointer()
                             .child(
                                 // A drop of clear glass, which swells under a press.
                                 div()
                                     .relative()
                                     .size(px(44.0))
-                                    .rounded(px(22.0))
+                                    .rounded_full()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when(here, |b| b.bg(accent.opacity(0.4)))
+                                    .when(here, |b| b.bg(chosen(accent)))
                                     .child(spot(&self.knobs, (at, part), move |b| {
                                         let (x, y, w, h) = edges(b);
                                         [x, y, w, h, kind]
                                     }))
-                                    .child(icon(picture, 20.0, ink())),
+                                    .child(icon(picture, ICON_LARGE, ink())),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(CAPTION))
                                     .text_color(if here { ink() } else { quiet() })
                                     .child(*words),
                             )
@@ -1730,7 +1747,7 @@ impl ControlView {
                 row.into_any_element()
             }
             Line::Pictures { pictures, chosen } => {
-                let mut grid = div().flex().flex_wrap().gap(px(10.0)).p(px(6.0));
+                let mut grid = div().flex().flex_wrap().gap(px(S3)).p(px(S2));
                 for (i, picture) in pictures.iter().enumerate() {
                     let here = Some(i) == *chosen;
                     let thumbs = &self.model.read(cx).thumbs;
@@ -1742,9 +1759,10 @@ impl ControlView {
                             .map_or(String::new(), |n| n.to_string_lossy().into_owned())
                             .into(),
                     };
+                    // Inside the chosen ring and its gap.
                     let tile = div()
                         .size_full()
-                        .rounded(px(10.0))
+                        .rounded(px(nested(CARD_RADIUS, 4.0)))
                         .overflow_hidden()
                         .flex()
                         .items_center()
@@ -1764,13 +1782,13 @@ impl ControlView {
                             .w(px(TILE.0))
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(S1))
                             .cursor_pointer()
                             .child(
                                 div()
                                     .h(px(TILE.1))
                                     .p(px(2.0))
-                                    .rounded(px(12.0))
+                                    .rounded(px(CARD_RADIUS))
                                     .border_2()
                                     .border_color(match here {
                                         true => accent,
@@ -1782,7 +1800,8 @@ impl ControlView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.5))
+                                    .px(px(S1))
+                                    .text_size(px(CAPTION))
                                     .text_color(if here { ink() } else { quiet() })
                                     .child(name),
                             )
@@ -1797,7 +1816,7 @@ impl ControlView {
                             })),
                     );
                 }
-                ring(div().rounded(px(14.0)), focus.is_some()).child(grid).into_any_element()
+                ring(div().rounded(px(row_radius)), focus.is_some()).child(grid).into_any_element()
             }
             Line::Arrange { tiles, chosen } => {
                 let carry = self.carry;
@@ -1812,7 +1831,7 @@ impl ControlView {
                 let mut area = div()
                     .relative()
                     .h(px(ARRANGE_H))
-                    .rounded(px(18.0))
+                    .rounded(px(CARD_RADIUS))
                     .bg(gpui::white().opacity(0.04))
                     .child(
                         canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {})
@@ -1835,7 +1854,7 @@ impl ControlView {
                             .top(px(frame.y + y + 2.0))
                             .w(px((w - 4.0).max(8.0)))
                             .h(px((h - 4.0).max(8.0)))
-                            .rounded(px(12.0))
+                            .rounded(px(nested(CARD_RADIUS, 4.0)))
                             // Frosted glass, the chosen one in the accent.
                             .bg(if here {
                                 accent.opacity(0.32)
@@ -1854,12 +1873,12 @@ impl ControlView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(px(LABEL))
                                     .child(SharedString::from(tile.label.clone())),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(CAPTION))
                                     .text_color(quiet())
                                     .child(SharedString::from(marks.join(" · "))),
                             )
@@ -1871,16 +1890,14 @@ impl ControlView {
                             ),
                     );
                 }
-                ring(div().rounded(px(20.0)).p(px(2.0)), focus.is_some())
+                // Around the canvas: its corners, its gap and the ring.
+                ring(div().rounded(px(CARD_RADIUS + 4.0)).p(px(2.0)), focus.is_some())
                     .child(area)
                     .into_any_element()
             }
             Line::Field(kind, typed) => {
                 let empty = typed.is_empty();
                 let (hint, keys) = match kind {
-                    Typing::Path => {
-                        ("~/Pictures/sea.jpg, or a folder", "Tab completes · Enter uses it · Esc")
-                    }
                     Typing::Layout => ("German, fr, Japanese…", "Enter adds the first · Esc"),
                     Typing::Command(_) => ("a command", "Enter keeps it · Esc"),
                     Typing::Zone => ("a city or region", "Enter takes the first · Esc"),
@@ -1894,10 +1911,10 @@ impl ControlView {
                     .my(px(2.0))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .rounded(px(12.0))
-                    .bg(gpui::white().opacity(0.1))
+                    .gap(px(S2))
+                    .px(px(S3))
+                    .rounded(px(row_radius))
+                    .bg(well())
                     .border_1()
                     .border_color(accent)
                     .child(
@@ -1907,7 +1924,7 @@ impl ControlView {
                             .text_color(if empty { quiet() } else { ink() })
                             .child(words),
                     )
-                    .child(div().text_size(px(12.0)).text_color(quiet()).child(keys))
+                    .child(div().text_size(px(CAPTION)).text_color(quiet()).child(keys))
                     .into_any_element()
             }
             Line::Ask { prompt, field } => self.question(at, line, prompt, *field, accent, cx),
@@ -1917,9 +1934,9 @@ impl ControlView {
     fn tail(&self, at: usize, tail: &Tail, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
         match tail {
             Tail::None => div().into_any_element(),
-            Tail::Check => icon(crate::theme::icons::CHECK, 16.0, accent).into_any_element(),
+            Tail::Check => icon(crate::theme::icons::CHECK, ICON_SMALL, accent).into_any_element(),
             Tail::Text(text) => div()
-                .text_size(px(12.5))
+                .text_size(px(LABEL))
                 .text_color(quiet())
                 .child(SharedString::from(text.clone()))
                 .into_any_element(),
@@ -1939,7 +1956,7 @@ impl ControlView {
                 let more = more.clone();
                 let button = div()
                     .id(("more", at))
-                    .size(px(26.0))
+                    .size(px(28.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1957,7 +1974,7 @@ impl ControlView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(S2))
                     .child(self.tail(at, inner, accent, cx))
                     .child(button)
                     .into_any_element()
@@ -1977,13 +1994,13 @@ impl ControlView {
     ) -> AnyElement {
         div()
             .id(("ask", id))
-            .px(px(12.0))
+            .px(px(S3))
             .h(px(28.0))
             .flex()
             .items_center()
             .rounded_full()
-            .text_size(px(13.0))
-            .bg(if strong { accent.opacity(0.55) } else { gpui::white().opacity(0.1) })
+            .text_size(px(LABEL))
+            .bg(if strong { accent.opacity(0.55) } else { well() })
             .cursor_pointer()
             .hover(|b| b.bg(lit()))
             .active(|b| b.bg(pressed()))
@@ -2005,7 +2022,7 @@ impl ControlView {
         accent: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut buttons = div().flex().items_center().gap(px(6.0));
+        let mut buttons = div().flex().items_center().gap(px(S2));
         let mut entry = None;
         match field {
             Field::Text { secret } => {
@@ -2018,12 +2035,12 @@ impl ControlView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .h(px(30.0))
+                        .h(px(28.0))
                         .flex()
                         .items_center()
-                        .px(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(gpui::white().opacity(0.08))
+                        .px(px(S3))
+                        .rounded_full()
+                        .bg(well())
                         .border_1()
                         .border_color(accent)
                         .truncate()
@@ -2056,21 +2073,21 @@ impl ControlView {
             buttons.child(self.pill(at * 4 + 2, cancel, false, accent, cx, |view, cx| {
                 view.reply(Answer::No, cx)
             }));
-        let row = div().flex().items_center().gap(px(8.0)).children(entry).child(buttons);
+        let row = div().flex().items_center().gap(px(S2)).children(entry).child(buttons);
         div()
             .h(px(height(line) - 4.0))
             .my(px(2.0))
             .flex()
             .flex_col()
             .justify_center()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .rounded(px(16.0))
-            .bg(gpui::white().opacity(0.08))
+            .gap(px(S2))
+            .px(px(S3))
+            .rounded(px(if self.window { ROW_RADIUS } else { PANEL_ROW_RADIUS }))
+            .bg(pane())
             .child(
                 div()
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .text_color(ink())
                     .child(SharedString::from(prompt.to_string())),
             )
@@ -2102,16 +2119,16 @@ impl ControlView {
         // Not a field to click into: typing anywhere goes here.
         let find = div()
             .h(px(NAV_STEP - 2.0))
-            .mb(px(6.0))
+            .mb(px(S2))
             .flex()
             .items_center()
-            .gap(px(10.0))
-            .px(px(12.0))
-            .rounded(px(19.0))
-            .bg(gpui::white().opacity(0.08))
+            .gap(px(S3))
+            .px(px(S3))
+            .rounded(px(ROW_RADIUS))
+            .bg(well())
             .border_1()
             .border_color(if searching { accent.opacity(0.9) } else { gpui::transparent_black() })
-            .child(icon(icons::FIND, 16.0, quiet()))
+            .child(icon(icons::FIND, ICON, quiet()))
             .child(
                 div().truncate().text_color(if searching { ink() } else { quiet() }).child(words),
             );
@@ -2121,31 +2138,29 @@ impl ControlView {
             .flex_none()
             .flex()
             .flex_col()
-            .p(px(8.0))
+            .p(px(LIST_INSET))
             .gap(px(2.0))
-            .rounded(px(26.0))
-            .bg(gpui::white().opacity(0.06))
+            .rounded(px(PANE_RADIUS))
+            .bg(pane())
             .child(find);
         for (i, (picture, name, _)) in pages::PAGES.iter().enumerate() {
             let here = i == page && !searching;
             let ringed = here && self.side && self.keyed;
-            let row = div()
+            let row = focus_ring(div(), ringed, accent)
                 .id(("page", i))
                 .relative()
                 .h(px(NAV_STEP - 2.0))
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .px(px(12.0))
-                .rounded(px(19.0))
+                .gap(px(S3))
+                .px(px(S3 - 2.0))
+                .rounded(px(ROW_RADIUS))
                 .cursor_pointer()
-                .border_2()
-                .border_color(if ringed { accent.opacity(0.9) } else { gpui::transparent_black() })
-                .when(here, |row| row.bg(accent.opacity(0.22)))
+                .when(here, |row| row.bg(chosen(accent)))
                 .when(!here, |row| {
                     row.hover(|b| b.bg(lit()).text_color(ink())).active(|b| b.bg(pressed()))
                 })
-                .child(icon(picture, 18.0, if here { ink() } else { quiet() }))
+                .child(icon(picture, ICON, if here { ink() } else { quiet() }))
                 .child(SharedString::from(*name))
                 .text_color(if here { ink() } else { quiet() })
                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -2185,12 +2200,12 @@ fn toggle(
         .flex_none()
         .w(px(48.0))
         .h(px(28.0))
-        .rounded(px(14.0))
+        .rounded_full()
         // See-through, so the glass knob has something to bend and shows
         // its rim even on a light accent.
-        .bg(if on { accent.opacity(0.5) } else { gpui::white().opacity(0.1) })
+        .bg(if on { accent.opacity(0.5) } else { well() })
         .border_1()
-        .border_color(if focused { ink() } else { gpui::white().opacity(0.14) })
+        .border_color(if focused { accent } else { gpui::white().opacity(0.14) })
         .cursor_pointer()
         .hover(|b| b.border_color(gpui::white().opacity(0.4)))
         .active(|b| b.border_color(ink()))
@@ -2272,8 +2287,8 @@ fn bars(n: u8, lock: bool) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .when(lock, |d| d.child(icon(crate::theme::icons::LOCK, 14.0, quiet())))
+        .gap(px(S2))
+        .when(lock, |d| d.child(icon(crate::theme::icons::LOCK, ICON_SMALL, quiet())))
         .child(row)
 }
 
@@ -2333,7 +2348,7 @@ impl Render for ControlView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::let_go))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::let_go))
             .size_full()
-            .text_size(px(14.5))
+            .text_size(px(BODY))
             .text_color(ink());
         if self.panel != Panel::Settings {
             // The inner column keeps every row its height; the outer one scrolls.
@@ -2360,32 +2375,42 @@ impl Render for ControlView {
             .flex_1()
             .flex()
             .flex_col()
-            .p(px(20.0))
-            .rounded(px(26.0))
-            .bg(gpui::white().opacity(0.06))
+            // Rows 4 px from its edges, so their corners follow its own.
+            .px(px(LIST_INSET))
+            .py(px(S3))
+            .rounded(px(PANE_RADIUS))
+            .bg(pane())
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(div().text_size(px(26.0)).font_weight(gpui::FontWeight::BOLD).child(name))
-            .child(div().pb(px(12.0)).text_color(quiet()).child(sub))
+            .child(
+                div()
+                    .px(px(S3))
+                    .text_size(px(TITLE))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(name),
+            )
+            .child(div().px(px(S3)).pb(px(S3)).text_color(quiet()).child(sub))
             // Each line keeps its height; the card scrolls.
             .children(body.into_iter().map(|line| div().flex_none().child(line)));
         root.relative()
             .flex()
             .flex_col()
-            .p(px(PAD))
-            .gap(px(8.0))
+            .p(px(WINDOW_INSET))
+            .gap(px(WINDOW_INSET))
             // Smoke over the glass, as in Files, so words read on any wallpaper.
-            .bg(gpui::Hsla::from(gpui::rgb(0x0f1113)).opacity(0.5))
+            .bg(smoke())
             .child(
                 div()
                     .flex_1()
                     .flex()
-                    .gap(px(16.0))
+                    .gap(px(WINDOW_INSET))
                     .min_h_0()
                     .child(self.nav(accent, cx))
                     .child(card),
             )
-            .child(div().px(px(8.0)).text_size(px(12.0)).text_color(quiet()).child(hint))
+            .child(
+                div().px(px(S3)).pb(px(S1)).text_size(px(CAPTION)).text_color(quiet()).child(hint),
+            )
             .child(flush)
     }
 }
@@ -2452,8 +2477,8 @@ mod tests {
             })
             .collect();
         assert_eq!(size(Panel::Wifi, &rows).1, 620.0);
-        assert_eq!(size(Panel::Wifi, &rows[..3]).1, 148.0);
-        let shown = 592.0;
+        assert_eq!(size(Panel::Wifi, &rows[..3]).1, 144.0);
+        let shown = 596.0;
         assert_eq!(span(&rows, 2), (80.0, 120.0));
         assert_eq!(follow(0.0, span(&rows, 2), shown), 0.0, "in sight: still");
         assert_eq!(

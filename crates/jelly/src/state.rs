@@ -318,6 +318,10 @@ pub struct Jelly {
     pub lock: Option<Lock>,
     pub picking: Option<Picking>,
     pub captures: Vec<Capture>,
+    /// Screens shared through PipeWire, and the connection to it once there
+    /// was one.
+    pub casts: Vec<crate::cast::Cast>,
+    pub pipewire: Option<crate::cast::PipeWire>,
     pub render_node: Option<DrmNode>,
     /// A menu has the keyboard and the pointer.
     pub menu_open: bool,
@@ -331,6 +335,8 @@ pub struct Jelly {
     pub idle_timer: Option<RegistrationToken>,
     /// What asks to keep the screens on.
     pub awake: Vec<WlSurface>,
+    /// What the shell says keeps them on, and when it said so.
+    pub shell_holds: (Vec<String>, Instant),
     pub wall: Wall,
     /// Identify the workspaces in the overview to the damage tracker. Number
     /// 0 is the wallpaper itself.
@@ -542,6 +548,8 @@ impl Jelly {
             lock: None,
             picking: None,
             captures: Vec::new(),
+            casts: Vec::new(),
+            pipewire: None,
             render_node: None,
             menu_open: false,
             typed_by: None,
@@ -550,6 +558,7 @@ impl Jelly {
             last_input: Instant::now(),
             idle_timer: None,
             awake: Vec::new(),
+            shell_holds: (Vec::new(), Instant::now()),
             wall: Wall::default(),
             cell_ids: HashMap::new(),
             shaders: None,
@@ -965,6 +974,14 @@ impl Jelly {
             process.env("JELLY_CONFIG", config);
         }
         process.env("XDG_CURRENT_DESKTOP", "jelly").env("XDG_SESSION_TYPE", "wayland");
+        // GTK apps (and Firefox) open files through the portal, so their
+        // Open and Save dialogs are Jelly Files; GTK 4 is asked by GDK_DEBUG.
+        // Chromium and Electron ask the portal by themselves.
+        for (name, value) in [("GTK_USE_PORTAL", "1"), ("GDK_DEBUG", "portals")] {
+            if std::env::var_os(name).is_none() {
+                process.env(name, value);
+            }
+        }
         if let Some(display) = &self.x11_display {
             process.env("DISPLAY", display);
         }

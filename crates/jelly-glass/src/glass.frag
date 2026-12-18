@@ -56,6 +56,9 @@ uniform vec4 u_s[6];
 uniform vec2 u_origin;          // middle of the whole element
 
 const vec2 LIGHT = vec2(-0.5547, -0.8321);
+// The brightest dark glass gets behind white words: about 4.5 : 1 for them,
+// and 3 : 1 for the quieter ones.
+const float LEGIBLE = 0.36;
 
 // The colour a prism rim shows where the outline faces `n`: gold to the top
 // left, rose to the right, blue below.
@@ -305,6 +308,13 @@ vec4 shade(vec2 p) {
     float hi = mix(1.0, FACE_HI, OPACITY);
     float lum = luma(c);
     c = vec3(lo) + c * (hi - lo);
+    // White words must read on any wallpaper: past a knee, dark glass dims
+    // a bright backdrop hard and keeps its hue; a dark one is left alone.
+    float face = luma(c);
+    if (face > LEGIBLE) {
+        float dimmed = LEGIBLE + (face - LEGIBLE) * 0.15;
+        c *= mix(1.0, dimmed / face, DARKNESS * OPACITY);
+    }
     if (u_tint.a > 0.0) {
         // Colored glass keeps its hue but follows the brightness behind it.
         vec3 toned = u_tint.rgb * (0.86 + 0.26 * lum) + vec3(0.05 * lum);

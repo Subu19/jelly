@@ -25,7 +25,7 @@ use zbus::{
 
 use crate::{
     link::{News, Requests, Teller},
-    theme::{icon, icons, ink, quiet},
+    theme::{CAPTION, HEADLINE, ICON_LARGE, LABEL, S3, S4, S6, icon, icons, ink, quiet, well},
 };
 
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
@@ -110,9 +110,11 @@ pub enum Error {
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Success,
-    /// `asked`: whether there was a password to be wrong.
+    /// `asked`: whether there was a password to be wrong; `said`: the last
+    /// thing the system said, like how long the account stays locked.
     Failure {
         asked: bool,
+        said: Option<String>,
     },
     Cancelled,
 }
@@ -196,7 +198,9 @@ fn name_of(uid: u32) -> Option<String> {
 }
 
 /// Asks until the password is right or the dialog goes away. Each try is a
-/// new talk with the helper, as polkit's own agents do it.
+/// new talk with the helper, as polkit's own agents do it, and starts only
+/// once a password was typed: a talk that ends unanswered counts as a wrong
+/// password (pam_faillock), so a dialog put away would lock the account.
 fn authenticate(
     helper: &Path,
     user: &str,
@@ -210,55 +214,73 @@ fn authenticate(
     };
     let (answers, typed) = channel();
     say(Asking::Open { message, user: shown, answers });
-    loop {
-        let talked = UnixStream::connect(helper).and_then(|helper| {
-            converse(helper, user, cookie, &typed, &|note| say(Asking::Note(note)))
-        });
+    // The dialog went away before a password: PAM never hears of it.
+    while let Ok(password) = typed.recv() {
+        let talked = UnixStream::connect(helper)
+            .and_then(|helper| converse(helper, user, cookie, password, &typed, &say));
         match talked {
-            Ok(Outcome::Success) => break say(Asking::Close),
-            Ok(Outcome::Failure { asked: true }) => say(Asking::Note("That was not it".into())),
-            Ok(Outcome::Cancelled) => return Err(Error::Cancelled("dismissed".into())),
-            Ok(Outcome::Failure { asked: false }) | Err(_) => {
+            Ok(Outcome::Success) => {
+                say(Asking::Close);
+                return Ok(());
+            }
+            Ok(Outcome::Failure { asked: true, said }) => {
+                let said = said.map(|said| jelly_core::locked_out(&said).unwrap_or(said));
+                say(Asking::Note(said.unwrap_or_else(|| "That was not it".into())));
+            }
+            Ok(Outcome::Cancelled) => break,
+            Ok(Outcome::Failure { asked: false, .. }) | Err(_) => {
                 say(Asking::Close);
                 log::warn!("polkit's helper could not check a password: {talked:?}");
                 return Err(Error::Failed("the password could not be checked".into()));
             }
         }
     }
-    Ok(())
+    Err(Error::Cancelled("dismissed".into()))
 }
 
 /// One talk with polkit's helper: who and which request, then it asks and
-/// says things, and ends with SUCCESS or FAILURE.
+/// says things, and ends with SUCCESS or FAILURE. The first ask takes the
+/// password already typed: one Enter is one try.
 fn converse(
     helper: UnixStream,
     user: &str,
     cookie: &str,
+    password: Secret,
     typed: &Receiver<Secret>,
-    note: &dyn Fn(String),
+    say: &dyn Fn(Asking),
 ) -> std::io::Result<Outcome> {
     let mut writer = helper.try_clone()?;
     writer.write_all(format!("{user}\n{cookie}\n").as_bytes())?;
-    let mut asked = false;
+    let (mut password, mut asked, mut said) = (Some(password), false, None);
     for line in BufReader::new(helper).lines() {
         let line = compress(&line?);
-        if line.starts_with("PAM_PROMPT_ECHO_OFF ") || line.starts_with("PAM_PROMPT_ECHO_ON ") {
-            // The dialog went away.
-            let Ok(password) = typed.recv() else { return Ok(Outcome::Cancelled) };
-            writer.write_all(&password.0)?;
+        if let Some(prompt) =
+            line.strip_prefix("PAM_PROMPT_ECHO_OFF ").or(line.strip_prefix("PAM_PROMPT_ECHO_ON "))
+        {
+            let answer = match password.take() {
+                Some(password) => password,
+                // Asked once more in the same talk, like for a new password:
+                // the dialog says what, and waits for it.
+                None => {
+                    say(Asking::Note(said.take().unwrap_or_else(|| prompt.to_string())));
+                    let Ok(answer) = typed.recv() else { return Ok(Outcome::Cancelled) };
+                    answer
+                }
+            };
+            writer.write_all(&answer.0)?;
             writer.write_all(b"\n")?;
             asked = true;
         } else if let Some(text) =
             line.strip_prefix("PAM_ERROR_MSG ").or(line.strip_prefix("PAM_TEXT_INFO "))
         {
-            note(text.to_string());
+            said = Some(text.to_string());
         } else if line.starts_with("SUCCESS") {
             return Ok(Outcome::Success);
         } else {
-            return Ok(Outcome::Failure { asked });
+            return Ok(Outcome::Failure { asked, said });
         }
     }
-    Ok(Outcome::Failure { asked })
+    Ok(Outcome::Failure { asked, said })
 }
 
 /// The helper escapes its lines as `g_strescape` does.
@@ -403,22 +425,22 @@ impl Render for AskView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .p(px(22.0))
+            .gap(px(S3))
+            .p(px(S6))
             .text_color(ink())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .text_size(px(17.0))
+                    .gap(px(S3))
+                    .text_size(px(HEADLINE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(icon(icons::LOCK, 20.0, ink()))
+                    .child(icon(icons::LOCK, ICON_LARGE, ink()))
                     .child(SharedString::from(who)),
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .text_color(quiet())
                     .child(SharedString::from(self.message.clone())),
             )
@@ -427,13 +449,13 @@ impl Render for AskView {
                     .h(px(42.0))
                     .flex()
                     .items_center()
-                    .px(px(14.0))
-                    .rounded(px(12.0))
-                    .bg(gpui::white().opacity(0.1))
+                    .px(px(S4))
+                    .rounded_full()
+                    .bg(well())
                     .text_color(if self.count == 0 { quiet() } else { ink() })
                     .child(field),
             )
-            .child(div().text_size(px(12.5)).text_color(quiet()).child(SharedString::from(note)))
+            .child(div().text_size(px(CAPTION)).text_color(quiet()).child(SharedString::from(note)))
     }
 }
 
@@ -514,6 +536,56 @@ mod tests {
         assert!(asked.join().unwrap().is_ok());
         let heard = played.join().unwrap();
         assert_eq!(heard, ["someone", "cookie-1", "someone", "cookie-1"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jelly-polkit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A dialog put away unanswered never reaches PAM: that would count as a
+    /// wrong password, and three lock the account.
+    #[test]
+    fn a_dialog_put_away_never_reaches_pam() {
+        let dir = folder("away");
+        let path = dir.join("helper.socket");
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (tell, mut news) = unbounded();
+        let asked = std::thread::spawn(move || {
+            authenticate(&path, "someone", "cookie-1", "Scan".into(), None, &tell)
+        });
+        let Some(News::Ask(_, Asking::Open { answers, .. })) = block_on(news.next()) else {
+            panic!("no dialog")
+        };
+        drop(answers);
+        assert!(matches!(asked.join().unwrap(), Err(Error::Cancelled(_))));
+        let touched = listener.accept();
+        assert!(touched.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One Enter is one try: a wrong password is never sent again by itself.
+    #[test]
+    fn a_wrong_password_is_one_try() {
+        let dir = folder("once");
+        // A second talk would find no helper, and end as a failure.
+        let (path, played) = helper(&dir, 1);
+        let (tell, mut news) = unbounded();
+        let asked = std::thread::spawn(move || {
+            authenticate(&path, "someone", "cookie-1", "Install".into(), None, &tell)
+        });
+        let Some(News::Ask(_, Asking::Open { answers, .. })) = block_on(news.next()) else {
+            panic!("no dialog")
+        };
+        answers.send(typed("wrong")).unwrap();
+        assert!(matches!(block_on(news.next()), Some(News::Ask(_, Asking::Note(_)))));
+        assert_eq!(played.join().unwrap(), ["someone", "cookie-1"]);
+        drop(answers);
+        assert!(matches!(asked.join().unwrap(), Err(Error::Cancelled(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

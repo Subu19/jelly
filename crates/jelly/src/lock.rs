@@ -292,7 +292,7 @@ impl Jelly {
             lock.checking = false;
             lock.says = match verdict {
                 Ok(Verdict::Right) => return jelly.unlock(),
-                Ok(Verdict::Wrong(why)) => why,
+                Ok(Verdict::Wrong(why)) => jelly_core::locked_out(&why).unwrap_or(why),
                 Err(error) => {
                     warn!("could not check the password: {error}");
                     format!("could not check it: {error}")
@@ -401,12 +401,15 @@ impl Jelly {
 
     /// A film plays, for example. Only counts while it can be seen.
     fn keeps_awake(&self) -> bool {
+        // The shell repeats itself every few seconds while it holds.
+        let told = !self.shell_holds.0.is_empty() && self.shell_holds.1.elapsed() < HELD_FOR;
         self.lock.is_none()
-            && self.awake.iter().any(|surface| {
-                let root = root_of(surface);
-                let seen = |id| self.visible.iter().any(|(_, window)| *window == id);
-                self.windows.iter().any(|win| *win.surface() == root && seen(win.id))
-            })
+            && (told
+                || self.awake.iter().any(|surface| {
+                    let root = root_of(surface);
+                    let seen = |id| self.visible.iter().any(|(_, window)| *window == id);
+                    self.windows.iter().any(|win| *win.surface() == root && seen(win.id))
+                }))
     }
 
     pub fn tell_awake(&mut self) {
@@ -415,6 +418,9 @@ impl Jelly {
         self.idle_state.set_is_inhibited(awake);
     }
 }
+
+/// How long the shell's word counts without being repeated.
+const HELD_FOR: Duration = Duration::from_secs(60);
 
 impl IdleInhibitHandler for Jelly {
     fn inhibit(&mut self, surface: WlSurface) {

@@ -40,7 +40,8 @@ Some packages make it complete:
 | Package | For |
 |---|---|
 | `xwayland-satellite` | apps that only know X11 |
-| `xdg-desktop-portal-wlr`, `xdg-desktop-portal-gtk` | sharing the screen, file dialogs |
+| `xdg-desktop-portal`, `pipewire` | sharing the screen (Jelly is the portal's backend for it) |
+| `xdg-desktop-portal-gtk` | file dialogs |
 | `polkit-kde-agent` | asking for your password when a program needs more rights |
 | `brightnessctl`, `wireplumber` | the brightness and volume keys |
 | `networkmanager`, `bluez` | the Wi-Fi and Bluetooth panels (`bluez-utils` only if the bar is not running) |
@@ -161,6 +162,18 @@ Jelly also answers the desktop portal's screenshot requests, so other tools
 such as Flameshot work too; `dist/flameshot.ini` dresses it in Jelly's
 colours.
 
+## Sharing the screen
+
+Video calls, browsers and recorders (Discord, Firefox, Chromium, OBS) share
+the screen through the desktop portal, and Jelly answers it. A chooser opens
+in the middle with a live picture of every monitor and every window: arrows
+choose, Tab switches between screens and windows, Enter (or a double click)
+shares, Esc cancels. A window is shared whole wherever it is, behind others
+or on another workspace. While anything is shared, a red "Sharing" dot sits
+in the pill; a click on it stops every share. When an app asks to remember
+the choice ("allow restore"), it reconnects later without asking, as long as
+that monitor or an app's window is still there.
+
 ## The island
 
 The pill at the top is alive, like the island of a phone. A new
@@ -246,6 +259,31 @@ name, size or date, Ctrl+C copies the path, Ctrl+T opens a terminal there,
 Delete moves to the trash. Click the path bar to go back up.
 
 yazi is not installed by Jelly (`sudo pacman -S yazi`); the Files window needs nothing.
+
+### Open and Save dialogs
+
+Files is also every app's Open and Save dialog: Jelly answers the desktop
+portal's file chooser (`dist/jelly.portal`, routed by
+`dist/jelly-portals.conf`, both put in place by `./install.sh`). The dialog
+is the same window, floating, with its sidebar, Recent, pins, search and
+Quick Look, and a bar below: the app's filters, its questions, the name to
+save under (the part before the ending is typed over first), Cancel and the
+app's button. Enter or a double click takes it, Esc cancels, Ctrl+L types a
+path; saving over a file asks first, and each app starts where it was last.
+Settings › Appearance › "Choose a picture…" opens the same chooser.
+
+What each app needs, from apps Jelly starts:
+
+| App | How it asks the portal |
+|---|---|
+| GTK 3 apps, Firefox | `GTK_USE_PORTAL=1`, which Jelly sets (Firefox's `widget.use-xdg-desktop-portal.file-picker` is `2`, its default, or `1`) |
+| GTK 4 apps | `GDK_DEBUG=portals`, which Jelly sets |
+| Chromium, Chrome, Electron apps (Discord, VS Code) | by themselves when the portal is there; an old one may need `--xdg-portal-required-version=4` |
+| Qt apps | `QT_QPA_PLATFORMTHEME=xdgdesktopportal`, not set by Jelly (it changes their look) |
+
+Jelly leaves `GTK_USE_PORTAL` and `GDK_DEBUG` alone if they are set
+already. Apps started some other way (a systemd unit, a terminal opened
+elsewhere) need them in their own environment.
 
 ## Settings
 

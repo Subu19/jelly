@@ -13,7 +13,10 @@ use jelly_core::{
 use crate::{
     Model,
     find::{self, Do, Item, Picture, Sources},
-    theme::{color, icon, icons, ink, quiet},
+    theme::{
+        CAPTION, HEADLINE, ICON_LARGE, LABEL, LARGE, PANEL_INSET, PANEL_ROW_RADIUS, S1, S3, S4,
+        chosen, color, icon, icons, ink, nested, pressed, quiet, well,
+    },
 };
 
 const ROWS: usize = 8;
@@ -203,18 +206,18 @@ impl PanelView {
 
     fn row(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let accent = color(self.model.read(cx).state.accent);
-        let chosen = at == self.chosen;
+        let here = at == self.chosen;
         let picture = div().size(px(28.0)).flex().flex_none().items_center().justify_center();
         let picture = match &item.picture {
             Picture::Icon(data) => {
-                picture.child(icon(data, 20.0, if chosen { accent } else { quiet() }))
+                picture.child(icon(data, ICON_LARGE, if here { accent } else { quiet() }))
             }
             Picture::File(path) => picture.child(img(path.clone()).size(px(28.0))),
             Picture::Text(text) => {
                 picture.text_size(px(22.0)).child(SharedString::from(text.clone()))
             }
             Picture::Image(image) => picture.child(
-                img(image.clone()).size(px(28.0)).rounded(px(6.0)).object_fit(ObjectFit::Cover),
+                img(image.clone()).size(px(28.0)).rounded(px(S1)).object_fit(ObjectFit::Cover),
             ),
         };
         let nth = at - self.top + 1;
@@ -223,12 +226,12 @@ impl PanelView {
             .h(px(ROW))
             .flex()
             .items_center()
-            .gap(px(14.0))
-            .px(px(14.0))
-            .rounded_full()
-            .when(chosen, |row| row.bg(accent.opacity(0.2)))
+            .gap(px(S3))
+            .px(px(S3))
+            .rounded(px(PANEL_ROW_RADIUS))
+            .when(here, |row| row.bg(chosen(accent)))
             .cursor_pointer()
-            .active(|row| row.bg(accent.opacity(0.38)))
+            .active(|row| row.bg(pressed()))
             .child(picture)
             .child(
                 div().flex_1().min_w_0().truncate().child(SharedString::from(item.title.clone())),
@@ -237,7 +240,7 @@ impl PanelView {
                 div()
                     .max_w(px(220.0))
                     .truncate()
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .text_color(quiet())
                     .child(SharedString::from(item.about.clone())),
             )
@@ -245,9 +248,9 @@ impl PanelView {
                 div()
                     .w(px(38.0))
                     .text_right()
-                    .text_size(px(12.0))
-                    .text_color(quiet().opacity(0.8))
-                    .child(if chosen { "Enter".into() } else { format!("Alt {nth}") }),
+                    .text_size(px(CAPTION))
+                    .text_color(quiet())
+                    .child(if here { "Enter".into() } else { format!("Alt {nth}") }),
             )
             .on_mouse_move(cx.listener(move |view, _, _, cx| {
                 if view.chosen != at {
@@ -263,14 +266,14 @@ impl PanelView {
     /// The chosen copy, whole: the text as it was, or the picture.
     fn preview(&self) -> impl IntoElement + use<> {
         let pane = div()
-            .w(px(PREVIEW - 10.0))
+            .w(px(PREVIEW - S3))
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .p(px(14.0))
-            .rounded(px(18.0))
-            .bg(gpui::white().opacity(0.05))
+            .gap(px(S3))
+            .p(px(S3))
+            .rounded(px(PANEL_ROW_RADIUS))
+            .bg(well())
             .overflow_hidden();
         let Some(item) = self.items.get(self.chosen) else { return pane };
         let Do::Copy(copy) = &item.does else { return pane };
@@ -290,7 +293,7 @@ impl PanelView {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .text_size(px(13.5))
+                    .text_size(px(LABEL))
                     .line_height(px(19.0))
                     .child(SharedString::from(shown));
                 (body, about)
@@ -302,7 +305,7 @@ impl PanelView {
                 let body = div().flex_1().min_h_0().flex().items_center().justify_center().child(
                     img(picture.clone())
                         .size_full()
-                        .rounded(px(10.0))
+                        .rounded(px(nested(PANEL_ROW_RADIUS, S3)))
                         .object_fit(ObjectFit::Contain),
                 );
                 (body, about)
@@ -316,7 +319,7 @@ impl PanelView {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .text_size(px(13.5))
+                    .text_size(px(LABEL))
                     .line_height(px(19.0))
                     .child(SharedString::from(shown.join("\n")));
                 (body, about)
@@ -325,7 +328,7 @@ impl PanelView {
         let foot = div()
             .flex()
             .justify_between()
-            .text_size(px(12.0))
+            .text_size(px(CAPTION))
             .text_color(quiet())
             .child(SharedString::from(about))
             .child(SharedString::from(item.about.rsplit(" · ").next().unwrap_or("").to_string()));
@@ -363,13 +366,14 @@ impl Render for PanelView {
         let (ask, hint): (SharedString, SharedString) = (ask.into(), hint.into());
         let shown_text = self.typed.clone();
         let typed = if self.typed.is_empty() {
-            div().text_color(quiet().opacity(0.8)).child(ask)
+            div().text_color(quiet()).child(ask)
         } else {
             div().truncate().child(SharedString::from(shown_text))
         };
         let cursor = div().w(px(2.0)).h(px(22.0)).rounded(px(1.0)).bg(accent);
-        let line = div().h(px(52.0)).flex().items_center().gap(px(12.0)).px(px(16.0));
-        let line = line.text_size(px(19.0)).child(icon(sign, 20.0, accent));
+        // Its icon over the rows' pictures, its words over their names.
+        let line = div().h(px(52.0)).flex().items_center().gap(px(S4)).px(px(S4));
+        let line = line.text_size(px(LARGE)).child(icon(sign, ICON_LARGE, accent));
         let line = if self.typed.is_empty() {
             line.child(cursor).child(typed)
         } else {
@@ -382,7 +386,7 @@ impl Render for PanelView {
         let rows: Vec<_> = shown.iter().map(|(at, item)| self.row(*at, item, cx)).collect();
         let nothing = rows.is_empty().then(|| {
             let words = if self.typed.is_empty() { "nothing here yet" } else { "nothing found" };
-            div().px(px(16.0)).py(px(12.0)).text_color(quiet()).child(words)
+            div().px(px(S4)).py(px(S3)).text_color(quiet()).child(words)
         });
         div()
             .track_focus(&self.focus)
@@ -390,15 +394,15 @@ impl Render for PanelView {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(10.0))
-            .text_size(px(15.0))
+            .p(px(PANEL_INSET))
+            .text_size(px(HEADLINE))
             .text_color(ink())
             .child(line)
             .child(
                 div()
                     .flex_1()
                     .flex()
-                    .gap(px(10.0))
+                    .gap(px(S3))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col().children(rows).children(nothing),
                     )
@@ -409,8 +413,8 @@ impl Render for PanelView {
                     .h(px(28.0))
                     .flex()
                     .items_center()
-                    .px(px(16.0))
-                    .text_size(px(12.5))
+                    .px(px(S4))
+                    .text_size(px(CAPTION))
                     .text_color(quiet())
                     .child(hint),
             )

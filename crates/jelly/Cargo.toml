@@ -10,6 +10,8 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 jelly-core = { path = "../jelly-core" }
 jelly-glass = { path = "../jelly-glass" }
 libc = "0.2"
+# Screen sharing streams.
+pipewire = { version = "0.10", features = ["v0_3_34"] }
 png = "0.18"
 serde_json = "1"
 tracing = "0.1"

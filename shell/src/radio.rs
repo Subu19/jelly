@@ -522,10 +522,13 @@ pub struct Radio {
 const WAIT: Duration = Duration::from_secs(60);
 
 impl Radio {
-    pub fn system(tell: &Teller) -> Option<Radio> {
-        let bus = zbus::blocking::connection::Builder::system()
-            .map(|builder| builder.method_timeout(WAIT))
-            .and_then(|builder| builder.build());
+    pub fn system(tell: &Teller, testing: bool) -> Option<Radio> {
+        let bus = match testing {
+            true => Err(zbus::Error::Failure("a test".into())),
+            false => zbus::blocking::connection::Builder::system()
+                .map(|builder| builder.method_timeout(WAIT))
+                .and_then(|builder| builder.build()),
+        };
         match bus {
             Ok(bus) => Some(Radio::on(bus, tell.clone(), true)),
             Err(error) => {
