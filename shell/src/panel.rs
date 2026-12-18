@@ -23,7 +23,10 @@ const ROW: f32 = 46.0;
 
 /// Five things to do with the power, and a list of any length otherwise.
 pub fn size(panel: Panel) -> (f32, f32) {
-    let rows = if panel == Panel::Power { 5 } else { ROWS };
+    let rows = match panel {
+        Panel::Sound => 6,
+        _ => ROWS,
+    };
     (640.0, 64.0 + rows as f32 * ROW + 48.0)
 }
 
@@ -75,7 +78,9 @@ impl PanelView {
         self.asking = None;
         self.typed.clear();
         self.choose(0);
-        self.search(cx);
+        // Called while the model is being changed, so it reads it later.
+        let view = cx.entity();
+        cx.defer(move |cx| view.update(cx, |view, cx| view.search(cx)));
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -87,6 +92,8 @@ impl PanelView {
             copies: &model.copies,
             notices: &model.past,
             radios: &model.radios,
+            system: &model.system,
+            quiet: model.quiet,
         };
         let items = match self.asking {
             Some(_) => Vec::new(),
@@ -142,6 +149,16 @@ impl PanelView {
                 }
                 _ => {}
             }
+        }
+        // Left and right change the volume in the sound panel.
+        let step = match key {
+            "left" => Some("5%-"),
+            "right" => Some("5%+"),
+            _ => None,
+        };
+        if let Some(step) = step.filter(|_| self.panel == Panel::Sound) {
+            let command = format!("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ {step}");
+            return self.model.update(cx, |model, _| model.change(command));
         }
         match key {
             "escape" => return window.remove_window(),
@@ -199,6 +216,21 @@ impl PanelView {
                 self.asking = Some(ssid);
                 return self.change(String::new(), cx);
             }
+            Do::Change(command) => {
+                return self.model.update(cx, |model, _| model.change(command));
+            }
+            Do::Quiet => {
+                return self.model.update(cx, |model, cx| {
+                    model.quiet = !model.quiet;
+                    cx.notify();
+                });
+            }
+            Do::ClearNotices => {
+                return self.model.update(cx, |model, cx| {
+                    model.past.clear();
+                    cx.notify();
+                });
+            }
             _ => {}
         }
         self.model.update(cx, |model, cx| {
@@ -225,7 +257,7 @@ impl PanelView {
                     model.past.retain(|notice| notice.id != id);
                     model.close_notice(id, key, Closed::Dismissed, cx);
                 }
-                Do::Radio(_) | Do::Password(_) => {}
+                Do::Radio(_) | Do::Password(_) | Do::Change(_) | Do::Quiet | Do::ClearNotices => {}
             }
         });
         window.remove_window();
@@ -301,6 +333,7 @@ impl Render for PanelView {
             Panel::Bluetooth => {
                 (icons::BLUETOOTH, "Bluetooth devices", "Enter connects or disconnects")
             }
+            Panel::Sound => (icons::SPEAKER, "sound", "← → volume      Enter picks it"),
         };
         let asking = self.asking.as_ref().map(|ssid| format!("password for {ssid}"));
         let ask: SharedString = asking.clone().unwrap_or(ask.into()).into();

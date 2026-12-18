@@ -120,6 +120,7 @@ pub enum Panel {
     Notices,
     Wifi,
     Bluetooth,
+    Sound,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

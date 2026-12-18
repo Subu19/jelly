@@ -9,6 +9,7 @@ use crate::{
     notices::Notice,
     radio::{Job, Radios},
     sum,
+    system::System,
     theme::icons,
 };
 
@@ -25,6 +26,12 @@ pub enum Do {
     Radio(Job),
     /// Ask for the password of this network.
     Password(String),
+    /// Runs a command that changes the system; the panel stays open.
+    Change(String),
+    /// Do not disturb, on or off.
+    Quiet,
+    /// Forgets the earlier notifications.
+    ClearNotices,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +58,9 @@ pub struct Sources<'a> {
     pub copies: &'a [String],
     pub notices: &'a [Notice],
     pub radios: &'a Radios,
+    pub system: &'a System,
+    /// Do not disturb.
+    pub quiet: bool,
 }
 
 const MOST: usize = 60;
@@ -80,7 +90,7 @@ fn score(query: &str, text: &str) -> Option<u32> {
     (spread && query.chars().count() > 1).then_some(100)
 }
 
-fn power() -> Vec<Item> {
+fn power(system: &System) -> Vec<Item> {
     let item = |icon, title: &str, about: &str, does| Item {
         picture: Picture::Icon(icon),
         title: title.into(),
@@ -88,13 +98,61 @@ fn power() -> Vec<Item> {
         does,
     };
     let run = |command: &str| Do::Run(command.into());
-    vec![
-        item(icons::LOCK, "Lock", "", Do::Lock),
-        item(icons::SLEEP, "Sleep", "suspend", run("systemctl suspend")),
-        item(icons::LEAVE, "Log out", "quit Jelly", Do::LogOut),
-        item(icons::RESTART, "Restart", "reboot", run("systemctl reboot")),
-        item(icons::POWER, "Shut down", "power off", run("systemctl poweroff")),
-    ]
+    let profiles = system.profiles.iter().map(|(name, active)| {
+        let title = match name.as_str() {
+            "power-saver" => "Power saver".to_string(),
+            name => name[..1].to_uppercase() + &name[1..],
+        };
+        let about = if *active { "in use" } else { "" };
+        let glyph = if *active { icons::CHARGE } else { icons::SUN };
+        item(glyph, &title, about, Do::Change(format!("powerprofilesctl set {name}")))
+    });
+    profiles
+        .chain([
+            item(icons::LOCK, "Lock", "", Do::Lock),
+            item(icons::SLEEP, "Sleep", "suspend", run("systemctl suspend")),
+            item(icons::LEAVE, "Log out", "quit Jelly", Do::LogOut),
+            item(icons::RESTART, "Restart", "reboot", run("systemctl reboot")),
+            item(icons::POWER, "Shut down", "power off", run("systemctl poweroff")),
+        ])
+        .collect()
+}
+
+fn sound(system: &System) -> Vec<Item> {
+    let item = |icon, title: String, about: &str, command: &str| Item {
+        picture: Picture::Icon(icon),
+        title,
+        about: about.into(),
+        does: Do::Change(command.into()),
+    };
+    let mut items: Vec<Item> = system
+        .sinks
+        .iter()
+        .map(|sink| {
+            let about = if sink.default { "in use" } else { "" };
+            let command = format!("wpctl set-default {}", sink.id);
+            item(icons::SPEAKER, sink.name.clone(), about, &command)
+        })
+        .collect();
+    if let Some((level, muted)) = system.volume {
+        let (title, glyph) =
+            if muted { ("Sound on", icons::SPEAKER) } else { ("Sound off", icons::MUTED) };
+        let about = format!("{:.0}%", level * 100.0);
+        let command = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
+        items.push(item(glyph, title.into(), &about, command));
+    }
+    if let Some(muted) = system.mic_muted {
+        let (title, glyph) =
+            if muted { ("Microphone on", icons::MIC) } else { ("Microphone off", icons::MIC_OFF) };
+        items.push(item(glyph, title.into(), "", "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"));
+    }
+    items.push(Item {
+        picture: Picture::Icon(icons::SETTINGS),
+        title: "More sound settings".into(),
+        about: "pavucontrol".into(),
+        does: Do::Run("pavucontrol".into()),
+    });
+    items
 }
 
 /// Sorts by how well things match, best first. Equals stay in order.
@@ -127,7 +185,7 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
         Panel::Launcher => launcher(typed, &query, from),
         Panel::Power => best(
             &query,
-            power().into_iter().map(|item| {
+            power(from.system).into_iter().map(|item| {
                 let about = item.about.clone();
                 (item, about, 0)
             }),
@@ -170,7 +228,27 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
                 };
                 (item, notice.app.clone(), 0)
             });
-            best(&query, notices)
+            let found = best(&query, notices);
+            if !query.is_empty() {
+                return found;
+            }
+            let (title, about) = match from.quiet {
+                true => ("Show notifications", "do not disturb is on"),
+                false => ("Do not disturb", "new ones wait here"),
+            };
+            let item = |picture, title: &str, about: &str, does| Item {
+                picture: Picture::Icon(picture),
+                title: title.into(),
+                about: about.into(),
+                does,
+            };
+            let quiet = item(icons::SLEEP, title, about, Do::Quiet);
+            let clear = item(icons::LEAVE, "Clear all", "", Do::ClearNotices);
+            let clear = (!found.is_empty()).then_some(clear);
+            [quiet].into_iter().chain(clear).chain(found).collect()
+        }
+        Panel::Sound => {
+            best(&query, sound(from.system).into_iter().map(|item| (item, String::new(), 0)))
         }
         Panel::Wifi => {
             best(&query, wifi(from.radios).into_iter().map(|item| (item, String::new(), 0)))
@@ -264,7 +342,7 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
     // Without any text only apps make sense, the ones in use first.
     let some = !query.is_empty();
     let windows = from.windows.iter().filter(|_| some).map(window);
-    let power = power().into_iter().filter(|_| some).map(|item| {
+    let power = power(from.system).into_iter().filter(|_| some).map(|item| {
         let about = item.about.clone();
         (item, about, 0)
     });
@@ -317,6 +395,8 @@ mod tests {
             copies: &copies,
             notices: &[],
             radios: &Radios::default(),
+            system: &System::default(),
+            quiet: false,
         };
         items(panel, typed, &from).into_iter().map(|item| item.title).collect()
     }
@@ -356,6 +436,8 @@ mod tests {
             copies: &[],
             notices: &[],
             radios: &radios,
+            system: &System::default(),
+            quiet: false,
         };
         let does: Vec<Do> =
             items(Panel::Wifi, "", &from).into_iter().map(|item| item.does).collect();
@@ -378,5 +460,73 @@ mod tests {
         assert!(titles(Panel::Launcher, ":rocket").contains(&"rocket".into()));
         assert_eq!(titles(Panel::Clipboard, "two"), ["one two"]);
         assert_eq!(titles(Panel::Power, "").len(), 5);
+    }
+
+    #[test]
+    fn sound_lists_outputs_then_switches() {
+        use crate::system::Sink;
+        let system = System {
+            loaded: true,
+            sinks: vec![
+                Sink { id: 60, name: "HDMI".into(), default: false },
+                Sink { id: 67, name: "Speakers".into(), default: true },
+            ],
+            volume: Some((0.45, false)),
+            mic_muted: Some(true),
+            profiles: vec![("balanced".into(), true), ("power-saver".into(), false)],
+        };
+        let from = Sources {
+            apps: &[],
+            used: &|_| 0,
+            windows: &[],
+            copies: &[],
+            notices: &[],
+            radios: &Radios::default(),
+            system: &system,
+            quiet: false,
+        };
+        let sound = items(Panel::Sound, "", &from);
+        let titles: Vec<&str> = sound.iter().map(|item| item.title.as_str()).collect();
+        let want = ["HDMI", "Speakers", "Sound off", "Microphone on", "More sound settings"];
+        assert_eq!(titles, want);
+        assert_eq!(sound[0].does, Do::Change("wpctl set-default 60".into()));
+        assert_eq!(sound[2].about, "45%");
+        let power = items(Panel::Power, "", &from);
+        assert_eq!(power[0].title, "Balanced");
+        assert_eq!(power[1].does, Do::Change("powerprofilesctl set power-saver".into()));
+        assert_eq!(power.len(), 7);
+    }
+
+    #[test]
+    fn notices_start_with_do_not_disturb() {
+        let notice = Notice {
+            id: 1,
+            app: "Mail".into(),
+            title: "Hello".into(),
+            body: String::new(),
+            actions: Vec::new(),
+            urgent: false,
+            stays: None,
+        };
+        let notices = [notice];
+        let (radios, system, used) = (Radios::default(), System::default(), |_: &str| 0);
+        let from = |quiet| Sources {
+            apps: &[],
+            used: &used,
+            windows: &[],
+            copies: &[],
+            notices: &notices,
+            radios: &radios,
+            system: &system,
+            quiet,
+        };
+        let titles = |quiet| -> Vec<String> {
+            items(Panel::Notices, "", &from(quiet)).into_iter().map(|item| item.title).collect()
+        };
+        assert_eq!(titles(false), ["Do not disturb", "Clear all", "Hello"]);
+        assert_eq!(titles(true)[0], "Show notifications");
+        let found = items(Panel::Notices, "hel", &from(false));
+        assert_eq!(found.len(), 1, "typing finds only notices");
+        assert_eq!(items(Panel::Notices, "", &from(false))[0].does, Do::Quiet);
     }
 }

@@ -33,6 +33,7 @@ pub enum News {
     Copied(String),
     Apps(Vec<AppEntry>),
     Radio(crate::radio::Radios),
+    System(crate::system::System),
 }
 
 pub type Teller = UnboundedSender<News>;

@@ -947,6 +947,15 @@ fn an_empty_workspace_has_the_master_in_the_middle() {
 }
 
 #[test]
+fn the_sound_icon_opens_the_sound_panel() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    s.act("sound");
+    assert_eq!(opened(&mut shell), Panel::Sound);
+}
+
+#[test]
 fn the_shell_hears_caps_lock() {
     let mut s = session!("");
     let mut shell = subscribe(&s);

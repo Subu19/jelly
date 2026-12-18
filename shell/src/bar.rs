@@ -4,8 +4,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Context, Div, Entity, FontWeight, ScrollEvent, SharedString, Size, Subscription, Window, div,
-    prelude::*, px,
+    Context, Div, Entity, FontWeight, MouseButton, ScrollEvent, SharedString, Size, Subscription,
+    Window, div, prelude::*, px,
 };
 use jelly_core::{
     desktop::{Action, Adjust},
@@ -168,28 +168,40 @@ impl Render for StatusView {
                 requests.act(action.clone())
             }
         };
-        let scrolled = self.scrolled.clone();
-        let requests = model.requests.clone();
-        // Scrolling on the sound changes how loud it is.
-        let sound = button("sound", icons::SPEAKER, None)
-            .on_click(act(Action::Adjust(Adjust::Mute)))
-            .on_scroll(move |event, _, _| {
+        // Scrolling changes a level: up for more, down for less.
+        let scroll = |more: Adjust, less: Adjust| {
+            let (scrolled, requests) = (self.scrolled.clone(), model.requests.clone());
+            move |event: &ScrollEvent, _: &mut Window, _: &mut gpui::App| {
                 let by = steps(&scrolled, event);
-                let what = if by > 0 { Adjust::Quieter } else { Adjust::Louder };
+                let what = if by > 0 { less } else { more };
                 (0..by.unsigned_abs()).for_each(|_| requests.act(Action::Adjust(what)));
-            });
+            }
+        };
+        let mute = model.requests.clone();
+        // A click opens the sound panel; a right click mutes.
+        let sound = button("sound", icons::SPEAKER, None)
+            .on_click(act(Action::Sound))
+            .on_mouse_down(MouseButton::Right, move |_, _, _| {
+                mute.act(Action::Adjust(Adjust::Mute));
+            })
+            .on_scroll(scroll(Adjust::Louder, Adjust::Quieter));
         let battery = model.battery.map(|now| {
-            let glyph = if now.charging { icons::LOCK } else { icons::POWER };
+            let glyph = if now.charging { icons::CHARGE } else { icons::POWER };
             let tone = if now.charging { accent } else { ink() };
-            button("battery", glyph, Some(level(now))).text_color(tone).on_click(act(Action::Power))
+            button("battery", glyph, Some(level(now)))
+                .text_color(tone)
+                .on_click(act(Action::Power))
+                .on_scroll(scroll(Adjust::Brighter, Adjust::Darker))
         });
+        // Asleep while notices wait quietly.
+        let bell = if model.quiet { icons::SLEEP } else { icons::BELL };
         let row = div().h_full().flex().items_center().gap(px(2.0)).px(px(5.0)).text_color(ink());
         let row = row
             .child(button("wifi", icons::WIFI, None).on_click(act(Action::Wifi)))
             .child(button("bluetooth", icons::BLUETOOTH, None).on_click(act(Action::Bluetooth)))
             .child(sound)
             .children(battery)
-            .child(button("notices", icons::BELL, None).on_click(act(Action::Notices)));
+            .child(button("notices", bell, None).on_click(act(Action::Notices)));
         fit(row)
     }
 }

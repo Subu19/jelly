@@ -308,6 +308,7 @@ impl Jelly {
                             | Action::Emoji
                             | Action::Wifi
                             | Action::Bluetooth
+                            | Action::Sound
                             | Action::Notices,
                         ) => jelly.exclusive_layer().is_some(),
                         _ => false,
@@ -461,6 +462,7 @@ impl Jelly {
             | Action::Emoji
             | Action::Wifi
             | Action::Bluetooth
+            | Action::Sound
             | Action::Notices => {
                 let (panel, command) = match action {
                     Action::Launcher => (Panel::Launcher, Some(self.config.launcher.clone())),
@@ -472,6 +474,7 @@ impl Jelly {
                     Action::Bluetooth => {
                         (Panel::Bluetooth, Some(format!("{} -e bluetui", self.terminal())))
                     }
+                    Action::Sound => (Panel::Sound, Some("pavucontrol".into())),
                     _ => (Panel::Notices, None),
                 };
                 if let Some(layer) = self.exclusive_layer() {

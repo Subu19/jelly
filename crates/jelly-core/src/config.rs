@@ -643,6 +643,7 @@ fn word(action: &Action) -> &'static str {
         Action::Emoji => "emoji",
         Action::Wifi => "wifi",
         Action::Bluetooth => "bluetooth",
+        Action::Sound => "sound",
         Action::Notices => "notifications",
         Action::Adjust(_) => "sound and light",
         Action::Spawn(_) => "run",
@@ -658,8 +659,9 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 40] = [
+const PLAIN: [(&str, Action); 41] = [
     ("clipboard", Action::Clipboard),
+    ("sound", Action::Sound),
     ("emoji", Action::Emoji),
     ("wifi", Action::Wifi),
     ("bluetooth", Action::Bluetooth),

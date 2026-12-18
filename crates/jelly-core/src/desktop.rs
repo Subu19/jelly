@@ -61,6 +61,7 @@ pub enum Action {
     Emoji,
     Wifi,
     Bluetooth,
+    Sound,
     /// Earlier notifications.
     Notices,
     Adjust(Adjust),
@@ -852,6 +853,7 @@ impl Desktop {
             | Action::Emoji
             | Action::Wifi
             | Action::Bluetooth
+            | Action::Sound
             | Action::Notices
             | Action::Adjust(_)
             | Action::Spawn(_)

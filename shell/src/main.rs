@@ -15,6 +15,7 @@ mod radio;
 mod settings;
 mod settings_window;
 mod sum;
+mod system;
 mod theme;
 
 use std::{collections::HashMap, path::PathBuf, time::Duration};
@@ -65,6 +66,9 @@ pub struct Model {
     pub copies: Vec<String>,
     pub apps: Vec<AppEntry>,
     pub radios: radio::Radios,
+    pub system: system::System,
+    /// Do not disturb: new notices wait in the list unless urgent.
+    pub quiet: bool,
     used: HashMap<String, u32>,
     pub requests: Requests,
     bus: Option<zbus::blocking::Connection>,
@@ -198,6 +202,7 @@ impl Model {
             }
             News::Apps(apps) => self.apps = apps,
             News::Radio(radios) => self.radios = radios,
+            News::System(system) => self.system = system,
         }
         cx.notify();
     }
@@ -262,6 +267,11 @@ impl Model {
         }
     }
 
+    /// Changes sound or power; the lists come again when it is done.
+    pub fn change(&mut self, command: String) {
+        system::change(command, self.tell.clone());
+    }
+
     /// Starts a Wi-Fi or Bluetooth job; the list comes again when it is done.
     pub fn radio(&mut self, job: radio::Job) {
         (self.radios.busy, self.radios.trouble) = (true, None);
@@ -272,9 +282,12 @@ impl Model {
         if matches!(panel, Panel::Wifi | Panel::Bluetooth) {
             radio::refresh(self.tell.clone());
         }
+        if matches!(panel, Panel::Sound | Panel::Power) {
+            system::refresh(self.tell.clone());
+        }
         // Status panels hang below their icons, the rest below the master.
         let anchor = match panel {
-            Panel::Wifi | Panel::Bluetooth | Panel::Notices | Panel::Power => {
+            Panel::Wifi | Panel::Bluetooth | Panel::Notices | Panel::Power | Panel::Sound => {
                 Anchor::TOP | Anchor::RIGHT
             }
             _ => Anchor::TOP,
@@ -336,6 +349,9 @@ impl Model {
         self.past.insert(0, notice.clone());
         self.past.truncate(PAST);
         self.notices.retain(|known| known.id != id);
+        if self.quiet && !notice.urgent {
+            return;
+        }
         if let Some(stays) = notice.stays {
             let same = notice.clone();
             cx.spawn(async move |model, cx| {
@@ -491,6 +507,8 @@ fn main() {
             copies: Vec::new(),
             apps: Vec::new(),
             radios: radio::Radios::default(),
+            system: system::System::default(),
+            quiet: false,
             used,
             requests,
             bus,
