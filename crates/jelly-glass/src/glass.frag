@@ -52,9 +52,18 @@ uniform vec4 u_s[6];
 #define SHADOW_RADIUS u_s[5].x
 #define SHADOW_Y u_s[5].y
 #define SHADOW_TINT u_s[5].z
+#define IRIS u_s[5].w
 uniform vec2 u_origin;          // middle of the whole element
 
 const vec2 LIGHT = vec2(-0.5547, -0.8321);
+
+// The colour a prism rim shows where the outline faces `n`: gold to the top
+// left, rose to the right, blue below.
+vec3 iris(vec2 n) {
+    float t = fract(atan(n.y, n.x) / 6.2832 + 0.62) * 3.0;
+    vec3 gold = vec3(1.0, 0.80, 0.50), rose = vec3(1.0, 0.55, 0.74), blue = vec3(0.52, 0.62, 1.0);
+    return t < 1.0 ? mix(gold, rose, t) : t < 2.0 ? mix(rose, blue, t - 1.0) : mix(blue, gold, t - 2.0);
+}
 
 // Signed distance and outward normal of a rounded rectangle whose corners are
 // a superellipse of exponent `n`. x = distance, yz = normal.
@@ -316,6 +325,7 @@ vec4 shade(vec2 p) {
     float dir = (1.0 - 0.9 * DARK_EDGE) * pow(near, 1.6) + pow(far, 1.2);
     float key = RIM_BASE + (1.0 - RIM_BASE) * min(dir, 1.0);
     vec3 rim_rgb = mix(vec3(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3(1.0)), 0.25);
+    rim_rgb = mix(rim_rgb, iris(n), IRIS);
     c = mix(c, rim_rgb, clamp(RIM * (key * profile + dir * halo), 0.0, 1.0) * OPACITY);
 
     float a = cov * smoothstep(0.0, 0.25, OPACITY);

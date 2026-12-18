@@ -24,10 +24,20 @@ pub struct Pane {
 /// Glass dark enough for white text, whatever is behind it.
 pub fn style(look: Look, scale: f32) -> GlassStyle {
     let style = match look {
+        // Frosted and dark, with a rim that splits the light like a prism.
         Look::Liquid => GlassStyle {
-            tint: [0.020, 0.045, 0.060, 0.34],
-            blur: 3.0,
-            range: (0.03, 0.66),
+            tint: [0.025, 0.030, 0.050, 0.40],
+            blur: 18.0,
+            range: (0.02, 0.58),
+            saturation: 1.45,
+            refraction: 34.0,
+            depth: 26.0,
+            dispersion: 0.30,
+            rim: 0.95,
+            rim_width: 1.2,
+            rim_base: 0.5,
+            inner_glow: 0.12,
+            iris: 0.85,
             ..GlassStyle::liquid()
         },
         Look::Solid => GlassStyle { tint: [0.055, 0.085, 0.105, 1.0], ..GlassStyle::solid() },

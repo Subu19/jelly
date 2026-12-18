@@ -79,6 +79,9 @@ pub struct GlassStyle {
     pub tint: [f32; 4],
     /// 0 is gone, 1 is fully there.
     pub opacity: f32,
+    /// How much the rim splits light like a prism: gold, rose and blue
+    /// around the outline. 0 keeps it white.
+    pub iris: f32,
 }
 
 impl GlassStyle {
@@ -107,6 +110,7 @@ impl GlassStyle {
             darkness: 1.0,
             tint: [0.0; 4],
             opacity: 1.0,
+            iris: 0.0,
         }
     }
 
@@ -166,6 +170,7 @@ impl GlassStyle {
             darkness: 0.0,
             tint: [0.0; 4],
             opacity: 1.0,
+            iris: 0.0,
         }
     }
 }

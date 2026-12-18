@@ -287,6 +287,26 @@ fn each_drop_has_its_own_neck() {
 }
 
 #[test]
+fn the_rim_can_shine_like_a_prism() {
+    let Some((mut r, p)) = rig() else { return };
+    let gray = backdrop(&mut r, |_, _| [60; 3]);
+    let rim = |iris: f32, r: &mut GlesRenderer| {
+        let style = GlassStyle { rim: 1.0, rim_width: 1.5, rim_base: 1.0, iris, ..bare() };
+        let image =
+            render(r, &[glass(&p, &[panel()], 0.0, style, Rung::Full).into(), place(&gray)]);
+        // The most colour on the outline, all the way round.
+        let chroma = |[r, g, b]: [i32; 3]| r.max(g).max(b) - r.min(g).min(b);
+        [(400, 91), (400, 509), (81, 300), (719, 300)]
+            .map(|(x, y)| chroma(image.at(x, y)))
+            .into_iter()
+            .max()
+            .unwrap()
+    };
+    assert!(rim(0.0, &mut r) < 8, "a plain rim is neutral");
+    assert!(rim(1.0, &mut r) > 30, "a prism rim has colour");
+}
+
+#[test]
 fn clean_at_screen_edge() {
     let Some((mut r, p)) = rig() else { return };
     let gray = backdrop(&mut r, |_, _| [128; 3]);

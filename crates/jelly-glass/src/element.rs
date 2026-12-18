@@ -180,7 +180,7 @@ impl GlassElement {
             s.shadow_radius.max(0.1),
             s.shadow_y,
             s.shadow_tint,
-            0.0,
+            s.iris,
         ]
     }
 
