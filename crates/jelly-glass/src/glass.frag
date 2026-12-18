@@ -73,6 +73,13 @@ vec3 sd_squircle(vec2 p, vec2 hs, vec2 r_in, float n) {
     vec2 q = abs(p) - (hs - r);
     if (q.x > 0.0 && q.y > 0.0) {
         vec2 u = q / r;
+        if (n == 2.0) {
+            // A round corner, as every circle has: the same without pow.
+            float l2 = length(u);
+            vec2 g2 = u / (max(l2, 1e-5) * r);
+            float gl2 = max(length(g2), 1e-5);
+            return vec3((l2 - 1.0) / gl2, s * g2 / gl2);
+        }
         float l = pow(pow(u.x, n) + pow(u.y, n), 1.0 / n);
         float k = pow(l, 1.0 - n);
         vec2 g = vec2(pow(u.x, n - 1.0), pow(u.y, n - 1.0)) * k / r;
