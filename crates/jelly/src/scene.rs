@@ -75,6 +75,9 @@ struct Painter<'a> {
     /// The shell's open panel, and what it showed as drawn here.
     keep: Option<LayerSurface>,
     kept: Option<(Point<i32, Physical>, Vec<Still>)>,
+    /// A fullscreen window covers all behind it, which is then not drawn:
+    /// the display can show its picture with no work of ours.
+    alone: bool,
 }
 
 impl Painter<'_> {
@@ -221,6 +224,7 @@ impl Jelly {
         let keep = map.layers().find(|l| l.namespace() == PANEL && self.is_shell(l)).cloned();
         drop(map);
         let mut p = Painter {
+            alone: false,
             keep,
             kept: None,
             renderer,
@@ -329,6 +333,11 @@ impl Jelly {
                 self.add_window(&mut p, s);
             }
         }
+        if p.alone {
+            let scene = p.scene;
+            self.labels = labels;
+            return scene;
+        }
         p.layers(&output, Layer::Bottom, |layer| self.island_text(id, layer));
         if let Some(island) = self.islands.get(&id) {
             let glass =
@@ -343,7 +352,7 @@ impl Jelly {
     }
 
     fn add_window(&mut self, p: &mut Painter, s: &Shown) {
-        if s.above.is_some_and(|line| line <= s.rect.y) {
+        if p.alone || s.above.is_some_and(|line| line <= s.rect.y) {
             return;
         }
         let minimal = self.config.look == Look::Minimal;
@@ -419,10 +428,10 @@ impl Jelly {
                 let still = |part| Still::of_surface(part, origin, p.scale);
                 win.last = parts.iter().filter_map(still).collect();
                 // Alone on the screen it can go to the display directly.
-                let plain = radius == 0.0 && by == Scale::from(1.0);
-                let covers = s.role == Role::Fullscreen && size == p.size;
+                let direct = alone(s, radius, by, size, p.size, win.window.geometry().loc);
+                p.alone |= direct && s.at_rest && alpha >= 1.0;
                 for part in parts {
-                    if plain && covers && win.window.geometry().loc == Point::default() {
+                    if direct {
                         p.scene.push(Scene::Surface(part));
                     } else if let Some(part) = p.fitted(part, clip, crop, by) {
                         p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
@@ -791,6 +800,23 @@ impl Jelly {
     }
 }
 
+/// Whether a window is drawn as it is, over the whole screen: then the
+/// display can read its picture itself, if nothing lies over it.
+fn alone(
+    s: &Shown,
+    radius: f32,
+    by: Scale<f64>,
+    size: Size<i32, Logical>,
+    screen: Size<i32, Logical>,
+    inset: Point<i32, Logical>,
+) -> bool {
+    s.role == Role::Fullscreen
+        && radius == 0.0
+        && by == Scale::from(1.0)
+        && size == screen
+        && inset == Point::default()
+}
+
 fn backdrop_shape(rect: Rect, radius: f32) -> GlassShape {
     let (w, h) = (rect.w / 2.0, rect.h / 2.0);
     GlassShape {
@@ -829,4 +855,40 @@ fn backdrop_style(scale: f32, opacity: f32) -> GlassStyle {
         ..GlassStyle::liquid()
     }
     .scaled(scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(role: Role) -> Shown {
+        Shown {
+            window: WindowId(1),
+            home: Home::Workspace(1),
+            role,
+            rect: Rect { x: 0.0, y: 0.0, w: 2048.0, h: 1152.0 },
+            zoom: 1.0,
+            radius: 0.0,
+            size: (2048.0, 1152.0),
+            alpha: 1.0,
+            content: 1.0,
+            above: None,
+            focus: 1.0,
+            at_rest: true,
+        }
+    }
+
+    #[test]
+    fn only_a_plain_fullscreen_window_that_fits_goes_alone() {
+        let screen = Size::from((2048, 1152));
+        let (one, none) = (Scale::from(1.0), Point::default());
+        let full = shown(Role::Fullscreen);
+        assert!(alone(&full, 0.0, one, screen, screen, none));
+        assert!(!alone(&shown(Role::Tile), 0.0, one, screen, screen, none));
+        assert!(!alone(&full, 12.0, one, screen, screen, none), "round corners");
+        assert!(!alone(&full, 0.0, Scale::from(0.5), screen, screen, none), "scaled");
+        let small = Size::from((1920, 1080));
+        assert!(!alone(&full, 0.0, one, small, screen, none), "smaller than the screen");
+        assert!(!alone(&full, 0.0, one, screen, screen, Point::from((0, 30))), "a shadow inset");
+    }
 }

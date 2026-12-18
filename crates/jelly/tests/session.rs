@@ -1121,6 +1121,48 @@ fn input_leaves_a_fullscreen_window_on_the_display() {
 }
 
 #[test]
+fn nothing_is_drawn_behind_a_fullscreen_window() {
+    // So the display can show the game's own picture, with no work of ours.
+    let mut s = session!("look = 'solid'");
+    let mut app = App::connect(&s);
+    let game = app.prepare("game");
+    app.set_alpha(game, 0);
+    app.show(&mut s, game, "game");
+    s.rest(&mut [&mut app]);
+    let wall = s.screenshot().at(800, 450);
+    s.act("fullscreen");
+    s.rest(&mut [&mut app]);
+    let shot = s.screenshot();
+    // The plain background, which no one draws.
+    let near = |[r, g, b]: [u8; 3]| r.abs_diff(14) + g.abs_diff(15) + b.abs_diff(22) <= 4;
+    assert!(!near(wall), "the wallpaper shows through a clear window: {wall:?}");
+    for (x, y) in [(0, 0), (800, 450), (1599, 899)] {
+        assert!(near(shot.at(x, y)), "at {x},{y}: {:?}", shot.at(x, y));
+    }
+}
+
+#[test]
+fn a_fullscreen_game_draws_the_monitors_own_pixels() {
+    // At 125 % the screen is 1280 by 720 points of 1600 by 900 pixels. A
+    // sharp app is told so and draws all of them: the display could read
+    // that picture itself.
+    let mut s = session!("[scale]\ntest-1 = 1.25");
+    let mut app = App::connect(&s);
+    let game = app.prepare("game");
+    app.fractional(game);
+    app.show(&mut s, game, "game");
+    s.act("fullscreen");
+    s.rest(&mut [&mut app]);
+    assert_eq!(app.data.windows[game].preferred, 150, "told 1.25, in 120ths");
+    wait(&mut [&mut app], || s.window("game").size == [1280, 720]);
+    assert_eq!(s.window("game").rect, Some([0, 0, 1280, 720]));
+    let shot = s.screenshot();
+    for (x, y) in [(0, 0), (800, 450), (1599, 899)] {
+        assert_eq!(shot.at(x, y), RED, "at {x},{y}");
+    }
+}
+
+#[test]
 fn monitors_can_be_scaled() {
     let mut s = session!("[scale]\ntest-1 = 1.5");
     let mut app = App::open(&mut s, "one");
