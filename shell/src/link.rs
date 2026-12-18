@@ -39,6 +39,8 @@ pub enum News {
     Audio(crate::audio::Levels),
     /// The screen is frozen in this picture for the screenshot tool.
     Frozen(std::path::PathBuf),
+    /// A screenshot was taken, or why it was not, or not all of it.
+    Picture(Option<String>),
 }
 
 pub type Teller = UnboundedSender<News>;
@@ -54,6 +56,12 @@ impl Requests {
 
     pub fn send(&self, request: Request) {
         let _ = self.0.send(request);
+    }
+
+    /// Requests that go nowhere.
+    #[cfg(test)]
+    pub fn nowhere() -> Self {
+        Requests(channel().0)
     }
 }
 
@@ -73,11 +81,8 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                 Ok(Ok(Event::Frozen(path))) => News::Frozen(path),
                 Ok(Ok(Event::Open(panel))) => News::Open(panel),
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
-                Ok(Ok(Event::PictureSaved)) => News::Flash(Flash {
-                    icon: crate::theme::icons::PICTURE,
-                    level: None,
-                    text: "saved and copied".into(),
-                }),
+                Ok(Ok(Event::PictureSaved)) => News::Picture(None),
+                Ok(Ok(Event::PictureFailed(why))) => News::Picture(Some(why)),
                 Ok(Ok(Event::CapsLock(on))) => News::Flash(Flash {
                     icon: crate::theme::icons::CAPS,
                     level: None,

@@ -49,6 +49,8 @@ pub struct Perf {
     pub missed: u64,
     /// Full reconciliations of windows and panels.
     pub refreshes: u64,
+    pub missed_moving: u64,
+    pub stalls: u64,
     cpu_ms: VecDeque<f32>,
     gpu_ms: VecDeque<f32>,
     /// The GPU does not keep up with the motion.
@@ -142,7 +144,7 @@ impl Jelly {
         let scene = self.scene(renderer, at, true);
         let id = self.screens[at].id;
         let covered = self.lock.is_none()
-            && !self.moving
+            && !self.screens[at].moving
             && self.stage.overview_shown() == 0.0
             && self.hides_panels(id);
         if std::mem::replace(&mut self.screens[at].covered, covered) != covered {
@@ -164,7 +166,8 @@ impl Jelly {
             self.mark_captures(&output);
         }
         let screen = &mut self.screens[at];
-        screen.redraw = Redraw::Waiting { again: self.moving };
+        // Motion on another monitor is no reason to draw this one again.
+        screen.redraw = Redraw::Waiting { again: screen.moving };
         match drawn {
             Ok(Drawn::OnItsWay) => {
                 screen.flip_since = Some(Instant::now());
@@ -229,21 +232,39 @@ impl Jelly {
 
     pub fn step(&mut self, time: Duration) {
         let dt = time.as_secs_f32();
-        self.moving = self.stage.step(dt) | self.keys_pane.step(dt) | self.hint_pane.step(dt);
+        let stage = self.stage.step(dt);
+        // The panes are only drawn on the monitor with focus.
+        let mut panes = self.keys_pane.step(dt) | self.hint_pane.step(dt);
         if let Some(lock) = &mut self.lock {
-            self.moving |= lock.pane.step(dt);
+            panes |= lock.pane.step(dt);
         }
-        let mut landed = false;
-        for island in self.islands.values_mut() {
+        let (mut islands, mut landed) = (Vec::new(), false);
+        let hid: Vec<_> =
+            self.islands.keys().filter(|id| self.hides_panels(**id)).copied().collect();
+        for (id, island) in &mut self.islands {
             let down = island.centre.shown();
-            self.moving |= island.step(dt);
+            let moves = island.step(dt, hid.contains(id));
             // The master is home: the pill takes its place again.
-            landed |= down != island.centre.shown();
+            let lands = down != island.centre.shown();
+            if moves || lands {
+                islands.push(*id);
+            }
+            landed |= lands;
         }
         if landed {
             self.place_islands();
-            self.moving = true;
         }
+        let current = self.desktop.current_output();
+        for screen in &mut self.screens {
+            let id = screen.id;
+            screen.moving =
+                self.stage.moving_on(id) || panes && current == Some(id) || islands.contains(&id);
+            // It may have started while another monitor was drawn.
+            if screen.moving && screen.redraw == Redraw::Idle {
+                screen.redraw = Redraw::Queued;
+            }
+        }
+        self.moving = stage || panes || !islands.is_empty();
         if !self.moving {
             self.last_step = None;
         }
@@ -273,6 +294,7 @@ impl Jelly {
 
     /// The last picture is on screen and the next one can be drawn.
     pub fn frame_done(&mut self, id: jelly_core::desktop::OutputId) {
+        let moving = self.moving;
         let Some(screen) = self.screens.iter_mut().find(|screen| screen.id == id) else { return };
         let again = matches!(screen.redraw, Redraw::Waiting { again: true } | Redraw::Queued);
         if again
@@ -280,6 +302,7 @@ impl Jelly {
             && since.elapsed() > refresh_time(&screen.output) * 3 / 2
         {
             self.perf.missed += 1;
+            self.perf.missed_moving += u64::from(moving);
         }
         screen.flip_since = None;
         screen.redraw = if again { Redraw::Queued } else { Redraw::Idle };

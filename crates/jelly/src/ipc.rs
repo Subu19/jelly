@@ -173,6 +173,8 @@ impl Jelly {
                 frames: self.perf.frames,
                 missed: self.perf.missed,
                 refreshes: self.perf.refreshes,
+                missed_moving: self.perf.missed_moving,
+                stalls: self.perf.stalls,
                 cpu_ms_p50: self.perf.cpu(0.5),
                 cpu_ms_p95: self.perf.cpu(0.95),
                 gpu_ms_p50: self.perf.gpu(0.5),
@@ -186,8 +188,8 @@ impl Jelly {
                 self.save_screenshot(path);
                 Reply::Ok
             }
-            Request::ScreenshotPart(part) => {
-                self.screenshot_part(part);
+            Request::ScreenshotPart { monitor, part } => {
+                self.screenshot_part(&monitor, part);
                 Reply::Ok
             }
             Request::Key { code, pressed } if testing => {
@@ -292,6 +294,7 @@ impl Jelly {
                 rect: [area.x, area.y, area.w, area.h],
                 on: !self.dark,
                 refresh: screen.output.current_mode().map_or(0, |mode| mode.refresh),
+                covered: screen.covered,
             }
         };
         self.screens.iter().map(info).collect()

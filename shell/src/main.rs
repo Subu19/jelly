@@ -238,6 +238,15 @@ impl Model {
                     return self.hear(News::Flash(flash), cx);
                 }
             }
+            News::Picture(failed) => {
+                // The screenshot tool flashes only once it is sure.
+                if let Some(shot) = &self.shot {
+                    shot.update(cx, |shot, cx| shot.taken(failed.is_none(), cx));
+                }
+                let text = failed.unwrap_or_else(|| "saved and copied".into());
+                let flash = Flash { icon: crate::theme::icons::PICTURE, level: None, text };
+                return self.hear(News::Flash(flash), cx);
+            }
             News::Flash(flash) => {
                 self.flash = Some(flash);
                 self.flashes += 1;
@@ -304,6 +313,7 @@ impl Model {
             }
         }
         let Some(monitor) = self.state.monitors.iter().find(|m| m.focused).cloned() else {
+            let _ = std::fs::remove_file(&path);
             return;
         };
         let requests = self.requests.clone();
@@ -314,7 +324,8 @@ impl Model {
             };
             let _ = model.update(cx, |model, cx| {
                 let screen = [monitor.width, monitor.height];
-                let shot = cx.new(|_| shot::Shot::new(frozen, screen, requests));
+                let name = monitor.name.clone();
+                let shot = cx.new(|_| shot::Shot::new(frozen, screen, name, requests));
                 model.shot = Some(shot.clone());
                 model.open_shot(shot, &monitor, cx);
             });

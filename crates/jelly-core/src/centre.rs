@@ -8,6 +8,7 @@ use std::f32::consts::TAU;
 use crate::{
     blob::{Blob, GlassShape},
     geom::Rect,
+    spring::{Spring, Tuning},
 };
 
 /// Seconds it keeps moving after the last thing the user did.
@@ -16,6 +17,12 @@ const DROPS: usize = 4;
 const DROP_RADIUS: f32 = 17.0;
 /// How far the drops reach to fuse with the master.
 const DROP_FUSE: f32 = 30.0;
+/// How the shapes follow the music: quick enough to feel every beat, critically
+/// damped so a level never rings, and smooth at any frame rate.
+const FOLLOW: Tuning = Tuning { response: 0.12, damping: 1.0 };
+/// Seconds without a beat after which the music counts as stopped. The shell
+/// sends one about every 33 ms, so this is long enough to miss none.
+const SILENT: f32 = 0.35;
 
 pub struct Centre {
     master: Blob,
@@ -32,8 +39,12 @@ pub struct Centre {
     life: f32,
     shown: bool,
     handed: Option<GlassShape>,
-    /// What plays now: bass to treble, 0 to 1.
+    /// What the shell last said plays: bass to treble, 0 to 1.
     beat: [f32; 4],
+    /// What the shapes dance to: `beat` followed on springs, never in steps.
+    level: [Spring; 4],
+    /// Seconds since the last beat arrived.
+    quiet: f32,
 }
 
 impl Centre {
@@ -50,6 +61,8 @@ impl Centre {
             shown: false,
             handed: None,
             beat: [0.0; 4],
+            level: [Spring::default(); 4],
+            quiet: 0.0,
         }
     }
 
@@ -85,13 +98,30 @@ impl Centre {
     /// The music, as four bands from bass to treble. True if it was asleep
     /// and needs a frame to start again.
     pub fn hear(&mut self, beat: [f32; 4]) -> bool {
-        self.beat = beat.map(|b| b.clamp(0.0, 1.0));
+        // A number that is none is silence, not a level that sticks.
+        self.beat = beat.map(|b| if b.is_finite() { b.clamp(0.0, 1.0) } else { 0.0 });
+        self.quiet = 0.0;
         let loud = self.beat.iter().any(|b| *b > 0.03);
         loud && self.poke()
     }
 
     fn playing(&self) -> bool {
-        self.beat.iter().any(|b| *b > 0.03)
+        self.level.iter().any(|l| l.value > 0.03)
+    }
+
+    /// The levels follow the music; with no beat for a while it has stopped,
+    /// even if the shell never said so. True while a level still moves.
+    fn listen(&mut self, dt: f32) -> bool {
+        self.quiet += dt;
+        if self.quiet > SILENT {
+            self.beat = [0.0; 4];
+        }
+        let mut moving = false;
+        for (level, goal) in self.level.iter_mut().zip(self.beat) {
+            // `|`, not `||`: every spring has to take its step.
+            moving |= level.step(goal, FOLLOW, dt);
+        }
+        moving
     }
 
     /// Something is pulled out of it toward `toward`.
@@ -136,6 +166,7 @@ impl Centre {
 
     /// True while it still moves.
     pub fn step(&mut self, dt: f32) -> bool {
+        let heard = self.listen(dt);
         if !self.shown {
             return false;
         }
@@ -163,7 +194,7 @@ impl Centre {
         let was = self.life;
         self.life = approach(self.life, life, dt * 0.8);
         self.time += dt * self.life;
-        moving || self.life != was || self.life > 0.0 && self.out > 0.0 || self.playing()
+        moving || self.life != was || self.life > 0.0 && self.out > 0.0 || heard || self.playing()
     }
 
     pub fn shapes(&self) -> Vec<GlassShape> {
@@ -173,7 +204,8 @@ impl Centre {
         let mut master = self.master.shape();
         let t = self.time;
         // Breathing: a slow swell, and the bass pushes it out.
-        let breath = 1.0 + (0.035 * (t * 1.3).sin() + 0.12 * self.beat[0]) * self.out;
+        let breath =
+            1.0 + (0.035 * (t * 1.3).sin() + 0.12 * self.level[0].value.clamp(0.0, 1.0)) * self.out;
         master.half = master.half.map(|h| h * breath);
         master.radius *= breath;
         let r = master.half[0].min(master.half[1]);
@@ -185,7 +217,7 @@ impl Centre {
             // Now and then a drop dips in to touch the master.
             let reach = r + DROP_RADIUS + 22.0 + 20.0 * (t * 0.7 + i * 1.9).sin();
             // Each drop dances to its own band.
-            let band = self.beat[i as usize % 4];
+            let band = self.level[i as usize % 4].value.clamp(0.0, 1.0);
             let reach = (reach + 30.0 * band) * ease;
             let size =
                 DROP_RADIUS * (0.4 + 0.6 * ease) * (1.0 + 0.12 * (t * 2.1 + i).sin() + 0.35 * band);
@@ -338,6 +370,7 @@ mod tests {
         assert!(!centre.step(DT), "asleep");
         let still = centre.shapes();
         assert!(centre.hear([1.0, 0.8, 0.6, 0.4]), "the music wakes it");
+        run(&mut centre, 0.3);
         assert!(centre.step(DT));
         let loud = centre.shapes();
         assert!(loud[0].half[0] > still[0].half[0] * 1.05, "the master swells");
@@ -347,10 +380,81 @@ mod tests {
             ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()
         };
         assert!(dist(&loud, 1) > dist(&still, 1), "the drops are thrown out");
-        run(&mut centre, 30.0);
+        for _ in 0..900 {
+            // The shell keeps sending while it plays.
+            centre.hear([1.0, 0.8, 0.6, 0.4]);
+            run(&mut centre, 1.0 / 30.0);
+        }
         assert!(centre.step(DT), "it stays awake while it plays");
         centre.hear([0.0; 4]);
         run(&mut centre, 30.0);
         assert!(!centre.step(DT), "quiet again, it sleeps");
+    }
+
+    /// A centre that has landed and fallen asleep.
+    fn asleep() -> Centre {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 30.0);
+        centre
+    }
+
+    #[test]
+    fn a_beat_does_not_make_the_shape_jump() {
+        // The same centre awake without music tells the swell from the breathing.
+        let (mut loud, mut calm) = (asleep(), asleep());
+        loud.hear([1.0; 4]);
+        calm.poke();
+        let swell =
+            |loud: &Centre, calm: &Centre| loud.shapes()[0].half[0] - calm.shapes()[0].half[0];
+        loud.step(DT);
+        calm.step(DT);
+        let first = swell(&loud, &calm);
+        let mut full = 0f32;
+        for _ in 0..(0.3 / DT) as usize {
+            loud.step(DT);
+            calm.step(DT);
+            full = full.max(swell(&loud, &calm));
+        }
+        assert!(full > 5.0, "it does swell: {full}");
+        assert!(first < full * 0.1, "one frame moved {first} of {full}");
+    }
+
+    #[test]
+    fn the_levels_do_not_depend_on_the_frame_rate() {
+        let level = |hz: usize| {
+            let mut centre = asleep();
+            centre.hear([1.0, 0.5, 0.2, 0.0]);
+            for _ in 0..hz / 20 {
+                centre.step(1.0 / hz as f32);
+            }
+            centre.level.map(|l| l.value)
+        };
+        for (a, b) in level(60).into_iter().zip(level(240)) {
+            assert!((a - b).abs() < 1e-3, "{a} against {b}");
+        }
+    }
+
+    #[test]
+    fn without_beats_it_falls_silent_and_rests() {
+        let mut centre = asleep();
+        centre.hear([1.0; 4]);
+        run(&mut centre, 1.0);
+        assert!(centre.level.iter().all(|l| l.value == 0.0), "{:?}", centre.level);
+        run(&mut centre, AWAKE + 3.0);
+        assert!(!centre.step(DT), "it rests again");
+    }
+
+    #[test]
+    fn a_number_that_is_none_does_not_stick() {
+        let mut centre = asleep();
+        centre.hear([f32::NAN, f32::INFINITY, 0.5, f32::NEG_INFINITY]);
+        run(&mut centre, 0.2);
+        assert!(centre.level.iter().all(|l| l.value.is_finite()));
+        assert!(
+            centre.shapes().iter().all(|s| s.center.iter().chain(&s.half).all(|v| v.is_finite()))
+        );
+        run(&mut centre, 1.0);
+        assert!(centre.level.iter().all(|l| l.value == 0.0));
     }
 }
