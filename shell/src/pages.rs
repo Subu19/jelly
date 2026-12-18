@@ -135,6 +135,14 @@ fn label(text: &str) -> Line {
     Line::Label(text.into())
 }
 
+/// That a job runs, or what went wrong with the last one.
+fn status(radios: &Radios) -> Option<Line> {
+    match &radios.trouble {
+        _ if radios.busy => Some(Line::Note("working…".into())),
+        trouble => trouble.clone().map(Line::Note),
+    }
+}
+
 pub fn wifi(radios: &Radios) -> Vec<Line> {
     let Some(wifi) = &radios.wifi else {
         let words = if radios.loaded { "Wi-Fi is not available" } else { "looking…" };
@@ -149,6 +157,7 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
         switch: Some((wifi.on, Act::Radio(Job::WifiPower(!wifi.on)))),
     };
     let mut lines = vec![head];
+    lines.extend(status(radios));
     if !wifi.on {
         lines.push(Line::Note("Wi-Fi is off".into()));
         return lines;
@@ -188,6 +197,7 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
         switch: Some((bluetooth.on, Act::Radio(Job::BluetoothPower(!bluetooth.on)))),
     };
     let mut lines = vec![head];
+    lines.extend(status(radios));
     if !bluetooth.on {
         lines.push(Line::Note("Bluetooth is off".into()));
         return lines;
@@ -562,6 +572,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(wifi(&off)[1], Line::Note("Wi-Fi is off".into()));
+
+        let failed = Radios { trouble: Some("wrong password".into()), ..off.clone() };
+        assert_eq!(wifi(&failed)[1], Line::Note("wrong password".into()));
+        let busy = Radios { busy: true, ..failed };
+        assert_eq!(wifi(&busy)[1], Line::Note("working…".into()));
     }
 
     #[test]

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The shell needs this version; the compositor builds with it too.
+  RUST: "1.100.1"
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: compositor, dir: ., args: --workspace }
+          - { name: shell, dir: shell, args: "" }
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev \
+            libdisplay-info-dev libegl-dev libwayland-dev libxkbcommon-dev \
+            libpam0g-dev libfontconfig-dev libfreetype-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ matrix.dir }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets ${{ matrix.args }} -- -D warnings
+      # Tests that need a GPU skip themselves here; run them on a laptop before a release.
+      - run: cargo test --locked ${{ matrix.args }}

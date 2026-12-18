@@ -15,6 +15,8 @@ use crate::environment::Before;
 
 /// Without a sign of life for this long, the compositor counts as hung.
 const LIMIT: Duration = Duration::from_secs(10);
+/// How long the compositor may take to give its first sign of life.
+const START: Duration = Duration::from_secs(60);
 /// The compositor ends with this to be started again, as after an update.
 pub const RESTART: u8 = 75;
 /// How long it may take to clean up after being told to end.
@@ -35,8 +37,11 @@ impl Watchdog {
         self.last = now;
     }
 
+    /// Starting up may take longer: a slow GPU compiles its shaders and
+    /// every monitor is set up before the first sign of life.
     fn expired(&self, now: Duration) -> bool {
-        now.saturating_sub(self.last) > self.limit
+        let limit = if self.last.is_zero() { self.limit.max(START) } else { self.limit };
+        now.saturating_sub(self.last) > limit
     }
 }
 
@@ -144,8 +149,8 @@ mod tests {
     #[test]
     fn watchdog_expires_only_after_the_limit() {
         let mut dog = Watchdog::new(SECOND * 10);
-        assert!(!dog.expired(SECOND * 10));
-        assert!(dog.expired(SECOND * 11));
+        assert!(!dog.expired(SECOND * 60), "starting up may take a minute");
+        assert!(dog.expired(SECOND * 61));
         dog.beat(SECOND * 11);
         assert!(!dog.expired(SECOND * 21));
         assert!(dog.expired(SECOND * 22));

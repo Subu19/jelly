@@ -499,7 +499,7 @@ impl Config {
             touchpad: file.touchpad,
             display: file.display,
             idle: file.idle,
-            goo: file.goo,
+            goo: file.goo.clamped(),
             scale: file.scale,
             keys,
         })
@@ -863,6 +863,9 @@ mod tests {
         assert_eq!(parse("jelly = nan").unwrap().jelly, 1.0);
         let config = parse("[keyboard]\nrepeat_rate = 0\nrepeat_delay = 1").unwrap();
         assert_eq!((config.keyboard.repeat_rate, config.keyboard.repeat_delay), (1, 100));
+        let goo =
+            parse("[goo]\nstagger = 35\ndamping = nan\nresponse = 0\nshake = -1").unwrap().goo;
+        assert_eq!((goo.stagger, goo.damping, goo.response, goo.shake), (0.5, 0.72, 0.05, 0.0));
     }
 
     #[test]

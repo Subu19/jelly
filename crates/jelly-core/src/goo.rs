@@ -40,6 +40,25 @@ impl Default for GooTuning {
     }
 }
 
+impl GooTuning {
+    /// Within what still looks like goo, so a slip in the settings cannot
+    /// keep the screen drawing for ever.
+    pub fn clamped(self) -> Self {
+        let d = Self::default();
+        let within = |value: f32, most: f32, default: f32| {
+            if value.is_nan() { default } else { value.clamp(0.0, most) }
+        };
+        GooTuning {
+            response: within(self.response, 2.0, d.response).max(0.05),
+            damping: within(self.damping, 1.0, d.damping).max(0.05),
+            neck: within(self.neck, 200.0, d.neck),
+            snap: within(self.snap, 4.0, d.snap),
+            stagger: within(self.stagger, 0.5, d.stagger),
+            shake: within(self.shake, 20.0, d.shake),
+        }
+    }
+}
+
 /// What a point on screen is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
