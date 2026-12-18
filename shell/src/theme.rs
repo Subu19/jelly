@@ -18,7 +18,7 @@
 use gpui::{
     Bounds, Div, Hsla, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, point, px, rgb, svg,
 };
-pub use jelly_core::theme::{CENTRE_SIZE, DROP_RADIUS, PANEL_RADIUS, PILL_HEIGHT, nested};
+pub use jelly_core::theme::{CENTRE_SIZE, PANEL_RADIUS, PILL_HEIGHT, nested};
 
 /// Between the top of the screen and the island.
 pub const TOP: f32 = 6.0;
