@@ -824,7 +824,9 @@ mod tests {
             (low, high, most)
         };
         let (low, high, loud) = level(1.0);
-        assert!(high / low < 1.15, "the gain pumps: {low} to {high}");
+        // The kicks heard 30 times a second peak anywhere from 0.82 to 1:
+        // the gain does not swing more than they do.
+        assert!(high / low < 1.2, "the gain pumps: {low} to {high}");
         let (_, _, quiet) = level(0.3);
         assert!(quiet > 0.9 * loud, "quiet music moves it as much: {quiet} against {loud}");
         let (_, _, faint) = level(0.05);
