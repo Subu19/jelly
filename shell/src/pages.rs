@@ -37,6 +37,8 @@ pub enum Act {
     LogOut,
     /// Updates Jelly; the panel stays to show how it goes.
     Update,
+    /// Restarts Jelly, to finish an update.
+    Restart,
     /// Opens Settings on this page.
     Settings(usize),
     /// Flips a switch of the settings, by its label.
@@ -796,10 +798,14 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             }
             let about = "To paste where someone helps you";
             lines.push(row("Copy system info", about, Tail::None, Some(Act::CopyInfo)));
-            // Builds the newest Jelly; it starts at the next log in. Says
-            // how it goes here and on the island, and once at a time.
+            // Builds the newest Jelly: the shell starts anew at once, a new
+            // compositor when Jelly restarts. Says how it goes here and on
+            // the island, and once at a time.
             let update = world.update;
-            let act = (!update.running()).then_some(Act::Update);
+            let act = match update {
+                Update::Restart => Some(Act::Restart),
+                _ => (!update.running()).then_some(Act::Update),
+            };
             lines.push(row("Update Jelly", update.words(), Tail::None, act));
             let log = crate::update::log_path().filter(|_| matches!(update, Update::Failed(_)));
             if let Some(log) = log {
@@ -1426,6 +1432,10 @@ mod tests {
         assert!(
             matches!(row, Some(Line::Row { act: None, about, .. }) if about.contains("3 of 9"))
         );
+        // Installed, with a new compositor: the row restarts Jelly.
+        let lines =
+            settings(about, &doc, &World { update: &Update::Restart, battery: None, ..world });
+        assert!(lines.iter().any(|l| matches!(l, Line::Row { act: Some(Act::Restart), .. })));
     }
 
     #[test]

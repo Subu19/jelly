@@ -189,6 +189,8 @@ pub enum Event {
     Frozen(PathBuf),
     /// Monitor settings that were tried are kept (`true`) or were put back.
     OutputsKept(bool),
+    /// Something Jelly itself has to say, for the island: a title and a body.
+    Notice(String, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

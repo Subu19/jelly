@@ -121,6 +121,9 @@ impl Jelly {
         // Our own settings app knows its size; GPUI cannot say it is fixed.
         let ours = app_id == "jelly-settings" && least.w > 0 && least.h > 0;
         let size = if ours { least } else { window.geometry().size };
+        // One that comes back after a restart floats if it floated before.
+        let back = self.restoring.iter().find(|place| place.app_id == app_id);
+        let floated = back.is_some_and(|place| place.float.is_some());
         NewWindow {
             id,
             parent: parent.map(|win| win.id),
@@ -132,7 +135,10 @@ impl Jelly {
                 .float_plans
                 .iter()
                 .find(|(surface, _)| surface == toplevel.wl_surface())
-                .map_or_else(|| self.config.floats(&app_id, &title), |(_, float)| *float),
+                .map_or_else(
+                    || self.config.floats(&app_id, &title) || floated,
+                    |(_, float)| *float,
+                ),
         }
     }
 
@@ -159,6 +165,7 @@ impl Jelly {
         self.next_id += 1;
         let id = WindowId(self.next_id);
         self.desktop.open(self.describe(&window, id));
+        self.put_back(id, &crate::ipc::names(&window).0);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.float_plans.retain(|(known, _)| Some(known) != surface.as_ref());
         if window.toplevel().is_some_and(wants_fullscreen) {
@@ -193,6 +200,7 @@ impl Jelly {
             self.ghosts.push(Ghost { id, title, size, parts, strip, halo });
         }
         self.refresh();
+        self.restart_if_closed();
     }
 
     pub fn win(&self, id: WindowId) -> Option<&Win> {

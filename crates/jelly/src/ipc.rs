@@ -83,8 +83,11 @@ fn serve(jelly: &mut Jelly, stream: UnixStream) -> Res<()> {
             let line: Vec<u8> = input.drain(..=end).collect();
             let reply = match serde_json::from_slice(&line) {
                 Ok(Request::Subscribe) => {
-                    let Ok(copy) = stream.try_clone() else { return Ok(PostAction::Remove) };
+                    let Ok(mut copy) = stream.try_clone() else { return Ok(PostAction::Remove) };
                     let shell = jelly.options.test || jelly.is_shell_process(&copy);
+                    if shell {
+                        jelly.greet_shell(&mut copy);
+                    }
                     jelly.listeners.push((copy, shell));
                     (jelly.told, jelly.state_changed) = (None, true);
                     continue;

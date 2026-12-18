@@ -190,6 +190,15 @@ impl Jelly {
         };
         let found = self.screens.iter().find_map(|s| Some((s.output.clone(), of(&s.output)?)));
         let Some((output, layer)) = found else { return };
+        // The new shell's pill is up, so the old one's may go.
+        let ours = |c: Client| self.shell_client.as_ref().is_some_and(|shell| shell.id() == c.id());
+        if self.old_shell.is_some()
+            && layer.namespace().starts_with(jelly_core::ipc::PILL)
+            && has_picture(surface)
+            && surface.client().is_some_and(ours)
+        {
+            self.end_old_shell();
+        }
         let seen = {
             let mut map = layer_map_for_output(&output);
             map.arrange();

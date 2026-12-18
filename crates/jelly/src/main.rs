@@ -18,6 +18,7 @@ mod paint;
 mod pane;
 mod password;
 mod render;
+mod restart;
 mod scene;
 mod state;
 mod supervisor;
@@ -196,6 +197,7 @@ fn run(options: Options) -> Res<()> {
     }
     if options.tty || options.test {
         jelly.config.startup.iter().for_each(|command| jelly.spawn(command));
+        jelly.resume_saved();
     }
     // The first picture must not wait until something happens.
     jelly.finish_turn();

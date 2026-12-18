@@ -1704,6 +1704,41 @@ fn a_crashing_shell_is_given_up() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// After an update the shell starts anew: the new one first, the old one
+/// once it has drawn (or, as this one never draws, after a while), and the
+/// session and its apps go on.
+#[test]
+fn reloading_the_shell_replaces_it_and_the_session_goes_on() {
+    let dir = std::env::temp_dir().join(format!("jelly-reload-shell-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, pids) = (dir.join("shell"), dir.join("pids"));
+    let text = format!("#!/bin/sh\necho $$ >> {}\nexec sleep 600\n", pids.display());
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("JELLY_SHELL", script.to_str().unwrap())];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    let started = || {
+        let text = std::fs::read_to_string(&pids).unwrap_or_default();
+        text.lines().map(|line| line.parse::<u32>().unwrap()).collect::<Vec<_>>()
+    };
+    let alive = |pid: u32| std::path::Path::new(&format!("/proc/{pid}")).exists();
+    wait(&mut [], || started().len() == 1);
+    let mut app = App::open(&mut s, "an app");
+    s.act("reload-shell");
+    wait(&mut [&mut app], || started().len() == 2);
+    let (old, new) = (started()[0], started()[1]);
+    assert!(alive(old), "the old shell stays until the new one has drawn");
+    s.act("reload-shell");
+    idle(&mut [&mut app], Duration::from_millis(300));
+    assert_eq!(started().len(), 2, "one takes over at a time");
+    wait(&mut [&mut app], || !alive(old));
+    assert!(alive(new), "{}", s.log());
+    assert!(s.running());
+    assert_eq!(s.focused(), "an app", "apps are not the shell's");
+    let _ = Command::new("kill").arg(new.to_string()).status();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The real shell opens Files as a window of its own, and lives on. Needs a
 /// built `jelly-shell`, named by `JELLY_TEST_SHELL`; skipped without one.
 #[test]

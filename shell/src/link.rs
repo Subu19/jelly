@@ -107,6 +107,14 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                     text: if on { "caps lock on" } else { "caps lock off" }.into(),
                 }),
                 Ok(Ok(Event::OutputsKept(kept))) => News::OutputsKept(kept),
+                // About restarting Jelly, so in the update's place.
+                Ok(Ok(Event::Notice(title, body))) => News::Notice(Notice {
+                    id: crate::update::NOTICE,
+                    app: "Jelly".into(),
+                    title,
+                    body,
+                    ..Notice::default()
+                }),
                 Ok(Err(error)) => {
                     log::warn!("did not understand the compositor: {error}");
                     continue;

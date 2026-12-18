@@ -126,8 +126,24 @@ disk.
 ## Updating
 
 `jelly-update` fetches new commits on `main` from the repository Jelly was
-installed from, builds them, asks for your password in a window, installs
-them and restarts Jelly in place: the session stays, open windows close.
+installed from, builds them, asks for your password in a window and
+installs them. You never have to log out for it:
+
+- A new shell takes over at once: the new bar draws first, then the old one
+  goes, so nothing blinks. Apps keep running, and an open Files or Settings
+  window opens again where it was (at its first page or folder).
+  `jelly msg reload-shell` does the same by hand.
+- A new compositor waits. The island says "Restart Jelly to finish
+  updating", once; "Restart now" there (or on the About page) saves which
+  apps are open, on which monitor and workspace and where they float, asks
+  each to close as logging out would, so an editor can ask to save, and
+  restarts Jelly once they have. Then the apps start again and their windows
+  go back in place. This is best effort: unsaved work is the app's to keep,
+  an app started in some special way may not come back (Jelly lists those),
+  and if a window does not close within 20 seconds Jelly does not restart
+  and opens what it had closed again. Otherwise it starts at the next log
+  in.
+
 `jelly-update check` only says whether there is something new. The About
 page of the settings has an "Update Jelly" row that runs it.
 

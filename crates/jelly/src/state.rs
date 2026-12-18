@@ -289,6 +289,16 @@ pub struct Jelly {
     pub shell_pid: Option<u32>,
     /// The shell's own connection, cut when the shell ends.
     pub shell_client: Option<smithay::reexports::wayland_server::Client>,
+    /// The shell being replaced by a new one, until that one has drawn.
+    pub old_shell: Option<(u32, smithay::reexports::wayland_server::Client)>,
+    /// What the next shell to listen is asked to open: the windows of the
+    /// one before.
+    pub reopen: Vec<jelly_core::ipc::Event>,
+    /// Where windows that come back after a restart go, see `session`.
+    pub restoring: Vec<jelly_core::session::Place>,
+    /// Jelly restarts once the windows it asked to close are gone: since
+    /// when, and how to bring them back if they do not all go.
+    pub restarting: Option<(Instant, jelly_core::session::Saved)>,
     /// When the shell was asked for a panel that has not come yet, and the
     /// command that does the same.
     pub unanswered: Option<(Instant, Option<String>)>,
@@ -515,6 +525,10 @@ impl Jelly {
             listeners: Vec::new(),
             shell_pid: None,
             shell_client: None,
+            old_shell: None,
+            reopen: Vec::new(),
+            restoring: Vec::new(),
+            restarting: None,
             unanswered: None,
             asked_panel: None,
             caps_lock: false,
