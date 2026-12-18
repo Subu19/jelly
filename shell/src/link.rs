@@ -36,12 +36,8 @@ pub enum News {
     CloseNotice(u32),
     Copied(crate::copies::Copy),
     Apps(Vec<AppEntry>),
-    /// Tagged by `radio::Watch`; `done`: the word of a job at its end.
-    Radio {
-        radios: crate::radio::Radios,
-        tag: u64,
-        done: bool,
-    },
+    /// What NetworkManager or BlueZ said, or a job's end.
+    Radio(crate::radio::Heard),
     System(crate::system::System),
     /// polkit asks for a password, by the request's cookie.
     Ask(String, crate::polkit::Asking),

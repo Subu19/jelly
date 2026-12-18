@@ -1,5 +1,50 @@
-//! Wi-Fi through NetworkManager and Bluetooth through BlueZ, by their own
-//! command line tools.
+//! Wi-Fi and Bluetooth as the panels show them. `netman.rs` and `bluez.rs`
+//! talk to NetworkManager and BlueZ on the system bus and say what changed,
+//! as it changes; this keeps what the user asked for on screen meanwhile.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use zbus::{
+    MatchRule,
+    blocking::{Connection, MessageIterator},
+    message::Type,
+    zvariant::{OwnedObjectPath, OwnedValue},
+};
+
+use crate::{
+    bluez,
+    link::{News, Teller},
+    netman,
+};
+
+/// How a Wi-Fi network keeps strangers out.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Security {
+    #[default]
+    Open,
+    /// WPA or WPA2 with a password, or WPA3 in its mixed mode.
+    Psk,
+    /// WPA3 alone.
+    Sae,
+    /// Open, but enciphered: no password.
+    Owe,
+    /// A company login (802.1X).
+    Enterprise,
+    Wep,
+}
+
+impl Security {
+    pub fn needs_password(self) -> bool {
+        matches!(self, Security::Psk | Security::Sae | Security::Wep)
+    }
+}
 
 /// A Wi-Fi network in reach.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -7,7 +52,7 @@ pub struct Network {
     pub ssid: String,
     /// 0 to 100.
     pub signal: u8,
-    pub secure: bool,
+    pub security: Security,
     pub active: bool,
     /// Has a saved connection, so needs no password.
     pub known: bool,
@@ -18,22 +63,40 @@ pub struct Device {
     pub address: String,
     pub name: String,
     pub connected: bool,
+    pub paired: bool,
     pub battery: Option<u8>,
+    /// In dBm, while it is seen nearby.
+    pub signal: Option<i16>,
+    /// Headphones or speakers: sound goes there once connected.
+    pub audio: bool,
+    /// Says its own name; nameless ones only show an address.
+    pub named: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wifi {
     pub on: bool,
     pub networks: Vec<Network>,
+    /// The cable: `None` without a port, else whether it is connected.
+    pub wired: Option<bool>,
+    /// Saved VPNs, and whether each is up.
+    pub vpns: Vec<(String, bool)>,
+    /// The network wants a sign-in page first: where to open it.
+    pub portal: Option<String>,
+    /// What there is to know about the connection in use.
+    pub details: Vec<(&'static str, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bluetooth {
     pub on: bool,
+    /// Turned off by rfkill, as airplane mode does.
+    pub blocked: bool,
+    pub scanning: bool,
     pub devices: Vec<Device>,
 }
 
-/// What there is. `None` where the service is missing.
+/// What there is. `None` where the service or the hardware is missing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Radios {
     pub loaded: bool,
@@ -43,81 +106,303 @@ pub struct Radios {
     pub trouble: Option<String>,
     /// The job that runs, if any.
     pub job: Option<Job>,
+    /// Asked of the user, in the panel.
+    pub question: Option<Question>,
+    /// Devices nearby that say no name are shown too.
+    pub unnamed: bool,
 }
 
+/// Something to ask the user, in the panel's own glass.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question {
+    Password {
+        ssid: String,
+        hidden: bool,
+        again: bool,
+    },
+    /// The name of a network that does not say it.
+    Hidden,
+    Rename {
+        address: String,
+        name: String,
+    },
+    /// A device being paired asks, through our BlueZ agent.
+    Pairing {
+        id: u64,
+        device: String,
+        ask: Pairing,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pairing {
+    Pin,
+    Passkey,
+    /// Does the device show this number too?
+    Confirm(u32),
+    /// Type this on the device.
+    Type(String),
+    /// May it pair?
+    Allow,
+    /// May it connect?
+    Service,
+}
+
+/// The row for a network that does not say its name.
+pub const OTHER: &str = "Other network…";
+
+/// How a question is answered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Field {
+    Text {
+        secret: bool,
+    },
+    YesNo,
+    /// Only shown; Esc cancels.
+    Shown,
+}
+
+impl Question {
+    pub fn prompt(&self) -> String {
+        match self {
+            Question::Password { ssid, again: true, .. } => {
+                format!("Wrong password for {ssid}: try again")
+            }
+            Question::Password { ssid, .. } => format!("Password for {ssid}"),
+            Question::Hidden => "Name of the network".into(),
+            Question::Rename { name, .. } => format!("New name for {name}"),
+            Question::Pairing { device, ask, .. } => match ask {
+                Pairing::Pin => format!("PIN for {device} (often 0000)"),
+                Pairing::Passkey => format!("The code {device} shows"),
+                Pairing::Confirm(code) => format!("Does {device} show {code:06}?"),
+                Pairing::Type(code) => format!("Type {code} on {device}, then Enter"),
+                Pairing::Allow => format!("Let {device} pair with this computer?"),
+                Pairing::Service => format!("Let {device} connect?"),
+            },
+        }
+    }
+
+    pub fn field(&self) -> Field {
+        match self {
+            Question::Password { .. } => Field::Text { secret: true },
+            Question::Pairing {
+                ask: Pairing::Confirm(_) | Pairing::Allow | Pairing::Service,
+                ..
+            } => Field::YesNo,
+            Question::Pairing { ask: Pairing::Type(_), .. } => Field::Shown,
+            _ => Field::Text { secret: false },
+        }
+    }
+
+    /// The row it belongs under.
+    pub fn about(&self) -> Option<&str> {
+        match self {
+            Question::Password { ssid, hidden: false, .. } => Some(ssid),
+            Question::Password { .. } | Question::Hidden => Some(OTHER),
+            Question::Pairing { device, .. } => Some(device),
+            Question::Rename { name, .. } => Some(name),
+        }
+    }
+
+    /// Shown in the Bluetooth panel, else in the Wi-Fi one.
+    pub fn bluetooth(&self) -> bool {
+        matches!(self, Question::Rename { .. } | Question::Pairing { .. })
+    }
+}
+
+/// An answer. Not `Debug`: it may be a password.
+#[derive(Clone, PartialEq)]
+pub enum Answer {
+    Text(String),
+    Yes,
+    No,
+}
+
+/// What the services said.
+#[derive(Debug)]
+pub enum Heard {
+    /// Read at this stamp: older reads than the last one shown are stale.
+    Wifi(Option<Wifi>, u64),
+    Bluetooth(Option<Bluetooth>, u64),
+    /// A job ended; fresh reads came just before.
+    Done {
+        job: Job,
+        trouble: Option<String>,
+    },
+    Ask(Question),
+    /// The pairing question with this id is over.
+    Over(u64),
+}
+
+static READS: AtomicU64 = AtomicU64::new(1);
+
+/// Taken just before a read: a read with a later stamp saw a later state.
+pub fn stamp() -> u64 {
+    READS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// What NetworkManager says to a password that did not work.
+pub const WRONG_PASSWORD: &str = "wrong password";
+
 /// The radios as the panels show them. While a job runs they show what it
-/// is meant to do, and nothing older than the job is shown after it: a
-/// switch must never flip back to the old state and forward again.
+/// is meant to do, and nothing read before a newer read is shown after it:
+/// a switch must never flip back to the old state and forward again.
 #[derive(Default)]
 pub struct Watch {
-    /// What the system said last.
     said: Radios,
-    /// Jobs started so far. News tagged with an older count is stale.
-    jobs: u64,
+    /// The stamps of the reads shown: Wi-Fi, Bluetooth.
+    seen: [u64; 2],
     running: Option<Job>,
     /// Asked for while another ran: it comes next, the last ask wins.
     next: Option<Job>,
+    /// Rows in the order first shown, so a scan never shuffles them.
+    order: Vec<String>,
 }
 
 impl Watch {
-    /// The tag for a look around, or `None` while a job runs: what a look
-    /// sees then may be half done, and the job looks again at its end.
-    pub fn look(&self) -> Option<u64> {
-        self.running.is_none().then_some(self.jobs)
-    }
-
-    /// A job, tagged, to start now; or none, as it waits for the running one.
-    pub fn ask(&mut self, job: Job) -> Option<(Job, u64)> {
+    /// A job to start now; or none, as it waits for the running one.
+    pub fn ask(&mut self, job: Job) -> Option<Job> {
         self.said.trouble = None;
         if self.running.is_some() {
             self.next = Some(job);
             return None;
         }
-        self.jobs += 1;
         self.running = Some(job.clone());
-        Some((job, self.jobs))
+        Some(job)
     }
 
-    /// What a look, or a job at its end (`done`), said. Gives the job to
-    /// start next, if one waits.
-    pub fn heard(&mut self, radios: Radios, tag: u64, done: bool) -> Option<(Job, u64)> {
-        if tag != self.jobs || !done && self.running.is_some() {
-            return None;
+    /// Gives the job to start next, if one waits.
+    pub fn heard(&mut self, heard: Heard) -> Option<Job> {
+        match heard {
+            Heard::Wifi(mut wifi, at) if at > self.seen[0] => {
+                self.seen[0] = at;
+                if let Some(wifi) = &mut wifi {
+                    let key = |n: &Network| format!("w{}", n.ssid);
+                    settle(&mut self.order, &mut wifi.networks, key, |n| !n.active as u8);
+                }
+                self.said.wifi = wifi;
+            }
+            Heard::Bluetooth(mut bluetooth, at) if at > self.seen[1] => {
+                self.seen[1] = at;
+                if let Some(bluetooth) = &mut bluetooth {
+                    let key = |d: &Device| format!("b{}", d.address);
+                    let group = |d: &Device| if d.connected { 0 } else { 1 + !d.paired as u8 };
+                    settle(&mut self.order, &mut bluetooth.devices, key, group);
+                }
+                self.said.bluetooth = bluetooth;
+            }
+            Heard::Wifi(..) | Heard::Bluetooth(..) => {}
+            Heard::Done { job, trouble } => {
+                let finished = self.running.take();
+                // What a device showed during pairing is over with it.
+                if matches!(job, Job::Pair(_)) {
+                    self.over(None);
+                }
+                if let (Some(WRONG_PASSWORD), Job::Join { ssid, hidden, .. }) =
+                    (trouble.as_deref(), &job)
+                {
+                    let (ssid, hidden) = (ssid.clone(), *hidden);
+                    self.said.question = Some(Question::Password { ssid, hidden, again: true });
+                }
+                self.said.trouble = trouble;
+                let next = self.next.take().filter(|next| Some(next) != finished.as_ref());
+                return next.and_then(|job| self.ask(job));
+            }
+            Heard::Ask(question) => self.said.question = Some(question),
+            Heard::Over(id) => self.over(Some(id)),
         }
-        if !done {
-            // A look does not take away what went wrong.
-            let trouble = self.said.trouble.take();
-            self.said = Radios { trouble, ..radios };
-            return None;
+        self.said.loaded = self.seen.iter().all(|seen| *seen > 0);
+        None
+    }
+
+    /// Takes a pairing question away: this one, or any.
+    fn over(&mut self, id: Option<u64>) {
+        if let Some(Question::Pairing { id: asked, .. }) = &self.said.question
+            && id.is_none_or(|id| id == *asked)
+        {
+            self.said.question = None;
         }
-        let finished = self.running.take();
-        self.said = radios;
-        let next = self.next.take().filter(|next| Some(next) != finished.as_ref());
-        next.and_then(|job| self.ask(job))
     }
 
     pub fn shown(&self) -> Radios {
         let mut shown = Radios { job: self.running.clone(), ..self.said.clone() };
         for job in self.running.iter().chain(&self.next) {
-            match job {
-                Job::WifiPower(on) => shown.wifi.iter_mut().for_each(|wifi| wifi.on = *on),
-                Job::BluetoothPower(on) => shown.bluetooth.iter_mut().for_each(|b| b.on = *on),
-                _ => {}
+            let (wifi, bluetooth) = match job {
+                Job::WifiPower(on) => (Some(*on), None),
+                Job::BluetoothPower(on) => (None, Some(*on)),
+                Job::Airplane(on) => (Some(!on), Some(!on)),
+                _ => (None, None),
+            };
+            if let (Some(on), Some(shown)) = (wifi, &mut shown.wifi) {
+                shown.on = on;
+            }
+            if let (Some(on), Some(shown)) = (bluetooth, &mut shown.bluetooth) {
+                shown.on = on;
             }
         }
         shown
     }
+
+    pub fn put(&mut self, question: Option<Question>) {
+        self.said.question = question;
+    }
+
+    pub fn take(&mut self) -> Option<Question> {
+        self.said.question.take()
+    }
+
+    /// A panel opens: its rows are sorted afresh, once.
+    pub fn fresh(&mut self) {
+        self.order.clear();
+    }
+
+    pub fn show_unnamed(&mut self) {
+        self.said.unnamed = !self.said.unnamed;
+    }
+}
+
+/// Keeps rows where they were: new ones go after those shown, in the order
+/// given, and only a change of group moves one.
+pub fn settle<T>(
+    order: &mut Vec<String>,
+    items: &mut [T],
+    key: impl Fn(&T) -> String,
+    group: impl Fn(&T) -> u8,
+) {
+    for item in items.iter() {
+        let key = key(item);
+        if !order.contains(&key) {
+            order.push(key);
+        }
+    }
+    items.sort_by_cached_key(|item| {
+        let key = key(item);
+        (group(item), order.iter().position(|seen| *seen == key))
+    });
 }
 
 /// Something to do, which takes a moment.
 #[derive(Clone, PartialEq)]
 pub enum Job {
     WifiPower(bool),
-    Join { ssid: String, password: Option<String> },
+    Join {
+        ssid: String,
+        password: Option<String>,
+        hidden: bool,
+    },
     Leave(String),
+    /// Forgets a saved network.
+    Forget(String),
+    Vpn(String, bool),
+    Airplane(bool),
     BluetoothPower(bool),
+    /// Pairs, trusts and connects, by address.
+    Pair(String),
     Connect(String),
     Disconnect(String),
+    /// Forgets a device.
+    Remove(String),
+    Rename(String, String),
 }
 
 impl std::fmt::Debug for Job {
@@ -127,305 +412,330 @@ impl std::fmt::Debug for Job {
             Job::Join { ssid, .. } => write!(f, "Join({ssid})"),
             Job::WifiPower(on) => write!(f, "WifiPower({on})"),
             Job::Leave(ssid) => write!(f, "Leave({ssid})"),
+            Job::Forget(ssid) => write!(f, "Forget({ssid})"),
+            Job::Vpn(name, on) => write!(f, "Vpn({name}, {on})"),
+            Job::Airplane(on) => write!(f, "Airplane({on})"),
             Job::BluetoothPower(on) => write!(f, "BluetoothPower({on})"),
+            Job::Pair(at) => write!(f, "Pair({at})"),
             Job::Connect(at) => write!(f, "Connect({at})"),
             Job::Disconnect(at) => write!(f, "Disconnect({at})"),
+            Job::Remove(at) => write!(f, "Remove({at})"),
+            Job::Rename(at, name) => write!(f, "Rename({at}, {name})"),
         }
     }
 }
 
-/// Splits a line of `nmcli -t`, where `\:` is a colon inside a field.
-fn fields(line: &str) -> Vec<String> {
-    let (mut all, mut field, mut chars) = (Vec::new(), String::new(), line.chars());
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => field.extend(chars.next()),
-            ':' => all.push(std::mem::take(&mut field)),
-            c => field.push(c),
-        }
-    }
-    all.push(field);
-    all
+/// Every object a service has, with its interfaces and their properties.
+pub type Tree = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
+
+pub const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+
+/// One `GetManagedObjects`; `None` when the service is not there.
+pub fn objects(bus: &Connection, service: &str, root: &str) -> Option<Tree> {
+    let manager = Some("org.freedesktop.DBus.ObjectManager");
+    let reply = bus.call_method(Some(service), root, manager, "GetManagedObjects", &());
+    reply.ok()?.body().deserialize().ok()
 }
 
-/// From `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY dev wifi list` and
-/// `nmcli -t -f NAME,TYPE con show`. Connected first, then the strongest.
-pub fn networks(list: &str, saved: &str) -> Vec<Network> {
-    let saved: Vec<String> = saved
-        .lines()
-        .map(fields)
-        .filter(|f| f.get(1).is_some_and(|kind| kind == "802-11-wireless"))
-        .map(|f| f[0].clone())
-        .collect();
-    let mut found: Vec<Network> = Vec::new();
-    for line in list.lines() {
-        let [using, ssid, signal, security] = &fields(line)[..] else { continue };
-        if ssid.is_empty() {
-            continue;
-        }
-        let network = Network {
-            ssid: ssid.clone(),
-            signal: signal.parse().unwrap_or(0),
-            secure: !security.trim().is_empty(),
-            active: using == "*",
-            known: saved.contains(ssid),
+/// A property, if there and of this type.
+pub fn get<T: TryFrom<OwnedValue>>(props: &HashMap<String, OwnedValue>, name: &str) -> Option<T> {
+    T::try_from(props.get(name)?.try_clone().ok()?).ok()
+}
+
+/// Sets a property of a service's object.
+pub fn set(
+    bus: &Connection,
+    service: &str,
+    path: &str,
+    interface: &str,
+    name: &str,
+    value: zbus::zvariant::Value<'_>,
+) -> zbus::Result<()> {
+    let body = (interface, name, value);
+    bus.call_method(Some(service), path, Some(PROPERTIES), "Set", &body).map(drop)
+}
+
+/// Reads with `read` now and again after the signals `service` sends,
+/// a few at a time; `say` hears what changed and returns false to stop.
+pub fn follow<T: Clone + PartialEq + Send + 'static>(
+    bus: Connection,
+    service: &'static str,
+    mut read: impl FnMut(&Connection) -> T + Send + 'static,
+    mut say: impl FnMut(T, u64) -> bool + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let (wake, woken) = std::sync::mpsc::channel();
+        let rules = || -> zbus::Result<[MatchRule<'static>; 2]> {
+            Ok([
+                MatchRule::builder().msg_type(Type::Signal).sender(service)?.build(),
+                // The service starting or stopping.
+                MatchRule::builder()
+                    .msg_type(Type::Signal)
+                    .interface("org.freedesktop.DBus")?
+                    .member("NameOwnerChanged")?
+                    .arg(0, service)?
+                    .build(),
+            ])
         };
-        match found.iter_mut().find(|n| n.ssid == network.ssid) {
-            Some(same) => {
-                same.active |= network.active;
-                same.signal = same.signal.max(network.signal);
-            }
-            None => found.push(network),
-        }
-    }
-    found.sort_by_key(|n| (!n.active, std::cmp::Reverse(n.signal)));
-    found
-}
-
-/// From `bluetoothctl devices Paired` and `bluetoothctl devices Connected`.
-pub fn devices(paired: &str, connected: &str) -> Vec<Device> {
-    let parse = |line: &str| {
-        let mut words = line.strip_prefix("Device ")?.splitn(2, ' ');
-        let address = words.next()?.to_string();
-        Some((address, words.next().unwrap_or_default().trim().to_string()))
-    };
-    let on: Vec<String> = connected.lines().filter_map(parse).map(|(a, _)| a).collect();
-    let mut found: Vec<Device> = paired
-        .lines()
-        .filter_map(parse)
-        .map(|(address, name)| {
-            let connected = on.contains(&address);
-            let name = if name.is_empty() { address.clone() } else { name };
-            Device { address, name, connected, battery: None }
-        })
-        .collect();
-    found.sort_by_key(|d| !d.connected);
-    found
-}
-
-/// From `bluetoothctl info`: `Battery Percentage: 0x55 (85)`.
-pub fn battery(info: &str) -> Option<u8> {
-    let line = info.lines().find_map(|line| line.trim().strip_prefix("Battery Percentage:"))?;
-    let inside = line.split_once('(')?.1.split_once(')')?.0;
-    inside.trim().parse().ok()
-}
-
-/// Runs a tool and gives what it printed, or what went wrong. Never longer
-/// than `seconds`, as a hung service must not hang the panel.
-fn run(seconds: u32, args: &[&str], input: Option<&str>) -> Result<String, String> {
-    use std::{io::Write, process::Stdio};
-    let mut command = std::process::Command::new("timeout");
-    command.arg(seconds.to_string()).args(args).env("LC_ALL", "C");
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|error| format!("{}: {error}", args[0]))?;
-    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-        let _ = stdin.write_all(text.as_bytes());
-    }
-    let output = child.wait_with_output().map_err(|error| error.to_string())?;
-    let say = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
-    if output.status.success() {
-        Ok(say(&output.stdout))
-    } else {
-        let error = say(&output.stderr);
-        let last = error.lines().last().unwrap_or("it did not work").to_string();
-        Err(last.trim_start_matches("Error: ").to_string())
-    }
-}
-
-/// Asks both services what there is. With `scan`, Wi-Fi looks around
-/// again first, which takes seconds; without, it says what it saw last.
-/// Call it off the UI.
-pub fn load(scan: bool) -> Radios {
-    let wifi = run(5, &["nmcli", "radio", "wifi"], None).ok().map(|state| {
-        let on = state.trim() == "enabled";
-        let rescan = if scan { "yes" } else { "no" };
-        let fields = "IN-USE,SSID,SIGNAL,SECURITY";
-        let list = &["nmcli", "-t", "-f", fields, "dev", "wifi", "list", "--rescan", rescan];
-        let list = if on { run(12, list, None).unwrap_or_default() } else { String::new() };
-        let saved = run(5, &["nmcli", "-t", "-f", "NAME,TYPE", "con", "show"], None);
-        Wifi { on, networks: networks(&list, &saved.unwrap_or_default()) }
-    });
-    let show = run(5, &["bluetoothctl", "show"], None).ok();
-    let bluetooth = show.filter(|show| show.contains("Controller ")).map(|show| {
-        let on = show.contains("Powered: yes");
-        let ask = |which| run(5, &["bluetoothctl", "devices", which], None).unwrap_or_default();
-        let mut devices = devices(&ask("Paired"), &ask("Connected"));
-        for device in devices.iter_mut().filter(|d| d.connected) {
-            let info = run(5, &["bluetoothctl", "info", &device.address], None);
-            device.battery = info.ok().as_deref().and_then(battery);
-        }
-        Bluetooth { on, devices }
-    });
-    Radios { loaded: true, wifi, bluetooth, trouble: None, job: None }
-}
-
-/// Does it. Takes seconds: call it off the UI.
-pub fn work(job: &Job) -> Result<(), String> {
-    let on_off = |on: bool| if on { "on" } else { "off" };
-    match job {
-        Job::WifiPower(on) => run(10, &["nmcli", "radio", "wifi", on_off(*on)], None),
-        // The password goes in on stdin, so other programs cannot see it.
-        Job::Join { ssid, password: Some(password) } => run(
-            45,
-            &["nmcli", "--ask", "dev", "wifi", "connect", ssid],
-            Some(&format!("{password}\n")),
-        ),
-        Job::Join { ssid, password: None } => run(45, &["nmcli", "con", "up", "id", ssid], None)
-            .or_else(|_| run(45, &["nmcli", "dev", "wifi", "connect", ssid], None)),
-        Job::Leave(ssid) => run(15, &["nmcli", "con", "down", "id", ssid], None),
-        Job::BluetoothPower(true) => {
-            // A soft block from rfkill (as after airplane mode) stops
-            // bluetoothctl, so lift it first; the adapter then needs a moment.
-            let _ = run(5, &["rfkill", "unblock", "bluetooth"], None);
-            let mut tried = run(10, &["bluetoothctl", "power", "on"], None);
-            for _ in 0..4 {
-                if tried.is_ok() {
-                    break;
+        for rule in rules().into_iter().flatten() {
+            let wake = wake.clone();
+            match MessageIterator::for_match_rule(rule, &bus, None) {
+                Ok(signals) => {
+                    std::thread::spawn(move || signals.into_iter().all(|_| wake.send(()).is_ok()));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                tried = run(10, &["bluetoothctl", "power", "on"], None);
+                Err(error) => log::warn!("cannot listen to {service}: {error}"),
             }
-            tried
         }
-        Job::BluetoothPower(false) => run(10, &["bluetoothctl", "power", "off"], None),
-        Job::Connect(address) => run(20, &["bluetoothctl", "connect", address], None),
-        Job::Disconnect(address) => run(10, &["bluetoothctl", "disconnect", address], None),
+        let mut last = None;
+        loop {
+            let at = stamp();
+            let now = read(&bus);
+            if last.as_ref() != Some(&now) {
+                last = Some(now.clone());
+                if !say(now, at) {
+                    return;
+                }
+            }
+            if woken.recv().is_err() {
+                return;
+            }
+            // Services send several changes at once.
+            std::thread::sleep(Duration::from_millis(100));
+            while woken.try_recv().is_ok() {}
+        }
+    });
+}
+
+/// Works the radios on a bus: the system bus, or a test's own.
+#[derive(Clone)]
+pub struct Radio {
+    bus: Connection,
+    answers: bluez::Answers,
+    tell: Teller,
+    /// Lifts an rfkill block; only for the real system.
+    rfkill: bool,
+    /// Panels open that want devices found.
+    scans: Arc<AtomicUsize>,
+}
+
+/// How long a service may take to answer, so a hung one never hangs a job.
+const WAIT: Duration = Duration::from_secs(60);
+
+impl Radio {
+    pub fn system(tell: &Teller) -> Option<Radio> {
+        let bus = zbus::blocking::connection::Builder::system()
+            .map(|builder| builder.method_timeout(WAIT))
+            .and_then(|builder| builder.build());
+        match bus {
+            Ok(bus) => Some(Radio::on(bus, tell.clone(), true)),
+            Err(error) => {
+                log::warn!("no system bus, so no Wi-Fi or Bluetooth: {error}");
+                let _ = tell.unbounded_send(News::Radio(Heard::Wifi(None, stamp())));
+                let _ = tell.unbounded_send(News::Radio(Heard::Bluetooth(None, stamp())));
+                None
+            }
+        }
     }
-    .map(drop)
+
+    pub fn on(bus: Connection, tell: Teller, rfkill: bool) -> Radio {
+        let answers = bluez::serve_agent(&bus, tell.clone());
+        bluez::watch(bus.clone(), tell.clone());
+        netman::watch(bus.clone(), tell.clone());
+        Radio { bus, answers, tell, rfkill, scans: Arc::default() }
+    }
+
+    /// Does the job in the background, then says how things are and how it went.
+    pub fn start(&self, job: Job) {
+        let radio = self.clone();
+        std::thread::spawn(move || {
+            let trouble = radio.work(&job).err();
+            if let Some(trouble) = &trouble {
+                log::warn!("{job:?}: {trouble}");
+            }
+            let at = stamp();
+            let wifi = netman::read(&radio.bus);
+            let _ = radio.tell.unbounded_send(News::Radio(Heard::Wifi(wifi, at)));
+            let at = stamp();
+            let bluetooth = bluez::read(&radio.bus);
+            let _ = radio.tell.unbounded_send(News::Radio(Heard::Bluetooth(bluetooth, at)));
+            let _ = radio.tell.unbounded_send(News::Radio(Heard::Done { job, trouble }));
+        });
+    }
+
+    fn work(&self, job: &Job) -> Result<(), String> {
+        let bus = &self.bus;
+        match job {
+            Job::WifiPower(on) => netman::power(bus, *on),
+            Job::Join { ssid, password, hidden } => {
+                netman::join(bus, ssid, password.as_deref(), *hidden)
+            }
+            Job::Leave(ssid) => netman::leave(bus, ssid),
+            Job::Forget(ssid) => netman::forget(bus, ssid),
+            Job::Vpn(name, on) => netman::vpn(bus, name, *on),
+            Job::Airplane(on) => {
+                // A computer without Bluetooth still goes into airplane mode.
+                let _ = bluez::power(bus, !on, self.rfkill && !on);
+                netman::power(bus, !on)
+            }
+            Job::BluetoothPower(on) => {
+                bluez::power(bus, *on, self.rfkill)?;
+                if *on && self.scans.load(Ordering::Relaxed) > 0 {
+                    let _ = bluez::discover(bus, true);
+                }
+                Ok(())
+            }
+            Job::Pair(address) => bluez::pair(bus, address),
+            Job::Connect(address) => bluez::connect(bus, address),
+            Job::Disconnect(address) => bluez::disconnect(bus, address),
+            Job::Remove(address) => bluez::remove(bus, address),
+            Job::Rename(address, name) => bluez::rename(bus, address, name),
+        }
+    }
+
+    /// The user answered a device being paired.
+    pub fn answer(&self, id: u64, answer: Answer) {
+        self.answers.answer(id, answer);
+    }
+
+    /// Looks for Bluetooth devices until the guard goes. Only while they
+    /// are shown: looking can make sound in headphones stutter.
+    pub fn scan(&self) -> Scan {
+        if self.scans.fetch_add(1, Ordering::Relaxed) == 0 {
+            let bus = self.bus.clone();
+            std::thread::spawn(move || bluez::discover(&bus, true));
+        }
+        Scan(self.clone())
+    }
+
+    /// Wi-Fi looks around once; NetworkManager says what it found.
+    pub fn look(&self) {
+        let bus = self.bus.clone();
+        std::thread::spawn(move || netman::scan(&bus));
+    }
 }
 
-/// Loads them in the background and tells the model, with the tag from
-/// [`Watch::look`].
-pub fn refresh(tell: crate::link::Teller, tag: u64) {
-    std::thread::spawn(move || {
-        // What is known shows at once; a fresh look around follows.
-        let radios = load(false);
-        let _ = tell.unbounded_send(crate::link::News::Radio { radios, tag, done: false });
-        let radios = load(true);
-        tell.unbounded_send(crate::link::News::Radio { radios, tag, done: false })
-    });
-}
+/// Bluetooth looks for devices while one is held: a panel that shows them.
+pub struct Scan(Radio);
 
-/// Does the job in the background, then loads them again.
-pub fn start(job: Job, tag: u64, tell: crate::link::Teller) {
-    std::thread::spawn(move || {
-        let trouble = work(&job).err();
-        if let Some(trouble) = &trouble {
-            log::warn!("{job:?}: {trouble}");
+impl Drop for Scan {
+    fn drop(&mut self) {
+        if self.0.scans.fetch_sub(1, Ordering::Relaxed) == 1 {
+            let bus = self.0.bus.clone();
+            std::thread::spawn(move || bluez::discover(&bus, false));
         }
-        let radios = Radios { trouble, ..load(false) };
-        let _ = tell.unbounded_send(crate::link::News::Radio { radios, tag, done: true });
-        // Wi-Fi just turned on has seen nothing yet: it looks around.
-        if job == Job::WifiPower(true) {
-            let radios = load(true);
-            let _ = tell.unbounded_send(crate::link::News::Radio { radios, tag, done: false });
-        }
-    });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn colons_inside_names_stay() {
-        assert_eq!(fields(r"*:cafe\:free:70:WPA2"), ["*", "cafe:free", "70", "WPA2"]);
-        assert_eq!(fields(r" :back\\slash:5:"), [" ", r"back\slash", "5", ""]);
-    }
-
-    #[test]
-    fn networks_come_once_and_in_order() {
-        let list = "*:Home:69:WPA2\n :Cafe:47:\n :Home:30:WPA2\n ::25:WPA2\n :Far:80:WPA1 WPA2\n";
-        let saved = "Home:802-11-wireless\nWired:802-3-ethernet\nFar:802-11-wireless\n";
-        let found = networks(list, saved);
-        let names: Vec<&str> = found.iter().map(|n| n.ssid.as_str()).collect();
-        assert_eq!(names, ["Home", "Far", "Cafe"], "hidden ones and doubles go");
-        assert!(found[0].active && found[0].known && found[0].secure);
-        assert_eq!(found[0].signal, 69, "the strongest of the same name");
-        assert!(found[1].known && !found[1].active);
-        assert!(!found[2].secure && !found[2].known);
-    }
-
-    #[test]
-    fn devices_say_whether_they_are_connected() {
-        let paired = "Device 00:89:23:55:0F:6B Tamago WHG01\nDevice AA:BB:CC:DD:EE:FF Keys\n";
-        let connected = "Device AA:BB:CC:DD:EE:FF Keys\n";
-        let found = devices(paired, connected);
-        assert_eq!(found[0].name, "Keys", "connected first");
-        assert!(found[0].connected);
-        assert_eq!(found[1].name, "Tamago WHG01");
-        assert_eq!(found[1].address, "00:89:23:55:0F:6B");
-        assert!(!found[1].connected);
-    }
-
-    #[test]
-    fn battery_is_read_when_known() {
-        assert_eq!(battery("\tName: Keys\n\tBattery Percentage: 0x55 (85)\n"), Some(85));
-        assert_eq!(battery("\tName: Keys\n"), None);
-    }
-
-    fn bluetooth(on: bool) -> Radios {
-        let bluetooth = Some(Bluetooth { on, devices: Vec::new() });
-        Radios { loaded: true, bluetooth, ..Radios::default() }
+    fn bluetooth(on: bool) -> Option<Bluetooth> {
+        Some(Bluetooth { on, ..Bluetooth::default() })
     }
 
     fn on(watch: &Watch) -> bool {
         watch.shown().bluetooth.unwrap().on
     }
 
+    fn done(job: Job, trouble: Option<&str>) -> Heard {
+        Heard::Done { job, trouble: trouble.map(String::from) }
+    }
+
     #[test]
     fn a_switch_shows_what_was_asked_until_the_job_says_how_it_went() {
         let mut watch = Watch::default();
-        watch.heard(bluetooth(false), watch.look().unwrap(), false);
-        let slow_look = watch.look().unwrap();
-        let (job, tag) = watch.ask(Job::BluetoothPower(true)).unwrap();
+        let old = stamp();
+        watch.heard(Heard::Bluetooth(bluetooth(false), stamp()));
+        let job = watch.ask(Job::BluetoothPower(true)).unwrap();
         assert_eq!(job, Job::BluetoothPower(true));
         assert!(on(&watch), "on at the click");
-        assert_eq!(watch.look(), None, "no look while it works");
-        watch.heard(bluetooth(false), slow_look, false);
-        assert!(on(&watch), "a look begun before the job is not shown");
-        watch.heard(bluetooth(true), tag, true);
+        watch.heard(Heard::Bluetooth(bluetooth(false), stamp()));
+        assert!(on(&watch), "a read during the job does not undo the click");
+        watch.heard(Heard::Bluetooth(bluetooth(true), stamp()));
+        watch.heard(done(Job::BluetoothPower(true), None));
         assert!(on(&watch) && watch.shown().job.is_none());
-        watch.heard(bluetooth(false), slow_look, false);
-        assert!(on(&watch), "nor after it");
+        watch.heard(Heard::Bluetooth(bluetooth(false), old));
+        assert!(on(&watch), "a read older than the last shown is not shown");
     }
 
     #[test]
     fn a_failed_job_turns_the_switch_back_once_and_says_why() {
         let mut watch = Watch::default();
-        watch.heard(bluetooth(false), 0, false);
-        let (_, tag) = watch.ask(Job::BluetoothPower(true)).unwrap();
+        watch.heard(Heard::Bluetooth(bluetooth(false), stamp()));
+        watch.ask(Job::BluetoothPower(true)).unwrap();
         assert!(on(&watch));
-        let failed = Radios { trouble: Some("blocked".into()), ..bluetooth(false) };
-        watch.heard(failed, tag, true);
+        watch.heard(Heard::Bluetooth(bluetooth(false), stamp()));
+        watch.heard(done(Job::BluetoothPower(true), Some("blocked")));
         assert!(!on(&watch));
         assert_eq!(watch.shown().trouble.as_deref(), Some("blocked"));
-        watch.heard(bluetooth(false), watch.look().unwrap(), false);
-        assert_eq!(watch.shown().trouble.as_deref(), Some("blocked"), "a look keeps it");
+        watch.heard(Heard::Bluetooth(bluetooth(false), stamp()));
+        assert_eq!(watch.shown().trouble.as_deref(), Some("blocked"), "a read keeps it");
     }
 
     #[test]
     fn clicks_while_a_job_runs_wait_and_the_last_one_wins() {
         let mut watch = Watch::default();
-        watch.heard(bluetooth(false), 0, false);
-        let (_, tag) = watch.ask(Job::BluetoothPower(true)).unwrap();
+        watch.heard(Heard::Bluetooth(bluetooth(false), stamp()));
+        watch.ask(Job::BluetoothPower(true)).unwrap();
         assert!(watch.ask(Job::BluetoothPower(false)).is_none(), "it waits");
         assert!(!on(&watch), "but shows at once");
         assert!(watch.ask(Job::BluetoothPower(true)).is_none());
         assert!(on(&watch));
+        watch.heard(Heard::Bluetooth(bluetooth(true), stamp()));
         // The last ask is what already happened: nothing more to do.
-        assert_eq!(watch.heard(bluetooth(true), tag, true), None);
+        assert_eq!(watch.heard(done(Job::BluetoothPower(true), None)), None);
         assert!(on(&watch));
-        let (_, tag) = watch.ask(Job::BluetoothPower(false)).unwrap();
+        watch.ask(Job::BluetoothPower(false)).unwrap();
         assert!(watch.ask(Job::BluetoothPower(true)).is_none(), "still waiting on the first");
-        let next = watch.heard(bluetooth(false), tag, true).unwrap();
-        assert_eq!(next, (Job::BluetoothPower(true), tag + 1), "the last ask runs next");
+        watch.heard(Heard::Bluetooth(bluetooth(false), stamp()));
+        let next = watch.heard(done(Job::BluetoothPower(false), None));
+        assert_eq!(next, Some(Job::BluetoothPower(true)), "the last ask runs next");
         assert!(on(&watch), "and shows meanwhile, never off in between");
     }
 
     #[test]
+    fn a_wrong_password_asks_again() {
+        let mut watch = Watch::default();
+        let join = Job::Join { ssid: "Home".into(), password: Some("x".into()), hidden: false };
+        watch.ask(join.clone());
+        watch.heard(done(join, Some(WRONG_PASSWORD)));
+        let question = Question::Password { ssid: "Home".into(), hidden: false, again: true };
+        assert_eq!(watch.shown().question, Some(question));
+    }
+
+    #[test]
+    fn a_pairing_question_ends_with_its_own_id_only() {
+        let mut watch = Watch::default();
+        let ask = |id| Question::Pairing { id, device: "Keys".into(), ask: Pairing::Pin };
+        watch.heard(Heard::Ask(ask(2)));
+        watch.heard(Heard::Over(1));
+        assert_eq!(watch.shown().question, Some(ask(2)), "an older one ending leaves it");
+        watch.heard(Heard::Over(2));
+        assert_eq!(watch.shown().question, None);
+    }
+
+    #[test]
+    fn rows_keep_their_place_while_scanning() {
+        let mut order = Vec::new();
+        let key = |n: &(&str, u8)| n.0.to_string();
+        let group = |n: &(&str, u8)| (n.1 > 0) as u8;
+        let mut first = vec![("a", 0), ("b", 1), ("c", 1)];
+        settle(&mut order, &mut first, key, group);
+        assert_eq!(first, [("a", 0), ("b", 1), ("c", 1)]);
+        // A stronger one appears, and the others' strength changes order.
+        let mut later = vec![("a", 0), ("new", 1), ("c", 1), ("b", 1)];
+        settle(&mut order, &mut later, key, group);
+        assert_eq!(later, [("a", 0), ("b", 1), ("c", 1), ("new", 1)], "new ones go last");
+        // Connecting moves a row to its group.
+        let mut joined = vec![("c", 0), ("a", 1), ("b", 1), ("new", 1)];
+        settle(&mut order, &mut joined, key, group);
+        assert_eq!(joined, [("c", 0), ("a", 1), ("b", 1), ("new", 1)]);
+    }
+
+    #[test]
     fn passwords_are_not_printed() {
-        let job = Job::Join { ssid: "Home".into(), password: Some("secret".into()) };
+        let job = Job::Join { ssid: "Home".into(), password: Some("secret".into()), hidden: false };
         assert!(!format!("{job:?}").contains("secret"));
     }
 }

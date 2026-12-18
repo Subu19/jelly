@@ -4,15 +4,19 @@
 mod apps;
 mod audio;
 mod bar;
+mod bluez;
 mod controls;
 mod copies;
 mod device;
+#[cfg(test)]
+mod fakebus;
 mod fileops;
 mod files;
 mod find;
 mod known;
 mod link;
 mod media;
+mod netman;
 mod notices;
 mod pages;
 mod panel;
@@ -88,6 +92,8 @@ pub struct Model {
     /// The radios as shown: what the system says, with a job's intent.
     pub radios: radio::Radios,
     radio_watch: radio::Watch,
+    /// NetworkManager and BlueZ; `None` without a system bus.
+    radio: Option<radio::Radio>,
     pub system: system::System,
     /// Do not disturb: new notices wait in the list unless critical.
     /// Kept across restarts: see `set_quiet`.
@@ -297,18 +303,24 @@ impl Model {
             News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
-            News::Radio { radios, tag, done } => {
-                if let Some((job, tag)) = self.radio_watch.heard(radios, tag, done) {
-                    radio::start(job, tag, self.tell.clone());
+            News::Radio(heard) => {
+                let asks = matches!(heard, radio::Heard::Ask(_));
+                if let Some(job) = self.radio_watch.heard(heard) {
+                    self.start_radio(job);
                 }
                 let radios = self.radio_watch.shown();
                 let news = device::joined(&self.radios, &radios);
                 self.radios = radios;
+                // A device asks while nothing shows: the Bluetooth panel
+                // opens, or the question would wait unseen and time out.
+                if asks && !self.panel.is_some_and(|open| open.alive(cx)) {
+                    return self.open_panel(Panel::Bluetooth, cx);
+                }
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
                 }
             }
-            News::Ask(cookie, asking) => return self.ask(cookie, asking, cx),
+            News::Ask(cookie, asking) => return self.ask_password(cookie, asking, cx),
             News::Update(update) => {
                 if update == self.update {
                     return;
@@ -521,7 +533,6 @@ impl Model {
     /// Reads again what a page of the settings shows.
     pub fn refresh_for(&mut self, page: usize, _: &mut Context<Self>) {
         match page {
-            1 | 2 => self.look_around(),
             3 | 4 | 6 => system::refresh(self.tell.clone()),
             _ => {}
         }
@@ -559,18 +570,72 @@ impl Model {
     /// The switch shows the new state at once and keeps it while the job
     /// runs; a click meanwhile waits its turn.
     pub fn radio(&mut self, job: radio::Job) {
-        if let Some((job, tag)) = self.radio_watch.ask(job) {
-            radio::start(job, tag, self.tell.clone());
+        if let Some(job) = self.radio_watch.ask(job) {
+            self.start_radio(job);
         }
         self.radios = self.radio_watch.shown();
     }
 
-    /// Reads Wi-Fi and Bluetooth again, unless a job runs: it reads them at
-    /// its end, and a look begun now could show them half done.
-    fn look_around(&self) {
-        if let Some(tag) = self.radio_watch.look() {
-            radio::refresh(self.tell.clone(), tag);
+    fn start_radio(&mut self, job: radio::Job) {
+        match &self.radio {
+            Some(radio) => radio.start(job),
+            None => {
+                let trouble = Some("there is no system bus".to_string());
+                if let Some(next) = self.radio_watch.heard(radio::Heard::Done { job, trouble }) {
+                    self.start_radio(next);
+                }
+            }
         }
+    }
+
+    /// Puts a question in the Wi-Fi or Bluetooth panel.
+    pub fn ask(&mut self, question: radio::Question) {
+        self.radio_watch.put(Some(question));
+        self.radios = self.radio_watch.shown();
+    }
+
+    /// The user answered the question in the panel.
+    pub fn answer(&mut self, answer: radio::Answer) {
+        use radio::{Answer, Job, Question};
+        match (self.radio_watch.take(), answer) {
+            (Some(Question::Password { ssid, hidden, .. }), Answer::Text(password)) => {
+                self.radio(Job::Join { ssid, password: Some(password), hidden })
+            }
+            // A hidden network asks its password next; none for an open one.
+            (Some(Question::Hidden), Answer::Text(ssid)) if !ssid.trim().is_empty() => {
+                let ssid = ssid.trim().to_string();
+                self.radio_watch.put(Some(Question::Password { ssid, hidden: true, again: false }));
+            }
+            (Some(Question::Rename { address, .. }), Answer::Text(name))
+                if !name.trim().is_empty() =>
+            {
+                self.radio(Job::Rename(address, name))
+            }
+            (Some(Question::Pairing { id, .. }), answer) => {
+                if let Some(radio) = &self.radio {
+                    radio.answer(id, answer);
+                }
+            }
+            _ => {}
+        }
+        self.radios = self.radio_watch.shown();
+    }
+
+    /// Devices and networks are looked for while it is held.
+    pub fn scan(&self) -> Option<radio::Scan> {
+        self.radio.as_ref().map(radio::Radio::scan)
+    }
+
+    /// Wi-Fi looks around once.
+    pub fn look(&self) {
+        if let Some(radio) = &self.radio {
+            radio.look();
+        }
+    }
+
+    pub fn show_unnamed(&mut self) {
+        self.radio_watch.show_unnamed();
+        self.radios = self.radio_watch.shown();
     }
 
     /// The panel on screen now, if any.
@@ -585,7 +650,7 @@ impl Model {
     /// polkit wants a password: Jelly's dialog, on the panel's glass, in
     /// place of the panel. Esc, Super+W, a click away or another panel
     /// close it, and the request is cancelled.
-    fn ask(&mut self, cookie: String, asking: polkit::Asking, cx: &mut Context<Self>) {
+    fn ask_password(&mut self, cookie: String, asking: polkit::Asking, cx: &mut Context<Self>) {
         let alive = self.ask.filter(|window| window.update(cx, |_, _, _| ()).is_ok());
         let polkit::Asking::Open { message, user, answers } = asking else {
             let closing = matches!(asking, polkit::Asking::Close);
@@ -655,7 +720,8 @@ impl Model {
             std::thread::spawn(move || tell.unbounded_send(News::Apps(apps::load())));
         }
         if matches!(panel, Panel::Wifi | Panel::Bluetooth) {
-            self.look_around();
+            // Sorted afresh by strength, then kept in place while open.
+            self.radio_watch.fresh();
         }
         if matches!(panel, Panel::Sound | Panel::Power) {
             system::refresh(self.tell.clone());
@@ -796,7 +862,8 @@ impl Model {
         if self.settings_opens {
             return;
         }
-        self.look_around();
+        // Sorted afresh by strength, then kept in place while open.
+        self.radio_watch.fresh();
         system::refresh(self.tell.clone());
         if let Some(window) = self.settings
             && window.update(cx, |view, _, cx| page.inspect(|page| view.turn_to(*page, cx))).is_ok()
@@ -1052,12 +1119,10 @@ fn main() {
     let _agent = polkit::serve(tell.clone(), &requests);
     std::thread::spawn({
         let tell = tell.clone();
-        move || {
-            // Ready before a panel asks, so it never waits on a cold start.
-            radio::refresh(tell.clone(), 0);
-            tell.unbounded_send(News::Apps(apps::load()))
-        }
+        move || tell.unbounded_send(News::Apps(apps::load()))
     });
+    // Live from the start, so a panel never waits on a cold start.
+    let radio = radio::Radio::system(&tell);
     let quiet = state_path("quiet").is_some_and(|path| path.exists());
     let used = state_path("apps.json").and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
@@ -1082,6 +1147,7 @@ fn main() {
             apps: Vec::new(),
             radios: radio::Radios::default(),
             radio_watch: radio::Watch::default(),
+            radio,
             system: system::System::default(),
             quiet,
             listening: false,
