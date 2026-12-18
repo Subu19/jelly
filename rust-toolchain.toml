@@ -1,0 +1,4 @@
+# The shell needs this version; the compositor builds with it too.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

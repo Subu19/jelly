@@ -404,6 +404,10 @@ impl Shot {
             // A frame or two for the toolbar and handles to be gone.
             cx.background_executor().timer(Duration::from_millis(90)).await;
             let _ = shot.update(cx, |shot, cx| {
+                // Esc in the meantime: nothing is taken.
+                if shot.phase != Phase::Taking {
+                    return;
+                }
                 shot.requests.send(Request::ScreenshotPart(whole(part)));
                 shot.close(true, cx);
             });

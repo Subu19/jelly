@@ -211,8 +211,16 @@ impl ControlView {
     fn load(&mut self) {
         if self.panel == Panel::Settings && self.doc.is_none() {
             self.path = settings::config_path();
-            let text = self.path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
-            self.doc = Some(Doc::parse(&text.unwrap_or_default()));
+            // Only a file that is not there counts as empty: one we cannot
+            // read would be written over by the first change.
+            let text = match self.path.as_ref().map(std::fs::read_to_string) {
+                Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(format!("it cannot be read: {error}"))
+                }
+                Some(Ok(text)) => Ok(text),
+                _ => Ok(String::new()),
+            };
+            self.doc = Some(text.and_then(|text| Doc::parse(&text)));
             self.about = pages::about();
         }
     }
