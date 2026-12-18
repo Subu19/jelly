@@ -108,7 +108,7 @@ impl PanelView {
         let next = |by: usize| (self.chosen + by) % count.max(1);
         match key {
             "escape" => return window.remove_window(),
-            "enter" | "return" => return self.run(self.chosen, window, cx),
+            "enter" | "return" => return self.run(self.chosen, held.shift, window, cx),
             "delete" if self.panel == Panel::Clipboard => {
                 let chosen = self.items.get(self.chosen).map(|item| item.does.clone());
                 let copy = match chosen {
@@ -151,7 +151,7 @@ impl PanelView {
             }
             number if held.alt => {
                 if let Some(nth) = number.parse::<usize>().ok().filter(|n| (1..=ROWS).contains(n)) {
-                    return self.run(self.top + nth - 1, window, cx);
+                    return self.run(self.top + nth - 1, false, window, cx);
                 }
             }
             _ => {
@@ -164,8 +164,12 @@ impl PanelView {
         cx.notify();
     }
 
-    fn run(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.items.get(at).cloned() else { return };
+    /// `fresh` (Shift+Enter) starts a new instance where the row would go to an open window.
+    fn run(&mut self, at: usize, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut item) = self.items.get(at).cloned() else { return };
+        if let (true, Do::Focus(_, Some(app))) = (fresh, &item.does) {
+            item.does = Do::Launch(app.clone());
+        }
         match item.does {
             Do::Change(command) => {
                 return self.model.update(cx, |model, _| model.change(command));
@@ -175,7 +179,7 @@ impl PanelView {
         self.model.update(cx, |model, _| {
             let requests = &model.requests;
             match item.does {
-                Do::Focus(id) => requests.send(Request::FocusWindow(id)),
+                Do::Focus(id, _) => requests.send(Request::FocusWindow(id)),
                 Do::Launch(app) => {
                     let command = if app.terminal {
                         format!("{} -e {}", model.state.terminal, app.command)
@@ -251,7 +255,7 @@ impl PanelView {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |view, _, window, cx| view.run(at, window, cx)))
+            .on_click(cx.listener(move |view, _, window, cx| view.run(at, false, window, cx)))
     }
 }
 
@@ -328,9 +332,11 @@ impl Render for PanelView {
         let model = self.model.read(cx);
         let accent = color(model.state.accent);
         let (sign, ask, hint) = match self.panel {
-            Panel::Launcher => {
-                (icons::FIND, "apps, windows, sums", "> run a command      : emoji      6*7 sums")
-            }
+            Panel::Launcher => (
+                icons::FIND,
+                "apps, windows, sums",
+                "> run a command    : emoji    6*7 sums    Shift+Enter: new window of an open app",
+            ),
             Panel::Clipboard => (
                 icons::COPY,
                 "copied before",

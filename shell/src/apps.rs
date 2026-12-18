@@ -13,8 +13,37 @@ pub struct AppEntry {
     pub about: String,
     pub keywords: String,
     pub command: String,
+    /// StartupWMClass, which names its windows when the file id does not.
+    pub class: String,
     pub terminal: bool,
     pub icon: Option<PathBuf>,
+}
+
+/// How well `app_id` of a window names this app: lower is better, `None` is not at all.
+pub fn owns(app: &AppEntry, app_id: &str) -> Option<u8> {
+    let window = app_id.to_lowercase();
+    if window.is_empty() {
+        return None;
+    }
+    let id = app.id.to_lowercase();
+    let id = id.strip_suffix(".desktop").unwrap_or(&id);
+    let last = |name: &str| name.rsplit('.').next().unwrap_or_default().to_string();
+    let exec = app.command.split_whitespace().next().unwrap_or_default();
+    let exec = exec.rsplit('/').next().unwrap_or_default().to_lowercase();
+    if window == id {
+        Some(0)
+    } else if last(&window) == last(id) {
+        Some(1)
+    } else if !app.class.is_empty() && app.class.to_lowercase() == window {
+        Some(2)
+    } else if !exec.is_empty() && exec == window {
+        Some(3)
+    } else if id.len() >= 3 && window.starts_with(&format!("{id}-")) {
+        // `zen-browser` for zen, `code-url-handler` for code.
+        Some(4)
+    } else {
+        None
+    }
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -82,8 +111,14 @@ fn parse(id: &str, text: &str, find_icon: impl Fn(&str) -> Option<PathBuf>) -> O
         id: id.into(),
         name: get("Name").into(),
         about: about.into(),
-        keywords: format!("{} {}", get("Keywords").replace(';', " "), get("GenericName")),
+        keywords: format!(
+            "{} {} {}",
+            get("Keywords").replace(';', " "),
+            get("GenericName"),
+            get("Categories").replace(';', " ")
+        ),
         command: command(get("Exec")),
+        class: get("StartupWMClass").into(),
         terminal: off("Terminal"),
         icon: find_icon(get("Icon")),
     })
@@ -160,6 +195,40 @@ mod tests {
             assert_eq!(parse("x", &text, |_| None), None, "{hidden}");
         }
         assert!(parse("x", "", |_| None).is_none());
+    }
+
+    fn entry(id: &str, command: &str, class: &str) -> AppEntry {
+        AppEntry {
+            id: id.into(),
+            name: id.into(),
+            about: String::new(),
+            keywords: String::new(),
+            command: command.into(),
+            class: class.into(),
+            terminal: false,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn windows_are_matched_to_their_app() {
+        let zen = entry("zen.desktop", "zen-browser %u", "");
+        let code = entry("code.desktop", "/usr/bin/code --unity-launch", "");
+        let kitty = entry("Alacritty.desktop", "alacritty", "");
+        let flat = entry("org.mozilla.firefox.desktop", "firefox", "");
+        let odd = entry("viewer.desktop", "sh -c view", "Gwenview");
+        for id in ["zen", "Zen", "zen-browser"] {
+            assert!(owns(&zen, id).is_some(), "{id}");
+        }
+        for id in ["code", "Code", "code-url-handler"] {
+            assert!(owns(&code, id).is_some(), "{id}");
+        }
+        assert_eq!(owns(&kitty, "alacritty"), Some(0));
+        assert!(owns(&flat, "firefox").is_some(), "last part of a reverse-DNS id");
+        assert_eq!(owns(&odd, "gwenview"), Some(2), "StartupWMClass");
+        assert_eq!(owns(&code, "zen"), None);
+        assert_eq!(owns(&code, ""), None);
+        assert_eq!(owns(&zen, "z"), None);
     }
 
     #[test]
