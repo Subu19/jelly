@@ -21,6 +21,7 @@ use jelly_core::{
         BUBBLE, CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, TOOLS,
         WORKSPACES, WindowName, is_beside,
     },
+    theme::{CENTRE_SIZE, DROP_RADIUS, PANEL_RADIUS},
 };
 use jelly_glass::{GlassElement, GlassStyle, Rung};
 use smithay::{
@@ -57,15 +58,12 @@ use crate::{
 
 const PROGRAM: &str = "jelly-shell";
 const MAX_STARTS: usize = 3;
-const PANEL_RADIUS: f32 = 26.0;
 /// Shapes closer than this flow into each other.
 const FUSE: f32 = 16.0;
 /// A pill taller than this has grown to show something.
 const BUSY: f32 = 40.0;
 /// The corners of a grown pill, like the island of a phone.
 const GROWN_RADIUS: f32 = 28.0;
-/// The master in the middle of an empty workspace.
-const CENTRE_SIZE: f32 = 250.0;
 /// The glass behind the active workspace.
 const LENS_HEIGHT: f32 = 28.0;
 /// Keys typed before the launcher shows wait for it this long.
@@ -713,7 +711,7 @@ impl Jelly {
             }
             for layer in map.layers().filter(shown).filter(|l| l.namespace() == DROP) {
                 let Some(place) = place(layer) else { continue };
-                let radius = 22f32.min(place.h / 2.0);
+                let radius = DROP_RADIUS.min(place.h / 2.0);
                 let at = island.drops.iter().position(|(known, _)| known == layer);
                 let at = at.unwrap_or_else(|| {
                     let mut pane = Pane::new();
