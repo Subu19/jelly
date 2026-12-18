@@ -49,8 +49,16 @@ impl Spring {
     pub fn step(&mut self, target: f32, tuning: Tuning, dt: f32) -> bool {
         // A clock that jumps back must not leave the spring broken for good.
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        // Nor may a number that is none: it would stay, and never come to rest.
+        if !target.is_finite() {
+            return false;
+        }
+        if !(self.value.is_finite() && self.velocity.is_finite()) {
+            *self = Self::new(target);
+            return false;
+        }
         let w = std::f32::consts::TAU / tuning.response.max(0.01);
-        let z = tuning.damping.clamp(0.05, 1.0);
+        let z = if tuning.damping.is_nan() { 1.0 } else { tuning.damping.clamp(0.05, 1.0) };
         let x0 = self.value - target;
         let v0 = self.velocity;
         // `reach` bounds how far the value can still get from the target.
@@ -183,6 +191,20 @@ mod tests {
             assert!(s.value.is_finite() && s.velocity.is_finite());
             assert!((s.value - 100.0).abs() < 1.0, "{tuning:?} at {}", s.value);
         }
+    }
+
+    #[test]
+    fn what_is_not_a_number_does_not_stay() {
+        let mut s = Spring::new(2.0);
+        assert!(!s.step(f32::NAN, Tuning::SMOOTH, 0.01));
+        assert!(!s.step(f32::INFINITY, Tuning::SMOOTH, 0.01));
+        assert_eq!(s, Spring::new(2.0));
+        s.value = f32::NAN;
+        assert!(!s.step(1.0, Tuning::SMOOTH, 0.01));
+        assert_eq!(s, Spring::new(1.0));
+        let wild = Tuning { response: f32::NAN, damping: f32::NAN };
+        while s.step(5.0, wild, 0.01) {}
+        assert_eq!(s, Spring::new(5.0));
     }
 
     #[test]

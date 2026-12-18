@@ -42,7 +42,9 @@ install)
         install -Dm755 -t /usr/local/bin target/release/jelly target/release/jelly-shell
         install -Dm755 target/jelly-update /usr/local/bin/jelly-update
         install -Dm644 dist/jelly.desktop "$1"
-        install -Dm644 dist/jelly.pam "$2"
+        # Our rules build on those of Arch. Elsewhere the lock screen uses
+        # the rules for logging in, which are always there.
+        [ ! -e /etc/pam.d/system-local-login ] || install -Dm644 dist/jelly.pam "$2"
         install -Dm644 dist/jelly-session.target "$3"
         install -Dm644 dist/jelly-portals.conf "$4"
         install -Dm644 dist/jelly.portal "$5"

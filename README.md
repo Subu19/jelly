@@ -7,13 +7,30 @@ It is its own Wayland compositor, written in Rust on
 [Smithay](https://github.com/Smithay/smithay), with a bar, launcher, notices
 and lock screen of its own.
 
+![The Jelly desktop](docs/media/jelly-os-desktop.png)
+
+![A drop splitting off the island](docs/media/goo-split.gif)
+
+> Jelly is young: version 0.1, built and used on one Arch Linux laptop with
+> Intel graphics so far. Expect rough edges elsewhere, and please report them.
+
 ## Start
+
+**To build it** you need Rust 1.100.1 or later ([rustup](https://rustup.rs)
+picks it up from `rust-toolchain.toml`) and the development files of a few
+libraries:
+
+- Arch: `sudo pacman -S --needed base-devel seatd libinput libdrm mesa libdisplay-info libxkbcommon wayland pam fontconfig freetype2`
+- Debian, Ubuntu: `sudo apt install build-essential pkg-config libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libdisplay-info-dev libegl-dev libwayland-dev libxkbcommon-dev libpam0g-dev libfontconfig-dev libfreetype-dev`
 
 **To try it** next to the session you use now:
 
 1. `./install.sh build`
 2. Press `Ctrl+Alt+F3` and log in with your name and password.
-3. `~/Projects/jelly/target/release/jelly session 2> ~/jelly.log`
+3. In the folder of Jelly: `exec ./target/release/jelly session 2> ~/jelly.log`
+
+   With `exec`, the login ends when Jelly does. Without it, a crash behind
+   the lock screen would leave a logged-in terminal open.
 
 **To keep it**, run `./install.sh`. Jelly is then on the login screen.
 `./install.sh remove` takes it out again.
@@ -26,6 +43,13 @@ Some packages make it complete:
 | `xdg-desktop-portal-wlr`, `xdg-desktop-portal-gtk` | sharing the screen, file dialogs |
 | `polkit-kde-agent` | asking for your password when a program needs more rights |
 | `brightnessctl`, `wireplumber` | the brightness and volume keys |
+| `networkmanager`, `bluez-utils` | the Wi-Fi and Bluetooth panels |
+| `pipewire-pulse`, `libpulse` | a volume for each app, the microphone dot, the music meter |
+| `power-profiles-daemon` | the power profiles |
+| `glib2`, `xdg-utils` | the trash and opening files from the files sheet |
+
+The names are those of Arch. What is missing is left out of the panels;
+nothing else depends on it.
 
 ## Ways out
 
@@ -179,9 +203,9 @@ read first, so your font and keys stay. Apps with a see-through background
 that ask for blur, as Alacritty does here, get frosted glass behind them in
 the liquid look.
 
-Wi-Fi and Bluetooth open from the bar like the launcher: type to filter,
-Enter joins, leaves, connects or switches. A new network asks for its
-password right there. They use NetworkManager and BlueZ.
+Wi-Fi and Bluetooth open from the bar: arrows or J and K choose, Enter
+joins, leaves, connects or switches. A new network asks for its password
+right there. They use NetworkManager and BlueZ.
 
 Settings (Super+,) changes the look, accent, keyboard, touchpad and idle
 times in `config.toml`, keeping your comments, and Jelly applies them at once.
@@ -190,8 +214,9 @@ yazi is not installed by Jelly (`sudo pacman -S yazi`); the files sheet needs no
 
 ## Settings
 
-`~/.config/jelly/config.toml`. Changes apply when you save. A mistake keeps
-the old settings, and the log says what is wrong. These are the defaults:
+`~/.config/jelly/config.toml`. Changes apply when you save. A mistake made
+while Jelly runs keeps the old settings, and the log says what is wrong. A
+mistake that is there when Jelly starts means the defaults below:
 
 ```toml
 look = "liquid"        # glass. "solid": no glass. "minimal": no glass, nothing moves
@@ -274,5 +299,8 @@ Jelly lowers the quality of the glass by itself when the GPU is late.
 - `shell`: the bar, launcher and notices, a program of its own on GPUI. It
   needs Rust 1.100.1.
 - `docs`: the design, the plans and the measurements.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send changes;
+[SECURITY.md](SECURITY.md) how to report a hole.
 
 Licence: MIT or Apache-2.0, as you like. See `NOTICE` for what is borrowed.
