@@ -752,6 +752,7 @@ impl ToolsView {
             .cursor_pointer()
             .when(on, |b| b.bg(gpui::white().opacity(0.2)))
             .hover(|b| b.bg(gpui::white().opacity(0.12)))
+            .active(|b| b.bg(gpui::white().opacity(0.28)))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 shot.update(cx, |shot, cx| {
                     act(shot, cx);

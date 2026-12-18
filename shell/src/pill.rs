@@ -144,6 +144,7 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
                 .rounded(px(13.0))
                 .bg(faint())
                 .hover(|b| b.bg(tone.opacity(0.45)))
+                .active(|b| b.bg(tone.opacity(0.7)))
                 .text_size(px(13.0))
                 .child(SharedString::from(name.clone()))
                 .on_click(move |_, _, cx| {
@@ -191,6 +192,7 @@ fn playing(
             .rounded(px(size / 2.0))
             .when(big, |b| b.bg(faint()))
             .hover(|b| b.bg(gpui::white().opacity(0.16)))
+            .active(|b| b.bg(gpui::white().opacity(0.28)))
             .cursor_pointer()
             .child(icon(picture, if big { 20.0 } else { 17.0 }, ink()))
             .on_click(move |_, _, cx| {
@@ -457,6 +459,7 @@ impl Render for DropView {
                         .rounded(px(13.0))
                         .bg(faint())
                         .hover(|choice| choice.bg(tone.opacity(0.45)))
+                        .active(|choice| choice.bg(tone.opacity(0.7)))
                         .text_size(px(13.0))
                         .child(SharedString::from(name.clone()))
                         .on_click(move |_, _, cx| {

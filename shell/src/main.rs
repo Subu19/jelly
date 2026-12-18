@@ -99,6 +99,8 @@ pub struct Model {
     statuses: HashMap<String, Option<WindowHandle<StatusView>>>,
     centres: HashMap<String, Option<WindowHandle<CentreView>>>,
     panel: Option<Open>,
+    /// What the open panel shows.
+    showing: Option<Panel>,
     /// Where the open panel hangs.
     panel_anchor: Anchor,
     drop: Option<WindowHandle<DropView>>,
@@ -122,6 +124,16 @@ enum Open {
     List(WindowHandle<PanelView>),
     Controls(WindowHandle<ControlView>),
     Files(WindowHandle<files::FilesView>),
+}
+
+impl Open {
+    fn alive(self, cx: &mut App) -> bool {
+        match self {
+            Open::List(open) => open.update(cx, |_, _, _| ()).is_ok(),
+            Open::Controls(open) => open.update(cx, |_, _, _| ()).is_ok(),
+            Open::Files(open) => open.update(cx, |_, _, _| ()).is_ok(),
+        }
+    }
 }
 
 /// Panels that are switches and sliders rather than a list to search.
@@ -492,7 +504,17 @@ impl Model {
         radio::start(job, self.tell.clone());
     }
 
+    /// The panel on screen now, if any.
+    pub fn shown_panel(model: &Entity<Model>, cx: &mut App) -> Option<Panel> {
+        let (open, showing) = {
+            let model = model.read(cx);
+            (model.panel, model.showing)
+        };
+        open.filter(|open| open.alive(cx)).and(showing)
+    }
+
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.showing = Some(panel);
         if matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Settings) {
             radio::refresh(self.tell.clone());
         }
@@ -825,6 +847,7 @@ fn main() {
             bubble: None,
             bubble_opens: false,
             shot: None,
+            showing: None,
             panel_opens: false,
             settings_page: 0,
         });

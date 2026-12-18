@@ -223,6 +223,8 @@ impl PanelView {
             .px(px(14.0))
             .rounded(px(16.0))
             .when(chosen, |row| row.bg(accent.opacity(0.2)))
+            .cursor_pointer()
+            .active(|row| row.bg(accent.opacity(0.38)))
             .child(picture)
             .child(
                 div().flex_1().min_w_0().truncate().child(SharedString::from(item.title.clone())),

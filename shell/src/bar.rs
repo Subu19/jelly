@@ -7,6 +7,7 @@ use gpui::{
     Context, Div, Entity, FontWeight, MouseButton, ScrollEvent, SharedString, Size, Subscription,
     Window, div, prelude::*, px,
 };
+use jelly_core::ipc::Panel;
 use jelly_core::{
     desktop::{Action, Adjust},
     ipc::Request,
@@ -104,7 +105,10 @@ impl Render for WorkspacesView {
             let dot = if active {
                 dot.px(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(ink())
             } else {
-                dot.text_color(quiet()).hover(|dot| dot.bg(faint()))
+                dot.text_color(quiet())
+                    .cursor_pointer()
+                    .hover(|dot| dot.bg(faint()).text_color(ink()))
+                    .active(|dot| dot.bg(ink().opacity(0.28)))
             };
             dot.on_click(move |_, _, _| requests.act(Action::Workspace(number)))
         });
@@ -127,6 +131,10 @@ impl Render for WorkspacesView {
     }
 }
 
+/// The panels that hang from the status icons.
+const STATUS_PANELS: [Panel; 5] =
+    [Panel::Wifi, Panel::Bluetooth, Panel::Sound, Panel::Power, Panel::Notices];
+
 pub struct StatusView {
     model: Entity<Model>,
     scrolled: Rc<Cell<f32>>,
@@ -148,7 +156,11 @@ fn button(
 ) -> gpui::Stateful<Div> {
     let button = div().id(id).h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded(px(14.0));
     let button = button.flex().items_center().justify_center().gap(px(5.0));
-    let button = button.hover(|b| b.bg(faint())).active(|b| b.opacity(0.6));
+    // Lights under the pointer, more under a press.
+    let button = button
+        .cursor_pointer()
+        .hover(|b| b.bg(faint()))
+        .active(|b| b.bg(ink().opacity(0.28)).opacity(0.8));
     button
         .child(icon(glyph, 17.0, ink()))
         .children(words.map(|w| div().text_size(px(13.0)).child(w)))
@@ -177,10 +189,23 @@ impl Render for StatusView {
                 (0..by.unsigned_abs()).for_each(|_| requests.act(Action::Adjust(what)));
             }
         };
+        // Once one of their panels is open, the icons open theirs on hover,
+        // like a menu bar.
+        let hover = |panel: Panel, action: Action| {
+            let (model, requests) = (self.model.clone(), model.requests.clone());
+            move |hovered: &bool, _: &mut Window, cx: &mut gpui::App| {
+                let shown = Model::shown_panel(&model, cx);
+                let ours = |p: &Panel| STATUS_PANELS.contains(p);
+                if *hovered && shown.is_some_and(|p| ours(&p) && p != panel) {
+                    requests.act(action.clone());
+                }
+            }
+        };
         let mute = model.requests.clone();
         // A click opens the sound panel; a right click mutes.
         let sound = button("sound", icons::SPEAKER, None)
             .on_click(act(Action::Sound))
+            .on_hover(hover(Panel::Sound, Action::Sound))
             .on_mouse_down(MouseButton::Right, move |_, _, _| {
                 mute.act(Action::Adjust(Adjust::Mute));
             })
@@ -191,17 +216,30 @@ impl Render for StatusView {
             button("battery", glyph, Some(level(now)))
                 .text_color(tone)
                 .on_click(act(Action::Power))
+                .on_hover(hover(Panel::Power, Action::Power))
                 .on_scroll(scroll(Adjust::Brighter, Adjust::Darker))
         });
         // Asleep while notices wait quietly.
         let bell = if model.quiet { icons::SLEEP } else { icons::BELL };
         let row = div().h_full().flex().items_center().gap(px(2.0)).px(px(5.0)).text_color(ink());
         let row = row
-            .child(button("wifi", icons::WIFI, None).on_click(act(Action::Wifi)))
-            .child(button("bluetooth", icons::BLUETOOTH, None).on_click(act(Action::Bluetooth)))
+            .child(
+                button("wifi", icons::WIFI, None)
+                    .on_click(act(Action::Wifi))
+                    .on_hover(hover(Panel::Wifi, Action::Wifi)),
+            )
+            .child(
+                button("bluetooth", icons::BLUETOOTH, None)
+                    .on_click(act(Action::Bluetooth))
+                    .on_hover(hover(Panel::Bluetooth, Action::Bluetooth)),
+            )
             .child(sound)
             .children(battery)
-            .child(button("notices", bell, None).on_click(act(Action::Notices)));
+            .child(
+                button("notices", bell, None)
+                    .on_click(act(Action::Notices))
+                    .on_hover(hover(Panel::Notices, Action::Notices)),
+            );
         fit(row)
     }
 }

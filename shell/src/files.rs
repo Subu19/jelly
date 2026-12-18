@@ -236,7 +236,8 @@ impl FilesView {
                 .rounded(px(10.0))
                 .cursor_pointer()
                 .text_color(if here { ink() } else { quiet() })
-                .hover(|b| b.bg(gpui::white().opacity(0.06)))
+                .hover(|b| b.bg(gpui::white().opacity(0.07)))
+                .active(|b| b.bg(gpui::white().opacity(0.16)))
                 .child(icon(picture, 16.0, if here { ink() } else { quiet() }))
                 .child(div().flex_1().truncate().child(SharedString::from(entry.name.clone())))
                 .when(entry.dir, |b| b.child(div().text_color(quiet()).child("›")))
@@ -312,6 +313,7 @@ impl FilesView {
                 .rounded(px(9.0))
                 .cursor_pointer()
                 .hover(|b| b.bg(gpui::white().opacity(0.12)))
+                .active(|b| b.bg(gpui::white().opacity(0.22)))
                 .child(words)
         };
         let (p1, p2, p3, p4) = (path.clone(), path.clone(), path.clone(), path);

@@ -756,6 +756,9 @@ impl ControlView {
                             .text_size(px(13.0))
                             .text_color(if i == *chosen { ink() } else { quiet() })
                             .cursor_pointer()
+                            .rounded(px(12.0))
+                            .hover(|b| b.bg(gpui::white().opacity(0.08)).text_color(ink()))
+                            .active(|b| b.bg(gpui::white().opacity(0.16)))
                             .child(SharedString::from(option.clone()))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(stop) =
@@ -790,6 +793,7 @@ impl ControlView {
                             .border_color(if here { ink() } else { gpui::transparent_black() })
                             .cursor_pointer()
                             .hover(|s| s.border_color(ink().opacity(0.5)))
+                            .active(|s| s.border_color(ink()).opacity(0.75))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.save(|doc| doc.set_choice("Accent", i), cx)
                             })),
@@ -848,6 +852,7 @@ impl ControlView {
                             .items_center()
                             .gap(px(5.0))
                             .cursor_pointer()
+                            .active(|b| b.opacity(0.7))
                             .child(
                                 // A drop of clear glass, which swells under a press.
                                 div()
@@ -952,7 +957,10 @@ impl ControlView {
                 .rounded(px(19.0))
                 .cursor_pointer()
                 .when(here, |row| row.bg(accent.opacity(0.22)))
-                .when(!here, |row| row.hover(|b| b.bg(gpui::white().opacity(0.08))))
+                .when(!here, |row| {
+                    row.hover(|b| b.bg(gpui::white().opacity(0.08)).text_color(ink()))
+                        .active(|b| b.bg(gpui::white().opacity(0.16)))
+                })
                 .child(icon(picture, 18.0, if here { ink() } else { quiet() }))
                 .child(SharedString::from(*name))
                 .text_color(if here { ink() } else { quiet() })
@@ -992,6 +1000,8 @@ fn toggle(
         .border_1()
         .border_color(if focused { ink() } else { gpui::white().opacity(0.14) })
         .cursor_pointer()
+        .hover(|b| b.border_color(gpui::white().opacity(0.4)))
+        .active(|b| b.border_color(ink()))
         .child(spot(knobs, move |b| {
             let (x, y, w, h) = edges(b);
             let (kw, kh) = (28.0, 22.0);
