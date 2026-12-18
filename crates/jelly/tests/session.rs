@@ -1261,6 +1261,27 @@ fn tried_monitor_settings_go_back_unless_kept() {
     assert!(matches!(s.ask(&Request::RevertOutputs), Reply::Error(_)));
 }
 
+#[test]
+fn a_closed_lid_turns_the_panel_off_beside_another_monitor_and_locks_alone() {
+    let mut s = session!("lid = 'lock'");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("eDP-1", Some((1600, 900)));
+    s.act("focus right");
+    app.window(&mut s, "panel");
+    assert_eq!(s.ask(&Request::Lid(true)), Reply::Ok);
+    let outputs = s.outputs();
+    assert!(outputs[0].details.enabled && !outputs[1].details.enabled, "{outputs:#?}");
+    wait(&mut [&mut app], || s.window("panel").rect.is_none_or(|r| r[0] < 1600));
+    assert!(!s.perf().locked);
+    assert_eq!(s.ask(&Request::Lid(false)), Reply::Ok);
+    assert!(s.outputs()[1].details.enabled);
+    wait(&mut [&mut app], || s.window("panel").rect.is_some_and(|r| r[0] >= 1600));
+    // The panel alone: closing locks, as the config says.
+    s.monitor("test-1", None);
+    assert_eq!(s.ask(&Request::Lid(true)), Reply::Ok);
+    assert!(s.outputs()[0].details.enabled && s.perf().locked);
+}
+
 // The shell
 
 /// Listens like the shell does.

@@ -265,6 +265,10 @@ impl Jelly {
                 self.end_trial(false);
                 Reply::Ok
             }
+            Request::Lid(closed) if testing => {
+                self.on_lid(closed);
+                Reply::Ok
+            }
             Request::Step(ms) if testing => {
                 self.tick_trial(Duration::from_millis(ms));
                 self.step(Duration::from_millis(ms));

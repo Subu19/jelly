@@ -14,7 +14,7 @@ use smithay::{
             AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent,
             GestureEndEvent, GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _,
             InputBackend, InputEvent, InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent,
-            PointerButtonEvent, PointerMotionEvent,
+            PointerButtonEvent, PointerMotionEvent, Switch, SwitchState, SwitchToggleEvent,
         },
         session::Session,
     },
@@ -126,6 +126,12 @@ impl Jelly {
         }
         if slept {
             self.queue_redraw();
+        }
+        if let InputEvent::SwitchToggle { event } = &event {
+            if event.switch() == Some(Switch::Lid) {
+                self.on_lid(event.state() == SwitchState::On);
+            }
+            return;
         }
         if let InputEvent::Keyboard { event } = &event {
             if self.wakes_by_key(event.state()) {

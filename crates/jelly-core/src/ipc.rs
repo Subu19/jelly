@@ -91,6 +91,8 @@ pub enum Request {
     TryOutputs(BTreeMap<String, OutputConfig>),
     KeepOutputs,
     RevertOutputs,
+    /// Closes (`true`) or opens the laptop's lid. Only works in test runs.
+    Lid(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

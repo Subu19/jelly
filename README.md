@@ -245,6 +245,8 @@ night_light = false
 night_light_from = "20:00"
 night_light_to = "07:00"
 night_light_kelvin = 3400
+lid = "suspend"        # the lid closed, alone: "lock", "off" or "nothing" instead.
+                       # Beside another monitor the panel turns off, unless "nothing"
 
 [idle]                 # minutes, 0 is never
 screen_off_after = 10

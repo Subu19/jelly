@@ -11,7 +11,7 @@ use toml::Spanned;
 
 use crate::desktop::{Action, Adjust};
 use crate::dwindle::Direction;
-use crate::outputs::OutputConfig;
+use crate::outputs::{Lid, OutputConfig};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -214,6 +214,8 @@ pub struct Config {
     pub touchpad: Touchpad,
     pub display: Display,
     pub idle: Idle,
+    /// What closing the laptop's lid does.
+    pub lid: Lid,
     /// The feel of the drops that come out of the island.
     pub goo: crate::goo::GooTuning,
     scale: BTreeMap<String, f64>,
@@ -256,6 +258,7 @@ struct File {
     touchpad: Touchpad,
     display: Display,
     idle: Idle,
+    lid: Lid,
     goo: crate::goo::GooTuning,
     /// By the name of the monitor.
     scale: BTreeMap<String, f64>,
@@ -290,6 +293,7 @@ impl Default for File {
             touchpad: Touchpad::default(),
             display: Display::default(),
             idle: Idle::default(),
+            lid: Lid::default(),
             goo: Default::default(),
             scale: BTreeMap::new(),
             output: BTreeMap::new(),
@@ -520,6 +524,7 @@ impl Config {
             touchpad: file.touchpad,
             display: file.display,
             idle: file.idle,
+            lid: file.lid,
             goo: file.goo.clamped(),
             scale: file.scale,
             output: file.output,

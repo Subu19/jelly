@@ -17,7 +17,7 @@ use jelly_core::{
     dwindle::WindowId,
     geom::IRect,
     ipc::MonitorDetails,
-    outputs::{self, ModeInfo, OutputConfig, Placing},
+    outputs::{self, Lid, LidClosed, ModeInfo, OutputConfig, Placing},
     stage::{Stage, Style},
 };
 use jelly_glass::GpuTimer;
@@ -194,9 +194,14 @@ impl Screen {
             vrr_supported: self.vrr_supported,
             vrr: self.vrr_supported && self.vrr,
             enabled: true,
-            builtin: ["eDP-", "LVDS-", "DSI-"].iter().any(|p| self.output.name().starts_with(p)),
+            builtin: self.builtin(),
             primary,
         }
+    }
+
+    /// The laptop's own panel.
+    pub fn builtin(&self) -> bool {
+        ["eDP-", "LVDS-", "DSI-"].iter().any(|kind| self.output.name().starts_with(kind))
     }
 
     pub fn area(&self) -> Rectangle<i32, Logical> {
@@ -263,6 +268,8 @@ pub struct Jelly {
     pub kept_outputs: BTreeMap<String, OutputConfig>,
     /// Keys the trial took, whose release it takes too.
     pub trial_keys: Vec<u32>,
+    /// The laptop's lid is closed.
+    pub lid_closed: bool,
     pub popups: PopupManager,
     /// Where everything is drawn, on its way to where it belongs.
     pub stage: Stage,
@@ -543,6 +550,7 @@ impl Jelly {
             trial: None,
             kept_outputs: BTreeMap::new(),
             trial_keys: Vec::new(),
+            lid_closed: false,
             popups: PopupManager::default(),
             layer_focus: None,
             layers_seen: HashMap::new(),
@@ -706,11 +714,17 @@ impl Jelly {
 
     /// Turns monitors on and off as the config says, but never the last.
     fn switch_screens(&mut self) {
-        let mut all: Vec<_> =
-            self.screens.iter().chain(&self.off).map(|s| (s.id, s.output.clone())).collect();
-        all.sort_by_key(|(id, _)| id.0);
-        let wanted: Vec<bool> =
-            all.iter().map(|(_, output)| self.wanted(output).enabled.unwrap_or(true)).collect();
+        let mut all: Vec<_> = self.screens.iter().chain(&self.off).collect();
+        all.sort_by_key(|screen| screen.id.0);
+        let mut wanted: Vec<bool> =
+            all.iter().map(|s| self.wanted(&s.output).enabled.unwrap_or(true)).collect();
+        // A closed lid turns the panel off while another monitor is on.
+        let another = all.iter().zip(&wanted).any(|(screen, on)| *on && !screen.builtin());
+        if self.lid_closed && another && self.config.lid != Lid::Nothing {
+            let panels = all.iter().zip(&mut wanted).filter(|(screen, _)| screen.builtin());
+            panels.for_each(|(_, on)| *on = false);
+        }
+        let all: Vec<_> = all.into_iter().map(|s| (s.id, s.output.clone())).collect();
         for (((id, output), wanted), on) in
             all.into_iter().zip(&wanted).zip(outputs::kept_on(&wanted))
         {
@@ -731,6 +745,35 @@ impl Jelly {
             }
         }
         self.screens.sort_by_key(|s| s.id.0);
+    }
+
+    /// The lid closed or opened.
+    pub fn on_lid(&mut self, closed: bool) {
+        if std::mem::replace(&mut self.lid_closed, closed) == closed {
+            return;
+        }
+        info!("lid {}", if closed { "closed" } else { "opened" });
+        if !closed {
+            self.arrange_screens();
+            self.user_active();
+            return;
+        }
+        let another = self.screens.iter().any(|screen| !screen.builtin());
+        match outputs::lid_closed(self.config.lid, another) {
+            LidClosed::PanelOff => self.arrange_screens(),
+            LidClosed::Lock => self.lock(),
+            LidClosed::Suspend => {
+                self.lock();
+                // Tests run on real laptops, which must stay awake.
+                if self.options.test {
+                    info!("would suspend now");
+                } else {
+                    self.spawn("systemctl suspend");
+                }
+            }
+            LidClosed::Dark => self.go_dark(),
+            LidClosed::Nothing => {}
+        }
     }
 
     /// Drives a monitor another way, or leaves it as it was if that fails.

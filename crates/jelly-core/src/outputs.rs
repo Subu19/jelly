@@ -130,6 +130,41 @@ pub struct OutputConfig {
     pub primary: bool,
 }
 
+/// What closing the laptop's lid does when no other monitor is on. With one,
+/// the panel turns off unless this is `Nothing`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lid {
+    /// Locked, then asleep.
+    #[default]
+    Suspend,
+    Lock,
+    /// The screen goes dark as when nobody is there.
+    Off,
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LidClosed {
+    PanelOff,
+    Suspend,
+    Lock,
+    Dark,
+    Nothing,
+}
+
+/// What to do as the lid closes, as the config says, when another monitor
+/// is on or not.
+pub fn lid_closed(lid: Lid, another_on: bool) -> LidClosed {
+    match lid {
+        Lid::Nothing => LidClosed::Nothing,
+        _ if another_on => LidClosed::PanelOff,
+        Lid::Suspend => LidClosed::Suspend,
+        Lid::Lock => LidClosed::Lock,
+        Lid::Off => LidClosed::Dark,
+    }
+}
+
 /// The keys an `[output]` section may have for a monitor, most exact first.
 /// Make, model and serial count only when the monitor says them.
 pub fn keys(make: &str, model: &str, serial: &str, connector: &str) -> Vec<String> {
@@ -333,6 +368,19 @@ mod tests {
         let screens = [off(screen(1600, 900, None)), screen(800, 600, None)];
         assert_eq!(arrange(&screens), [None, Some([0, 0])]);
         assert!(arrange(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_lid_turns_the_panel_off_only_beside_another_monitor() {
+        for lid in [Lid::Suspend, Lid::Lock, Lid::Off] {
+            assert_eq!(lid_closed(lid, true), LidClosed::PanelOff);
+        }
+        assert_eq!(lid_closed(Lid::Suspend, false), LidClosed::Suspend);
+        assert_eq!(lid_closed(Lid::Lock, false), LidClosed::Lock);
+        assert_eq!(lid_closed(Lid::Off, false), LidClosed::Dark);
+        assert_eq!(lid_closed(Lid::Nothing, true), LidClosed::Nothing);
+        assert_eq!(lid_closed(Lid::Nothing, false), LidClosed::Nothing);
+        assert_eq!(Lid::default(), Lid::Suspend);
     }
 
     #[test]
