@@ -42,6 +42,8 @@ pub enum Action {
     Dismiss,
     Terminal,
     Settings,
+    /// The files sheet.
+    Files,
     Launcher,
     Power,
     /// Shows all workspaces at once, and back.
@@ -840,6 +842,7 @@ impl Desktop {
             Action::Close
             | Action::Terminal
             | Action::Settings
+            | Action::Files
             | Action::Launcher
             | Action::Power
             | Action::ResizeMode

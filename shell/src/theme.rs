@@ -113,6 +113,8 @@ pub mod icons {
         BLUETOOTH = r#"<path d="M5.500 6.500l9 7L10 17.500v-15l4.500 4-9 7"/>"#;
         CAPS = r#"<path d="M5 10.500L10 4l5 6.500h-3V13H8v-2.500z"/><path d="M7.500 16.500h5"/>"#;
         CHARGE = r#"<path d="M11 2.500L5.500 11H10l-1 6.500L14.500 9H10z"/>"#;
+        FOLDER = r#"<path d="M2.500 6.500a2 2 0 0 1 2-2h3l2 2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"/>"#;
+        FILE = r#"<path d="M5 2.500h6l4 4v11H5z"/><path d="M11 2.500v4h4"/>"#;
         SETTINGS = r#"<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>"#;
     }
 }

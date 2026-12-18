@@ -132,6 +132,7 @@ pub enum Panel {
     Bluetooth,
     Sound,
     Settings,
+    Files,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

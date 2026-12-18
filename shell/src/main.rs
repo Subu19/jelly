@@ -7,6 +7,7 @@ mod bar;
 mod controls;
 mod copies;
 mod device;
+mod files;
 mod find;
 mod link;
 mod media;
@@ -99,6 +100,7 @@ pub struct Model {
 enum Open {
     List(WindowHandle<PanelView>),
     Controls(WindowHandle<ControlView>),
+    Files(WindowHandle<files::FilesView>),
 }
 
 /// Panels that are switches and sliders rather than a list to search.
@@ -341,7 +343,7 @@ impl Model {
                 Anchor::TOP | Anchor::RIGHT
             }
             // The settings sheet floats in the middle of the screen.
-            Panel::Settings => Anchor::empty(),
+            Panel::Settings | Panel::Files => Anchor::empty(),
             // On an empty workspace the master is in the middle, and the
             // launcher grows out of it there.
             _ if self.state.monitors.iter().any(|m| m.focused && m.bare) => Anchor::empty(),
@@ -358,6 +360,9 @@ impl Model {
                 Open::Controls(open) if controls(panel) => {
                     open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
                 }
+                Open::Files(open) if panel == Panel::Files => {
+                    open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
+                }
                 _ => false,
             };
             if shown {
@@ -367,6 +372,7 @@ impl Model {
             let _ = match open {
                 Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
                 Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+                Open::Files(open) => open.update(cx, |_, window, _| window.remove_window()),
             };
         }
         if std::mem::replace(&mut self.panel_opens, true) {
@@ -376,7 +382,11 @@ impl Model {
         let model = cx.entity();
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
-            size: if controls(panel) { controls::size(panel, &[]) } else { panel::size(panel) },
+            size: match panel {
+                Panel::Files => files::SIZE,
+                _ if controls(panel) => controls::size(panel, &[]),
+                _ => panel::size(panel),
+            },
             below: TOP + PILL_HEIGHT + 14.0,
             layer: Layer::Overlay,
             keys: true,
@@ -384,6 +394,19 @@ impl Model {
             anchor,
             side: if anchor == Anchor::TOP { 0.0 } else { 12.0 },
         };
+        if panel == Panel::Files {
+            let view = {
+                let model = model.clone();
+                move |window: &mut Window, cx: &mut Context<files::FilesView>| {
+                    files::FilesView::new(model, window, cx)
+                }
+            };
+            return open(surface, cx, view, move |window, cx| {
+                model.update(cx, |model, _| {
+                    (model.panel, model.panel_opens) = (Some(Open::Files(window)), false);
+                });
+            });
+        }
         if controls(panel) {
             let view = {
                 let model = model.clone();

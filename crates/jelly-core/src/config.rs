@@ -347,8 +347,8 @@ esac"#;
 pub const DEFAULT_KEYS: &str = "\
 Super+Return = terminal
 Super+, = settings
-Super+Y = spawn $JELLY_TERMINAL -e yazi
-Super+Shift+Y = spawn cosmic-files
+Super+Y = files
+Super+Shift+Y = spawn $JELLY_TERMINAL -e yazi
 Super+D = launcher
 Super+Space = launcher
 Super+B = spawn xdg-open http://
@@ -538,9 +538,10 @@ impl Config {
     pub fn key_list(&self) -> Vec<(String, &'static str)> {
         use Action::*;
         use Direction::{Down, Left, Right, Up};
-        let rows: [(&[Action], &str); 32] = [
+        let rows: [(&[Action], &str); 33] = [
             (&[Terminal], "terminal"),
             (&[Settings], "settings"),
+            (&[Files], "files"),
             (&[Launcher], "apps"),
             (&[Close], "close the window"),
             (&[Dismiss], "put away what is open, or power menu"),
@@ -644,6 +645,7 @@ fn word(action: &Action) -> &'static str {
         Action::Dismiss => "put away",
         Action::Terminal => "terminal",
         Action::Settings => "settings",
+        Action::Files => "files",
         Action::Launcher => "launcher",
         Action::Screenshot => "screenshot",
         Action::ScreenshotArea => "screenshot of a part",
@@ -669,7 +671,7 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 41] = [
+const PLAIN: [(&str, Action); 42] = [
     ("clipboard", Action::Clipboard),
     ("sound", Action::Sound),
     ("emoji", Action::Emoji),
@@ -705,6 +707,7 @@ const PLAIN: [(&str, Action); 41] = [
     ("dismiss", Action::Dismiss),
     ("terminal", Action::Terminal),
     ("settings", Action::Settings),
+    ("files", Action::Files),
     ("launcher", Action::Launcher),
     ("screenshot", Action::Screenshot),
     ("screenshot area", Action::ScreenshotArea),

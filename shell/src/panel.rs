@@ -171,6 +171,7 @@ impl PanelView {
                 Do::Lock => requests.act(Action::Lock),
                 Do::LogOut => requests.act(Action::Quit),
                 Do::Settings => requests.act(Action::Settings),
+                Do::Files => requests.act(Action::Files),
                 Do::Change(_) => {}
             }
         });

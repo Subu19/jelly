@@ -45,7 +45,7 @@ Some packages make it complete:
 |---|---|
 | Super+D or Super+Space | the launcher: apps, sums like `6*7`, `>` runs a command |
 | Super+Enter, Super+B | terminal, browser |
-| Super+Y, Super+Shift+Y | files in yazi, files in COSMIC Files |
+| Super+Y, Super+Shift+Y | the files sheet, files in yazi |
 | Super+Ctrl+W, Super+Ctrl+B | Wi-Fi, Bluetooth |
 | Super+, | settings |
 | Super+W or Super+Shift+Q | close the window |
@@ -130,8 +130,7 @@ password right there. They use NetworkManager and BlueZ.
 Settings (Super+,) changes the look, accent, keyboard, touchpad and idle
 times in `config.toml`, keeping your comments, and Jelly applies them at once.
 
-yazi and COSMIC Files are not installed by Jelly:
-`sudo pacman -S yazi cosmic-files`.
+yazi is not installed by Jelly (`sudo pacman -S yazi`); the files sheet needs nothing.
 
 ## Settings
 

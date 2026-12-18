@@ -16,6 +16,8 @@ pub enum Do {
     LogOut,
     /// Opens the settings sheet.
     Settings,
+    /// Opens the files sheet.
+    Files,
     /// Runs a command that changes the system; the panel stays open.
     Change(String),
 }
@@ -91,6 +93,7 @@ fn power(system: &System) -> Vec<Item> {
     });
     profiles
         .chain([
+            item(icons::FOLDER, "Files", "your home, in columns", Do::Files),
             item(icons::SETTINGS, "Settings", "look, Wi-Fi, sound, display", Do::Settings),
             item(icons::LOCK, "Lock", "", Do::Lock),
             item(icons::SLEEP, "Sleep", "suspend", run("systemctl suspend")),
@@ -249,7 +252,7 @@ mod tests {
     #[test]
     fn the_best_match_comes_first() {
         assert_eq!(titles(Panel::Launcher, "")[0], "Files", "used most");
-        assert_eq!(titles(Panel::Launcher, "fi"), ["Files", "Firefox", "Profiler", "Settings"]);
+        assert_eq!(titles(Panel::Launcher, "fi"), ["Files", "Firefox", "Files", "Profiler", "Settings"]);
         assert_eq!(titles(Panel::Launcher, "vsc")[0], "Visual Studio Code");
         assert_eq!(
             titles(Panel::Launcher, "settings")[0],
