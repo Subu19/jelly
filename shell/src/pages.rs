@@ -31,8 +31,23 @@ pub enum Act {
     Settings(usize),
     /// Flips a switch of the settings, by its label.
     Flip(&'static str),
-    /// Type the path of a picture, or of a folder of them.
+    /// Start typing something, in a field under this row.
+    Type(Typing),
+    /// Takes away a keyboard layout, by its place.
+    Unlayout(usize),
+    /// Adds a keyboard layout, by its xkb code.
+    Layout(String),
+}
+
+/// What is being typed in Settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Typing {
+    /// The path of a picture, or of a folder of them.
     Path,
+    /// Words to find a keyboard layout by.
+    Layout,
+    /// The command of the terminal or the launcher, by its config key.
+    Command(&'static str),
 }
 
 /// What a slider moves.
@@ -53,6 +68,8 @@ pub enum Pick {
     Profile(Vec<String>),
     /// A setting with a list of values, by its label.
     Setting(&'static str),
+    /// The key that switches keyboard layouts, as an xkb option.
+    Switch(&'static [&'static str]),
     /// Minutes of a setting; 0 is never.
     Minutes(&'static str, &'static [f64]),
     /// The size of things on this monitor.
@@ -105,8 +122,8 @@ pub enum Line {
         pictures: Vec<Option<std::path::PathBuf>>,
         chosen: Option<usize>,
     },
-    /// A path being typed.
-    Field(String),
+    /// Something being typed.
+    Field(Typing, String),
     /// A large number with a few words beside it.
     Big {
         text: String,
@@ -387,6 +404,8 @@ pub struct World<'a> {
     pub about: &'a [(String, String)],
     /// Pictures found for the desktop.
     pub walls: &'a [std::path::PathBuf],
+    /// Every keyboard layout, code and name.
+    pub layouts: &'a [(String, String)],
 }
 
 fn switch(doc: &Doc, label: &'static str, about: &str) -> Line {
@@ -444,7 +463,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 lines.push(Line::Note("Pictures in ~/Pictures/Wallpapers show here".into()));
             }
             let about = "A picture or a folder of them, by its path";
-            lines.push(row("Choose a picture…", about, Tail::None, Some(Act::Path)));
+            lines.push(row("Choose a picture…", about, Tail::None, Some(Act::Type(Typing::Path))));
             let looks = ["Liquid", "Solid", "Minimal"].map(String::from).to_vec();
             lines.push(label_line("Glass"));
             lines.push(Line::Choice {
@@ -486,8 +505,14 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         5 => {
             lines.extend(slider(doc, "Key repeat", icons::RUN, "Key repeat"));
             lines.extend(slider(doc, "Repeat after", icons::RUN, "Repeat after"));
+            lines.extend(keyboards(doc, world.layouts));
             lines.push(switch(doc, "Tap to click", "Touchpad"));
             lines.push(switch(doc, "Natural scrolling", "Content follows the fingers"));
+            lines.push(label_line("Programs the keys start"));
+            for (key, name) in [("terminal", "Terminal"), ("launcher", "Launcher")] {
+                let act = Act::Type(Typing::Command(key));
+                lines.push(row(name, doc.command(key), Tail::Text("Change".into()), Some(act)));
+            }
             lines.push(label_line("Keys"));
             let actions = [
                 Action::Terminal,
@@ -535,6 +560,50 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         }
     }
     lines
+}
+
+/// Ways to switch layouts, as xkb options, and as people say them.
+const SWITCHES: &[&str] = &["grp:alt_shift_toggle", "grp:ctrl_space_toggle", "grp:caps_toggle"];
+
+/// The keyboard layouts in use, a way to add one, and the key between them.
+fn keyboards(doc: &Doc, known: &[(String, String)]) -> Vec<Line> {
+    let mut lines = vec![label_line("Layouts")];
+    let layouts = doc.layouts();
+    let name = |code: &str| known.iter().find(|(c, _)| c == code).map(|(_, n)| n.clone());
+    for (at, (layout, variant)) in layouts.iter().enumerate() {
+        let title = name(layout).unwrap_or_else(|| layout.clone());
+        let code =
+            if variant.is_empty() { layout.clone() } else { format!("{layout} · {variant}") };
+        // The last one stays: without any, xkb picks one itself.
+        let gone = (layouts.len() > 1).then_some(Act::Unlayout(at));
+        let tail = if gone.is_some() { Tail::Text("Remove".into()) } else { Tail::None };
+        lines.push(row(title, code, tail, gone));
+    }
+    if layouts.is_empty() {
+        lines.push(Line::Note("The usual one, English (US)".into()));
+    }
+    lines.push(row("Add a layout…", "", Tail::None, Some(Act::Type(Typing::Layout))));
+    if layouts.len() > 1 {
+        let chosen = doc.switch().and_then(|s| SWITCHES.iter().position(|w| *w == s));
+        let options = ["Alt+Shift", "Ctrl+Space", "Caps Lock"].map(String::from).to_vec();
+        lines.push(label_line("Switch layouts with"));
+        // None chosen yet: none is marked, and the first press sets one.
+        let to = Pick::Switch(SWITCHES);
+        lines.push(Line::Choice { options, chosen: chosen.unwrap_or(usize::MAX), to });
+    }
+    lines
+}
+
+/// Layouts whose name or code has the words typed, the best first.
+pub fn find_layouts<'a>(known: &'a [(String, String)], typed: &str) -> Vec<&'a (String, String)> {
+    let typed = typed.to_lowercase();
+    let mut found: Vec<_> = known
+        .iter()
+        .filter(|(code, name)| code.starts_with(&typed) || name.to_lowercase().contains(&typed))
+        .collect();
+    found.sort_by_key(|(code, name)| (*code != typed, !name.to_lowercase().starts_with(&typed)));
+    found.truncate(8);
+    found
 }
 
 /// A panel's lines inside Settings: without the way to Settings.
@@ -756,6 +825,7 @@ mod tests {
             monitor: None,
             about: &[],
             walls: &[],
+            layouts: &[],
         };
         let about = PAGES.iter().position(|(_, name, _)| *name == "About").unwrap();
         let lines = settings(about, &doc, &world);
@@ -776,6 +846,7 @@ mod tests {
             monitor: None,
             about: &[],
             walls: &walls,
+            layouts: &[],
         };
         let pictures = |doc: &Doc| {
             let lines = settings(0, doc, &world);
@@ -795,6 +866,25 @@ mod tests {
     }
 
     #[test]
+    fn layouts_are_listed_found_and_switched() {
+        let known = [("us".into(), "English (US)".into()), ("de".into(), "German".into())];
+        let one = Doc::parse("[keyboard]\nlayout = 'de'\n").unwrap();
+        let lines = keyboards(&one, &known);
+        let Line::Row { title, act, .. } = &lines[1] else { panic!() };
+        assert_eq!((title.as_str(), act), ("German", &None), "the last stays");
+        assert!(!lines.iter().any(|l| matches!(l, Line::Choice { .. })), "one: nothing to switch");
+        let two = Doc::parse("[keyboard]\nlayout = 'us,de'\n").unwrap();
+        let lines = keyboards(&two, &known);
+        assert!(matches!(&lines[2], Line::Row { act: Some(Act::Unlayout(1)), .. }));
+        assert!(matches!(lines.last(), Some(Line::Choice { chosen: usize::MAX, .. })));
+        let codes =
+            |typed| find_layouts(&known, typed).iter().map(|l| l.0.clone()).collect::<Vec<_>>();
+        assert_eq!(codes("ger"), ["de"]);
+        assert_eq!(codes("us"), ["us"]);
+        assert_eq!(codes("e"), ["us", "de"]);
+    }
+
+    #[test]
     fn search_finds_settings_on_every_page() {
         let doc = Doc::parse("").unwrap();
         let (radios, system) = (Radios::default(), System::default());
@@ -805,6 +895,7 @@ mod tests {
             monitor: None,
             about: &[],
             walls: &[],
+            layouts: &[],
         };
         let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
         let found = search(all(), "tap");
@@ -836,6 +927,7 @@ mod tests {
             monitor: None,
             about: &[],
             walls: &[],
+            layouts: &[],
         };
         for page in 0..PAGES.len() {
             let lines = settings(page, &doc, &world);
@@ -861,6 +953,7 @@ mod tests {
             monitor: Some("eDP-1"),
             about: &about,
             walls: &[],
+            layouts: &[],
         };
         for (page, (_, name, _)) in PAGES.iter().enumerate() {
             let lines = settings(page, &doc, &world);

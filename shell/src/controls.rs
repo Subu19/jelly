@@ -24,7 +24,7 @@ use crate::{
     Model,
     device::Flash,
     link::News,
-    pages::{self, Act, Line, Pick, Slide, Tail, World},
+    pages::{self, Act, Line, Pick, Slide, Tail, Typing, World},
     radio::Job,
     settings::{self, Doc},
     theme::{color, icon, icons, ink, lit, pressed, quiet},
@@ -135,7 +135,7 @@ fn height(line: &Line) -> f32 {
         Line::Note(_) => 38.0,
         Line::Sep => 17.0,
         Line::Buttons(_) => 76.0,
-        Line::Ask { .. } | Line::Field(_) => 46.0,
+        Line::Ask { .. } | Line::Field(..) => 46.0,
         // Wraps to the width; only Settings has it, which is not sized by it.
         Line::Pictures { .. } => 120.0,
     }
@@ -187,8 +187,10 @@ pub struct ControlView {
     /// A Wi-Fi password being typed.
     asking: Option<String>,
     typed: String,
-    /// The path of a picture being typed.
-    typing: Option<String>,
+    /// What is being typed in Settings, and the words so far.
+    typing: Option<(Typing, String)>,
+    /// Every keyboard layout xkb knows, once read.
+    layouts: Vec<(String, String)>,
     /// Pictures for the desktop; their small copies are the model's.
     walls: Vec<PathBuf>,
     /// Folders of pictures typed in, besides the usual ones.
@@ -250,6 +252,7 @@ impl ControlView {
             asking: None,
             typed: String::new(),
             typing: None,
+            layouts: Vec::new(),
             walls: Vec::new(),
             folders: walls::folders(),
             sliders: Rc::default(),
@@ -270,6 +273,16 @@ impl ControlView {
         view.load();
         if own {
             view.find_walls(cx);
+            cx.spawn(async move |view, cx| {
+                let read =
+                    async { std::fs::read_to_string(settings::XKB_LIST).unwrap_or_default() };
+                let list = cx.background_executor().spawn(read).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.layouts = settings::xkb_layouts(&list);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
         view
     }
@@ -376,6 +389,7 @@ impl ControlView {
                     monitor,
                     about: &self.about,
                     walls: &self.walls,
+                    layouts: &self.layouts,
                 };
                 match &self.doc {
                     Some(Ok(doc)) if !self.query.is_empty() => {
@@ -392,9 +406,25 @@ impl ControlView {
             }
             _ => Vec::new(),
         };
-        if let Some(typed) = &self.typing {
-            let at = lines.iter().position(|l| matches!(l, Line::Row { act: Some(Act::Path), .. }));
-            lines.insert(at.map_or(lines.len(), |at| at + 1), Line::Field(typed.clone()));
+        if let Some((kind, typed)) = &self.typing {
+            let under =
+                |l: &Line| matches!(l, Line::Row { act: Some(Act::Type(k)), .. } if k == kind);
+            let at = lines.iter().position(under).map_or(lines.len(), |at| at + 1);
+            let mut field = vec![Line::Field(*kind, typed.clone())];
+            // The layouts that fit, to click; Enter takes the first.
+            if *kind == Typing::Layout && !typed.is_empty() {
+                for (code, name) in pages::find_layouts(&self.layouts, typed) {
+                    let act = Some(Act::Layout(code.clone()));
+                    field.push(Line::Row {
+                        icon: None,
+                        title: name.clone(),
+                        about: code.clone(),
+                        tail: Tail::None,
+                        act,
+                    });
+                }
+            }
+            lines.splice(at..at, field);
         }
         // The password goes under its network.
         if let Some(ssid) = &self.asking {
@@ -491,9 +521,38 @@ impl ControlView {
                 self.model.update(cx, |model, cx| model.open_settings(Some(page), cx));
                 self.close(window);
             }
-            Act::Path => {
-                self.typing = Some(String::new());
+            Act::Type(kind) => {
+                let now = match (&self.doc, kind) {
+                    (Some(Ok(doc)), Typing::Command(key)) => doc.command(key).to_string(),
+                    _ => String::new(),
+                };
+                self.typing = Some((kind, now));
                 cx.notify();
+            }
+            Act::Unlayout(at) => self.save(
+                |doc| {
+                    let mut layouts = doc.layouts();
+                    (at < layouts.len()).then(|| layouts.remove(at));
+                    doc.set_layouts(&layouts)
+                },
+                cx,
+            ),
+            Act::Layout(code) => {
+                self.typing = None;
+                self.save(
+                    |doc| {
+                        let mut layouts = doc.layouts();
+                        // None written yet means the usual one, which stays first.
+                        if layouts.is_empty() {
+                            layouts.push(("us".into(), String::new()));
+                        }
+                        if !layouts.iter().any(|(l, v)| *l == code && v.is_empty()) {
+                            layouts.push((code, String::new()));
+                        }
+                        doc.set_layouts(&layouts)
+                    },
+                    cx,
+                );
             }
             Act::LogOut => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Quit));
@@ -545,6 +604,10 @@ impl ControlView {
                 let Some(scale) = pages::SCALES.get(chosen).copied() else { return };
                 self.save(|doc| doc.set_scale(&monitor, scale), cx);
             }
+            Pick::Switch(list) => {
+                let Some(switch) = list.get(chosen).copied() else { return };
+                self.save(|doc| doc.set_switch(switch), cx);
+            }
         }
         cx.notify();
     }
@@ -572,7 +635,7 @@ impl ControlView {
                 }
             }
             Line::Choice { options, chosen, to } => {
-                self.pick(at, &to, (chosen + 1) % options.len().max(1), cx)
+                self.pick(at, &to, chosen.wrapping_add(1) % options.len().max(1), cx)
             }
             Line::Swatches { colors, chosen } => {
                 let next = (chosen.unwrap_or(0) + 1) % colors.len().max(1);
@@ -706,19 +769,32 @@ impl ControlView {
         self.keyed = true;
         let key = event.keystroke.key.as_str();
         let held = event.keystroke.modifiers;
-        if let Some(mut typed) = self.typing.clone() {
-            match key {
-                "escape" => (self.typing, self.note) = (None, None),
-                "enter" | "return" => return self.use_path(&typed, cx),
-                "tab" => self.typing = Some(walls::complete(&typed)),
-                "backspace" => {
+        if let Some((kind, mut typed)) = self.typing.clone() {
+            match (key, kind) {
+                ("escape", _) => (self.typing, self.note) = (None, None),
+                ("enter" | "return", Typing::Path) => return self.use_path(&typed, cx),
+                ("enter" | "return", Typing::Layout) => {
+                    let first =
+                        pages::find_layouts(&self.layouts, &typed).first().map(|l| l.0.clone());
+                    if let Some(code) = first.filter(|_| !typed.is_empty()) {
+                        return self.act(Act::Layout(code), window, cx);
+                    }
+                }
+                ("enter" | "return", Typing::Command(name)) => {
+                    self.save(|doc| doc.set_command(name, &typed), cx);
+                    if self.note.is_none() {
+                        self.typing = None;
+                    }
+                }
+                ("tab", Typing::Path) => self.typing = Some((kind, walls::complete(&typed))),
+                ("backspace", _) => {
                     typed.pop();
-                    self.typing = Some(typed);
+                    self.typing = Some((kind, typed));
                 }
                 _ => {
                     let text = event.keystroke.key_char.as_deref().unwrap_or_default();
                     if !held.control && !text.contains(char::is_control) {
-                        self.typing = Some(typed + text);
+                        self.typing = Some((kind, typed + text));
                     }
                 }
             }
@@ -1271,10 +1347,17 @@ impl ControlView {
                 }
                 ring(div().rounded(px(14.0)), focus.is_some()).child(grid).into_any_element()
             }
-            Line::Field(typed) => {
+            Line::Field(kind, typed) => {
                 let empty = typed.is_empty();
+                let (hint, keys) = match kind {
+                    Typing::Path => {
+                        ("~/Pictures/sea.jpg, or a folder", "Tab completes · Enter uses it · Esc")
+                    }
+                    Typing::Layout => ("German, fr, Japanese…", "Enter adds the first · Esc"),
+                    Typing::Command(_) => ("a command", "Enter keeps it · Esc"),
+                };
                 let words: SharedString = match empty {
-                    true => "~/Pictures/sea.jpg, or a folder".into(),
+                    true => hint.into(),
                     false => format!("{typed}▏").into(),
                 };
                 div()
@@ -1295,12 +1378,7 @@ impl ControlView {
                             .text_color(if empty { quiet() } else { ink() })
                             .child(words),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(quiet())
-                            .child("Tab completes · Enter uses it · Esc"),
-                    )
+                    .child(div().text_size(px(12.0)).text_color(quiet()).child(keys))
                     .into_any_element()
             }
             Line::Ask { ssid, typed } => {
