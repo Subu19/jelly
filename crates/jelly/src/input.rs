@@ -440,6 +440,11 @@ impl Jelly {
                 info!("quitting");
                 return self.signal.stop();
             }
+            Action::Restart => {
+                info!("restarting");
+                crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+                return self.signal.stop();
+            }
             Action::Terminal => return self.spawn(&self.terminal()),
             // The same key closes them again; another changes the shell's.
             Action::Launcher

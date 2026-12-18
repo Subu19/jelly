@@ -97,6 +97,14 @@ one, Shift+Delete all. What an app copied stays after the app is closed.
 Passwords from a password manager are never kept, and nothing is written to
 disk.
 
+## Updating
+
+`jelly-update` fetches new commits on `main` from the repository Jelly was
+installed from, builds them, asks for your password in a window, installs
+them and restarts Jelly in place: the session stays, open windows close.
+`jelly-update check` only says whether there is something new. The About
+page of the settings has an "Update Jelly" row that runs it.
+
 ## Screenshots with drawing
 
 Jelly answers the desktop portal's screenshot requests itself, so Flameshot

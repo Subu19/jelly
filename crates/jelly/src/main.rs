@@ -113,6 +113,10 @@ fn options(args: &[String]) -> Res<Options> {
     Ok(options)
 }
 
+/// Set when Jelly should be started again on its way out: the session
+/// supervisor does it, with the program as it is on disk now.
+pub static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() -> ExitCode {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,smithay=warn".into());
@@ -135,6 +139,9 @@ fn main() -> ExitCode {
         _ => options(&args).and_then(run),
     };
     match result {
+        Ok(()) if RESTART.load(std::sync::atomic::Ordering::Relaxed) => {
+            ExitCode::from(supervisor::RESTART)
+        }
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             error!("{error}");

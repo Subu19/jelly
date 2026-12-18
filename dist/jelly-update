@@ -1,0 +1,42 @@
+#!/bin/sh
+# Updates Jelly from its repository and restarts it in place.
+#
+#   jelly-update          update if there is something new, then restart
+#   jelly-update check    only say whether there is something new
+#
+# install.sh writes where the repository is.
+set -eu
+repo=@REPO@
+cd "$repo"
+
+say() {
+    notify-send -a Jelly -i system-software-update "$1" "${2:-}" 2>/dev/null || true
+    echo "$1${2:+: $2}"
+}
+
+git fetch -q origin main
+new=$(git rev-list --count HEAD..origin/main)
+if [ "$new" -eq 0 ]; then
+    say "Jelly is up to date"
+    exit 0
+fi
+if [ "${1:-}" = check ]; then
+    say "A Jelly update is ready" "$new new changes"
+    exit 0
+fi
+
+# Only a fast-forward: local work is never thrown away.
+if ! git merge -q --ff-only origin/main; then
+    say "Jelly could not update" "the repository has changes of its own"
+    exit 1
+fi
+say "Updating Jelly" "building $new new changes, this takes a while"
+if ! ./install.sh build >"${XDG_RUNTIME_DIR:-/tmp}/jelly-update.log" 2>&1; then
+    say "Jelly could not update" "the build failed; see jelly-update.log"
+    exit 1
+fi
+# Asks for the password in a window.
+pkexec sh -eu -c 'install -Dm755 -t /usr/local/bin "$1/target/release/jelly" "$1/target/release/jelly-shell"' sh "$repo"
+say "Jelly is updated" "restarting it now"
+sleep 2
+jelly msg restart

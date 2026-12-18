@@ -69,6 +69,8 @@ pub enum Action {
     Adjust(Adjust),
     Spawn(String),
     Quit,
+    /// Starts Jelly again, as the new version after an update.
+    Restart,
 }
 
 /// Keys for sound, light and music.
@@ -860,7 +862,8 @@ impl Desktop {
             | Action::Notices
             | Action::Adjust(_)
             | Action::Spawn(_)
-            | Action::Quit => false,
+            | Action::Quit
+            | Action::Restart => false,
         }
     }
 

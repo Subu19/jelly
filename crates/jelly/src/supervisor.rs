@@ -15,6 +15,8 @@ use crate::environment::Before;
 
 /// Without a sign of life for this long, the compositor counts as hung.
 const LIMIT: Duration = Duration::from_secs(10);
+/// The compositor ends with this to be started again, as after an update.
+pub const RESTART: u8 = 75;
 /// How long it may take to clean up after being told to end.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -39,8 +41,16 @@ impl Watchdog {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    // Taken now: once an update replaces the program, ours reads "(deleted)".
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => {
+            error!("could not find myself: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let start = || {
-        Command::new(std::env::current_exe()?)
+        Command::new(&program)
             .args(["--tty", "--heartbeat"])
             .args(args)
             .stdin(Stdio::null())
@@ -48,21 +58,25 @@ pub fn run(args: &[String]) -> ExitCode {
             .spawn()
     };
     let before = Before::remember();
-    match start() {
-        Ok(child) => {
-            let how = watch(child, LIMIT);
+    loop {
+        let how = match start() {
+            Ok(child) => watch(child, LIMIT),
+            Err(error) => {
+                error!("could not start: {error}");
+                Some(ExitCode::FAILURE)
+            }
+        };
+        if let Some(how) = how {
             before.restore();
-            how
+            return how;
         }
-        Err(error) => {
-            error!("could not start: {error}");
-            ExitCode::FAILURE
-        }
+        info!("restarting the compositor");
     }
 }
 
-/// Waits until the child ends, and makes it end if it goes quiet.
-fn watch(mut child: Child, limit: Duration) -> ExitCode {
+/// Waits until the child ends, and makes it end if it goes quiet. `None`
+/// if it asked to be started again.
+fn watch(mut child: Child, limit: Duration) -> Option<ExitCode> {
     let (sender, beats) = mpsc::channel();
     if let Some(mut output) = child.stdout.take() {
         std::thread::spawn(move || {
@@ -80,21 +94,22 @@ fn watch(mut child: Child, limit: Duration) -> ExitCode {
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(50)),
         }
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return ExitCode::SUCCESS,
+            Ok(Some(status)) if status.success() => return Some(ExitCode::SUCCESS),
+            Ok(Some(status)) if status.code() == Some(i32::from(RESTART)) => return None,
             Ok(Some(status)) => {
                 error!("the compositor crashed: {status}");
-                return ExitCode::FAILURE;
+                return Some(ExitCode::FAILURE);
             }
             Ok(None) => {}
             Err(error) => {
                 error!("lost the compositor: {error}");
-                return ExitCode::FAILURE;
+                return Some(ExitCode::FAILURE);
             }
         }
         if dog.expired(started.elapsed()) {
             error!("no sign of life for {limit:?}, ending the session");
             end(&mut child);
-            return ExitCode::FAILURE;
+            return Some(ExitCode::FAILURE);
         }
     }
 }
@@ -139,22 +154,27 @@ mod tests {
     #[test]
     fn a_crashed_child_ends_the_session() {
         let started = Instant::now();
-        assert_eq!(watch(child("kill -SEGV $$"), SECOND * 10), ExitCode::FAILURE);
-        assert_eq!(watch(child("exit 0"), SECOND * 10), ExitCode::SUCCESS);
+        assert_eq!(watch(child("kill -SEGV $$"), SECOND * 10), Some(ExitCode::FAILURE));
+        assert_eq!(watch(child("exit 0"), SECOND * 10), Some(ExitCode::SUCCESS));
         assert!(started.elapsed() < SECOND * 2);
+    }
+
+    #[test]
+    fn a_child_that_asks_to_restart_is_started_again() {
+        assert_eq!(watch(child(&format!("exit {RESTART}")), SECOND * 10), None);
     }
 
     #[test]
     fn a_living_child_is_left_alone() {
         let script = "for i in 1 2 3 4 5 6; do echo; sleep 0.2; done";
-        assert_eq!(watch(child(script), Duration::from_millis(700)), ExitCode::SUCCESS);
+        assert_eq!(watch(child(script), Duration::from_millis(700)), Some(ExitCode::SUCCESS));
     }
 
     #[test]
     fn a_hung_child_is_killed_even_if_it_ignores_us() {
         let started = Instant::now();
         let hung = child("trap '' TERM; echo; while :; do sleep 0.1; done");
-        assert_eq!(watch(hung, Duration::from_millis(500)), ExitCode::FAILURE);
+        assert_eq!(watch(hung, Duration::from_millis(500)), Some(ExitCode::FAILURE));
         assert!(started.elapsed() > GRACE && started.elapsed() < GRACE * 3);
     }
 }

@@ -476,6 +476,15 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             for (what, value) in world.about {
                 lines.push(row(what, "", Tail::Text(value.clone()), None));
             }
+            // Builds the newest Jelly and starts it again, windows and all
+            // closing; it says how it goes in notices.
+            let update = Some(Act::Run("jelly-update".into()));
+            lines.push(row(
+                "Update Jelly",
+                "Get the newest version and restart",
+                Tail::None,
+                update,
+            ));
         }
     }
     lines
@@ -601,6 +610,19 @@ mod tests {
         assert_eq!(out.stops(), 5, "five ways out");
         let more = lines.last().unwrap();
         assert!(matches!(more, Line::Row { act: Some(Act::Settings(6)), .. }), "and the settings");
+    }
+
+    #[test]
+    fn about_offers_an_update() {
+        let doc = Doc::parse("").unwrap();
+        let (radios, system) = (Radios::default(), System::default());
+        let world =
+            World { radios: &radios, system: &system, battery: None, monitor: None, about: &[] };
+        let about = PAGES.iter().position(|(_, name, _)| *name == "About").unwrap();
+        let lines = settings(about, &doc, &world);
+        let update =
+            |l: &Line| matches!(l, Line::Row { act: Some(Act::Run(c)), .. } if c == "jelly-update");
+        assert!(lines.iter().any(update), "an update row on About");
     }
 
     #[test]

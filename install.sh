@@ -36,8 +36,11 @@ build)
     ;;
 install)
     build
+    # The updater builds from this very repository.
+    sed "s|@REPO@|'$PWD'|" dist/jelly-update > target/jelly-update
     sudo sh -eu -c '
         install -Dm755 -t /usr/local/bin target/release/jelly target/release/jelly-shell
+        install -Dm755 target/jelly-update /usr/local/bin/jelly-update
         install -Dm644 dist/jelly.desktop "$1"
         install -Dm644 dist/jelly.pam "$2"
         install -Dm644 dist/jelly-session.target "$3"
@@ -48,7 +51,7 @@ install)
     echo "Done. Log out and pick Jelly on the login screen."
     ;;
 remove)
-    sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell \
+    sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
         "$session" "$pam" "$target" "$portals" "$portal"
     systemctl --user daemon-reload || true
     ;;
