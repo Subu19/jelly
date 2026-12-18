@@ -426,6 +426,18 @@ impl Jelly {
                     _ if self.stage.overview() => share > 1.0 - ENOUGH,
                     _ => share > ENOUGH,
                 };
+                // Coming out of the overview: to the window under the
+                // pointer, as a click would.
+                if !on && self.stage.overview() {
+                    let at = self.pointer.current_location();
+                    if let Some(id) = self.window_in_overview(at) {
+                        if let Some((output, number, _)) = self.cell_at(at) {
+                            self.desktop.focus_output(output);
+                            self.desktop.apply(&Action::Workspace(number));
+                        }
+                        self.desktop.focus_window(id);
+                    }
+                }
                 return self.set_overview(on);
             }
             _ => {}

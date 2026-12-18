@@ -935,6 +935,28 @@ fn another_panel_key_switches_the_panel() {
 }
 
 #[test]
+fn a_click_outside_closes_the_panel() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    let mut app = App::open(&mut s, "below");
+    s.press("super+ctrl+w");
+    assert_eq!(opened(&mut shell), Panel::Wifi);
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let click = |s: &mut Session, x, y| {
+        s.pointer(x, y);
+        s.button(LEFT, true);
+        s.button(LEFT, false);
+    };
+    click(&mut s, 800, 30);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(!app.data.windows[panel].close_asked, "a click inside stays");
+    click(&mut s, 800, 600);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.windows[panel].close_asked, "a click outside closes it");
+}
+
+#[test]
 fn an_empty_workspace_has_the_master_in_the_middle() {
     let mut off = session!("look = 'liquid'");
     off.rest(&mut []);
@@ -1486,6 +1508,29 @@ fn three_fingers_switch_workspaces_and_open_the_overview() {
     go(&mut s, 0.0, 200.0);
     assert!(!s.perf().overview);
     s.rest(&mut [&mut app]);
+}
+
+#[test]
+fn swiping_down_on_a_window_in_the_overview_goes_to_it() {
+    let mut s = session!("look = 'solid'");
+    let mut app = App::open(&mut s, "one");
+    s.act("workspace 2");
+    app.window(&mut s, "two");
+    s.act("workspace 1");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.press("super+o");
+    assert!(s.perf().overview);
+    // 1 and 2 side by side at the top, a fresh one below.
+    s.pointer(1200, 250);
+    s.swipe(0.0, 300.0);
+    assert_eq!(s.ask(&Request::SwipeEnd), Reply::Ok);
+    assert!(!s.perf().overview);
+    assert_eq!((s.workspace(), s.focused().as_str()), (2, "two"), "where the pointer was");
+    s.press("super+o");
+    s.pointer(1, 450);
+    s.swipe(0.0, 300.0);
+    assert_eq!(s.ask(&Request::SwipeEnd), Reply::Ok);
+    assert_eq!(s.workspace(), 2, "on nothing, it goes back where it was");
 }
 
 // Apps among each other

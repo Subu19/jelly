@@ -6,7 +6,7 @@ use jelly_core::{
     config::Chord,
     desktop::Action,
     dwindle::Direction,
-    ipc::{Event as Told, Panel},
+    ipc::{self, Event as Told, Panel},
 };
 use smithay::{
     backend::{
@@ -635,6 +635,20 @@ impl Jelly {
         self.super_timer.take().inspect(|timer| self.handle.remove(*timer));
         if self.picking.is_some() {
             return self.pick(state == ButtonState::Pressed);
+        }
+        // A click away from an open panel closes it, and goes no further.
+        // The bar stays live: its icons switch the panel instead.
+        if down && !pointer.is_grabbed() {
+            let ours = |name: &str| {
+                name == ipc::PANEL || name.starts_with(ipc::PILL) || ipc::is_beside(name)
+            };
+            let panel = self.exclusive_layer().filter(|layer| layer.namespace() == ipc::PANEL);
+            let under = self.under(pointer.current_location()).layer;
+            if let Some(panel) = panel
+                && !under.is_some_and(|layer| ours(layer.namespace()))
+            {
+                return self.dismiss_layer(&panel);
+            }
         }
         if !pointer.is_grabbed() && self.press(button, state) {
             return;

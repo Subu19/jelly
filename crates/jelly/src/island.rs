@@ -360,7 +360,6 @@ impl Jelly {
             });
             island.home = pill.unwrap_or(island.home);
             island.open = panel.is_some();
-            island.pane.set(pill, island.home.h / 2.0, jelly);
             let home = island.home;
             let inside =
                 Rect { x: home.x + 8.0, y: home.y + 4.0, w: home.w - 16.0, h: home.h - 8.0 };
@@ -405,9 +404,11 @@ impl Jelly {
             }
             let workspaces = find(&|name| name.starts_with(WORKSPACES));
             // Nothing open here: the master comes down to the middle.
+            // An open panel calls it back up: it pours out of the pill.
             let empty = self.config.centre
                 && self.lock.is_none()
                 && !self.stage.overview()
+                && panel.is_none()
                 && !self.placements.iter().any(|place| place.output == screen.id);
             let middle = find(&|name| name.starts_with(CENTRE)).unwrap_or_else(|| {
                 let area = screen.area();
@@ -418,6 +419,10 @@ impl Jelly {
                 Rect { x, y, w: side, h: side }
             });
             island.centre.set(empty.then_some(middle), island.home, jelly);
+            // There is one master: while it is down in the middle, the bar
+            // has no pill. It comes back when the master is home again.
+            let down = island.centre.shown();
+            island.pane.set(pill.filter(|_| !down), island.home.h / 2.0, jelly);
             let home = island.home;
             for (layer, pane) in &mut island.drops {
                 if !layer.alive()
