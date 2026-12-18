@@ -193,7 +193,7 @@ fn paint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
 impl Jelly {
     /// How much work glass on a monitor may take right now.
     pub fn rung(&self, id: OutputId) -> Rung {
-        let moving = self.screens.iter().any(|screen| screen.id == id && screen.moving);
+        let moving = self.screens.iter().any(|screen| screen.id == id && screen.shifting);
         match self.config.look {
             Look::Solid | Look::Minimal => Rung::Solid,
             Look::Liquid if !moving => Rung::Full,

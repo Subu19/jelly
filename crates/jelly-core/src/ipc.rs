@@ -126,6 +126,9 @@ pub struct OutputInfo {
     /// A fullscreen window that rests may go straight to the display.
     #[serde(default)]
     pub covered: bool,
+    /// Glass on it is drawn at its best right now.
+    #[serde(default)]
+    pub full_glass: bool,
 }
 
 /// What the shell shows and does.

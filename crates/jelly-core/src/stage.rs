@@ -151,6 +151,8 @@ pub struct Stage {
     moving: bool,
     /// The monitors something moves on, as of the last step.
     moving_on: HashSet<OutputId>,
+    /// Those where more changes than the shade of focus.
+    shifting_on: HashSet<OutputId>,
     /// Something moves on all of them, like the overview opening.
     moving_everywhere: bool,
 }
@@ -291,6 +293,7 @@ impl Stage {
             style,
             moving: false,
             moving_on: HashSet::new(),
+            shifting_on: HashSet::new(),
             moving_everywhere: false,
         }
     }
@@ -502,6 +505,13 @@ impl Stage {
         self.moving && (self.moving_everywhere || self.moving_on.contains(&output))
     }
 
+    /// Like [`Stage::moving_on`], but focus going from one window to another
+    /// does not count: it only fades their shade, and glass must not lose
+    /// quality for that.
+    pub fn shifting_on(&self, output: OutputId) -> bool {
+        self.moving && (self.moving_everywhere || self.shifting_on.contains(&output))
+    }
+
     fn sync_views(&mut self, desktop: &Desktop, outputs: &[OutputId]) {
         let mut seen = HashSet::new();
         for output in outputs {
@@ -684,6 +694,7 @@ impl Stage {
             return false;
         }
         self.moving_on.clear();
+        self.shifting_on.clear();
         self.moving_everywhere = self.over.step(dt);
         let mut moving = self.moving_everywhere;
         let rest = self.style.radius;
@@ -694,6 +705,7 @@ impl Stage {
             let tuning = VIEW.with_jelly(self.style.jelly);
             if view.rect.step(view.target, tuning, tuning, dt) {
                 self.moving_on.insert(*output);
+                self.shifting_on.insert(*output);
             }
         }
         for actor in &mut self.actors {
@@ -719,12 +731,15 @@ impl Stage {
             actor.alpha.target = shows;
             let goal = actor.via.unwrap_or(actor.target);
             let moves = actor.rect.step(goal, center, size, dt) || actor.via.is_some();
-            if moves
+            let shifts = moves
                 | actor.radius.step(radius, FADE, dt)
                 | fades
-                | actor.content.step(dt)
-                | actor.focus.step(dt)
-            {
+                | actor.content.step(dt);
+            let shades = actor.focus.step(dt);
+            if shifts {
+                self.shifting_on.insert(actor.output);
+            }
+            if shifts || shades {
                 self.moving_on.insert(actor.output);
             }
         }
@@ -792,6 +807,12 @@ impl Stage {
                     && rect.y < area.y + area.h
                     && rect.y + rect.h > area.y;
                 let alpha = actor.alpha.get();
+                let view_rests = match actor.home {
+                    Home::Workspace(n) => {
+                        self.views.get(&(output, n)).is_none_or(|v| v.rect.is_at(v.target))
+                    }
+                    Home::Deck => true,
+                };
                 (visible && alpha > 0.004).then(|| Shown {
                     window: actor.window,
                     home: actor.home,
@@ -806,7 +827,9 @@ impl Stage {
                         matches!(actor.role, Role::DeckEdge { .. }) && actor.via.is_none()
                     }),
                     focus: actor.focus.get(),
-                    at_rest: !self.moving_on(output),
+                    // Its own place only: a fade elsewhere, or of its shade,
+                    // must not change how it is drawn.
+                    at_rest: actor.via.is_none() && actor.rect.is_at(actor.target) && view_rests,
                 })
             })
             .collect();
@@ -953,6 +976,34 @@ mod tests {
         assert!(play.shown().iter().all(|s| s.at_rest));
         play.rest();
         assert!(!play.stage.moving_on(B));
+    }
+
+    #[test]
+    fn focus_alone_leaves_glass_alone() {
+        let mut play = Play::new(2);
+        play.act(Action::Focus(Direction::Left));
+        let mut frames = 0;
+        while play.stage.step(DT) {
+            frames += 1;
+            assert!(play.stage.moving_on(A), "the shade fades, so it is drawn");
+            assert!(!play.stage.shifting_on(A), "but nothing else changes");
+            assert!(play.shown().iter().all(|s| s.at_rest));
+        }
+        assert!(frames > 10, "{frames}");
+    }
+
+    #[test]
+    fn only_what_moves_is_not_at_rest() {
+        let mut play = Play::new(3);
+        let still = play.find(1).unwrap().rect;
+        play.close(3);
+        assert!(play.stage.step(DT));
+        assert!(play.stage.shifting_on(A));
+        let (one, two) = (play.find(1).unwrap(), play.find(2).unwrap());
+        assert_eq!(one.rect, still);
+        assert!(one.at_rest && !two.at_rest);
+        play.rest();
+        play.check();
     }
 
     #[test]
