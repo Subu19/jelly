@@ -403,6 +403,8 @@ Shift+Print = screenshot area
 Alt+Print = screenshot window
 Super+Shift+S = screenshot area
 Super+V = clipboard
+Super+Ctrl+W = wifi
+Super+Ctrl+B = bluetooth
 Super+. = emoji
 Super+N = notices
 XF86AudioRaiseVolume = volume up
@@ -514,7 +516,7 @@ impl Config {
     pub fn key_list(&self) -> Vec<(String, &'static str)> {
         use Action::*;
         use Direction::{Down, Left, Right, Up};
-        let rows: [(&[Action], &str); 29] = [
+        let rows: [(&[Action], &str); 31] = [
             (&[Terminal], "terminal"),
             (&[Launcher], "apps"),
             (&[Close], "close the window"),
@@ -538,6 +540,8 @@ impl Config {
             (&[StackPrev, StackNext], "flip through the stack"),
             (&[Clipboard], "what was copied before"),
             (&[Emoji], "emoji"),
+            (&[Wifi], "Wi-Fi"),
+            (&[Bluetooth], "Bluetooth"),
             (&[Notices], "earlier notifications"),
             (&[Screenshot], "screenshot"),
             (&[ScreenshotArea], "screenshot of a part, or a window"),
@@ -623,6 +627,8 @@ fn word(action: &Action) -> &'static str {
         Action::Lock => "lock",
         Action::Clipboard => "copied before",
         Action::Emoji => "emoji",
+        Action::Wifi => "wifi",
+        Action::Bluetooth => "bluetooth",
         Action::Notices => "notifications",
         Action::Adjust(_) => "sound and light",
         Action::Spawn(_) => "run",
@@ -638,9 +644,11 @@ const DIRECTIONS: [(&str, Direction); 4] = [
 ];
 
 /// Actions that are a single word.
-const PLAIN: [(&str, Action); 37] = [
+const PLAIN: [(&str, Action); 39] = [
     ("clipboard", Action::Clipboard),
     ("emoji", Action::Emoji),
+    ("wifi", Action::Wifi),
+    ("bluetooth", Action::Bluetooth),
     ("notices", Action::Notices),
     ("volume up", Action::Adjust(Adjust::Louder)),
     ("volume down", Action::Adjust(Adjust::Quieter)),

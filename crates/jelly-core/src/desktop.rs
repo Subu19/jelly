@@ -58,6 +58,8 @@ pub enum Action {
     /// What was copied before.
     Clipboard,
     Emoji,
+    Wifi,
+    Bluetooth,
     /// Earlier notifications.
     Notices,
     Adjust(Adjust),
@@ -846,6 +848,8 @@ impl Desktop {
             | Action::Lock
             | Action::Clipboard
             | Action::Emoji
+            | Action::Wifi
+            | Action::Bluetooth
             | Action::Notices
             | Action::Adjust(_)
             | Action::Spawn(_)

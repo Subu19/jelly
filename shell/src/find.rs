@@ -4,7 +4,13 @@ use std::path::PathBuf;
 
 use jelly_core::ipc::{Panel, WindowName};
 
-use crate::{apps::AppEntry, notices::Notice, sum, theme::icons};
+use crate::{
+    apps::AppEntry,
+    notices::Notice,
+    radio::{Job, Radios},
+    sum,
+    theme::icons,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
@@ -15,6 +21,10 @@ pub enum Do {
     Lock,
     LogOut,
     Notice(u32),
+    /// Wi-Fi or Bluetooth; the panel stays open.
+    Radio(Job),
+    /// Ask for the password of this network.
+    Password(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +50,7 @@ pub struct Sources<'a> {
     pub windows: &'a [WindowName],
     pub copies: &'a [String],
     pub notices: &'a [Notice],
+    pub radios: &'a Radios,
 }
 
 const MOST: usize = 60;
@@ -161,7 +172,63 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
             });
             best(&query, notices)
         }
+        Panel::Wifi => {
+            best(&query, wifi(from.radios).into_iter().map(|item| (item, String::new(), 0)))
+        }
+        Panel::Bluetooth => {
+            best(&query, bluetooth(from.radios).into_iter().map(|item| (item, String::new(), 0)))
+        }
     }
+}
+
+fn item(icon: &'static [u8], title: &str, about: String, does: Do) -> Item {
+    Item { picture: Picture::Icon(icon), title: title.into(), about, does }
+}
+
+fn switch(on: bool) -> String {
+    if on { "on, Enter turns it off" } else { "off, Enter turns it on" }.into()
+}
+
+fn wifi(radios: &Radios) -> Vec<Item> {
+    let Some(wifi) = &radios.wifi else { return Vec::new() };
+    let mut items =
+        vec![item(icons::WIFI, "Wi-Fi", switch(wifi.on), Do::Radio(Job::WifiPower(!wifi.on)))];
+    for network in wifi.networks.iter().filter(|_| wifi.on) {
+        let ssid = network.ssid.clone();
+        let (state, does) = if network.active {
+            ("connected", Do::Radio(Job::Leave(ssid)))
+        } else if network.known || !network.secure {
+            (
+                if network.known { "saved" } else { "open" },
+                Do::Radio(Job::Join { ssid, password: None }),
+            )
+        } else {
+            ("password", Do::Password(ssid))
+        };
+        items.push(item(icons::WIFI, &network.ssid, format!("{state}  {}%", network.signal), does));
+    }
+    let more = Do::Run("$JELLY_TERMINAL -e nmtui".into());
+    items.push(item(icons::SETTINGS, "More Wi-Fi settings", "nmtui".into(), more));
+    items
+}
+
+fn bluetooth(radios: &Radios) -> Vec<Item> {
+    let Some(bluetooth) = &radios.bluetooth else { return Vec::new() };
+    let power = Do::Radio(Job::BluetoothPower(!bluetooth.on));
+    let mut items = vec![item(icons::BLUETOOTH, "Bluetooth", switch(bluetooth.on), power)];
+    for device in bluetooth.devices.iter().filter(|_| bluetooth.on) {
+        let address = device.address.clone();
+        let (state, does) = if device.connected {
+            ("connected", Do::Radio(Job::Disconnect(address)))
+        } else {
+            ("paired", Do::Radio(Job::Connect(address)))
+        };
+        let battery = device.battery.map(|b| format!("  {b}%")).unwrap_or_default();
+        items.push(item(icons::BLUETOOTH, &device.name, format!("{state}{battery}"), does));
+    }
+    let pair = Do::Run("$JELLY_TERMINAL -e bluetui".into());
+    items.push(item(icons::SETTINGS, "Pair a new device", "bluetui".into(), pair));
+    items
 }
 
 fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
@@ -243,8 +310,14 @@ mod tests {
         let windows = [WindowName { id: 7, app_id: "kitty".into(), title: "notes".into() }];
         let copies = ["one\ntwo".to_string(), "three".into()];
         let used = |id: &str| if id == "files" { 5 } else { 0 };
-        let from =
-            Sources { apps: &apps, used: &used, windows: &windows, copies: &copies, notices: &[] };
+        let from = Sources {
+            apps: &apps,
+            used: &used,
+            windows: &windows,
+            copies: &copies,
+            notices: &[],
+            radios: &Radios::default(),
+        };
         items(panel, typed, &from).into_iter().map(|item| item.title).collect()
     }
 
@@ -257,6 +330,43 @@ mod tests {
         assert_eq!(titles(Panel::Launcher, "fx"), ["Firefox"]);
         assert_eq!(titles(Panel::Launcher, "notes"), ["notes"], "open windows too");
         assert_eq!(titles(Panel::Launcher, "shut"), ["Shut down"]);
+    }
+
+    #[test]
+    fn wifi_rows_say_what_enter_does() {
+        use crate::radio::{Network, Wifi};
+        let net = |ssid: &str, active, known, secure| Network {
+            ssid: ssid.into(),
+            signal: 50,
+            secure,
+            active,
+            known,
+        };
+        let networks = vec![
+            net("Home", true, true, true),
+            net("Cafe", false, false, false),
+            net("Lab", false, false, true),
+        ];
+        let radios =
+            Radios { loaded: true, wifi: Some(Wifi { on: true, networks }), ..Radios::default() };
+        let from = Sources {
+            apps: &[],
+            used: &|_| 0,
+            windows: &[],
+            copies: &[],
+            notices: &[],
+            radios: &radios,
+        };
+        let does: Vec<Do> =
+            items(Panel::Wifi, "", &from).into_iter().map(|item| item.does).collect();
+        assert_eq!(does[0], Do::Radio(Job::WifiPower(false)));
+        assert_eq!(does[1], Do::Radio(Job::Leave("Home".into())));
+        assert_eq!(does[2], Do::Radio(Job::Join { ssid: "Cafe".into(), password: None }));
+        assert_eq!(does[3], Do::Password("Lab".into()));
+        assert_eq!(does.len(), 5, "and more settings");
+        let off = Radios { wifi: Some(Wifi { on: false, ..Wifi::default() }), ..radios.clone() };
+        let from = Sources { radios: &off, ..from };
+        assert_eq!(items(Panel::Wifi, "", &from).len(), 2, "off: the switch and settings");
     }
 
     #[test]

@@ -287,6 +287,8 @@ impl Jelly {
                             | Action::Power
                             | Action::Clipboard
                             | Action::Emoji
+                            | Action::Wifi
+                            | Action::Bluetooth
                             | Action::Notices,
                         ) => jelly.exclusive_layer().is_some(),
                         _ => false,
@@ -427,6 +429,8 @@ impl Jelly {
             | Action::Power
             | Action::Clipboard
             | Action::Emoji
+            | Action::Wifi
+            | Action::Bluetooth
             | Action::Notices => {
                 if let Some(layer) = self.exclusive_layer() {
                     return self.dismiss_layer(&layer);
@@ -436,6 +440,11 @@ impl Jelly {
                     Action::Power => (Panel::Power, Some(self.config.power_menu.clone())),
                     Action::Clipboard => (Panel::Clipboard, None),
                     Action::Emoji => (Panel::Emoji, None),
+                    // Without the shell, the same in a terminal.
+                    Action::Wifi => (Panel::Wifi, Some(format!("{} -e nmtui", self.terminal()))),
+                    Action::Bluetooth => {
+                        (Panel::Bluetooth, Some(format!("{} -e bluetui", self.terminal())))
+                    }
                     _ => (Panel::Notices, None),
                 };
                 self.open_panel(panel, command);

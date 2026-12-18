@@ -10,6 +10,7 @@ mod media;
 mod notices;
 mod panel;
 mod pill;
+mod radio;
 mod sum;
 mod theme;
 
@@ -59,6 +60,7 @@ pub struct Model {
     pub past: Vec<Notice>,
     pub copies: Vec<String>,
     pub apps: Vec<AppEntry>,
+    pub radios: radio::Radios,
     used: HashMap<String, u32>,
     pub requests: Requests,
     bus: Option<zbus::blocking::Connection>,
@@ -180,6 +182,7 @@ impl Model {
                 self.copies.truncate(COPIES);
             }
             News::Apps(apps) => self.apps = apps,
+            News::Radio(radios) => self.radios = radios,
         }
         cx.notify();
     }
@@ -218,7 +221,16 @@ impl Model {
         }
     }
 
+    /// Starts a Wi-Fi or Bluetooth job; the list comes again when it is done.
+    pub fn radio(&mut self, job: radio::Job) {
+        (self.radios.busy, self.radios.trouble) = (true, None);
+        radio::start(job, self.tell.clone());
+    }
+
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if matches!(panel, Panel::Wifi | Panel::Bluetooth) {
+            radio::refresh(self.tell.clone());
+        }
         // The compositor closes it, so an open one only changes.
         if let Some(open) = &self.panel
             && open.update(cx, |view, window, cx| view.show(panel, window, cx)).is_ok()
@@ -418,6 +430,7 @@ fn main() {
             past: Vec::new(),
             copies: Vec::new(),
             apps: Vec::new(),
+            radios: radio::Radios::default(),
             used,
             requests,
             bus,

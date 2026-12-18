@@ -113,6 +113,8 @@ pub enum Panel {
     Clipboard,
     Emoji,
     Notices,
+    Wifi,
+    Bluetooth,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
