@@ -46,6 +46,8 @@ Some packages make it complete:
 | `networkmanager`, `bluez` | the Wi-Fi and Bluetooth panels (`bluez-utils` only if the bar is not running) |
 | `pipewire-pulse`, `libpulse` | a volume for each app, the microphone dot, the music meter |
 | `power-profiles-daemon` | the power profiles |
+| `gnome-keyring` | apps staying signed in (Discord, browsers, Modrinth); unlocked at login by the login screen's PAM |
+| `playerctl` | the music controls |
 | `glib2`, `xdg-utils` | the trash and opening files from the files sheet |
 
 The names are those of Arch. What is missing is left out of the panels;

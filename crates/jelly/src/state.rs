@@ -966,6 +966,12 @@ impl Jelly {
             {
                 process.env("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL);
             }
+            // WebKitGTK views (sign-in pages in Modrinth and others) share
+            // their pictures as DMA-BUFs, and with the dead card those come
+            // out blank.
+            if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+                process.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+            }
         }
         // The supervisor listens on our stdout.
         process.stdin(Stdio::null()).stdout(Stdio::null());
