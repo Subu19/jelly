@@ -526,6 +526,11 @@ impl Model {
 
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.showing = Some(panel);
+        if panel == Panel::Launcher {
+            // The list on show now is the old one; the fresh one swaps in when read.
+            let tell = self.tell.clone();
+            std::thread::spawn(move || tell.unbounded_send(News::Apps(apps::load())));
+        }
         if matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Settings) {
             radio::refresh(self.tell.clone());
         }
