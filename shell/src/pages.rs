@@ -1041,6 +1041,9 @@ const TEST_SOUND: &str = "pw-play /usr/share/sounds/freedesktop/stereo/audio-tes
 const TEST_MIC: &str = "f=${XDG_RUNTIME_DIR:-/tmp}/jelly-mic.wav; \
     timeout 3 pw-record \"$f\"; pw-play \"$f\"; rm -f \"$f\"";
 
+/// The desktop file of Jelly's Files.
+const FILES_ID: &str = "jelly-files.desktop";
+
 /// The app for each kind of file, among those that say they open it.
 fn default_apps(doc: &Doc, world: &World) -> Vec<Line> {
     let mut lines = Vec::new();
@@ -1049,7 +1052,15 @@ fn default_apps(doc: &Doc, world: &World) -> Vec<Line> {
         let now = world.known.defaults.get(types[0]);
         let opens = |app: &&AppEntry| app.mimes.iter().any(|m| m == types[0]);
         let mut any = false;
-        for app in world.apps.iter().filter(opens) {
+        // Jelly's own Files hides from launchers (`NoDisplay`), so the apps
+        // read leave it out; folders still offer it.
+        if types[0] == "inode/directory" {
+            any = true;
+            let here = now.is_some_and(|id| id == FILES_ID);
+            let tail = if here { Tail::Check } else { Tail::None };
+            lines.push(row("Files", "Jelly's own", tail, Some(Act::Default(at, FILES_ID.into()))));
+        }
+        for app in world.apps.iter().filter(|app| app.id != FILES_ID).filter(opens) {
             any = true;
             let here = now.is_some_and(|id| *id == app.id);
             let tail = if here { Tail::Check } else { Tail::None };
@@ -1502,6 +1513,33 @@ mod tests {
         assert!(matches!(found[2], Line::Swatches { .. }), "{found:?}");
         assert!(matches!(&search(all(), "wifi")[0], Line::Head { title, .. } if title == "Wi-Fi"));
         assert_eq!(search(all(), "zebra"), [Line::Note("Nothing found".into())]);
+    }
+
+    #[test]
+    fn folders_can_open_in_jelly_files() {
+        let doc = Doc::parse("").unwrap();
+        let (radios, system) = (Radios::default(), System::default());
+        let mut known = Known::default();
+        known.defaults.insert("inode/directory".into(), FILES_ID.into());
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery: None,
+            about: &[],
+            update: &Update::Idle,
+            walls: &[],
+            layouts: &[],
+            apps: &[],
+            known: &known,
+            quiet: false,
+            clock12: false,
+            displays: &Displays::default(),
+        };
+        let lines = default_apps(&doc, &world);
+        let files = lines.iter().find(
+            |l| matches!(l, Line::Row { act: Some(Act::Default(_, id)), .. } if id == FILES_ID),
+        );
+        assert!(matches!(files, Some(Line::Row { tail: Tail::Check, .. })), "{lines:?}");
     }
 
     #[test]

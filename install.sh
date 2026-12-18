@@ -13,6 +13,8 @@ pam=/etc/pam.d/jelly
 target=/usr/lib/systemd/user/jelly-session.target
 portals=/usr/share/xdg-desktop-portal/jelly-portals.conf
 portal=/usr/share/xdg-desktop-portal/portals/jelly.portal
+# Files, offered for folders. Being offered does not make it the default.
+files=/usr/share/applications/jelly-files.desktop
 
 [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; exit 1; }
 
@@ -48,7 +50,8 @@ install)
         install -Dm644 dist/jelly-session.target "$3"
         install -Dm644 dist/jelly-portals.conf "$4"
         install -Dm644 dist/jelly.portal "$5"
-    ' sh "$session" "$pam" "$target" "$portals" "$portal"
+        install -Dm644 dist/jelly-files.desktop "$6"
+    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files"
     # What jelly-update compares the repository with.
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
     mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
@@ -57,7 +60,7 @@ install)
     ;;
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
-        "$session" "$pam" "$target" "$portals" "$portal"
+        "$session" "$pam" "$target" "$portals" "$portal" "$files"
     systemctl --user daemon-reload || true
     ;;
 *)
