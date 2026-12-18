@@ -159,14 +159,16 @@ impl Jelly {
         match event {
             InputEvent::GestureSwipeBegin { event } => {
                 self.swiping = event.fingers() == 3;
-                if !self.swiping {
+                if self.swiping {
+                    self.swipe_began();
+                } else {
                     let (time, fingers) = (Event::time(&event), event.fingers());
                     let event = GestureSwipeBeginEvent { serial, time, fingers };
                     pointer.gesture_swipe_begin(self, &event);
                 }
             }
             InputEvent::GestureSwipeUpdate { event } if self.swiping => {
-                self.swipe_moved(event.delta());
+                self.swipe_moved(event.delta(), Event::time(&event).micros());
             }
             InputEvent::GestureSwipeUpdate { event } => {
                 let (time, delta) = (Event::time(&event), event.delta());
@@ -174,7 +176,7 @@ impl Jelly {
             }
             InputEvent::GestureSwipeEnd { event } if self.swiping => {
                 self.swiping = false;
-                self.swipe_ended(event.cancelled());
+                self.swipe_ended(event.cancelled(), Event::time(&event).micros());
             }
             InputEvent::GestureSwipeEnd { event } => {
                 let (time, cancelled) = (Event::time(&event), event.cancelled());
@@ -412,9 +414,13 @@ impl Jelly {
                 |_, _, _| FilterResult::Forward,
             );
         }
+        // A gesture cut short does nothing more. A swipe's rest is dropped
+        // with its fingers (`swiping` stays until they lift, so apps never
+        // get a swipe they did not see begin).
+        self.pinch = None;
         if self.drag.take().is_some() || self.fingers.is_some() {
             self.stage.hold(None);
-            self.swipe_ended(true);
+            self.swipe_ended(true, 0);
             self.refresh();
         }
         self.show_key_list(KeyList::Hidden);

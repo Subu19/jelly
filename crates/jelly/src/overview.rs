@@ -5,7 +5,7 @@ use jelly_core::{
     desktop::{Action, OutputId, Placement, Role},
     dwindle::{Direction, WindowId},
     geom::{IRect, Rect},
-    stage::Swipe,
+    stage::{Swipe, rubber, unrubber},
 };
 use smithay::{
     backend::input::ButtonState,
@@ -23,9 +23,17 @@ const CARRIED: f32 = 0.55;
 /// Touchpad distance for a whole workspace, and for opening the overview.
 const SIDEWAYS: f64 = 480.0;
 const ZOOM: f64 = 300.0;
-/// Past this share, or this fast, letting go finishes the move.
-const ENOUGH: f64 = 0.35;
-const FLICK: f64 = 8.0;
+/// How fast the fingers go is told by the reports of this many
+/// microseconds before they lift.
+const RECENT: u64 = 100_000;
+/// Letting go, the fingers count as this many seconds further on, at their
+/// speed, and the move is done if that is past half way. A slow drag decides
+/// by where it is; a flick of a fifth of a workspace in 50 ms goes.
+const COAST: f64 = 0.2;
+/// How far, in workspaces or in the way to the overview, fingers can pull
+/// past where there is anything to go to.
+const GIVE: f32 = 0.3;
+const ZOOM_GIVE: f32 = 0.08;
 
 /// What the pointer does with a window.
 pub struct Drag {
@@ -48,10 +56,37 @@ enum Kind {
 }
 
 /// Three fingers on the touchpad.
+#[derive(Default)]
 pub struct Fingers {
+    /// From where the picture was when they started, in touchpad units.
     moved: Point<f64, Logical>,
-    last: Point<f64, Logical>,
+    /// The last reports: when, in microseconds, and how far.
+    recent: Vec<(u64, Point<f64, Logical>)>,
     sideways: Option<bool>,
+}
+
+impl Fingers {
+    /// When they last moved, in microseconds.
+    pub fn time(&self) -> u64 {
+        self.recent.last().map_or(0, |(time, _)| *time)
+    }
+
+    /// How fast they went at `now`, in touchpad units per second. Still for
+    /// a while before lifting, they did not go anywhere.
+    fn speed(&self, now: u64) -> Point<f64, Logical> {
+        let recent: Vec<_> =
+            self.recent.iter().filter(|(time, _)| now.saturating_sub(*time) <= RECENT).collect();
+        let span = match (recent.first(), recent.last()) {
+            (Some(first), Some(last)) => last.0.saturating_sub(first.0) as f64 / 1e6,
+            _ => 0.0,
+        };
+        if span <= 0.0 {
+            return Point::default();
+        }
+        // Each report is the way since the one before it.
+        let way = recent[1..].iter().fold(Point::default(), |way, (_, by)| way + *by);
+        (way.x / span, way.y / span).into()
+    }
 }
 
 fn contains(rect: IRect, at: Point<f64, Logical>) -> bool {
@@ -363,34 +398,47 @@ impl Jelly {
 
     // Fingers
 
-    pub fn swipe_moved(&mut self, by: Point<f64, Logical>) {
+    /// Three fingers came down on the touchpad.
+    pub fn swipe_began(&mut self) {
+        self.fingers = Some(Fingers::default());
+    }
+
+    /// The fingers moved by `by` at `time`, in microseconds.
+    pub fn swipe_moved(&mut self, by: Point<f64, Logical>, time: u64) {
         let Some(output) = self.desktop.current_output() else { return };
-        let fingers = self.fingers.get_or_insert(Fingers {
-            moved: Point::default(),
-            last: Point::default(),
-            sideways: None,
-        });
+        // Gone since they came down, as for a lock: the rest is nobody's.
+        let Some(fingers) = &mut self.fingers else { return };
         fingers.moved += by;
-        fingers.last = by;
+        fingers.recent.retain(|(at, _)| time.saturating_sub(*at) <= RECENT);
+        fingers.recent.push((time, by));
         let moved = fingers.moved;
         if fingers.sideways.is_none() && moved.x.hypot(moved.y) > SLOP {
-            fingers.sideways = Some(moved.x.abs() > moved.y.abs());
-            if moved.x.abs() <= moved.y.abs() {
+            let sideways = moved.x.abs() > moved.y.abs();
+            if !sideways {
                 self.desktop.apply(&Action::Dismiss);
             }
+            // From where the picture is, though it may still be on its way.
+            let (lo, hi, d) = self.swipe_range(output, sideways);
+            let now = self.stage.swipe_now(&self.desktop, output, sideways);
+            let from = f64::from(unrubber(now, lo, hi, d));
+            let Some(fingers) = &mut self.fingers else { return };
+            fingers.sideways = Some(sideways);
+            if sideways {
+                fingers.moved.x -= from * SIDEWAYS;
+            } else {
+                fingers.moved.y -= from * ZOOM;
+            }
         }
-        let swipe = match fingers.sideways {
+        let Some(fingers) = &self.fingers else { return };
+        let (sideways, moved) = (fingers.sideways, fingers.moved);
+        let swipe = match sideways {
             None => return,
             Some(true) if self.stage.overview() => return,
-            Some(true) => {
-                let mut share = -moved.x / SIDEWAYS;
-                if self.workspace_beside(output, share > 0.0).is_none() {
-                    // Nothing there: it gives a little.
-                    share = share.clamp(-1.5, 1.5) * 0.15;
-                }
-                Swipe::Sideways(output, share.clamp(-1.0, 1.0) as f32)
+            Some(sideways) => {
+                let (lo, hi, d) = self.swipe_range(output, sideways);
+                let shown = rubber(swipe_share(moved, sideways) as f32, lo, hi, d);
+                if sideways { Swipe::Sideways(output, shown) } else { Swipe::Zoom(shown) }
             }
-            Some(false) => Swipe::Zoom(self.zoom_share(moved.y) as f32),
         };
         // Without animations only the result shows.
         if self.config.look != Look::Minimal {
@@ -399,50 +447,60 @@ impl Jelly {
         }
     }
 
-    fn zoom_share(&self, down: f64) -> f64 {
-        (f64::from(u8::from(self.stage.overview())) - down / ZOOM).clamp(0.0, 1.0)
+    /// Where a swipe can go without pulling against nothing: one workspace
+    /// to each side that has one, or from the normal picture to the
+    /// overview. And how far past that it gives.
+    fn swipe_range(&self, output: OutputId, sideways: bool) -> (f32, f32, f32) {
+        if !sideways {
+            return (0.0, 1.0, ZOOM_GIVE);
+        }
+        let to = |next: bool| f32::from(u8::from(self.workspace_beside(output, next).is_some()));
+        (-to(false), to(true), GIVE)
     }
 
-    pub fn swipe_ended(&mut self, cancelled: bool) {
+    /// The fingers lifted at `time`, in microseconds, or the touchpad gave
+    /// up on them (`cancelled`).
+    pub fn swipe_ended(&mut self, cancelled: bool, time: u64) {
         let Some(fingers) = self.fingers.take() else { return };
         self.stage.set_swipe(None);
         let output = self.desktop.current_output().filter(|_| !cancelled);
-        match (fingers.sideways, output) {
-            (Some(true), Some(output)) if !self.stage.overview() => {
-                let (moved, last) = (-fingers.moved.x, -fingers.last.x);
-                let far = moved.abs() / SIDEWAYS > ENOUGH || last.abs() > FLICK;
-                if far
-                    && moved * last >= 0.0
-                    && let Some(number) = self.workspace_beside(output, moved > 0.0)
-                {
+        let (Some(sideways), Some(output)) = (fingers.sideways, output) else {
+            return self.refresh();
+        };
+        if sideways && self.stage.overview() {
+            return self.refresh();
+        }
+        let share = swipe_share(fingers.moved, sideways);
+        let rate = swipe_share(fingers.speed(time), sideways);
+        // The speed of what shows, which past the ends is less.
+        let (lo, hi, d) = self.swipe_range(output, sideways);
+        let shown = |share: f64| f64::from(rubber(share as f32, lo, hi, d));
+        let shown_rate = ((shown(share + rate * 0.001) - shown(share)) / 0.001) as f32;
+        let projected = share + rate * COAST;
+        if sideways {
+            if projected.abs() > 0.5
+                && let Some(number) = self.workspace_beside(output, projected > 0.0)
+            {
+                self.desktop.apply(&Action::Workspace(number));
+            }
+            self.stage.fling(Swipe::Sideways(output, shown_rate));
+            return self.refresh();
+        }
+        let on = projected > 0.5;
+        // Coming out of the overview: to the window under the pointer, as a
+        // click would.
+        if !on && self.stage.overview() {
+            let at = self.pointer.current_location();
+            if let Some(id) = self.window_in_overview(at) {
+                if let Some((output, number, _)) = self.cell_at(at) {
+                    self.desktop.focus_output(output);
                     self.desktop.apply(&Action::Workspace(number));
                 }
+                self.desktop.focus_window(id);
             }
-            (Some(false), Some(_)) => {
-                let share = self.zoom_share(fingers.moved.y);
-                let on = match fingers.last.y {
-                    y if y < -FLICK => true,
-                    y if y > FLICK => false,
-                    _ if self.stage.overview() => share > 1.0 - ENOUGH,
-                    _ => share > ENOUGH,
-                };
-                // Coming out of the overview: to the window under the
-                // pointer, as a click would.
-                if !on && self.stage.overview() {
-                    let at = self.pointer.current_location();
-                    if let Some(id) = self.window_in_overview(at) {
-                        if let Some((output, number, _)) = self.cell_at(at) {
-                            self.desktop.focus_output(output);
-                            self.desktop.apply(&Action::Workspace(number));
-                        }
-                        self.desktop.focus_window(id);
-                    }
-                }
-                return self.set_overview(on);
-            }
-            _ => {}
         }
-        self.refresh();
+        self.stage.fling(Swipe::Zoom(shown_rate));
+        self.set_overview(on);
     }
 
     /// The workspace a swipe leads to. After the last one comes an empty one.
@@ -457,4 +515,10 @@ impl Jelly {
         let fresh = || (!empty && active < 99).then_some(active + 1);
         numbers.get(at + 1).copied().or_else(fresh)
     }
+}
+
+/// How far fingers moved, in workspaces towards the next one or in the way
+/// to the overview: the units of [`Swipe`].
+fn swipe_share(moved: Point<f64, Logical>, sideways: bool) -> f64 {
+    if sideways { -moved.x / SIDEWAYS } else { -moved.y / ZOOM }
 }

@@ -50,12 +50,22 @@ pub enum Request {
         code: u32,
         pressed: bool,
     },
-    /// Three fingers move on the touchpad, until `SwipeEnd`.
+    /// Three fingers move on the touchpad, until `SwipeEnd`. `ms` is how
+    /// long the move took, for how fast the fingers go.
     Swipe {
         dx: f64,
         dy: f64,
+        #[serde(default)]
+        ms: u64,
     },
-    SwipeEnd,
+    /// The fingers lift `ms` after their last move, or the touchpad gives up
+    /// on them (`cancelled`).
+    SwipeEnd {
+        #[serde(default)]
+        cancelled: bool,
+        #[serde(default)]
+        ms: u64,
+    },
     /// Three or more fingers pinched to this scale and let go.
     Pinch(f64),
     /// Lets milliseconds pass for everything that moves. Only works in test

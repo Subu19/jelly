@@ -217,16 +217,20 @@ impl Jelly {
                 self.on_button(code, state, InputTime::now());
                 Reply::Ok
             }
-            Request::Swipe { dx, dy } if testing => {
-                self.swipe_moved((dx, dy).into());
+            Request::Swipe { dx, dy, ms } if testing => {
+                // Time for the fingers is what the test says.
+                let fingers = self.fingers.get_or_insert_default();
+                let time = fingers.time() + ms * 1000;
+                self.swipe_moved((dx, dy).into(), time);
                 Reply::Ok
             }
             Request::Pinch(scale) if testing => {
                 self.pinched(scale);
                 Reply::Ok
             }
-            Request::SwipeEnd if testing => {
-                self.swipe_ended(false);
+            Request::SwipeEnd { cancelled, ms } if testing => {
+                let time = self.fingers.as_ref().map_or(0, |f| f.time()) + ms * 1000;
+                self.swipe_ended(cancelled, time);
                 Reply::Ok
             }
             Request::Selector { monitor, at } => {

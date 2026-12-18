@@ -61,6 +61,11 @@ impl Fade {
         *self = Fade::new(self.target, self.target);
     }
 
+    /// Sets how fast it changes, per second.
+    fn fling(&mut self, rate: f32) {
+        self.spring.velocity = rate / FADE_UNIT;
+    }
+
     pub fn get(&self) -> f32 {
         (self.spring.value * FADE_UNIT).clamp(0.0, 1.0)
     }
@@ -123,6 +128,9 @@ pub struct Stage {
     /// Fingers on the touchpad: how far the workspaces are pushed aside, in
     /// screens, or how far the overview is open.
     swipe: Option<Swipe>,
+    /// How fast the fingers went when they let go, per second. The next
+    /// [`Stage::sync`] gives it to the springs.
+    fling: Option<Swipe>,
     /// The window the pointer drags, and where on screen.
     held: Option<(WindowId, Rect)>,
     /// How far the overview has come.
@@ -169,6 +177,34 @@ fn distance(a: Rect, b: Rect) -> f32 {
 fn between(a: Rect, b: Rect, t: f32) -> Rect {
     let mix = |a: f32, b: f32| a + (b - a) * t;
     Rect { x: mix(a.x, b.x), y: mix(a.y, b.y), w: mix(a.w, b.w), h: mix(a.h, b.h) }
+}
+
+/// How hard a rubber band pulls back: 0.55 is what feels like a touchscreen.
+const STIFF: f32 = 0.55;
+
+/// Where a swipe at `x` shows when it may only go from `lo` to `hi`: past
+/// them it gives less and less the further it goes, never more than `d`.
+pub fn rubber(x: f32, lo: f32, hi: f32, d: f32) -> f32 {
+    let r = |over: f32| (1.0 - 1.0 / (over * STIFF / d + 1.0)) * d;
+    if x > hi {
+        hi + r(x - hi)
+    } else if x < lo {
+        lo - r(lo - x)
+    } else {
+        x
+    }
+}
+
+/// The swipe that [`rubber`] shows at `y`.
+pub fn unrubber(y: f32, lo: f32, hi: f32, d: f32) -> f32 {
+    let r = |over: f32| d / STIFF * (1.0 / (1.0 - (over / d).min(0.99)) - 1.0);
+    if y > hi {
+        hi + r(y - hi)
+    } else if y < lo {
+        lo - r(lo - y)
+    } else {
+        y
+    }
 }
 
 /// From the area of a monitor to where a view shows it.
@@ -227,6 +263,7 @@ impl Stage {
             views: HashMap::new(),
             overview: false,
             swipe: None,
+            fling: None,
             held: None,
             over: Fade::new(0.0, 0.0),
             style,
@@ -253,6 +290,40 @@ impl Stage {
     /// Follows fingers, or (`None`) lets go. Call [`Stage::sync`] after it.
     pub fn set_swipe(&mut self, swipe: Option<Swipe>) {
         self.swipe = swipe;
+    }
+
+    /// The fingers let go at this speed, in the units of [`Swipe`] per
+    /// second: what they moved goes on from there. Call [`Stage::sync`]
+    /// after it.
+    pub fn fling(&mut self, rate: Swipe) {
+        self.fling = Some(rate);
+    }
+
+    /// Where fingers would have to be for the picture as it is now, though
+    /// it may still be on its way: how far the active workspace of `output`
+    /// is pushed aside, or (not `sideways`) how far the overview is open.
+    pub fn swipe_now(&self, desktop: &Desktop, output: OutputId, sideways: bool) -> f32 {
+        let (Some((area, _)), Some(active)) =
+            (desktop.areas(output), desktop.active_workspace(output))
+        else {
+            return 0.0;
+        };
+        let (area, over) = (real(area), self.over.get());
+        let Some(view) = self.view_of(output, active) else {
+            return if sideways { 0.0 } else { over };
+        };
+        if sideways {
+            // Pushed aside only while at full size.
+            return if (view.w - area.w).abs() < 1.0 {
+                (area.x - view.x) / (area.w + CELL_GAP)
+            } else {
+                0.0
+            };
+        }
+        let cells = self.cells(desktop, output);
+        let cell = cells.iter().find(|(n, _)| *n == active).map(|(_, cell)| cell.w as f32);
+        // The size of the view, as `over` runs on another spring.
+        cell.map_or(over, |w| (area.w - view.w) / (area.w - w).max(1.0))
     }
 
     /// The workspaces in the overview of a monitor: those with windows, and
@@ -352,6 +423,13 @@ impl Stage {
             Some(Swipe::Zoom(zoom)) => zoom.clamp(0.0, 1.0),
             _ => f32::from(u8::from(self.overview)),
         };
+        if matches!(self.swipe, Some(Swipe::Zoom(_))) {
+            // The dimming goes with the fingers, like the windows.
+            self.over.snap();
+        }
+        if let Some(Swipe::Zoom(rate)) = self.fling.take() {
+            self.over.fling(rate);
+        }
         self.moving = true;
         if self.style.still {
             self.settle();
@@ -381,7 +459,8 @@ impl Stage {
                 Some(Swipe::Zoom(zoom)) => zoom,
                 _ => f32::from(u8::from(self.overview)),
             };
-            if zoom > 0.0 {
+            // Below 0 the fingers pull a little past the normal picture.
+            if zoom != 0.0 {
                 numbers = cells.iter().map(|(n, _)| *n).collect();
             }
             let rank = |number| numbers.iter().position(|n| *n == number);
@@ -393,17 +472,19 @@ impl Stage {
                 {
                     side = a as f32 - b as f32;
                 }
-                let mut target = beside(side);
-                if let Some(Swipe::Sideways(on, by)) = self.swipe
-                    && on == *output
-                {
-                    target.x -= by * (area.w + CELL_GAP);
-                }
-                if zoom > 0.0
-                    && let Some((_, cell)) = cells.iter().find(|(n, _)| n == number)
-                {
-                    target = between(target, real(*cell), zoom);
-                }
+                let cell = cells.iter().find(|(n, _)| n == number).map(|(_, cell)| real(*cell));
+                let place = |by: f32, zoom: f32| {
+                    let target = Rect { x: beside(side).x - by * (area.w + CELL_GAP), ..area };
+                    match cell {
+                        Some(cell) if zoom != 0.0 => between(target, cell, zoom),
+                        _ => target,
+                    }
+                };
+                let by = match self.swipe {
+                    Some(Swipe::Sideways(on, by)) if on == *output => by,
+                    _ => 0.0,
+                };
+                let target = place(by, zoom);
                 let hidden = side != 0.0 && zoom == 0.0 && self.swipe.is_none();
                 let key = (*output, *number);
                 seen.insert(key);
@@ -411,11 +492,25 @@ impl Stage {
                 let from = if self.over.get() < 1.0 { beside(side) } else { target };
                 let new = || View { rect: SpringRect::new(from), target, beside: hidden };
                 let view = self.views.entry(key).or_insert_with(new);
-                // Under the fingers it follows at once. From one side to the
-                // other it would cross the screen for nothing.
-                let held = self.swipe.is_some();
-                if held || hidden && view.beside && view.target != target {
-                    view.rect.follow(target, held);
+                // Under the fingers it follows at once, with no speed of its
+                // own. From one side to the other it would cross the screen
+                // for nothing.
+                if self.swipe.is_some() || hidden && view.beside && view.target != target {
+                    view.rect = SpringRect::new(target);
+                }
+                // Let go, it moves on as fast as the fingers did: by how much
+                // one more unit of the swipe would move it.
+                let rate = match self.fling {
+                    Some(Swipe::Sideways(on, rate)) if on == *output => {
+                        Some((place(by + 1.0, zoom), rate))
+                    }
+                    Some(Swipe::Zoom(rate)) => Some((place(by, zoom + 1.0), rate)),
+                    _ => None,
+                };
+                if let Some((further, rate)) = rate {
+                    let ([x, y], [fx, fy]) = (target.center(), further.center());
+                    let size = [(further.w - target.w) * rate, (further.h - target.h) * rate];
+                    view.rect.set_velocity([(fx - x) * rate, (fy - y) * rate], size);
                 }
                 view.target = target;
                 view.beside = hidden;
@@ -969,6 +1064,64 @@ mod tests {
         assert!((after.x - two.x).abs() < 1.0, "letting go does not jump");
         play.rest();
         play.check();
+    }
+
+    #[test]
+    fn a_rubber_band_gives_ever_less_and_never_hits_a_wall() {
+        let (lo, hi, d) = (-1.0, 0.0, 0.3);
+        let mut last = f32::NEG_INFINITY;
+        for step in -4000..4000 {
+            let x = step as f32 / 500.0;
+            let y = rubber(x, lo, hi, d);
+            assert!(y > last, "always further at {x}");
+            assert!(y < hi + d && y > lo - d, "{x}: {y}");
+            assert!((unrubber(y, lo, hi, d) - x).abs() < 1e-3 * x.abs().max(1.0), "{x}");
+            last = y;
+        }
+        for edge in [lo, hi] {
+            assert!((rubber(edge + 1e-4, lo, hi, d) - rubber(edge - 1e-4, lo, hi, d)).abs() < 3e-4);
+        }
+    }
+
+    #[test]
+    fn letting_go_keeps_the_speed_of_the_fingers() {
+        let mut play = Play::new(2);
+        play.act(Action::SendToWorkspace(2));
+        play.rest();
+        play.stage.set_swipe(Some(Swipe::Sideways(A, 0.3)));
+        play.sync();
+        let view = |play: &Play| play.stage.views[&(A, 2)].rect;
+        assert_eq!(view(&play).velocity(), [0.0, 0.0], "on the fingers, with no speed of its own");
+        // Two screens a second towards workspace 2, which it goes to.
+        play.stage.set_swipe(None);
+        play.stage.fling(Swipe::Sideways(A, 2.0));
+        play.act(Action::Workspace(2));
+        let fingers = -2.0 * (SCREEN.w as f32 + CELL_GAP);
+        let before = view(&play).rect().x;
+        assert_eq!(view(&play).velocity()[0], fingers);
+        play.stage.step(DT);
+        let speed = (view(&play).rect().x - before) / DT;
+        // The spring adds its own pull; without the fingers' speed it would
+        // start from a standstill, at a quarter of this.
+        assert!((0.8..1.5).contains(&(speed / fingers)), "{speed} after {fingers}");
+        play.rest();
+        play.check();
+    }
+
+    #[test]
+    fn the_overview_dims_as_far_as_the_fingers_open_it() {
+        let mut play = Play::new(2);
+        play.stage.set_swipe(Some(Swipe::Zoom(0.37)));
+        play.sync();
+        assert!((play.stage.overview_shown() - 0.37).abs() < 1e-4);
+        play.stage.set_swipe(None);
+        play.stage.fling(Swipe::Zoom(3.0));
+        play.stage.set_overview(true);
+        play.sync();
+        play.stage.step(DT);
+        assert!(play.stage.overview_shown() > 0.37 + 3.0 * DT * 0.8, "it goes on at once");
+        play.rest();
+        assert_eq!(play.stage.overview_shown(), 1.0);
     }
 
     #[test]
