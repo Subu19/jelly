@@ -103,9 +103,29 @@ pub fn adjust(what: Adjust) -> Option<Flash> {
     })
 }
 
+/// What to show when the charger goes in.
+pub fn plugged(before: Option<Battery>, now: Battery) -> Option<Flash> {
+    let was = before?;
+    (now.charging && !was.charging).then(|| Flash {
+        icon: crate::theme::icons::CHARGE,
+        level: Some(now.level),
+        text: format!("charging {:.0}%", now.level * 100.0),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_charger_going_in_flashes_once() {
+        let off = Battery { level: 0.5, charging: false };
+        let on = Battery { level: 0.5, charging: true };
+        assert!(plugged(Some(off), on).is_some_and(|f| f.text == "charging 50%"));
+        assert!(plugged(Some(on), on).is_none(), "only when it changes");
+        assert!(plugged(Some(on), off).is_none());
+        assert!(plugged(None, on).is_none(), "not when the shell starts");
+    }
 
     #[test]
     fn tools_are_understood() {

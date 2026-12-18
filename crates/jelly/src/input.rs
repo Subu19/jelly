@@ -320,6 +320,10 @@ impl Jelly {
             FilterResult::Intercept(())
         };
         let used = keyboard.input::<(), _>(self, code, state, serial, time, filter).is_some();
+        let caps = keyboard.modifier_state().caps_lock;
+        if caps != std::mem::replace(&mut self.caps_lock, caps) {
+            self.tell(&jelly_core::ipc::Event::CapsLock(caps));
+        }
         if used && state == KeyState::Pressed {
             let action = self.held.last().and_then(|(_, action)| action.clone());
             match action {
@@ -601,6 +605,16 @@ impl Jelly {
             return;
         }
         let pointer = self.pointer.clone();
+        let at = pointer.current_location();
+        let at = (at.x as f32, at.y as f32);
+        let down = state == ButtonState::Pressed;
+        let mut pressed = false;
+        for island in self.islands.values_mut() {
+            pressed |= island.press(at, down);
+        }
+        if pressed {
+            self.queue_redraw();
+        }
         if self.key_list == KeyList::WhileHeld {
             self.show_key_list(KeyList::Hidden);
         }

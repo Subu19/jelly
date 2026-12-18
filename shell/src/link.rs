@@ -71,6 +71,11 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                     level: None,
                     text: "saved and copied".into(),
                 }),
+                Ok(Ok(Event::CapsLock(on))) => News::Flash(Flash {
+                    icon: crate::theme::icons::CAPS,
+                    level: None,
+                    text: if on { "caps lock on" } else { "caps lock off" }.into(),
+                }),
                 Ok(Err(error)) => {
                     log::warn!("did not understand the compositor: {error}");
                     continue;

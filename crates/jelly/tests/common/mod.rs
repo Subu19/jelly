@@ -72,6 +72,7 @@ pub fn code(key: &str) -> u32 {
     }
     match key {
         "escape" => 1,
+        "caps" => 58,
         "backspace" => 14,
         "return" => 28,
         "space" => 57,

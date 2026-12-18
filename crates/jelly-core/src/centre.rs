@@ -77,6 +77,15 @@ impl Centre {
         slept
     }
 
+    pub fn press(&mut self, down: bool) {
+        self.master.press(down);
+    }
+
+    /// Where it rests, when it does.
+    pub fn place(&self) -> Option<Rect> {
+        self.place.filter(|_| self.shown)
+    }
+
     pub fn shown(&self) -> bool {
         self.shown
     }

@@ -947,6 +947,22 @@ fn an_empty_workspace_has_the_master_in_the_middle() {
 }
 
 #[test]
+fn the_shell_hears_caps_lock() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    event(&mut shell);
+    let caps = |shell: &mut BufReader<UnixStream>| loop {
+        if let Event::CapsLock(on) = event(shell) {
+            return on;
+        }
+    };
+    s.press("caps");
+    assert!(caps(&mut shell));
+    s.press("caps");
+    assert!(!caps(&mut shell));
+}
+
+#[test]
 fn typing_on_an_empty_workspace_searches() {
     let mut s = session!("centre = true");
     let mut shell = subscribe(&s);

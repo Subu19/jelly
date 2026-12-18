@@ -166,7 +166,10 @@ impl Model {
                         cx,
                     );
                 }
-                self.battery = Some(battery);
+                let gulp = device::plugged(self.battery.replace(battery), battery);
+                if let Some(flash) = gulp {
+                    return self.hear(News::Flash(flash), cx);
+                }
             }
             News::Flash(flash) => {
                 self.flash = Some(flash);

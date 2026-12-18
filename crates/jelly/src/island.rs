@@ -125,6 +125,27 @@ impl Island {
         moving
     }
 
+    /// The glass under a press gives a little; a release lets all go.
+    /// True if anything changes.
+    pub fn press(&mut self, (x, y): (f32, f32), down: bool) -> bool {
+        let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+        let mut any = false;
+        let mut push = |pane: &mut Pane| {
+            let hit = !down || pane.shown() && inside(pane.place());
+            if hit {
+                pane.press(down);
+            }
+            any |= hit;
+        };
+        push(&mut self.pane);
+        self.sats.iter_mut().for_each(|(_, pane)| push(pane));
+        if !down || self.centre.place().is_some_and(inside) {
+            self.centre.press(down);
+            any = true;
+        }
+        any
+    }
+
     fn settle(&mut self) {
         self.pane.settle();
         self.lens.settle();

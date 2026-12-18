@@ -237,6 +237,8 @@ pub struct Jelly {
     pub unanswered: Option<(Instant, Option<String>)>,
     /// The panel the shell was last asked for.
     pub asked_panel: Option<jelly_core::ipc::Panel>,
+    /// Caps Lock, as the shell was last told.
+    pub caps_lock: bool,
     pub state_changed: bool,
     pub told: Option<jelly_core::ipc::State>,
     pub keys_pane: Pane,
@@ -418,6 +420,7 @@ impl Jelly {
             shell_pid: None,
             unanswered: None,
             asked_panel: None,
+            caps_lock: false,
             state_changed: false,
             told: None,
             keys_pane: Pane::new(),

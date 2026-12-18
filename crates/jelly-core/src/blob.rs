@@ -38,6 +38,8 @@ const WOBBLE: Tuning = Tuning { response: 0.28, damping: 0.5 };
 /// invisible error: stretch in percent, ripple in steps of 20 pixels.
 const STRETCH_UNIT: f32 = 0.01;
 const WOBBLE_UNIT: f32 = 20.0;
+/// The most a press takes off each side, in pixels.
+const DENT: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Blob {
@@ -47,6 +49,9 @@ pub struct Blob {
     target_radius: f32,
     stretch: [Spring; 2],
     wobble: Spring,
+    /// 1 while a finger or button holds it down.
+    dent: Spring,
+    pressed: bool,
     jelly: f32,
 }
 
@@ -60,6 +65,8 @@ impl Blob {
             target_radius: radius,
             stretch: Default::default(),
             wobble: Spring::default(),
+            dent: Spring::default(),
+            pressed: false,
             jelly: jelly.clamp(0.0, 1.0),
         }
     }
@@ -67,6 +74,11 @@ impl Blob {
     /// Is where it should be, at once.
     pub fn settle(&mut self) {
         *self = Blob::new(self.target, self.target_radius, self.jelly);
+    }
+
+    /// Held down, it gives a little; let go, it springs back.
+    pub fn press(&mut self, down: bool) {
+        self.pressed = down;
     }
 
     pub fn retarget(&mut self, rect: Rect, radius: f32) {
@@ -99,6 +111,9 @@ impl Blob {
         self.wobble.velocity += lost * WOBBLE_KICK * self.jelly / WOBBLE_UNIT;
         moving |= self.wobble.step(0.0, WOBBLE, dt);
 
+        let dent = Tuning { response: 0.3, damping: 0.45 }.with_jelly(self.jelly);
+        moving |= self.dent.step(f32::from(u8::from(self.pressed)), dent, dt);
+
         let pull = MAX_STRETCH / FULL_STRETCH_SPEED * self.jelly / STRETCH_UNIT;
         for (spring, v) in self.stretch.iter_mut().zip(velocity) {
             moving |= spring.step(v * pull, Tuning::PRESS, dt);
@@ -108,7 +123,9 @@ impl Blob {
 
     pub fn shape(&self) -> GlassShape {
         let rect = self.rect.rect();
-        let half = [rect.w * 0.5, rect.h * 0.5];
+        // A press takes a few pixels off every side, more off long ones.
+        let give = |side: f32| (side * 0.5 - (side * 0.04).min(DENT) * self.dent.value).max(0.5);
+        let half = [give(rect.w), give(rect.h)];
         let short = half[0].min(half[1]);
         let most = MAX_WOBBLE.min(short * 0.2);
         GlassShape {
@@ -139,6 +156,25 @@ mod tests {
     const PILL: Rect = Rect { x: 1100.0, y: 8.0, w: 360.0, h: 44.0 };
     const LAUNCHER: Rect = Rect { x: 960.0, y: 8.0, w: 640.0, h: 420.0 };
     const DT: f32 = 1.0 / 165.0;
+
+    #[test]
+    fn a_press_dents_it_and_it_springs_back() {
+        let mut blob = Blob::new(PILL, 22.0, 1.0);
+        blob.press(true);
+        for _ in 0..50 {
+            blob.step(DT);
+        }
+        let [w, h] = blob.shape().half;
+        assert!(w < PILL.w / 2.0 - 1.0 && h < PILL.h / 2.0 - 1.0, "dented: {w} {h}");
+        assert!(h > PILL.h / 2.0 - 4.0, "only a little: {h}");
+        blob.press(false);
+        let mut widest = 0f32;
+        while blob.step(DT) {
+            widest = widest.max(blob.shape().half[1]);
+        }
+        assert!(widest > PILL.h / 2.0, "it bounces back past its size");
+        assert_eq!(blob.shape().half, [PILL.w / 2.0, PILL.h / 2.0]);
+    }
 
     /// Moves a blob to `to` and returns every frame until it rests.
     fn run(from: Rect, to: Rect, jelly: f32) -> (Vec<GlassShape>, Blob) {

@@ -107,6 +107,8 @@ pub enum Event {
     Adjust(Adjust),
     /// A screenshot is in the pictures and the clipboard.
     PictureSaved,
+    /// Caps Lock went on or off.
+    CapsLock(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

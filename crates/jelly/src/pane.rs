@@ -128,6 +128,10 @@ impl Pane {
         self.show.snap();
     }
 
+    pub fn press(&mut self, down: bool) {
+        self.blob.press(down);
+    }
+
     pub fn shown(&self) -> bool {
         self.show.get() > 0.004
     }
