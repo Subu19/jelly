@@ -166,7 +166,9 @@ find; Ctrl+H shows hidden files.
 ## Night light
 
 On in Settings → Display, or `night_light = true` in `config.toml`: from
-20:00 to 7:00 the screens get warmer.
+20:00 to 7:00 the screens get warmer. `night_light_from`, `night_light_to`
+and `night_light_kelvin` (3400 by default, 6500 is plain) change that; the
+same time for both means never.
 
 ## The master in the middle
 
@@ -239,6 +241,10 @@ launcher = "rofi -show drun"
 startup = []           # commands that run when the session starts
 float = []             # more apps that float, by app id or title, * for any text: ["float-me", "*.exe"]
 # gpu = "/dev/dri/card1"
+night_light = false
+night_light_from = "20:00"
+night_light_to = "07:00"
+night_light_kelvin = 3400
 
 [idle]                 # minutes, 0 is never
 screen_off_after = 10

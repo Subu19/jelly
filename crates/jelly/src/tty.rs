@@ -106,8 +106,8 @@ pub struct Tty {
     touchpad: Touchpad,
     pub display: Display,
     asleep: bool,
-    /// Whether the screens are warm for the night, as last set.
-    night: Option<bool>,
+    /// How warm the screens are, as last set.
+    night: Option<u32>,
 }
 
 /// The card to draw with: from the config, else the panel's, else the one
@@ -160,16 +160,18 @@ pub fn session() -> Res<(LibSeatSession, smithay::backend::session::libseat::Lib
 }
 
 impl Tty {
-    /// Sets warm or plain colours on every screen. False if any refused.
-    fn set_gamma(&self, warm: bool) -> bool {
+    /// Sets colours this warm on the screens that are on, 6500 K being plain.
+    /// False if any refused.
+    fn set_gamma(&self, kelvin: u32, on: &[OutputId]) -> bool {
         use smithay::reexports::drm::control::Device as _;
         let mut all = true;
         for card in self.cards.values() {
             let device = card.manager.device();
-            for crtc in card.monitors.keys() {
+            let lit = card.monitors.iter().filter(|(_, monitor)| on.contains(&monitor.id));
+            for (crtc, _) in lit {
                 let len = device.get_crtc(*crtc).map(|info| info.gamma_length() as usize);
                 let Ok(len @ 1..) = len else { continue };
-                let [r, g, b] = jelly_core::night::ramp(len, warm);
+                let [r, g, b] = jelly_core::night::ramp(len, kelvin);
                 if let Err(error) = device.set_gamma(*crtc, &r, &g, &b) {
                     warn!("night light: {error}");
                     all = false;
@@ -459,20 +461,26 @@ impl Jelly {
     /// `again`: also when it seems set already, as after a new monitor.
     pub fn update_night(&mut self, again: bool) {
         use jelly_core::night;
-        let warm = self.config.night_light && night::is_night(crate::lock::minutes_now());
+        let config = &self.config;
+        let (from, to) = (config.night_from, config.night_to);
+        let warm = config.night_light && night::is_night(crate::lock::minutes_now(), from, to);
+        let kelvin = if warm { config.night_kelvin } else { night::PLAIN };
+        let on: Vec<OutputId> = self.screens.iter().map(|screen| screen.id).collect();
         let Some(tty) = self.tty() else { return };
-        if !again && tty.night == Some(warm) {
+        if !again && tty.night == Some(kelvin) {
             return;
         }
         // Remembered only once it took, so a failure is tried again.
-        tty.night = tty.set_gamma(warm).then_some(warm);
+        tty.night = tty.set_gamma(kelvin, &on).then_some(kelvin);
     }
 
     /// Plain colours again for whoever has the screens next: on leaving,
     /// and when another session takes the display.
     pub fn plain_gamma(&mut self) {
-        if let Some(tty) = self.tty().filter(|tty| tty.night == Some(true)) {
-            tty.set_gamma(false);
+        let on: Vec<OutputId> = self.screens.iter().map(|screen| screen.id).collect();
+        let plain = Some(jelly_core::night::PLAIN);
+        if let Some(tty) = self.tty().filter(|tty| tty.night.is_some_and(|k| Some(k) != plain)) {
+            tty.set_gamma(jelly_core::night::PLAIN, &on);
             tty.night = None;
         }
     }
@@ -495,6 +503,9 @@ impl Jelly {
                 monitor.drm.reset_buffers();
             }
         }
+        // Coming back must not light up what the config turned off.
+        let off: Vec<OutputId> = self.off.iter().map(|screen| screen.id).collect();
+        off.into_iter().for_each(|id| self.backend.set_on(id, false));
         // Monitors may have come and gone meanwhile.
         nodes.into_iter().for_each(|node| self.scan_card(node));
         for screen in &mut self.screens {

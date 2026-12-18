@@ -197,6 +197,11 @@ pub struct Config {
     pub hot_corner: bool,
     /// Warmer colours in the evening and at night.
     pub night_light: bool,
+    /// When night starts and ends, in minutes after midnight.
+    pub night_from: u32,
+    pub night_to: u32,
+    /// How warm the night is, in kelvin.
+    pub night_kelvin: u32,
     /// Commands that run when the session starts.
     pub startup: Vec<String>,
     /// Apps that float, by app id or title, with `*` for any text. Added to
@@ -240,6 +245,10 @@ struct File {
     centre: bool,
     hot_corner: bool,
     night_light: bool,
+    /// Like "20:00".
+    night_light_from: String,
+    night_light_to: String,
+    night_light_kelvin: u32,
     startup: Vec<String>,
     float: Vec<String>,
     gpu: Option<PathBuf>,
@@ -271,6 +280,9 @@ impl Default for File {
             centre: true,
             hot_corner: true,
             night_light: false,
+            night_light_from: "20:00".into(),
+            night_light_to: "07:00".into(),
+            night_light_kelvin: 3400,
             startup: Vec::new(),
             float: Vec::new(),
             gpu: None,
@@ -494,6 +506,9 @@ impl Config {
             centre: file.centre,
             hot_corner: file.hot_corner,
             night_light: file.night_light,
+            night_from: time(&file.night_light_from)?,
+            night_to: time(&file.night_light_to)?,
+            night_kelvin: file.night_light_kelvin.clamp(1000, crate::night::PLAIN),
             startup: file.startup,
             float: file.float,
             gpu: file.gpu,
@@ -603,6 +618,11 @@ impl Config {
         list.push(("Ctrl+Alt+F1".into(), "back to another session"));
         list
     }
+}
+
+fn time(text: &str) -> Result<u32, ConfigError> {
+    crate::night::parse_time(text)
+        .ok_or_else(|| ConfigError(format!("`{text}` is not a time like 20:00")))
 }
 
 /// A scale apps can use: 0.5 to 4, in 120ths.
@@ -846,6 +866,15 @@ mod tests {
         assert_eq!(config.scale("eDP-1"), 1.25);
         assert_eq!((config.scale("DP-1"), config.scale("bad")), (1.0, 1.0));
         assert_eq!(config.scale("huge"), 4.0);
+    }
+
+    #[test]
+    fn night_light_has_its_hours_and_warmth() {
+        let config = parse("").unwrap();
+        assert_eq!((config.night_from, config.night_to, config.night_kelvin), (1200, 420, 3400));
+        let config = parse("night_light_from = '22:30'\nnight_light_kelvin = 500\n").unwrap();
+        assert_eq!((config.night_from, config.night_kelvin), (1350, 1000));
+        assert!(parse("night_light_to = 'dawn'").unwrap_err().to_string().contains("not a time"));
     }
 
     #[test]
