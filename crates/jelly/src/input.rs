@@ -733,6 +733,9 @@ impl Jelly {
         // Focus follows the pointer, but never reshuffles the deck, takes
         // the keys from an open menu or launcher, or moves during a drag.
         let calm = !self.pointer.is_grabbed() && self.layer_focus.is_none();
+        if calm {
+            self.hover_in_overview(location);
+        }
         let follow = found.window.filter(|_| calm && !self.desktop.deck_open());
         if let Some(id) = follow.filter(|id| self.desktop.focused() != Some(*id)) {
             self.desktop.focus_window(id);
