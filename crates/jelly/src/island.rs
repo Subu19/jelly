@@ -43,14 +43,14 @@ use smithay::{
         },
         wayland_server::Resource,
     },
-    utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Physical, Point, SERIAL_COUNTER},
 };
 use tracing::{info, warn};
 
 use crate::{
     handlers::has_picture,
     ipc::names,
-    paint::Shaders,
+    paint::{Shaders, Still},
     pane::{Pane, glass, on_output, style},
     state::{ClientState, Jelly},
 };
@@ -81,11 +81,12 @@ pub struct Island {
     home: Rect,
     /// A panel is open; it poured out of the pill.
     open: bool,
-    /// The panel's glass, which flows out of the pill and back into it.
+    /// The panel's glass, which flows out of the pill and back into it, or
+    /// out of the master in the middle, whose glass it holds meanwhile.
     panel: Pane,
-    /// The panel grew out of the master in the middle, which is hidden
-    /// inside it until it flows back.
-    from_centre: bool,
+    /// What the panel showed when it was last drawn, and where: it fades as
+    /// the glass shrinks after the panel itself is gone.
+    pub ghost: Option<(Point<i32, Physical>, Vec<Still>)>,
     /// The open panel poured out of the status icons, and goes back there.
     from_icons: bool,
     drops: Vec<(LayerSurface, Pane)>,
@@ -140,10 +141,19 @@ impl Island {
     /// The open panel goes at once, glass and knobs: the screenshot tool
     /// froze it into its picture, which it must not be drawn over.
     pub fn drop_panel(&mut self) {
+        self.centre.take(self.panel.blob());
         self.panel = Pane::new();
+        self.ghost = None;
         self.knobs.clear();
         self.knob_panes.clear();
         self.panel_at = None;
+    }
+
+    /// What the closed panel showed, fading as its glass shrinks.
+    pub fn ghost(&self) -> Vec<Still> {
+        let alpha = self.panel.text();
+        let ghost = self.ghost.as_ref().filter(|_| self.panel_at.is_none() && alpha > 0.004);
+        ghost.map_or_else(Vec::new, |(at, parts)| parts.iter().map(|p| p.at(*at, alpha)).collect())
     }
 
     /// The pill is meant to be on the bar, not hidden while the master is
@@ -159,7 +169,9 @@ impl Island {
     /// so their motion is no reason to draw.
     pub fn step(&mut self, dt: f32, covered: bool) -> bool {
         let mut hidden = self.pane.step(dt) | self.lens.step(dt);
-        let mut moving = self.panel.step(dt) | self.centre.step(dt);
+        let mut moving = self.panel.step(dt);
+        moving |= self.give_back();
+        moving |= self.centre.step(dt);
         self.place_knobs();
         for (pane, _) in &mut self.knob_panes {
             hidden |= pane.step(dt);
@@ -242,10 +254,25 @@ impl Island {
         any
     }
 
+    /// The master takes its glass back from the panel once that has flowed
+    /// back onto it, or is gone. True if it did.
+    fn give_back(&mut self) -> bool {
+        let landed = self.panel.landed();
+        if !self.panel.shown() {
+            self.ghost = None;
+        }
+        if !(landed || !self.panel.shown()) || !self.centre.take(self.panel.blob()) {
+            return false;
+        }
+        self.panel.vanish();
+        true
+    }
+
     fn settle(&mut self) {
         self.pane.settle();
         self.lens.settle();
         self.panel.settle();
+        self.give_back();
         self.centre.settle();
         self.place_knobs();
         self.knob_panes.iter_mut().for_each(|(pane, _)| pane.settle());
@@ -268,7 +295,9 @@ impl Island {
         let panel = Some(&self.panel).filter(|pane| pane.shown());
         let opacity = island.into_iter().chain(panel).map(Pane::opacity).reduce(f32::max);
         let opacity = opacity.unwrap_or(1.0);
-        let panel = panel.map(Pane::shape);
+        // The master's drops, while the panel holds its glass, fuse into it.
+        let held = if self.centre.held() { self.centre.shapes() } else { Vec::new() };
+        let panel = panel.map(Pane::shape).into_iter().chain(held);
         // They sit apart from the pill and never flow into it. Before the
         // drops, so that they always fit.
         // The screenshot tool's toolbar shows over its frozen screen.
@@ -352,11 +381,6 @@ impl Island {
         }
     }
 
-    /// The master has swollen into the open panel.
-    fn inside_panel(&self) -> bool {
-        self.from_centre && self.panel.shown()
-    }
-
     /// The master in the middle, when the workspace is empty.
     pub fn centre_glass(
         &self,
@@ -366,7 +390,7 @@ impl Island {
         corner: Point<i32, Logical>,
         scale: f32,
     ) -> Option<GlassElement> {
-        if self.inside_panel() {
+        if self.centre.held() {
             return None;
         }
         let shapes: Vec<_> =
@@ -497,7 +521,7 @@ impl Jelly {
 
     // Glass
 
-    fn is_shell(&self, layer: &LayerSurface) -> bool {
+    pub fn is_shell(&self, layer: &LayerSurface) -> bool {
         // A session under test has no shell: a test's pill or panel stands
         // in for it.
         let name = layer.namespace();
@@ -522,7 +546,7 @@ impl Jelly {
             return if island.steady { island.panel.opacity() } else { island.panel.text() };
         }
         if name.starts_with(CENTRE) {
-            return if island.inside_panel() { 0.0 } else { island.centre.text() };
+            return island.centre.text();
         }
         if name.starts_with(PILL) {
             return island.pane.text();
@@ -566,7 +590,7 @@ impl Jelly {
                     panel_at: None,
                     steady: false,
                     jelly,
-                    from_centre: false,
+                    ghost: None,
                     from_icons: false,
                     knobs,
                     knob_panes,
@@ -601,7 +625,16 @@ impl Jelly {
                 Rect { x, y, w: side, h: side }
             });
             let status = find(&|name| name.starts_with(STATUS));
-            let down = bare && island.centre.shown();
+            // It stays down while a panel is open: one master, never two.
+            // A pill grown for a notice calls it up; it goes down after.
+            let busy = pill.is_some_and(|pill| pill.h > BUSY);
+            island.centre.set((bare && !busy).then_some(middle), island.home, jelly);
+            // Without motion it is where it goes at once, so the pill must
+            // know now whether the master is home.
+            if still {
+                island.centre.settle();
+            }
+            let down = island.centre.place().is_some();
             // Where a panel is born and where it goes back to.
             let source = |centred: bool, icons_side: bool| match (down, centred, status) {
                 (true, true, _) => (middle, middle.w / 2.0),
@@ -622,22 +655,32 @@ impl Jelly {
                         (px - ix).hypot(py - iy) < (px - hx).hypot(py - hy)
                     });
                     if !island.panel.shown() {
-                        island.from_centre = down && centred;
                         island.from_icons = !centred && near_icons && status.is_some();
-                        let (from, radius) = source(centred, island.from_icons);
-                        island.panel.start_from(from, radius, jelly);
-                        // What it pours out of stretches after it.
-                        let ([fx, fy], [tx, ty]) = (from.center(), place.center());
-                        let toward = [tx - fx, ty - fy];
-                        if island.from_centre {
-                            island.centre.tug([0.0, -1.0]);
-                        } else if down || island.from_icons {
-                            island.centre.tug(toward);
+                        // The master swells into it from the shape it has
+                        // right now, breath and all, and lends it its glass.
+                        if let Some(master) = island.centre.master().filter(|_| down && centred) {
+                            let ([x, y], [w, h]) = (master.center, master.half);
+                            let from = Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h };
+                            island.panel.start_from(from, master.radius, jelly);
+                            island.centre.hold();
                         } else {
-                            island.pane.tug(toward);
+                            let (from, radius) = source(centred, island.from_icons);
+                            island.panel.start_from(from, radius, jelly);
+                            // What it pours out of stretches after it.
+                            let ([fx, fy], [tx, ty]) = (from.center(), place.center());
+                            let toward = [tx - fx, ty - fy];
+                            if down || island.from_icons {
+                                island.centre.tug(toward);
+                            } else {
+                                island.pane.tug(toward);
+                            }
                         }
                     }
-                    island.from_centre &= centred && down;
+                    // Another panel in its place gives the master back,
+                    // from where the glass is.
+                    if !(centred && down) {
+                        island.centre.take(island.panel.blob());
+                    }
                     // Same top, and the side it hangs from: it only changed size.
                     let was = island.panel_at.filter(|_| island.panel.shown());
                     let in_place = was.is_some_and(|was| {
@@ -653,12 +696,12 @@ impl Jelly {
                 }
                 None => {
                     island.steady = false;
-                    let (to, radius) = source(island.from_centre, island.from_icons);
+                    let (to, radius) = source(island.centre.held(), island.from_icons);
                     island.panel.swallow(to, radius);
                 }
             }
             if !island.panel.shown() {
-                (island.from_centre, island.from_icons) = (false, false);
+                island.from_icons = false;
             }
             for layer in map.layers().filter(shown).filter(|l| l.namespace() == DROP) {
                 let Some(place) = place(layer) else { continue };
@@ -712,15 +755,6 @@ impl Jelly {
             (island.panel_at, island.jelly) = (panel, jelly);
             island.place_knobs();
             let workspaces = find(&|name| name.starts_with(WORKSPACES));
-            // It stays down while a panel is open: one master, never two.
-            // A pill grown for a notice calls it up; it goes down after.
-            let busy = pill.is_some_and(|pill| pill.h > BUSY);
-            island.centre.set((bare && !busy).then_some(middle), island.home, jelly);
-            // Without motion it is where it goes at once, so the pill must
-            // know now whether the master is home.
-            if still {
-                island.centre.settle();
-            }
             // There is one master: while it is down in the middle, the bar
             // has no pill. It comes back when the master is home again.
             let down = island.centre.shown();

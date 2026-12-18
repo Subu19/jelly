@@ -2461,3 +2461,143 @@ fn the_shell_knows_where_the_master_is_down() {
     }
     assert!(!last.monitors[0].bare, "a window: the master is home in the bar");
 }
+
+// The master and the launcher
+
+/// Where the launcher shows, but neither the master nor its drops ever do.
+const CONTENT: (i32, i32) = (490, 260);
+/// How many more pixels a frame may change than twice the frame before:
+/// more is something that pops instead of moving. Measured: the master
+/// popping back changed about 40 000 at once; the ambient motion starting
+/// from rest, about 2 600.
+const POP: usize = 5000;
+
+/// A bare workspace with the master in the middle, and time stepped by hand.
+fn bare_with_master() -> Option<(Session, App)> {
+    let mut s = Session::start_with("centre = true\nlook = 'solid'", &["--manual-time"], &[])?;
+    let app = App::connect(&s);
+    s.step(3000);
+    Some((s, app))
+}
+
+/// The shell's launcher, opened over the master.
+fn open_launcher(app: &mut App) -> usize {
+    let panel = app.centred_panel(jelly_core::ipc::PANEL, (640, 400));
+    idle(&mut [app], Duration::from_millis(60));
+    panel
+}
+
+fn close_launcher(app: &mut App, panel: usize) {
+    app.close(panel);
+    idle(&mut [app], Duration::from_millis(60));
+}
+
+/// Steps `count` frames of 16 ms; how many pixels each one changed.
+fn frames(s: &mut Session, count: usize) -> Vec<usize> {
+    let mut last = s.screenshot();
+    let mut changes = Vec::new();
+    for _ in 0..count {
+        s.step(16);
+        let now = s.screenshot();
+        changes.push(now.changed(&last));
+        last = now;
+    }
+    eprintln!("changed per frame: {changes:?}");
+    changes
+}
+
+/// No frame changes much more than the one before it.
+#[track_caller]
+fn without_a_pop(changes: &[usize]) {
+    for (at, pair) in changes.windows(2).enumerate() {
+        assert!(pair[1] <= 2 * pair[0] + POP, "frame {} pops: {changes:?}", at + 1);
+    }
+}
+
+/// Long enough for the master to fall asleep.
+#[track_caller]
+fn comes_to_rest(s: &mut Session) {
+    for _ in 0..16 {
+        s.step(1000);
+    }
+    s.step(16);
+    assert!(!s.perf().moving, "it rests");
+}
+
+#[test]
+fn the_master_flows_into_the_launcher_and_back_without_a_pop() {
+    let Some((mut s, mut app)) = bare_with_master() else { return };
+    let panel = open_launcher(&mut app);
+    frames(&mut s, 60);
+    close_launcher(&mut app, panel);
+    // Once the launcher's own picture has faded, only glass moves.
+    without_a_pop(&frames(&mut s, 90)[8..]);
+    comes_to_rest(&mut s);
+}
+
+#[test]
+fn a_launcher_closed_while_it_opens_flows_back_without_a_pop() {
+    let Some((mut s, mut app)) = bare_with_master() else { return };
+    for ms in [0, 40, 120, 400] {
+        let panel = open_launcher(&mut app);
+        s.step(ms);
+        close_launcher(&mut app, panel);
+        eprintln!("closed after {ms} ms");
+        without_a_pop(&frames(&mut s, 90)[8..]);
+        comes_to_rest(&mut s);
+    }
+}
+
+#[test]
+fn the_launcher_opened_again_on_its_way_back_goes_on_from_there() {
+    let Some((mut s, mut app)) = bare_with_master() else { return };
+    let panel = open_launcher(&mut app);
+    s.step(500);
+    close_launcher(&mut app, panel);
+    s.step(100);
+    let panel = open_launcher(&mut app);
+    without_a_pop(&frames(&mut s, 60)[8..]);
+    close_launcher(&mut app, panel);
+    without_a_pop(&frames(&mut s, 90)[8..]);
+    comes_to_rest(&mut s);
+}
+
+#[test]
+fn a_closed_launcher_fades_with_its_glass() {
+    let Some((mut s, mut app)) = bare_with_master() else { return };
+    let wall = s.screenshot().at(CONTENT.0, CONTENT.1);
+    let panel = open_launcher(&mut app);
+    s.step(2000);
+    assert_eq!(s.screenshot().at(CONTENT.0, CONTENT.1), RED, "the launcher shows");
+    close_launcher(&mut app, panel);
+    s.step(30);
+    let fading = s.screenshot().at(CONTENT.0, CONTENT.1);
+    assert!(fading != wall, "it does not vanish before its glass: {fading:?}");
+    s.step(2000);
+    assert_eq!(s.screenshot().at(CONTENT.0, CONTENT.1), wall, "and then it is gone");
+}
+
+#[test]
+fn a_window_opening_while_the_glass_flows_back_takes_it_to_the_bar() {
+    let Some(mut off) =
+        Session::start_with("centre = false\nlook = 'solid'", &["--manual-time"], &[])
+    else {
+        return;
+    };
+    off.step(3000);
+    let wall = off.screenshot().at(800, 450);
+    drop(off);
+    let Some((mut s, mut app)) = bare_with_master() else { return };
+    let panel = open_launcher(&mut app);
+    s.step(500);
+    close_launcher(&mut app, panel);
+    s.step(80);
+    let window = app.window(&mut s, "clear");
+    // See-through, so whatever glass is behind it shows.
+    app.frost(window, false);
+    idle(&mut [&mut app], Duration::from_millis(60));
+    for _ in 0..10 {
+        s.step(300);
+    }
+    assert_eq!(s.screenshot().at(800, 450), wall, "no glass in the middle");
+}

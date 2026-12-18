@@ -634,6 +634,23 @@ impl App {
         index
     }
 
+    /// A panel in the middle of the screen over everything, taking the
+    /// keys, like the shell's launcher.
+    pub fn centred_panel(&mut self, name: &str, (w, h): (u32, u32)) -> usize {
+        use zwlr_layer_surface_v1::KeyboardInteractivity;
+        let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
+            self.globals.bind(&self.qh, 1..=4, ()).unwrap();
+        let surface = self.data.compositor.create_surface(&self.qh, ());
+        let index = self.data.windows.len();
+        let (kind, name) = (zwlr_layer_shell_v1::Layer::Overlay, name.into());
+        let layer = shell.get_layer_surface(&surface, None, kind, name, &self.qh, index);
+        layer.set_size(w, h);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        surface.commit();
+        self.add(surface, None, Some(layer));
+        index
+    }
+
     /// Asks for another size for a panel, as the shell does when a row
     /// comes or goes; it draws again at that size once told.
     pub fn set_layer_size(&mut self, index: usize, (w, h): (u32, u32)) {

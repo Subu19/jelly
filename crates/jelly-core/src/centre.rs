@@ -20,6 +20,12 @@ const DROP_FUSE: f32 = 30.0;
 /// How the shapes follow the music: quick enough to feel every beat, critically
 /// damped so a level never rings, and smooth at any frame rate.
 const FOLLOW: Tuning = Tuning { response: 0.12, damping: 1.0 };
+/// How far the music moves the master at full level: the bass swells it by
+/// this share, the mids stretch it by this share, the treble ripples its
+/// outline by these pixels.
+const BASS_SWELL: f32 = 0.12;
+const MID_SLOSH: f32 = 0.06;
+const TREBLE_RIPPLE: f32 = 2.0;
 /// Seconds without a beat after which the music counts as stopped. The shell
 /// sends one about every 33 ms, so this is long enough to miss none.
 const SILENT: f32 = 0.35;
@@ -38,6 +44,9 @@ pub struct Centre {
     /// How much it moves, 0 asleep to 1 awake.
     life: f32,
     shown: bool,
+    /// A panel swelled out of it and holds its glass: only its drops show,
+    /// fading into the panel.
+    held: bool,
     handed: Option<GlassShape>,
     /// What the shell last said plays: bass to treble, 0 to 1.
     beat: [f32; 4],
@@ -59,6 +68,7 @@ impl Centre {
             awake: AWAKE,
             life: 1.0,
             shown: false,
+            held: false,
             handed: None,
             beat: [0.0; 4],
             level: [Spring::default(); 4],
@@ -78,6 +88,8 @@ impl Centre {
                 self.poke();
             }
             Some(place) if self.place != Some(place) => self.master.retarget(place, place.w / 2.0),
+            // Its glass is the panel's, which flows to the pill itself.
+            None if self.held => (self.shown, self.held) = (false, false),
             None if self.place.is_some() => {
                 self.master.retarget(home, home.h / 2.0);
                 self.poke();
@@ -126,7 +138,7 @@ impl Centre {
 
     /// Something is pulled out of it toward `toward`.
     pub fn tug(&mut self, toward: [f32; 2]) {
-        if self.shown {
+        if self.shown && !self.held {
             self.master.tug(toward);
             self.poke();
         }
@@ -134,7 +146,7 @@ impl Centre {
 
     /// True if it changed.
     pub fn press(&mut self, down: bool) -> bool {
-        self.shown && self.master.press(down)
+        self.shown && !self.held && self.master.press(down)
     }
 
     /// Where it should be, at once and still: for when nothing animates.
@@ -143,7 +155,8 @@ impl Centre {
             return;
         }
         self.master.settle();
-        (self.out, self.life, self.awake) = (1.0, 0.0, 0.0);
+        self.out = if self.held { 0.0 } else { 1.0 };
+        (self.life, self.awake) = (0.0, 0.0);
         if self.place.is_none() {
             self.shown = false;
         }
@@ -156,6 +169,39 @@ impl Centre {
 
     pub fn shown(&self) -> bool {
         self.shown
+    }
+
+    /// A panel swells out of it: the panel's glass is its glass now.
+    pub fn hold(&mut self) {
+        if self.shown {
+            self.held = true;
+            self.poke();
+        }
+    }
+
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// The glass of the panel that held it, which has flowed back onto it or
+    /// stopped standing for it: it goes on from that glass as it is, and the
+    /// drops and the breathing start over from rest. True if it took it.
+    pub fn take(&mut self, glass: Blob) -> bool {
+        let Some(place) = self.place.filter(|_| self.held && self.shown) else {
+            self.held = false;
+            return false;
+        };
+        self.held = false;
+        self.master = glass;
+        self.master.retarget(place, place.w / 2.0);
+        (self.out, self.time) = (0.0, 0.0);
+        self.poke();
+        true
+    }
+
+    /// The master as it is drawn, unless a panel holds its glass.
+    pub fn master(&self) -> Option<GlassShape> {
+        self.shapes().first().copied().filter(|_| !self.held)
     }
 
     /// Its last shape once it went home, taken once: the pill goes on from
@@ -171,10 +217,16 @@ impl Centre {
             return false;
         }
         let mut moving = self.master.step(dt);
-        // The drops come out once it has landed, and go in before it leaves.
-        let goal = if self.place.is_some() && !moving { 1.0 } else { 0.0 };
+        // The drops come out once it has landed, and go in before it leaves
+        // or while a panel holds its glass.
+        let goal = if self.place.is_some() && !moving && !self.held { 1.0 } else { 0.0 };
         let was = self.out;
         self.out = approach(self.out, goal, dt * 2.2);
+        if self.held {
+            // Nothing of it is drawn but the drops, until they are in.
+            self.time += dt * self.life;
+            return self.out != was;
+        }
         moving |= self.out != was;
         // Home is reached when it is there, not when its wobble has died
         // down: the pill takes over from it at once.
@@ -197,17 +249,25 @@ impl Centre {
         moving || self.life != was || self.life > 0.0 && self.out > 0.0 || heard || self.playing()
     }
 
+    /// The master and its drops; only the drops while a panel holds it.
     pub fn shapes(&self) -> Vec<GlassShape> {
-        if !self.shown {
+        if !self.shown || self.held && self.out == 0.0 {
             return Vec::new();
         }
         let mut master = self.master.shape();
         let t = self.time;
-        // Breathing: a slow swell, and the bass pushes it out.
-        let breath =
-            1.0 + (0.035 * (t * 1.3).sin() + 0.12 * self.level[0].value.clamp(0.0, 1.0)) * self.out;
+        // It is the music's picture itself, as liquid: the bass swells it,
+        // the mids slosh it along the way the drops turn, the treble ripples
+        // its outline, and each drop below dances to its own band. All of
+        // it on the springs of `level`, and as far out as the drops are.
+        let [bass, mid, _, treble] = self.level.map(|l| l.value.clamp(0.0, 1.0));
+        let breath = 1.0 + (0.035 * (t * 1.3).sin() + BASS_SWELL * bass) * self.out;
         master.half = master.half.map(|h| h * breath);
         master.radius *= breath;
+        let (slosh, turn) = (MID_SLOSH * mid * self.out, t * 0.32);
+        master.stretch[0] += turn.cos() * slosh;
+        master.stretch[1] += turn.sin() * slosh;
+        master.wobble += TREBLE_RIPPLE * treble * self.out;
         let r = master.half[0].min(master.half[1]);
         let mut shapes = vec![master];
         let ease = self.out * self.out * (3.0 - 2.0 * self.out);
@@ -231,6 +291,9 @@ impl Centre {
                 fuse: DROP_FUSE,
             });
         }
+        if self.held {
+            shapes.remove(0);
+        }
         shapes
     }
 
@@ -241,7 +304,9 @@ impl Centre {
         }
         let Some(place) = self.place else { return 0.0 };
         let [w, _] = self.master.shape().half;
-        ((w * 2.0 / place.w - 0.75) / 0.2).clamp(0.0, 1.0)
+        // It comes and goes with the drops, never at once.
+        let out = self.out * self.out * (3.0 - 2.0 * self.out);
+        ((w * 2.0 / place.w - 0.75) / 0.2).clamp(0.0, 1.0) * out
     }
 }
 
@@ -363,6 +428,50 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_holds_its_glass_and_it_starts_over_from_what_comes_back() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        let open = centre.master().expect("it is down");
+        centre.hold();
+        assert!(centre.master().is_none(), "the panel holds its glass");
+        assert_eq!(centre.shapes().len(), DROPS, "the drops still fade into it");
+        run(&mut centre, 1.0);
+        assert!(centre.shapes().is_empty(), "they are in");
+        assert_eq!(centre.text(), 0.0);
+        assert!(!centre.step(DT), "nothing of it to draw");
+        // The panel's glass comes back a little off the circle, still moving.
+        let mut glass = Blob::new(Rect { x: 1150.0, ..MIDDLE }, 125.0, 1.0);
+        glass.retarget(MIDDLE, 125.0);
+        glass.step(DT);
+        assert!(centre.take(glass));
+        assert!(!centre.held());
+        assert_eq!(centre.master(), Some(glass.shape()), "it goes on from it as it is");
+        assert_eq!((centre.out, centre.time), (0.0, 0.0), "from rest");
+        assert!(centre.step(DT), "it moves on");
+        run(&mut centre, 1.5);
+        assert!(centre.out > 0.0, "and grows back");
+        run(&mut centre, 3.0);
+        let [x, y] = centre.master().unwrap().center;
+        assert!((x - open.center[0]).abs() < 1.0 && (y - open.center[1]).abs() < 1.0);
+        assert_eq!(centre.text(), 1.0);
+        assert!(!centre.take(glass), "taken once");
+    }
+
+    #[test]
+    fn sent_home_while_a_panel_holds_it_it_leaves_no_glass() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        centre.hold();
+        centre.set(None, PILL, 1.0);
+        assert!(!centre.shown() && !centre.held());
+        assert!(centre.shapes().is_empty());
+        assert!(centre.handoff().is_none(), "the panel goes to the pill itself");
+        assert!(!centre.take(Blob::new(MIDDLE, 125.0, 1.0)));
+    }
+
+    #[test]
     fn music_makes_it_swell_and_keeps_it_awake() {
         let mut centre = Centre::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
@@ -397,6 +506,45 @@ mod tests {
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 30.0);
         centre
+    }
+
+    #[test]
+    fn the_music_moves_it_within_bounds_and_silence_gives_back_its_idle_shape() {
+        // The same centre without music, poked at the same moments.
+        let (mut loud, mut calm) = (asleep(), asleep());
+        loud.hear([1.0; 4]);
+        calm.poke();
+        let mut moved = 0f32;
+        for _ in 0..(0.5 / DT) as usize {
+            loud.hear([1.0; 4]);
+            loud.step(DT);
+            calm.step(DT);
+            let (a, b) = (loud.shapes(), calm.shapes());
+            assert!(a[0].half[0] <= b[0].half[0] + MIDDLE.w / 2.0 * BASS_SWELL + 0.01);
+            let stretch = a[0].stretch[0].hypot(a[0].stretch[1]);
+            assert!(stretch <= MID_SLOSH + 0.01 && a[0].wobble <= TREBLE_RIPPLE + 0.01);
+            moved = moved.max((a[0].half[0] - b[0].half[0]).abs()).max(stretch);
+            for drop in &a[1..] {
+                let [x, y] = drop.center;
+                let [cx, cy] = a[0].center;
+                assert!((x - cx).hypot(y - cy) < 300.0 && drop.half[0] < 2.0 * DROP_RADIUS);
+            }
+        }
+        assert!(moved > 5.0, "the music shows: {moved}");
+        run(&mut loud, 1.0);
+        run(&mut calm, 1.0);
+        assert_eq!(loud.shapes(), calm.shapes(), "silent, it is its idle self again");
+    }
+
+    #[test]
+    fn music_does_not_move_it_while_a_panel_holds_it() {
+        let mut centre = asleep();
+        centre.hold();
+        run(&mut centre, 1.0);
+        centre.hear([1.0; 4]);
+        run(&mut centre, 0.2);
+        assert!(centre.shapes().is_empty(), "nothing of it shows");
+        assert!(!centre.step(DT), "and nothing to draw");
     }
 
     #[test]

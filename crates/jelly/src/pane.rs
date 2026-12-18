@@ -19,8 +19,9 @@ pub struct Pane {
     blob: Blob,
     show: Fade,
     place: Rect,
-    /// Flowing back into what it came out of, and gone once there.
-    going: bool,
+    /// Flowing back into this, what it came out of, and gone once there.
+    /// Its place stays where it was, so what it held fades as it shrinks.
+    going: Option<Rect>,
 }
 
 /// Glass dark enough for white text, whatever is behind it.
@@ -71,7 +72,7 @@ impl Pane {
             blob: Blob::new(nothing, 0.0, 0.0),
             show: Fade::new(0.0, 0.0),
             place: nothing,
-            going: false,
+            going: None,
         }
     }
 
@@ -80,16 +81,36 @@ impl Pane {
         self.blob = Blob::new(from, radius, jelly);
         self.place = from;
         self.show = Fade::new(1.0, 1.0);
-        self.going = false;
+        self.going = None;
     }
 
-    /// Flows back into `home` like a drop, and is gone once there.
+    /// Flows back into `home` like a drop, and is gone once there. A new
+    /// `home` on the way turns it there, from where it is.
     pub fn swallow(&mut self, home: Rect, radius: f32) {
-        if self.shown() && !self.going {
+        if self.shown() {
             self.blob.retarget(home, radius);
-            self.place = home;
-            self.going = true;
+            self.going = Some(home);
         }
+    }
+
+    /// Back where it is going, give or take its last wobble: what it flows
+    /// into can go on from its glass.
+    pub fn landed(&self) -> bool {
+        let Some(home) = self.going.filter(|_| self.shown()) else { return false };
+        let GlassShape { center: [x, y], half: [w, h], .. } = self.blob.shape();
+        let [hx, hy] = home.center();
+        [x - hx, y - hy, 2.0 * w - home.w, 2.0 * h - home.h].iter().all(|d| d.abs() < 1.0)
+    }
+
+    /// Its glass with all its motion, for what takes over from it.
+    pub fn blob(&self) -> Blob {
+        self.blob
+    }
+
+    /// Gone at once: something else goes on from its glass.
+    pub fn vanish(&mut self) {
+        self.going = None;
+        self.show = Fade::new(0.0, 0.0);
     }
 
     /// Opens at `place`, moves there, or goes away.
@@ -105,7 +126,7 @@ impl Pane {
             self.place = place;
         }
         self.show.target = f32::from(u8::from(place.is_some()));
-        self.going = false;
+        self.going = None;
     }
 
     pub fn step(&mut self, dt: f32) -> bool {
@@ -113,17 +134,16 @@ impl Pane {
             return false;
         }
         let moving = self.blob.step(dt) | self.show.step(dt);
-        if self.going && !moving {
-            self.going = false;
-            self.show = Fade::new(0.0, 0.0);
+        if self.going.is_some() && !moving {
+            self.vanish();
         }
         moving
     }
 
     pub fn settle(&mut self) {
         self.blob.settle();
-        if std::mem::take(&mut self.going) {
-            self.show = Fade::new(0.0, 0.0);
+        if self.going.is_some() {
+            self.vanish();
         }
         self.show.snap();
     }
@@ -298,5 +318,86 @@ mod tests {
         assert!(!pane.shown(), "gone once home");
         let [x, y] = pane.shape().center;
         assert!((x - PILL.center()[0]).abs() < 8.0 && (y - PILL.center()[1]).abs() < 8.0);
+    }
+
+    #[test]
+    fn a_swallowed_pane_turns_to_a_new_home_on_the_way() {
+        let mut pane = opened(LAUNCHER);
+        let middle = Rect { x: 1155.0, y: 595.0, w: 250.0, h: 250.0 };
+        pane.swallow(middle, 125.0);
+        for _ in 0..20 {
+            pane.step(1.0 / 165.0);
+        }
+        pane.swallow(PILL, 22.0);
+        while pane.step(1.0 / 165.0) {}
+        let [x, y] = pane.shape().center;
+        assert!((x - PILL.center()[0]).abs() < 8.0 && (y - PILL.center()[1]).abs() < 8.0);
+    }
+
+    /// The master in the middle swells into a panel, the panel flows back
+    /// onto it, is opened again on the way and closed again: whoever holds
+    /// the glass, it never jumps.
+    #[test]
+    fn the_master_lends_its_glass_to_a_panel_without_a_jump() {
+        use jelly_core::centre::Centre;
+        const MIDDLE: Rect = Rect { x: 1155.0, y: 595.0, w: 250.0, h: 250.0 };
+        const HOME: Rect = Rect { x: 1220.0, y: 6.0, w: 120.0, h: 34.0 };
+        let launcher = Rect { x: 960.0, y: 420.0, w: 640.0, h: 600.0 };
+        let ms = 0.001;
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), HOME, 1.0);
+        for _ in 0..3000 {
+            centre.step(ms);
+        }
+        let mut panel = Pane::new();
+        let big = |centre: &Centre, panel: &Pane| {
+            if centre.held() { panel.shape() } else { centre.master().unwrap() }
+        };
+        let numbers = |s: GlassShape| [s.center[0], s.center[1], s.half[0], s.half[1], s.radius];
+        let mut last = big(&centre, &panel);
+        let (mut took, mut text) = (Vec::new(), 1f32);
+        for frame in 0..6000 {
+            match frame {
+                0 => {
+                    let m = centre.master().unwrap();
+                    let ([x, y], [w, h]) = (m.center, m.half);
+                    let from = Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h };
+                    panel.start_from(from, m.radius, 1.0);
+                    centre.hold();
+                    panel.set(Some(launcher), 26.0, 1.0);
+                }
+                // Closed, opened again on its way back, closed again.
+                600 | 1500 => panel.swallow(MIDDLE, 125.0),
+                800 => panel.set(Some(launcher), 26.0, 1.0),
+                _ => {}
+            }
+            panel.step(ms);
+            if centre.held() && (panel.landed() || !panel.shown()) && centre.take(panel.blob()) {
+                panel.vanish();
+                took.push(frame);
+                assert_eq!(centre.text(), 0.0, "the clock comes back with the drops");
+                let master = centre.master().unwrap();
+                for drop in &centre.shapes()[1..] {
+                    let [dx, dy] = drop.center;
+                    let [mx, my] = master.center;
+                    let reach = (dx - mx).hypot(dy - my) + drop.half[0];
+                    assert!(reach < master.half[0], "the drops start inside: {reach}");
+                }
+            }
+            centre.step(ms);
+            if centre.held() {
+                assert!(centre.text() <= text, "the clock only fades while held");
+            }
+            text = centre.text();
+            let now = big(&centre, &panel);
+            for (a, b) in numbers(last).into_iter().zip(numbers(now)) {
+                assert!((a - b).abs() < 6.0, "frame {frame}: {:?} to {:?}", last, now);
+            }
+            last = now;
+        }
+        assert_eq!(took.len(), 1, "the reopened panel kept the glass: {took:?}");
+        assert!(took[0] > 1500 && took[0] < 2400, "it takes it on arrival: {took:?}");
+        assert!(centre.text() > 0.99, "the clock is back");
+        assert!(centre.shapes().len() > 1, "the drops are back");
     }
 }
