@@ -41,8 +41,72 @@ pub struct Radios {
     pub bluetooth: Option<Bluetooth>,
     /// The last thing that went wrong, to show.
     pub trouble: Option<String>,
-    /// A job runs.
-    pub busy: bool,
+    /// The job that runs, if any.
+    pub job: Option<Job>,
+}
+
+/// The radios as the panels show them. While a job runs they show what it
+/// is meant to do, and nothing older than the job is shown after it: a
+/// switch must never flip back to the old state and forward again.
+#[derive(Default)]
+pub struct Watch {
+    /// What the system said last.
+    said: Radios,
+    /// Jobs started so far. News tagged with an older count is stale.
+    jobs: u64,
+    running: Option<Job>,
+    /// Asked for while another ran: it comes next, the last ask wins.
+    next: Option<Job>,
+}
+
+impl Watch {
+    /// The tag for a look around, or `None` while a job runs: what a look
+    /// sees then may be half done, and the job looks again at its end.
+    pub fn look(&self) -> Option<u64> {
+        self.running.is_none().then_some(self.jobs)
+    }
+
+    /// A job, tagged, to start now; or none, as it waits for the running one.
+    pub fn ask(&mut self, job: Job) -> Option<(Job, u64)> {
+        self.said.trouble = None;
+        if self.running.is_some() {
+            self.next = Some(job);
+            return None;
+        }
+        self.jobs += 1;
+        self.running = Some(job.clone());
+        Some((job, self.jobs))
+    }
+
+    /// What a look, or a job at its end (`done`), said. Gives the job to
+    /// start next, if one waits.
+    pub fn heard(&mut self, radios: Radios, tag: u64, done: bool) -> Option<(Job, u64)> {
+        if tag != self.jobs || !done && self.running.is_some() {
+            return None;
+        }
+        if !done {
+            // A look does not take away what went wrong.
+            let trouble = self.said.trouble.take();
+            self.said = Radios { trouble, ..radios };
+            return None;
+        }
+        let finished = self.running.take();
+        self.said = radios;
+        let next = self.next.take().filter(|next| Some(next) != finished.as_ref());
+        next.and_then(|job| self.ask(job))
+    }
+
+    pub fn shown(&self) -> Radios {
+        let mut shown = Radios { job: self.running.clone(), ..self.said.clone() };
+        for job in self.running.iter().chain(&self.next) {
+            match job {
+                Job::WifiPower(on) => shown.wifi.iter_mut().for_each(|wifi| wifi.on = *on),
+                Job::BluetoothPower(on) => shown.bluetooth.iter_mut().for_each(|b| b.on = *on),
+                _ => {}
+            }
+        }
+        shown
+    }
 }
 
 /// Something to do, which takes a moment.
@@ -192,7 +256,7 @@ pub fn load(scan: bool) -> Radios {
         }
         Bluetooth { on, devices }
     });
-    Radios { loaded: true, wifi, bluetooth, trouble: None, busy: false }
+    Radios { loaded: true, wifi, bluetooth, trouble: None, job: None }
 }
 
 /// Does it. Takes seconds: call it off the UI.
@@ -230,23 +294,32 @@ pub fn work(job: &Job) -> Result<(), String> {
     .map(drop)
 }
 
-/// Loads them in the background and tells the model.
-pub fn refresh(tell: crate::link::Teller) {
+/// Loads them in the background and tells the model, with the tag from
+/// [`Watch::look`].
+pub fn refresh(tell: crate::link::Teller, tag: u64) {
     std::thread::spawn(move || {
         // What is known shows at once; a fresh look around follows.
-        let _ = tell.unbounded_send(crate::link::News::Radio(load(false)));
-        tell.unbounded_send(crate::link::News::Radio(load(true)))
+        let radios = load(false);
+        let _ = tell.unbounded_send(crate::link::News::Radio { radios, tag, done: false });
+        let radios = load(true);
+        tell.unbounded_send(crate::link::News::Radio { radios, tag, done: false })
     });
 }
 
 /// Does the job in the background, then loads them again.
-pub fn start(job: Job, tell: crate::link::Teller) {
+pub fn start(job: Job, tag: u64, tell: crate::link::Teller) {
     std::thread::spawn(move || {
         let trouble = work(&job).err();
         if let Some(trouble) = &trouble {
             log::warn!("{job:?}: {trouble}");
         }
-        tell.unbounded_send(crate::link::News::Radio(Radios { trouble, ..load(false) }))
+        let radios = Radios { trouble, ..load(false) };
+        let _ = tell.unbounded_send(crate::link::News::Radio { radios, tag, done: true });
+        // Wi-Fi just turned on has seen nothing yet: it looks around.
+        if job == Job::WifiPower(true) {
+            let radios = load(true);
+            let _ = tell.unbounded_send(crate::link::News::Radio { radios, tag, done: false });
+        }
     });
 }
 
@@ -289,6 +362,65 @@ mod tests {
     fn battery_is_read_when_known() {
         assert_eq!(battery("\tName: Keys\n\tBattery Percentage: 0x55 (85)\n"), Some(85));
         assert_eq!(battery("\tName: Keys\n"), None);
+    }
+
+    fn bluetooth(on: bool) -> Radios {
+        let bluetooth = Some(Bluetooth { on, devices: Vec::new() });
+        Radios { loaded: true, bluetooth, ..Radios::default() }
+    }
+
+    fn on(watch: &Watch) -> bool {
+        watch.shown().bluetooth.unwrap().on
+    }
+
+    #[test]
+    fn a_switch_shows_what_was_asked_until_the_job_says_how_it_went() {
+        let mut watch = Watch::default();
+        watch.heard(bluetooth(false), watch.look().unwrap(), false);
+        let slow_look = watch.look().unwrap();
+        let (job, tag) = watch.ask(Job::BluetoothPower(true)).unwrap();
+        assert_eq!(job, Job::BluetoothPower(true));
+        assert!(on(&watch), "on at the click");
+        assert_eq!(watch.look(), None, "no look while it works");
+        watch.heard(bluetooth(false), slow_look, false);
+        assert!(on(&watch), "a look begun before the job is not shown");
+        watch.heard(bluetooth(true), tag, true);
+        assert!(on(&watch) && watch.shown().job.is_none());
+        watch.heard(bluetooth(false), slow_look, false);
+        assert!(on(&watch), "nor after it");
+    }
+
+    #[test]
+    fn a_failed_job_turns_the_switch_back_once_and_says_why() {
+        let mut watch = Watch::default();
+        watch.heard(bluetooth(false), 0, false);
+        let (_, tag) = watch.ask(Job::BluetoothPower(true)).unwrap();
+        assert!(on(&watch));
+        let failed = Radios { trouble: Some("blocked".into()), ..bluetooth(false) };
+        watch.heard(failed, tag, true);
+        assert!(!on(&watch));
+        assert_eq!(watch.shown().trouble.as_deref(), Some("blocked"));
+        watch.heard(bluetooth(false), watch.look().unwrap(), false);
+        assert_eq!(watch.shown().trouble.as_deref(), Some("blocked"), "a look keeps it");
+    }
+
+    #[test]
+    fn clicks_while_a_job_runs_wait_and_the_last_one_wins() {
+        let mut watch = Watch::default();
+        watch.heard(bluetooth(false), 0, false);
+        let (_, tag) = watch.ask(Job::BluetoothPower(true)).unwrap();
+        assert!(watch.ask(Job::BluetoothPower(false)).is_none(), "it waits");
+        assert!(!on(&watch), "but shows at once");
+        assert!(watch.ask(Job::BluetoothPower(true)).is_none());
+        assert!(on(&watch));
+        // The last ask is what already happened: nothing more to do.
+        assert_eq!(watch.heard(bluetooth(true), tag, true), None);
+        assert!(on(&watch));
+        let (_, tag) = watch.ask(Job::BluetoothPower(false)).unwrap();
+        assert!(watch.ask(Job::BluetoothPower(true)).is_none(), "still waiting on the first");
+        let next = watch.heard(bluetooth(false), tag, true).unwrap();
+        assert_eq!(next, (Job::BluetoothPower(true), tag + 1), "the last ask runs next");
+        assert!(on(&watch), "and shows meanwhile, never off in between");
     }
 
     #[test]

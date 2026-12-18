@@ -135,18 +135,15 @@ fn label(text: &str) -> Line {
     Line::Label(text.into())
 }
 
-/// That a job runs, or what went wrong with the last one.
+/// What went wrong with the last job.
 fn status(radios: &Radios) -> Option<Line> {
-    match &radios.trouble {
-        _ if radios.busy => Some(Line::Note("working…".into())),
-        trouble => trouble.clone().map(Line::Note),
-    }
+    radios.trouble.clone().map(Line::Note)
 }
 
-/// What a click does, but not while a job runs: a second click would start
-/// a second `nmcli` or `bluetoothctl` on top of the first.
-fn idle<T>(radios: &Radios, what: T) -> Option<T> {
-    (!radios.busy).then_some(what)
+/// A job runs: said beside the switch, which stays and shows what the job
+/// is meant to do. No line comes or goes, so nothing below moves.
+fn working(radios: &Radios) -> Option<String> {
+    radios.job.as_ref().map(|_| "working…".into())
 }
 
 pub fn wifi(radios: &Radios) -> Vec<Line> {
@@ -159,8 +156,8 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
     };
     let head = Line::Head {
         title: "Wi-Fi".into(),
-        value: None,
-        switch: idle(radios, (wifi.on, Act::Radio(Job::WifiPower(!wifi.on)))),
+        value: working(radios),
+        switch: Some((wifi.on, Act::Radio(Job::WifiPower(!wifi.on)))),
     };
     let mut lines = vec![head];
     lines.extend(status(radios));
@@ -179,9 +176,10 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
         };
         let bars = (u16::from(network.signal) * 4).div_ceil(100).min(4) as u8;
         let lock = network.secure && !network.known;
-        lines.push(row(&network.ssid, about, Tail::Bars(bars, lock), idle(radios, act)));
+        lines.push(row(&network.ssid, about, Tail::Bars(bars, lock), Some(act)));
     }
-    if wifi.networks.is_empty() {
+    // Just turned on, it has not looked around yet.
+    if wifi.networks.is_empty() && radios.job.is_none() {
         lines.push(Line::Note("no networks in reach".into()));
     }
     lines.push(Line::Sep);
@@ -199,8 +197,8 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
     };
     let head = Line::Head {
         title: "Bluetooth".into(),
-        value: None,
-        switch: idle(radios, (bluetooth.on, Act::Radio(Job::BluetoothPower(!bluetooth.on)))),
+        value: working(radios),
+        switch: Some((bluetooth.on, Act::Radio(Job::BluetoothPower(!bluetooth.on)))),
     };
     let mut lines = vec![head];
     lines.extend(status(radios));
@@ -215,7 +213,7 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
             false => ("", Act::Radio(Job::Connect(address))),
         };
         let battery = device.battery.map(|b| format!("{b}%")).unwrap_or_default();
-        lines.push(row(&device.name, about, Tail::Text(battery), idle(radios, act)));
+        lines.push(row(&device.name, about, Tail::Text(battery), Some(act)));
     }
     if bluetooth.devices.is_empty() {
         lines.push(Line::Note("no devices paired yet".into()));
@@ -585,30 +583,24 @@ mod tests {
 
         let failed = Radios { trouble: Some("wrong password".into()), ..off.clone() };
         assert_eq!(wifi(&failed)[1], Line::Note("wrong password".into()));
-        let busy = Radios { busy: true, ..failed };
-        assert_eq!(wifi(&busy)[1], Line::Note("working…".into()));
+        let busy = Radios { job: Some(Job::WifiPower(true)), ..failed };
+        let Line::Head { value, .. } = &wifi(&busy)[0] else { panic!() };
+        assert_eq!(value.as_deref(), Some("working…"));
     }
 
     #[test]
-    fn nothing_can_be_started_twice_while_a_job_runs() {
+    fn a_running_job_keeps_every_line_where_it_was() {
         use crate::radio::{Bluetooth, Device};
-        let clickable = |lines: &[Line]| {
-            lines.iter().any(|l| match l {
-                Line::Head { switch, .. } => switch.is_some(),
-                Line::Row { act: Some(Act::Radio(_) | Act::Password(_)), .. } => true,
-                _ => false,
-            })
-        };
         let wifi_on = Wifi {
             on: true,
             networks: vec![net("Home", 90, true, false, true), net("Lab", 10, true, false, false)],
         };
         let radios = Radios { loaded: true, wifi: Some(wifi_on), ..Default::default() };
-        assert!(clickable(&wifi(&radios)));
-        let busy = Radios { busy: true, ..radios };
-        assert!(!clickable(&wifi(&busy)), "no switch, no network while it works");
-        let rows = wifi(&busy).iter().filter(|l| matches!(l, Line::Row { .. })).count();
-        assert_eq!(rows, 3, "the networks and the way to the settings stay");
+        let busy = Radios { job: Some(Job::Leave("Home".into())), ..radios.clone() };
+        let (idle, working) = (wifi(&radios), wifi(&busy));
+        assert_eq!(idle[1..], working[1..], "no line comes, goes or moves");
+        let Line::Head { switch, .. } = &working[0] else { panic!() };
+        assert!(switch.is_some(), "the switch stays while it works");
 
         let device =
             Device { name: "Buds".into(), address: "AA".into(), connected: false, battery: None };
@@ -617,9 +609,8 @@ mod tests {
             bluetooth: Some(Bluetooth { on: true, devices: vec![device] }),
             ..Default::default()
         };
-        assert!(clickable(&bluetooth(&radios)));
-        let busy = Radios { busy: true, ..radios };
-        assert!(!clickable(&bluetooth(&busy)));
+        let busy = Radios { job: Some(Job::Connect("AA".into())), ..radios.clone() };
+        assert_eq!(bluetooth(&radios)[1..], bluetooth(&busy)[1..]);
     }
 
     #[test]

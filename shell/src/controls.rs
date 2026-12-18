@@ -282,8 +282,10 @@ impl ControlView {
             lines.insert(at.map_or(lines.len(), |at| at + 1), ask);
         }
         for (at, (level, _)) in &self.held {
-            if let Some(Line::Slider { level: shown, .. }) = lines.get_mut(*at) {
-                *shown = *level;
+            match lines.get_mut(*at) {
+                Some(Line::Slider { level: shown, .. }) => *shown = *level,
+                Some(Line::Choice { chosen, .. }) => *chosen = *level as usize,
+                _ => {}
             }
         }
         lines
@@ -389,12 +391,15 @@ impl ControlView {
         cx.notify();
     }
 
-    fn pick(&mut self, to: &Pick, chosen: usize, cx: &mut Context<Self>) {
+    fn pick(&mut self, at: usize, to: &Pick, chosen: usize, cx: &mut Context<Self>) {
         match to.clone() {
             Pick::Profile(names) => {
                 let Some(name) = names.get(chosen) else { return };
                 let command = format!("powerprofilesctl set {name}");
                 self.model.update(cx, |model, _| model.change(command));
+                // Chosen at once, not when the system says it again.
+                self.held.insert(at, (chosen as f32, Instant::now()));
+                self.release_later(cx);
             }
             Pick::Setting(label) => self.save(|doc| doc.set_choice(label, chosen), cx),
             Pick::Minutes(label, list) => {
@@ -426,7 +431,7 @@ impl ControlView {
                 }
             }
             Line::Choice { options, chosen, to } => {
-                self.pick(&to, (chosen + 1) % options.len().max(1), cx)
+                self.pick(at, &to, (chosen + 1) % options.len().max(1), cx)
             }
             Line::Swatches { colors, chosen } => {
                 let next = (chosen.unwrap_or(0) + 1) % colors.len().max(1);
@@ -457,7 +462,7 @@ impl ControlView {
             Line::Choice { options, chosen, to } => {
                 let next = (*chosen as i32 + by).clamp(0, options.len() as i32 - 1) as usize;
                 if next != *chosen {
-                    self.pick(&to.clone(), next, cx);
+                    self.pick(at, &to.clone(), next, cx);
                 }
             }
             Line::Swatches { colors, chosen } => {
@@ -475,7 +480,12 @@ impl ControlView {
 
     fn let_go(&mut self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         (self.dragging, self.pressing) = (None, None);
-        // If the system never reports back, the level is let go anyway.
+        self.release_later(cx);
+        cx.notify();
+    }
+
+    /// If the system never reports back, what the user set is let go anyway.
+    fn release_later(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
             cx.background_executor().timer(HOLD).await;
             let _ = view.update(cx, |view, cx| {
@@ -486,7 +496,6 @@ impl ControlView {
             });
         })
         .detach();
-        cx.notify();
     }
 
     /// Forgets the levels the system now agrees with, or that waited long.
@@ -498,6 +507,7 @@ impl ControlView {
             .filter(|(at, (level, when))| {
                 let system = match lines.get(*at) {
                     Some(Line::Slider { level, .. }) => Some(*level),
+                    Some(Line::Choice { chosen, .. }) => Some(*chosen as f32),
                     _ => None,
                 };
                 still_held(*level, system, when.elapsed())
@@ -860,7 +870,7 @@ impl ControlView {
                                     view.stop = stop;
                                 }
                                 if i != now {
-                                    view.pick(&to, i, cx);
+                                    view.pick(at, &to, i, cx);
                                 }
                             })),
                     );
