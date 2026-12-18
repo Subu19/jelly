@@ -327,7 +327,7 @@ impl Default for File {
             look: Look::Liquid,
             gap: 8,
             jelly: 1.0,
-            corners: 14.0,
+            corners: crate::theme::WINDOW_RADIUS,
             wallpaper: None,
             accent: "#ffb570".into(),
             terminal: "alacritty".into(),
@@ -553,7 +553,11 @@ impl Config {
             look: file.look,
             gap: file.gap.clamp(0, 64),
             jelly: if file.jelly.is_nan() { 1.0 } else { file.jelly.clamp(0.0, 1.0) },
-            corners: if file.corners.is_nan() { 14.0 } else { file.corners.clamp(0.0, 40.0) },
+            corners: if file.corners.is_nan() {
+                crate::theme::WINDOW_RADIUS
+            } else {
+                file.corners.clamp(0.0, 40.0)
+            },
             wallpaper: file.wallpaper.map(|path| in_home(&path)),
             accent: color(&file.accent).ok_or_else(|| {
                 ConfigError(format!("`{}` is not a color like #ffb570", file.accent))

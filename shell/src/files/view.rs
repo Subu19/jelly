@@ -15,7 +15,9 @@ use super::{
     icons::fallback,
     model::{Entry, Folder, Kind},
 };
-use crate::theme::{ink, lit, quiet};
+use crate::theme::{
+    CAPTION, LABEL, PANE_RADIUS, ROW_RADIUS, S1, S2, chosen, focus_ring, ink, lit, nested, quiet,
+};
 
 /// Which of a pane's lists a row is drawn for.
 #[derive(Clone, Copy, PartialEq)]
@@ -54,7 +56,7 @@ impl FilesView {
             .h_full()
             .flex()
             .flex_col()
-            .rounded(px(14.0))
+            .rounded(px(PANE_RADIUS))
             .when(split && active, |b| b.border_1().border_color(accent.opacity(0.45)))
             .when(split && !active, |b| b.border_1().border_color(gpui::transparent_black()))
             .child(body)
@@ -284,8 +286,8 @@ impl FilesView {
             && *name == entry.name
         {
             return line_view(line, self.accent)
-                .px(px(4.0))
-                .rounded(px(5.0))
+                .px(px(S1))
+                .rounded(px(nested(ROW_RADIUS, 2.0)))
                 .bg(gpui::black().opacity(0.5))
                 .border_1()
                 .border_color(self.accent)
@@ -343,21 +345,22 @@ impl FilesView {
             let cursor = item == p.folder.chosen && self.tabs[tab].active == pane;
             let accent = self.accent;
             let picture = self.entry_picture(&folder_dir, &entry, icon, cx);
-            let tile = div()
+            // The keys' ring is always there, clear when not, so nothing
+            // inside moves when it comes.
+            let tile = focus_ring(div(), cursor && !selected, accent)
                 .id(("item", item))
                 .w(px(grid.cell_w - 8.0))
                 .h(px(grid.cell_h - 6.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(4.0))
-                .pt(px(8.0))
-                .px(px(4.0))
-                .rounded(px(12.0))
-                .text_size(px(12.5))
-                .text_color(if selected { ink() } else { gpui::Hsla::from(ink()).opacity(0.9) })
-                .when(selected, |b| b.bg(accent.opacity(0.28)))
-                .when(cursor && !selected, |b| b.border_1().border_color(accent.opacity(0.5)))
+                .gap(px(S1))
+                .pt(px(6.0))
+                .px(px(2.0))
+                .rounded(px(ROW_RADIUS))
+                .text_size(px(CAPTION))
+                .text_color(ink())
+                .when(selected, |b| b.bg(chosen(accent)))
                 .when(!selected, |b| b.hover(|b| b.bg(lit())))
                 .child(picture)
                 .child(self.name_view(&entry, true));
@@ -418,7 +421,7 @@ impl FilesView {
             .flex()
             .items_center()
             .px(px(12.0))
-            .text_size(px(12.0))
+            .text_size(px(CAPTION))
             .text_color(quiet());
         let names = [
             (Sort::Name, if within { "Name · where" } else { "Name" }),
@@ -501,7 +504,7 @@ impl FilesView {
                 .flex_none()
                 .pl(px(10.0))
                 .truncate()
-                .text_size(px(12.5))
+                .text_size(px(CAPTION))
                 .text_color(quiet())
         };
         let name = div()
@@ -517,20 +520,20 @@ impl FilesView {
                     .flex_none()
                     .max_w(px(220.0))
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(px(CAPTION))
                     .text_color(quiet())
                     .child(SharedString::from(w.to_string()))
             }));
-        let el = div()
+        // Under the head's words: 12 px, of which the ring takes 2.
+        let el = focus_ring(div(), cursor && !selected, accent)
             .id(("row", row))
             .h(px(ROW))
             .flex()
             .items_center()
-            .px(px(12.0))
-            .rounded(px(9.0))
-            .text_color(if selected { ink() } else { gpui::Hsla::from(ink()).opacity(0.92) })
-            .when(selected, |b| b.bg(accent.opacity(0.28)))
-            .when(cursor && !selected, |b| b.border_1().border_color(accent.opacity(0.5)))
+            .px(px(10.0))
+            .rounded(px(ROW_RADIUS))
+            .text_color(ink())
+            .when(selected, |b| b.bg(chosen(accent)))
             .when(!selected && row % 2 == 1, |b| b.bg(gpui::white().opacity(0.02)))
             .when(!selected, |b| b.hover(|b| b.bg(lit())))
             .child(name)
@@ -551,9 +554,9 @@ impl FilesView {
         let chosen_dir = p.folder.entry().is_some_and(|e| e.dir);
         let above = !p.above.dir.as_os_str().is_empty() && p.folder.dir.parent().is_some();
         let column = |el: AnyElement| {
-            div().flex_1().min_w_0().h_full().flex().flex_col().rounded(px(12.0)).child(el)
+            div().flex_1().min_w_0().h_full().flex().flex_col().rounded(px(PANE_RADIUS)).child(el)
         };
-        let mut row = div().flex_1().min_h_0().flex().gap(px(4.0));
+        let mut row = div().flex_1().min_h_0().flex().gap(px(S1));
         if above {
             row = row.child(
                 column(self.column(pane, Part::Above, id, above_scroll, cx))
@@ -595,7 +598,7 @@ impl FilesView {
             return div()
                 .p(px(14.0))
                 .text_color(quiet())
-                .text_size(px(13.0))
+                .text_size(px(LABEL))
                 .child(words)
                 .into_any_element();
         }
@@ -645,12 +648,12 @@ impl FilesView {
             .h(px(ROW - 2.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(S2))
             .px(px(10.0))
-            .rounded(px(8.0))
-            .text_size(px(13.0))
+            .rounded(px(ROW_RADIUS))
+            .text_size(px(LABEL))
             .text_color(if here { ink() } else { quiet() })
-            .when(here, |b| b.bg(accent.opacity(0.2)))
+            .when(here, |b| b.bg(chosen(accent)))
             .hover(|b| b.bg(lit()))
             .cursor_pointer()
             .child(picture)
@@ -697,17 +700,16 @@ impl FilesView {
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
         let accent = self.accent;
         let picture = self.entry_picture(&dir, &entry, 16.0, cx);
-        let el = div()
+        let el = focus_ring(div(), cursor && !selected, accent)
             .id(("row", row))
             .h(px(ROW - 2.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .text_size(px(13.0))
-            .when(selected, |b| b.bg(accent.opacity(0.28)))
-            .when(cursor && !selected, |b| b.border_1().border_color(accent.opacity(0.5)))
+            .gap(px(S2))
+            .px(px(S2))
+            .rounded(px(ROW_RADIUS))
+            .text_size(px(LABEL))
+            .when(selected, |b| b.bg(chosen(accent)))
             .when(!selected, |b| b.hover(|b| b.bg(lit())))
             .child(picture)
             .child(self.name_view(&entry, false))

@@ -1795,6 +1795,134 @@ fn the_real_shell_opens_files_as_a_window() {
     let _ = std::fs::remove_dir_all(xdg);
 }
 
+const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
+/// Pictures of the shell for a person to look at, not a check: Settings,
+/// panels, Files, the launcher and a notice, over a light, a dark and a busy
+/// wallpaper, saved to `/tmp/jelly-ui/`. Needs a built `jelly-shell` in
+/// `JELLY_TEST_SHELL`, and `dbus-daemon` and `busctl` for the notice:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_the_shell -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_the_shell() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-ui");
+    std::fs::create_dir_all(&out).unwrap();
+    let walls: [(&str, fn(u32, u32) -> [u8; 3]); 3] = [
+        ("light", |x, y| {
+            let t = (x + y) as f32 / 2500.0;
+            [(235.0 + 20.0 * t) as u8, (228.0 + 20.0 * t) as u8, (215.0 + 30.0 * t) as u8]
+        }),
+        ("dark", |x, y| [(12 + x / 80) as u8, (16 + y / 60) as u8, (30 + (x + y) / 90) as u8]),
+        // Hard edges and every brightness: the worst behind words.
+        ("busy", |x, y| match ((x / 40) + (y / 40)) % 4 {
+            0 => [250, 250, 250],
+            1 => [255, 190, 60],
+            2 => [30, 30, 40],
+            _ => [80, 170, 255],
+        }),
+    ];
+    for (name, paint) in walls {
+        let wall = std::env::temp_dir().join(format!("jelly-ui-{name}-{}.png", std::process::id()));
+        image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb(paint(x, y))).save(&wall).unwrap();
+        // A bus of its own, so a notice can be sent and the live session
+        // never hears of it; with no services to start, so nothing of the
+        // user's (the portal, say) is woken on it.
+        let conf = std::env::temp_dir().join(format!("jelly-ui-bus-{}.conf", std::process::id()));
+        std::fs::write(&conf, BUS).unwrap();
+        let mut bus = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", conf.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok();
+        let address = bus.as_mut().and_then(|bus| {
+            let mut line = String::new();
+            BufReader::new(bus.stdout.take()?).read_line(&mut line).ok()?;
+            Some(line.trim().to_string())
+        });
+        let address = address.unwrap_or_else(|| "unix:path=/nonexistent".into());
+        let xdg = std::env::temp_dir().join(format!("jelly-ui-xdg-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&xdg).unwrap();
+        let xdg = xdg.to_str().unwrap();
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", address.as_str()),
+            ("XDG_CACHE_HOME", xdg),
+            ("XDG_DATA_HOME", xdg),
+            ("XDG_STATE_HOME", xdg),
+        ];
+        let config =
+            format!("look = 'liquid'\nterminal = 'true'\nwallpaper = '{}'", wall.display());
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        std::fs::create_dir_all(s.dir.join("Pictures")).unwrap();
+        std::fs::create_dir_all(s.dir.join("Documents")).unwrap();
+        std::fs::write(s.dir.join("notes.txt"), "a note\n").unwrap();
+        let shoot = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(700));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{name}-{what}.png"))).unwrap();
+        };
+        let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
+        let started = Instant::now();
+        while !has(&mut s, "jelly-settings") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Settings\n{}", s.log());
+            s.act("settings");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        shoot(&mut s, "settings-0");
+        for page in 1..4 {
+            s.press("down");
+            shoot(&mut s, &format!("settings-{page}"));
+        }
+        s.act("close");
+        for panel in ["wifi", "power", "sound", "launcher"] {
+            s.act(panel);
+            shoot(&mut s, panel);
+            s.press("escape");
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        s.act("files");
+        let started = Instant::now();
+        while !has(&mut s, "jelly-files") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        shoot(&mut s, "files");
+        s.act("close");
+        let sent = Command::new("busctl")
+            .arg(format!("--address={address}"))
+            .args(["call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications"])
+            .args(["org.freedesktop.Notifications", "Notify", "susssasa{sv}i", "Mail", "0", ""])
+            .args(["Lunch at noon?", "The usual place. Bring the slides from Tuesday, please."])
+            .args(["4", "default", "Open", "reply", "Reply", "0", "-1"])
+            .status();
+        if sent.is_ok_and(|status| status.success()) {
+            shoot(&mut s, "notice");
+        }
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(s);
+        if let Some(mut bus) = bus {
+            let _ = bus.kill();
+            let _ = bus.wait();
+        }
+    }
+}
+
 // Lock and idle
 
 #[test]

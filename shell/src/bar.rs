@@ -17,7 +17,9 @@ use crate::{
     Model,
     device::Battery,
     link::Requests,
-    theme::{PILL_HEIGHT, color, icon, icons, ink, lit, pressed, quiet},
+    theme::{
+        BODY, CAPTION, LABEL, PILL_HEIGHT, S1, S2, color, icon, icons, ink, lit, pressed, quiet,
+    },
 };
 
 /// Scrolling this far, in pixels, is one step.
@@ -99,7 +101,7 @@ impl Render for WorkspacesView {
             let (number, requests) = (*number, requests.clone());
             let active = number == monitor.workspace;
             let dot = div().id(("workspace", number as usize)).h(px(24.0)).min_w(px(24.0));
-            let dot = dot.flex().items_center().justify_center().rounded(px(12.0));
+            let dot = dot.flex().items_center().justify_center().rounded_full();
             let dot = dot.child(SharedString::from(number.to_string()));
             // The compositor puts a lens of glass behind the active one.
             let dot = if active {
@@ -113,7 +115,7 @@ impl Render for WorkspacesView {
             dot.on_click(move |_, _, _| requests.act(Action::Workspace(number)))
         });
         let active = monitor.workspaces.iter().position(|n| *n == monitor.workspace);
-        let numbers = div().flex().items_center().gap(px(8.0)).px(px(8.0)).children(dots);
+        let numbers = div().flex().items_center().gap(px(S2)).px(px(S2)).children(dots);
         let numbers = numbers.on_children_prepainted(move |dots, _, _| {
             let dot = active.and_then(|at| dots.get(at));
             // From the left of the surface: the numbers start 8 in.
@@ -127,7 +129,7 @@ impl Render for WorkspacesView {
                 requests.act(Action::Workspace(neighbour(&used, now, by)));
             }
         });
-        fit(div().h_full().flex().items_center().text_size(px(14.0)).child(numbers))
+        fit(div().h_full().flex().items_center().text_size(px(BODY)).child(numbers))
     }
 }
 
@@ -154,13 +156,13 @@ fn button(
     glyph: &'static [u8],
     words: Option<SharedString>,
 ) -> gpui::Stateful<Div> {
-    let button = div().id(id).h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded(px(14.0));
+    let button = div().id(id).h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded_full();
     let button = button.flex().items_center().justify_center().gap(px(5.0));
     // Lights under the pointer, more under a press.
     let button = button.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed()));
     button
         .child(icon(glyph, 17.0, ink()))
-        .children(words.map(|w| div().text_size(px(13.0)).child(w)))
+        .children(words.map(|w| div().text_size(px(LABEL)).child(w)))
 }
 
 fn level(battery: Battery) -> SharedString {
@@ -241,9 +243,6 @@ impl Render for StatusView {
     }
 }
 
-/// The clock on the master in the middle of an empty workspace.
-pub const CENTRE_SIZE: f32 = 250.0;
-
 pub struct CentreView {
     model: Entity<Model>,
     _seen: Subscription,
@@ -266,14 +265,14 @@ impl Render for CentreView {
         let clock = div()
             .text_size(px(58.0))
             .line_height(px(62.0))
-            .font_weight(FontWeight::LIGHT)
+            // Never thin on glass: it would vanish on a busy wallpaper.
+            .font_weight(FontWeight::NORMAL)
             .child(model.clock.clone());
         let playing = model.track.as_ref().filter(|track| track.playing).map(|track| {
             let title = SharedString::from(track.title.clone());
             div().max_w(px(150.0)).truncate().text_color(accent).child(title)
         });
-        let hint =
-            div().text_size(px(12.0)).text_color(quiet().opacity(0.7)).child("type to search");
+        let hint = div().text_size(px(CAPTION)).text_color(quiet()).child("type to search");
         div()
             .id("centre")
             .size_full()
@@ -281,9 +280,9 @@ impl Render for CentreView {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(4.0))
+            .gap(px(S1))
             .text_color(ink())
-            .text_size(px(14.0))
+            .text_size(px(BODY))
             .child(clock)
             .child(div().text_color(quiet()).child(SharedString::from(date)))
             .children(playing)

@@ -15,7 +15,11 @@ use super::{
     model::{Kind, Line, Sort, Source, band_hits, free_name, quote, segments, size_text},
 };
 use crate::fileops::{State, Task};
-use crate::theme::{alarm, faint, icon, ink, lit, pressed, quiet};
+use crate::theme::{
+    BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PANE_RADIUS, ROW_RADIUS, S1, S2, S3, S4,
+    WINDOW_INSET, alarm, chosen, disabled, faint, icon, ink, lit, nested, pressed, quiet, rule,
+    smoke, well,
+};
 
 /// What a menu item does.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,7 +86,7 @@ pub fn button(id: impl Into<gpui::ElementId>, glyph: &'static [u8], on: bool) ->
         .when(on, |b| b.bg(lit()))
         .hover(|b| b.bg(lit()))
         .active(|b| b.bg(pressed()))
-        .child(icon(glyph, 17.0, if on { ink() } else { quiet() }))
+        .child(icon(glyph, ICON, if on { ink() } else { quiet() }))
 }
 
 /// A typed line with its caret.
@@ -101,7 +105,7 @@ pub fn line_view(line: &Line, accent: Hsla) -> Div {
 impl FilesView {
     pub(super) fn root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panes = self.tabs[self.tab].panes.len();
-        let mut content = div().flex_1().min_h_0().flex().gap(px(6.0));
+        let mut content = div().flex_1().min_h_0().flex().gap(px(WINDOW_INSET));
         for at in 0..panes {
             content = content.child(self.pane_view(at, cx));
         }
@@ -111,7 +115,7 @@ impl FilesView {
                     .w(px(PREVIEW))
                     .flex_none()
                     .h_full()
-                    .rounded(px(14.0))
+                    .rounded(px(PANE_RADIUS))
                     .bg(gpui::black().opacity(0.18))
                     .child(self.preview_pane(PREVIEW, cx)),
             );
@@ -121,7 +125,7 @@ impl FilesView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(WINDOW_INSET))
             .child(self.toolbar(cx))
             .children((self.tabs.len() > 1).then(|| self.tab_strip(cx)))
             .child(content)
@@ -161,13 +165,14 @@ impl FilesView {
             .relative()
             .size_full()
             .flex()
-            .p(px(8.0))
-            .gap(px(8.0))
-            .text_size(px(14.0))
+            // 4 px from the window's edge, so the panes' corners follow its own.
+            .p(px(WINDOW_INSET))
+            .gap(px(S2))
+            .text_size(px(BODY))
             .text_color(ink())
             // Smoke over the glass, so names read on any wallpaper, and
             // without glass (the plain look) on any window behind.
-            .bg(gpui::Hsla::from(gpui::rgb(0x0f1113)).opacity(0.5))
+            .bg(smoke())
             .child(self.sidebar(cx))
             .child(main)
             .children(overlay)
@@ -184,11 +189,12 @@ impl FilesView {
         let in_trash = self.pane().folder.trash();
         let head = |words: &'static str| {
             div()
-                .px(px(10.0))
-                .pt(px(12.0))
-                .pb(px(4.0))
-                .text_size(px(11.5))
-                .text_color(quiet().opacity(0.8))
+                .px(px(S3))
+                .pt(px(S3))
+                .pb(px(S1))
+                .text_size(px(CAPTION))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(quiet())
                 .child(words)
         };
         let mut bar = div()
@@ -218,10 +224,10 @@ impl FilesView {
         if self.prefs.pins.is_empty() {
             bar = bar.child(
                 div()
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .text_size(px(12.5))
-                    .text_color(quiet().opacity(0.6))
+                    .px(px(S3))
+                    .py(px(S1))
+                    .text_size(px(CAPTION))
+                    .text_color(quiet())
                     .child("Drop folders here"),
             );
         }
@@ -320,16 +326,16 @@ impl FilesView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(9.0))
-            .px(px(10.0))
-            .rounded(px(9.0))
+            .gap(px(S2))
+            .px(px(S3))
+            .rounded(px(ROW_RADIUS))
             .cursor_pointer()
-            .text_size(px(13.5))
+            .text_size(px(LABEL))
             .text_color(if on { ink() } else { quiet() })
-            .when(on, |b| b.bg(self.accent.opacity(0.22)))
+            .when(on, |b| b.bg(chosen(self.accent)))
             .hover(|b| b.bg(lit()))
             .active(|b| b.bg(pressed()))
-            .child(icon(glyph, 16.0, if on { self.accent } else { quiet() }))
+            .child(icon(glyph, ICON_SMALL, if on { self.accent } else { quiet() }))
             .child(div().flex_1().min_w_0().truncate().child(name))
     }
 
@@ -394,7 +400,7 @@ impl FilesView {
             .flex_none()
             .p(px(2.0))
             .rounded_full()
-            .bg(gpui::white().opacity(0.05))
+            .bg(well())
             .child(switch("grid", g::GRID, View::Grid))
             .child(switch("list", g::LIST, View::List))
             .child(switch("columns", g::COLUMNS, View::Columns));
@@ -403,7 +409,7 @@ impl FilesView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(S1))
             .child(
                 button("back", g::BACK, false)
                     .when(!back, |b| b.opacity(0.35))
@@ -455,7 +461,7 @@ impl FilesView {
             .items_center()
             .px(px(6.0))
             .rounded_full()
-            .bg(gpui::white().opacity(0.06))
+            .bg(well())
             .overflow_hidden();
         if let Some(Field::Path(line)) = &self.field {
             return bar
@@ -549,23 +555,23 @@ impl FilesView {
             .h(px(32.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
+            .gap(px(S2))
+            .px(px(S3))
             .rounded_full()
             .cursor_text()
-            .bg(gpui::white().opacity(0.06))
+            .bg(well())
             .when(typing, |b| b.border_1().border_color(accent.opacity(0.7)))
-            .child(icon(g::FIND, 15.0, quiet()))
+            .child(icon(g::FIND, ICON_SMALL, quiet()))
             .child(shown)
             .children(
-                hint.map(|h| div().flex_none().text_size(px(11.0)).text_color(quiet()).child(h)),
+                hint.map(|h| div().flex_none().text_size(px(CAPTION)).text_color(quiet()).child(h)),
             )
             .on_click(cx.listener(|view, _, _, cx| view.start_search(cx)))
     }
 
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = self.accent;
-        let mut strip = div().flex().flex_none().gap(px(4.0)).h(px(30.0));
+        let mut strip = div().flex().flex_none().gap(px(S1)).h(px(30.0));
         for at in 0..self.tabs.len() {
             let tab = &self.tabs[at];
             let folder = &tab.panes[tab.active].folder;
@@ -576,7 +582,7 @@ impl FilesView {
             };
             let into = folder.dir.clone();
             let on = at == self.tab;
-            let bg = if on { gpui::white().opacity(0.1) } else { gpui::white().opacity(0.03) };
+            let bg = if on { well() } else { gpui::white().opacity(0.03) };
             strip = strip.child(
                 div()
                     .id(("tab", at))
@@ -585,12 +591,12 @@ impl FilesView {
                     .max_w(px(220.0))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .pl(px(12.0))
-                    .pr(px(4.0))
+                    .gap(px(S2))
+                    .pl(px(S3))
+                    .pr(px(S1))
                     .rounded_full()
                     .cursor_pointer()
-                    .text_size(px(13.0))
+                    .text_size(px(LABEL))
                     .text_color(if on { ink() } else { quiet() })
                     .bg(bg)
                     .hover(|b| b.bg(lit()))
@@ -654,7 +660,7 @@ impl FilesView {
         if !self.ahead.0.is_empty() && self.ahead.1.elapsed() < super::model::AHEAD {
             left += &format!(" · “{}”", self.ahead.0);
         }
-        let mut right = div().flex_1().flex().justify_end().items_center().gap(px(8.0)).min_w_0();
+        let mut right = div().flex_1().flex().justify_end().items_center().gap(px(S2)).min_w_0();
         if let Some(job) = self.jobs.first() {
             let (done, total) = match job.total_bytes {
                 0 => (job.done_items, job.total_items),
@@ -714,9 +720,9 @@ impl FilesView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(16.0))
-            .px(px(10.0))
-            .text_size(px(12.0))
+            .gap(px(S4))
+            .px(px(S3))
+            .text_size(px(CAPTION))
             .text_color(quiet())
             .child(div().flex_none().child(left))
             .child(right)
@@ -860,16 +866,16 @@ impl FilesView {
         let mut list = div()
             .id("menu")
             .w(px(250.0))
-            .p(px(5.0))
+            .p(px(S1))
             .flex()
             .flex_col()
-            .rounded(px(14.0))
+            .rounded(px(CARD_RADIUS))
             .bg(gpui::Hsla::from(gpui::rgb(0x16191c)).opacity(0.95))
             .border_1()
-            .border_color(gpui::white().opacity(0.12))
+            .border_color(rule())
             .shadow_lg()
             .occlude()
-            .text_size(px(13.5))
+            .text_size(px(LABEL))
             // Or the window's own press closes the menu before an item hears it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
@@ -881,14 +887,15 @@ impl FilesView {
                         .id(("menu-item", row))
                         .flex()
                         .items_center()
-                        .px(px(12.0))
+                        .px(px(S2))
                         .py(px(6.0))
-                        .rounded(px(9.0))
-                        .text_color(if it.on { ink() } else { quiet().opacity(0.5) })
-                        .when(row == hover && it.on, |b| b.bg(accent.opacity(0.3)))
+                        // Its border and padding in from the menu's corners.
+                        .rounded(px(nested(CARD_RADIUS, S1 + 1.0)))
+                        .text_color(if it.on { ink() } else { disabled() })
+                        .when(row == hover && it.on, |b| b.bg(chosen(accent)))
                         .when(it.on, |b| b.cursor_pointer().hover(|b| b.bg(lit())))
                         .child(div().flex_1().truncate().child(it.words))
-                        .child(div().text_size(px(11.5)).text_color(quiet()).child(it.keys))
+                        .child(div().text_size(px(CAPTION)).text_color(quiet()).child(it.keys))
                         .when(it.on, |b| {
                             b.on_click(cx.listener(move |view, _, window, cx| {
                                 view.run(act.clone(), window, cx)

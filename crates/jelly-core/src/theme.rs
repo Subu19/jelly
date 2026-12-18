@@ -1,4 +1,23 @@
-//! Jelly's colors for other programs: Alacritty and yazi.
+//! Jelly's colors for other programs (Alacritty and yazi), and the sizes the
+//! compositor's glass and the shell's drawing share.
+
+/// The pill at rest, and every bar piece beside it.
+pub const PILL_HEIGHT: f32 = 34.0;
+/// The corners of a panel of the island.
+pub const PANEL_RADIUS: f32 = 26.0;
+/// The corners of a notification below the pill.
+pub const DROP_RADIUS: f32 = 22.0;
+/// The corners of a window, unless the config says otherwise.
+pub const WINDOW_RADIUS: f32 = 14.0;
+/// The master in the middle of an empty workspace.
+pub const CENTRE_SIZE: f32 = 250.0;
+
+/// The corners of a rounded thing `inset` inside one with `outer` corners:
+/// the same centre, so the gap between them is even all the way round.
+/// Never larger than that, and never sharp.
+pub const fn nested(outer: f32, inset: f32) -> f32 {
+    (outer - inset).max(2.0)
+}
 
 /// Dark glass with a cool tint, and light ink on it.
 const BACKGROUND: &str = "#0f1418";
@@ -78,6 +97,14 @@ mod tests {
     fn without_a_user_file_nothing_is_imported() {
         let parsed: toml::Table = toml::from_str(&alacritty(ACCENT, None)).unwrap();
         assert!(!parsed.contains_key("general"));
+    }
+
+    #[test]
+    fn a_rounded_thing_inside_another_keeps_an_even_gap() {
+        assert_eq!(nested(PANEL_RADIUS, 12.0), 14.0);
+        assert_eq!(nested(WINDOW_RADIUS, 4.0), 10.0);
+        // Deep inside, a corner stays a little round rather than sharp.
+        assert_eq!(nested(10.0, 20.0), 2.0);
     }
 
     #[test]

@@ -59,7 +59,7 @@ use jelly_core::{
 
 use crate::{
     apps::AppEntry,
-    bar::{CENTRE_SIZE, CentreView, StatusView, WorkspacesView},
+    bar::{CentreView, StatusView, WorkspacesView},
     controls::ControlView,
     device::{Battery, Flash},
     link::{News, Requests},
@@ -67,7 +67,7 @@ use crate::{
     notices::{Closed, Notice, Told, Urgency},
     panel::PanelView,
     pill::{DropView, PillView},
-    theme::{PILL_HEIGHT, TOP},
+    theme::{CENTRE_SIZE, PILL_HEIGHT, TOP},
 };
 
 /// How long the pill shows a new notice.

@@ -1,30 +1,123 @@
-//! Colors, sizes and icons. The glass itself comes from the compositor.
+//! Colors, sizes and icons: one design for the whole shell. The glass itself
+//! comes from the compositor, and the sizes both draw with come from
+//! `jelly_core::theme`.
+//!
+//! The rules:
+//! - Every space is on a 4 px grid: [`S1`] to [`S6`].
+//! - A rounded thing whose corners sit in another's corners takes
+//!   [`nested`]: the outer radius less the inset, never larger, never sharp.
+//!   So a window (14) holds its sidebar and card at 4 px (10), and those
+//!   hold their rows at 4 px (6); a panel (26) holds its rows at 12 px (14).
+//! - Something free-standing is a [`CARD_RADIUS`] or, if it is a control (a button,
+//!   switch, field, slider or choice), a capsule.
+//! - Words on glass are never thin, and never fainter than [`quiet`].
+//! - The keys' place is one ring, [`focus_ring`]; what is chosen is one
+//!   tint, [`chosen`]; under the pointer and pressed are [`lit`] and
+//!   [`pressed`].
 
 use gpui::{
-    Bounds, Hsla, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, point, px, rgb, svg,
+    Bounds, Div, Hsla, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, point, px, rgb, svg,
 };
+pub use jelly_core::theme::{CENTRE_SIZE, PANEL_RADIUS, PILL_HEIGHT, nested};
 
-pub const PILL_HEIGHT: f32 = 34.0;
 /// Between the top of the screen and the island.
 pub const TOP: f32 = 6.0;
 
+/// The spacing scale.
+pub const S1: f32 = 4.0;
+pub const S2: f32 = 8.0;
+pub const S3: f32 = 12.0;
+pub const S4: f32 = 16.0;
+pub const S5: f32 = 20.0;
+pub const S6: f32 = 24.0;
+
+/// The corners of Jelly's own windows, as the compositor rounds them by
+/// default.
+pub const WINDOW_RADIUS: f32 = jelly_core::theme::WINDOW_RADIUS;
+/// From a window's edge to its sidebar and card.
+pub const WINDOW_INSET: f32 = S1;
+/// A sidebar or card that fills a window's corner.
+pub const PANE_RADIUS: f32 = nested(WINDOW_RADIUS, WINDOW_INSET);
+/// From a sidebar's or card's edge to the rows in it.
+pub const LIST_INSET: f32 = S1;
+/// A row, or its highlight, in a window's sidebar or card.
+pub const ROW_RADIUS: f32 = nested(PANE_RADIUS, LIST_INSET);
+/// From a panel's glass to the rows in it.
+pub const PANEL_INSET: f32 = S3;
+/// A row, or its highlight, in a panel of the island.
+pub const PANEL_ROW_RADIUS: f32 = nested(PANEL_RADIUS, PANEL_INSET);
+/// Something free-standing: a picture, the monitors' canvas, a question.
+pub const CARD_RADIUS: f32 = 12.0;
+
+/// The type scale. Body is what rows say.
+pub const DISPLAY: f32 = 38.0;
+pub const TITLE: f32 = 26.0;
+/// What is typed into a search.
+pub const LARGE: f32 = 20.0;
+pub const HEADLINE: f32 = 15.0;
+pub const BODY: f32 = 14.0;
+pub const LABEL: f32 = 13.0;
+pub const CAPTION: f32 = 12.0;
+
+/// Icon sizes: beside a caption, beside body text, in a button.
+pub const ICON_SMALL: f32 = 16.0;
+pub const ICON: f32 = 18.0;
+pub const ICON_LARGE: f32 = 20.0;
+
+/// Words: the main ones.
 pub fn ink() -> Hsla {
     rgb(0xecf0ee).into()
 }
 
+/// Words that say more about something: 3 : 1 on the brightest glass.
 pub fn quiet() -> Hsla {
-    rgb(0xa9bbbc).into()
+    rgb(0xbac7c8).into()
+}
+
+/// What cannot be used now.
+pub fn disabled() -> Hsla {
+    ink().opacity(0.4)
 }
 
 /// Every flat control under the pointer, and under a press: one tint, so
 /// the whole shell answers the same way. The shape is always the control's
-/// own, a capsule like the glass.
+/// own.
 pub fn lit() -> Hsla {
     gpui::white().opacity(0.1)
 }
 
 pub fn pressed() -> Hsla {
     gpui::white().opacity(0.18)
+}
+
+/// What is chosen in a list, or open.
+pub fn chosen(accent: Hsla) -> Hsla {
+    accent.opacity(0.22)
+}
+
+/// The fill of a field, a track or a resting button.
+pub fn well() -> Hsla {
+    gpui::white().opacity(0.1)
+}
+
+/// A sidebar or card on a window's glass.
+pub fn pane() -> Hsla {
+    gpui::white().opacity(0.06)
+}
+
+/// The line between groups.
+pub fn rule() -> Hsla {
+    gpui::white().opacity(0.12)
+}
+
+/// Where the keys are: one ring, the same everywhere.
+pub fn focus_ring(el: Div, on: bool, accent: Hsla) -> Div {
+    el.border_2().border_color(if on { accent.opacity(0.9) } else { gpui::transparent_black() })
+}
+
+/// Smoke over a window's glass, so words read on any wallpaper.
+pub fn smoke() -> Hsla {
+    Hsla::from(rgb(0x0f1113)).opacity(0.5)
 }
 
 pub fn faint() -> Hsla {

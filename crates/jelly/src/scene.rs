@@ -46,7 +46,6 @@ const QUIET: [u8; 3] = [160, 178, 180];
 /// The list of keys: size of the text and height of a row.
 const KEY_TEXT: f32 = 15.0;
 const KEY_ROW: i32 = 28;
-const PANE_RADIUS: f32 = 26.0;
 
 /// A window that is closed but still fades out.
 pub struct Ghost {
@@ -692,7 +691,7 @@ impl Jelly {
             }
         }
         let keys = (self.key_list != KeyList::Hidden).then(|| self.key_list_place().1);
-        self.keys_pane.set(keys, PANE_RADIUS, jelly);
+        self.keys_pane.set(keys, jelly_core::theme::PANEL_RADIUS, jelly);
         let hint = self.hint_text();
         let current = self.desktop.current_output();
         let screen = self.screens.iter().find(|s| Some(s.id) == current);
