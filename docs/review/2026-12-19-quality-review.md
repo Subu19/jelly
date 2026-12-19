@@ -86,20 +86,20 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 
 ## 5. The shell's hot thread, memory, and one hand
 
-- [ ] ✔ **A slider writes the config per step.** `shell/src/controls.rs:672-683, 994-998`. Read, parse, write, rename in the pointer-move handler. Fix: on release, as Night and Warmth.
-- [ ] **Opening Settings reads on the UI thread.** `controls.rs:236, 257, 283, 550-555, 2855-2863`, `pages.rs:1734-1757`, `main.rs:474-475`. Fix: as the xkb list at `controls.rs:287`.
-- [ ] **`fc-match` waited for in render.** `pages.rs:902`, `theme.rs:319-325`.
+- [x] ✔ **A slider writes the config per step.** `shell/src/controls.rs:672-683, 994-998`. Read, parse, write, rename in the pointer-move handler. Fix: on release, as Night and Warmth. *(Every config slider writes once let go, also when the mouse-up is missed.)*
+- [ ] **Opening Settings reads on the UI thread.** `controls.rs:236, 257, 283, 550-555, 2855-2863`, `pages.rs:1734-1757`, `main.rs:474-475`. Fix: as the xkb list at `controls.rs:287`. *(Not done.)*
+- [x] **`fc-match` waited for in render.** `pages.rs:902`, `theme.rs:319-325`.
 - [ ] **`parec` spawned and reaped on the UI thread.** `controls.rs:478-487, 112-116`; `main.rs:288` with `audio.rs:129-130, 148`. *(Half: the pill's recorder now starts and ends on its own thread; Settings' meters in `controls.rs` still spawn there.)*
-- [ ] **A chooser stats on the UI thread.** `files/pick.rs:419`.
-- [ ] **The portal's screenshot polls on its dispatch thread.** `portal.rs:57`, `:71`. 15 ms for up to 3 s, stalling every other portal; a thread asleep 120 s per call.
-- [ ] **A screenshot stays in memory.** `main.rs:164, 489, 509`, `shot.rs:237-247, 268`. About 33 MB at 4K until the next one; decoded twice.
-- [ ] **Wallpaper thumbnails are never dropped.** `main.rs:183`, `controls.rs:317-338`.
-- [ ] **Pictures decoded at full size.** `panel.rs:239, 244, 333`, `pill.rs:175, 205, 740`, `bar.rs:368`; `files/preview.rs:420`, `files/view.rs:210` (Quick Look, thumbnails). *Rests on GPUI 0.3.0 keeping `img()` assets; not checked.*
-- [ ] **The launcher searches again on every notify.** `panel.rs:62, 82-97`; thread-local maps `SENT`, `TYPED`, `BLINKS`, `TURNS` (`ui.rs:1526, 1637, 1640, 1823`) keep an entry per window for ever.
-- [ ] **Two `meter()` parts.** `theme.rs:374` and `ui.rs:1192`.
-- [ ] **The bar's own button, with no name.** `bar.rs:163-175, 284-299`; `pill.rs:218 capsule()` repeats `ui::button`.
-- [ ] **Raw colours and sizes.** `controls.rs:2112, 2121`, `bar.rs:691`.
-- [ ] **The screenshot tool moves without a Spring.** `shot.rs:249-263, 596-611`. Ignores `motion` and `reduce_motion`.
+- [ ] **A chooser stats on the UI thread.** `files/pick.rs:419`. *(Not done: one or two stats per click.)*
+- [x] **The portal's screenshot polls on its dispatch thread.** `portal.rs:57`, `:71`. 15 ms for up to 3 s, stalling every other portal; a thread asleep 120 s per call. *(In #99; the 120 s sleeping thread per call stays, with its cost.)*
+- [x] **A screenshot stays in memory.** `main.rs:164, 489, 509`, `shot.rs:237-247, 268`. About 33 MB at 4K until the next one; decoded twice. *(Freed when the tool is gone; still decoded twice while up.)*
+- [x] **Wallpaper thumbnails are never dropped.** `main.rs:183`, `controls.rs:317-338`. *(Those of wallpapers no longer found are dropped.)*
+- [ ] **Pictures decoded at full size.** `panel.rs:239, 244, 333`, `pill.rs:175, 205, 740`, `bar.rs:368`; `files/preview.rs:420`, `files/view.rs:210` (Quick Look, thumbnails). *Rests on GPUI 0.3.0 keeping `img()` assets; not checked.* *(Not done.)*
+- [x] **The launcher searches again on every notify.** `panel.rs:62, 82-97`; thread-local maps `SENT`, `TYPED`, `BLINKS`, `TURNS` (`ui.rs:1526, 1637, 1640, 1823`) keep an entry per window for ever. *(Half: far fewer notifies since #99; the per-window maps start over past 32.)*
+- [x] **Two `meter()` parts.** `theme.rs:374` and `ui.rs:1192`. *(Two looks on purpose: the music's is now `ui::music_meter`, beside the mic's.)*
+- [ ] **The bar's own button, with no name.** `bar.rs:163-175, 284-299`; `pill.rs:218 capsule()` repeats `ui::button`. *(Not done.)*
+- [ ] **Raw colours and sizes.** `controls.rs:2112, 2121`, `bar.rs:691`. *(Left: the Look picker draws small pictures of each look over the wallpaper, in fixed colours by design.)*
+- [ ] **The screenshot tool moves without a Spring.** `shot.rs:249-263, 596-611`. Ignores `motion` and `reduce_motion`. *(Not done.)*
 
 ## 6. The rules themselves
 

@@ -315,8 +315,18 @@ impl ControlView {
                     Some(Ok(doc)) => doc.wallpaper().map(PathBuf::from),
                     _ => None,
                 };
-                let made = &view.model.read(cx).thumbs;
                 let mut new: Vec<PathBuf> = found.into_iter().chain(now).collect();
+                // Wallpapers gone from the folders take their copies along.
+                view.model.update(cx, |model, cx| {
+                    let gone: Vec<PathBuf> =
+                        model.thumbs.keys().filter(|p| !new.contains(p)).cloned().collect();
+                    for path in gone {
+                        if let Some(thumb) = model.thumbs.remove(&path) {
+                            thumb.remove_asset(cx);
+                        }
+                    }
+                });
+                let made = &view.model.read(cx).thumbs;
                 new.retain(|p| !made.contains_key(p));
                 new.dedup();
                 new
@@ -1002,7 +1012,7 @@ impl ControlView {
             Slide::Brightness => format!("brightnessctl -q set {}%", percent.max(2)),
             // Each write makes Jelly read the whole config again: these are
             // written once let go.
-            Slide::Night(_) | Slide::Setting("Warmth") if self.dragging.is_some() => {
+            Slide::Night(_) | Slide::Setting(_) if self.dragging.is_some() => {
                 return cx.notify();
             }
             Slide::Night(from) => {
@@ -1200,23 +1210,26 @@ impl ControlView {
         {
             self.model.update(cx, |model, _| model.displays.place(carry.tile, carry.to));
         }
-        // What waits to be let go is written now.
-        if let Some(at) = self.dragging.take() {
-            match self.lines(cx).get(at) {
-                Some(Line::Slider { level, to: Slide::Night(from), .. }) => {
-                    let (from, minutes) = (*from, night_minutes(*level));
-                    self.save(|doc| doc.set_night_time(from, minutes), cx);
-                }
-                Some(Line::Slider { level, to: Slide::Setting("Warmth"), .. }) => {
-                    let level = *level;
-                    self.save(|doc| doc.set_level("Warmth", level), cx);
-                }
-                _ => {}
-            }
-        }
-        self.dragging = None;
+        self.write_dragged(cx);
         self.release_later(cx);
         cx.notify();
+    }
+
+    /// What waits to be let go is written now: each write makes Jelly read
+    /// the whole config again, so a slider in the config writes once.
+    fn write_dragged(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.dragging.take() else { return };
+        match self.lines(cx).get(at) {
+            Some(Line::Slider { level, to: Slide::Night(from), .. }) => {
+                let (from, minutes) = (*from, night_minutes(*level));
+                self.save(|doc| doc.set_night_time(from, minutes), cx);
+            }
+            Some(Line::Slider { level, to: Slide::Setting(label), .. }) => {
+                let (level, label): (f32, &'static str) = (*level, label);
+                self.save(|doc| doc.set_level(label, level), cx);
+            }
+            _ => {}
+        }
     }
 
     /// If the system never reports back, what the user set is let go anyway.
@@ -2979,8 +2992,9 @@ impl Render for ControlView {
                         _ => view.carry = None,
                     };
                 }
-                if event.pressed_button != Some(MouseButton::Left) {
-                    view.dragging = None;
+                // Let go where no mouse-up was heard: written all the same.
+                if event.pressed_button != Some(MouseButton::Left) && view.dragging.is_some() {
+                    view.write_dragged(cx);
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::let_go))

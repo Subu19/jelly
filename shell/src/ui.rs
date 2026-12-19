@@ -1229,6 +1229,17 @@ impl RenderOnce for Dial {
     }
 }
 
+/// Use for: music playing, beside what plays: bars that dance, one per
+/// band, low to high, centred. Never a level the user sets; see [`meter`].
+pub fn music_meter(levels: [f32; 8], colour: Hsla, tall: f32) -> Div {
+    let mut row = div().flex().items_center().gap(px(tall / 9.0)).h(px(tall));
+    for level in levels {
+        let height = (tall * (0.18 + 0.82 * level)).max(2.0);
+        row = row.child(div().w(px(tall / 6.0)).h(px(height)).rounded(px(tall / 12.0)).bg(colour));
+    }
+    row
+}
+
 /// Use for: a live level, the microphone's: bars that rise and fall,
 /// quiet bands as dots. In [`theme::live`] green, never decoration.
 pub fn meter(levels: &[f32], colour: Hsla, tall: f32) -> Div {
@@ -1639,7 +1650,10 @@ fn lenses_to_send(id: u64) -> (Option<Vec<[f32; 5]>>, bool) {
         live.clear();
         mine
     });
-    let last = SENT.with_borrow_mut(|sent| sent.insert(id, now.clone()));
+    let last = SENT.with_borrow_mut(|sent| {
+        forget_closed(sent);
+        sent.insert(id, now.clone())
+    });
     let first = last.is_none();
     ((last.as_ref() != Some(&now)).then_some(now), first)
 }
@@ -1666,6 +1680,14 @@ pub fn lenses(send: impl Fn(Vec<[f32; 5]>) + 'static) -> impl IntoElement {
     )
     .absolute()
     .size_0()
+}
+
+/// The maps below keep one entry per window, and closed windows never say
+/// so: past a few dozen they start over, which costs a resend or a blink.
+fn forget_closed<V>(map: &mut std::collections::HashMap<u64, V>) {
+    if map.len() > 32 {
+        map.clear();
+    }
 }
 
 // Carets
@@ -1710,6 +1732,7 @@ pub fn caret(typed: &str, tall: f32, colour: Hsla) -> impl IntoElement {
             let id = window.window_handle().window_id().as_u64();
             let now = Instant::now();
             let since = TYPED.with_borrow_mut(|typed| {
+                forget_closed(typed);
                 let (was, at) = typed.entry(id).or_insert((stamp, now));
                 if *was != stamp {
                     (*was, *at) = (stamp, now);
@@ -1734,6 +1757,7 @@ pub fn caret(typed: &str, tall: f32, colour: Hsla) -> impl IntoElement {
             // One wake-up per window for the next turn, not one per frame.
             let due = now + turns;
             let wake = BLINKS.with_borrow_mut(|blinks| {
+                forget_closed(blinks);
                 let old = blinks.get(&id).is_some_and(|at| *at > now && *at <= due);
                 (!old).then(|| blinks.insert(id, due))
             });
@@ -1944,6 +1968,7 @@ fn turn_again(window: &mut Window, cx: &mut App, due: Instant) {
     let id = window.window_handle().window_id().as_u64();
     let now = Instant::now();
     let new = TURNS.with_borrow_mut(|turns| {
+        forget_closed(turns);
         let pending = turns.get(&id).is_some_and(|at| *at > now && *at <= due);
         (!pending).then(|| turns.insert(id, due))
     });
