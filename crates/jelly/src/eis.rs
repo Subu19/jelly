@@ -21,11 +21,12 @@ use jelly_core::ipc::{Barrier, Captured, Event as Told, eis_path};
 use smithay::{
     backend::{
         input::{
-            AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, KeyState,
-            KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+            AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, InputTime,
+            KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
         },
         libei::{EiInput, EiInputConnection, EiInputEvent, EiRegion},
     },
+    input::keyboard::Keycode,
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
         reis::{
@@ -279,6 +280,7 @@ impl Jelly {
             return;
         }
         self.eis.held.clear();
+        self.key_repeat.stop();
         for taker in &self.eis.takers {
             taker.devices.iter().for_each(Device::stop_emulating);
             let _ = taker.connection.flush();
@@ -308,27 +310,7 @@ impl Jelly {
         };
         match event {
             InputEvent::Keyboard { event } => {
-                let code = event.key_code().raw().saturating_sub(8);
-                let down = event.state() == KeyState::Pressed;
-                self.eis.held.retain(|held| *held != code);
-                if down {
-                    self.eis.held.push(code);
-                }
-                // Ctrl Alt Backspace and Ctrl Alt F1..F12 stay ways out:
-                // here they first give the input back.
-                let held = |codes: [u32; 2]| codes.iter().any(|c| self.eis.held.contains(c));
-                if down && way_out(code) && held(CTRL) && held(ALT) {
-                    self.end_capture();
-                    return true;
-                }
-                let state = if down {
-                    eis::keyboard::KeyState::Press
-                } else {
-                    eis::keyboard::KeyState::Released
-                };
-                self.send(time.micros(), |device| {
-                    device.interface::<eis::Keyboard>().map(|keys| keys.key(code, state))
-                });
+                self.capture_key(event.key_code(), event.state(), time);
             }
             InputEvent::PointerMotion { event } => {
                 let (dx, dy) = (event.delta_x() as f32, event.delta_y() as f32);
@@ -366,6 +348,46 @@ impl Jelly {
             _ => {}
         }
         true
+    }
+
+    /// A key, while input is captured: to the apps that take it. Returns
+    /// whether it went.
+    pub fn capture_key(&mut self, key: Keycode, state: KeyState, time: InputTime) -> bool {
+        if self.eis.captured.is_none() || self.lock.is_some() {
+            return false;
+        }
+        let code = key.raw().saturating_sub(8);
+        let down = state == KeyState::Pressed;
+        self.eis.held.retain(|held| *held != code);
+        if down {
+            self.eis.held.push(code);
+        }
+        // Ctrl Alt Backspace and Ctrl Alt F1..F12 stay ways out:
+        // here they first give the input back.
+        let held = |codes: [u32; 2]| codes.iter().any(|c| self.eis.held.contains(c));
+        if down && way_out(code) && held(CTRL) && held(ALT) {
+            self.end_capture();
+            return true;
+        }
+        // Held keys repeat as more presses, as in GNOME and KDE:
+        // Deskflow takes a press of the key already down as a repeat.
+        let keyboard = self.keyboard.clone();
+        let repeat = |jelly: &mut Jelly, key: Keycode, time: InputTime| {
+            if jelly.eis.captured.is_some() {
+                jelly.send_key(key.raw().saturating_sub(8), true, time.micros());
+            }
+        };
+        self.key_repeat.key_event(&keyboard, key, state, time, repeat);
+        self.send_key(code, down, time.micros());
+        true
+    }
+
+    fn send_key(&self, code: u32, down: bool, micros: u64) {
+        let state =
+            if down { eis::keyboard::KeyState::Press } else { eis::keyboard::KeyState::Released };
+        self.send(micros, |device| {
+            device.interface::<eis::Keyboard>().map(|keys| keys.key(code, state))
+        });
     }
 
     /// Sends an event on every device it is for, each in a frame of its own.

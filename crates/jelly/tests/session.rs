@@ -3452,6 +3452,36 @@ fn deskflow_takes_the_input_past_a_barrier_and_gives_it_back() {
 }
 
 #[test]
+fn a_key_held_for_deskflow_repeats() {
+    let mut s = session!("[keyboard]\nrepeat_delay = 100\nrepeat_rate = 50");
+    let mut shell = subscribe(&s);
+    let (_context, taker) = libei(&s, true);
+    heard(&taker, |e| matches!(e, EiEvent::DeviceResumed(_)));
+    let barrier = Barrier { id: 1, line: [1600, 0, 1600, 899] };
+    assert_eq!(s.ask(&Request::Capture(vec![barrier])), Reply::Ok);
+    s.pointer(1590, 450);
+    s.pointer(1620, 450);
+    capture_told(&mut shell).expect("captured");
+    s.key(code("a"), true);
+    std::thread::sleep(Duration::from_millis(400));
+    s.key(code("a"), false);
+    let press = ei::keyboard::KeyState::Press;
+    let mut presses = 0;
+    loop {
+        let EiEvent::KeyboardKey(key) = heard(&taker, |e| matches!(e, EiEvent::KeyboardKey(_)))
+        else {
+            unreachable!()
+        };
+        assert_eq!(key.key, code("a"));
+        if key.state != press {
+            break;
+        }
+        presses += 1;
+    }
+    assert!(presses >= 5, "a held key repeats: {presses} presses");
+}
+
+#[test]
 fn deskflow_controls_the_desktop() {
     let mut s = session!("");
     let (context, sender) = libei(&s, false);
