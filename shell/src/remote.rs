@@ -28,6 +28,7 @@ use zbus::{
 use crate::{
     copies::{self, Copy, Keeper},
     link::{News, Requests, Teller},
+    share::{Asked, Consenting},
 };
 
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -41,15 +42,6 @@ const FAILED: u32 = 2;
 /// Devices, as both portals count them.
 const KEYBOARD: u32 = 1;
 const POINTER: u32 = 2;
-
-/// An app asks to take or send keys and pointer: the user allows or not.
-pub struct Consenting {
-    pub app: String,
-    /// Takes this computer's input (`true`), or controls it.
-    pub capture: bool,
-    /// Dropping it says no.
-    pub answer: oneshot::Sender<bool>,
-}
 
 #[derive(Default)]
 struct Session {
@@ -163,7 +155,8 @@ impl Inputs {
             return true;
         }
         let (answer, heard) = oneshot::channel();
-        let consenting = Consenting { app: app.to_string(), capture, answer };
+        let asked = if capture { Asked::Capture } else { Asked::Control };
+        let consenting = Consenting { app: app.to_string(), asked, answer };
         let _ = self.tell.unbounded_send(News::Consent(consenting));
         let allowed = heard.await.unwrap_or(false);
         // Apps without an id are told apart by nothing: they ask every time.

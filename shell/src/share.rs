@@ -14,8 +14,8 @@ use jelly_core::ipc::{CastTarget, Request, thumbnail_dir};
 use crate::{
     Model, apps,
     theme::{
-        CAPTION, CARD_RADIUS, HEADLINE, ICON_SMALL, LABEL, S1, S2, S3, S4, S6, chosen, color, icon,
-        icons, ink, lit, nested, pressed, quiet, well,
+        BODY, CAPTION, CARD_RADIUS, HEADLINE, ICON_LARGE, ICON_SMALL, LABEL, PANEL_ROW_RADIUS, S1,
+        S2, S3, S4, S6, chosen, color, icon, icons, ink, lit, nested, pressed, quiet, well,
     },
 };
 
@@ -335,7 +335,7 @@ impl ShareView {
 /// A capsule button, filled when it is the one Enter presses.
 fn button(
     id: &'static str,
-    words: &'static str,
+    words: impl Into<SharedString>,
     fill: Option<gpui::Hsla>,
 ) -> gpui::Stateful<gpui::Div> {
     div()
@@ -356,7 +356,7 @@ fn button(
                 .font_weight(gpui::FontWeight::SEMIBOLD),
             None => b.bg(well()).hover(|b| b.bg(lit())).active(|b| b.bg(pressed())),
         })
-        .child(words)
+        .child(words.into())
 }
 
 impl Render for ShareView {
@@ -467,14 +467,52 @@ impl Render for ShareView {
     }
 }
 
-pub const CONSENT_SIZE: (f32, f32) = (460.0, 200.0);
+/// An app asks for something: the user allows or not.
+pub struct Consenting {
+    pub app: String,
+    pub asked: Asked,
+    /// Dropping it says no.
+    pub answer: oneshot::Sender<bool>,
+}
 
-/// An app asks to take or send keys and pointer: Allow or Deny, Enter or
-/// Esc. Closing it any other way denies.
+pub enum Asked {
+    /// To take this computer's keys and pointer to another.
+    Capture,
+    /// To control this computer.
+    Control,
+    /// The portal's own words, for the camera, the location and the like.
+    Access {
+        title: String,
+        subtitle: String,
+        body: String,
+        deny: Option<String>,
+        grant: Option<String>,
+    },
+    /// The user's name and picture, and the app's reason.
+    Account { reason: Option<String>, name: String, picture: Option<PathBuf> },
+}
+
+/// Tall enough for what it says.
+pub fn consent_size(asked: &Asked) -> (f32, f32) {
+    let tall = match asked {
+        Asked::Access { body, .. } if !body.is_empty() => 240.0,
+        Asked::Account { reason: Some(_), .. } => 300.0,
+        Asked::Account { .. } => 260.0,
+        _ => 200.0,
+    };
+    (460.0, tall)
+}
+
+/// Allow or Deny, Enter or Esc. Closing it any other way denies.
 pub struct ConsentView {
     model: Entity<Model>,
-    app: SharedString,
-    capture: bool,
+    title: SharedString,
+    said: SharedString,
+    body: Option<SharedString>,
+    /// Whose name and picture would go.
+    who: Option<(SharedString, Option<PathBuf>)>,
+    deny: SharedString,
+    grant: SharedString,
     answer: Option<oneshot::Sender<bool>>,
     focus: FocusHandle,
 }
@@ -482,14 +520,45 @@ pub struct ConsentView {
 impl ConsentView {
     pub fn new(
         model: Entity<Model>,
-        asked: crate::remote::Consenting,
+        consenting: Consenting,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let app = app_name(&model, &asked.app, cx).into();
-        ConsentView { model, app, capture: asked.capture, answer: Some(asked.answer), focus }
+        let app = app_name(&model, &consenting.app, cx);
+        let (mut deny, mut grant, mut body, mut who) = (None, None, None, None);
+        let (title, said) = match consenting.asked {
+            Asked::Capture => (
+                "Share your keyboard and mouse".to_string(),
+                format!("{app} wants to use them on another computer"),
+            ),
+            Asked::Control => (
+                "Allow control of this computer".to_string(),
+                format!("{app} wants to control your keyboard and mouse"),
+            ),
+            Asked::Access { title, subtitle, body: text, deny: no, grant: yes } => {
+                (deny, grant) = (no, yes);
+                body = Some(text).filter(|text| !text.is_empty());
+                (title, subtitle)
+            }
+            Asked::Account { reason, name, picture } => {
+                (deny, grant, body) = (None, Some("Share".into()), reason);
+                who = Some((name.into(), picture));
+                ("Share your name and picture".to_string(), format!("{app} asks who you are"))
+            }
+        };
+        ConsentView {
+            model,
+            title: title.into(),
+            said: said.into(),
+            body: body.map(Into::into),
+            who,
+            deny: deny.unwrap_or_else(|| "Deny".into()).into(),
+            grant: grant.unwrap_or_else(|| "Allow".into()).into(),
+            answer: Some(consenting.answer),
+            focus,
+        }
     }
 
     fn finish(&mut self, allow: bool, window: &mut Window) {
@@ -500,14 +569,38 @@ impl ConsentView {
     }
 }
 
+/// The user's picture, or the first letter of their name on a disc.
+fn face(name: &SharedString, picture: Option<PathBuf>) -> gpui::AnyElement {
+    const FACE: f32 = 40.0;
+    match picture {
+        Some(path) => img(path).size(px(FACE)).rounded_full().flex_none().into_any_element(),
+        None => div()
+            .size(px(FACE))
+            .flex_none()
+            .rounded_full()
+            .bg(well())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(HEADLINE))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
+            .into_any_element(),
+    }
+}
+
 impl Render for ConsentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = color(self.model.read(cx).state.accent);
-        let (title, said) = if self.capture {
-            ("Share your keyboard and mouse", "wants to use them on another computer")
-        } else {
-            ("Allow control of this computer", "wants to control your keyboard and mouse")
-        };
+        let who = self.who.clone().map(|(name, picture)| {
+            div().flex().items_center().gap(px(S3)).child(face(&name, picture)).child(
+                div().text_size(px(BODY)).font_weight(gpui::FontWeight::SEMIBOLD).child(name),
+            )
+        });
+        let body = self
+            .body
+            .clone()
+            .map(|body| div().text_size(px(LABEL)).text_color(quiet()).child(body));
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, _| {
@@ -527,19 +620,27 @@ impl Render for ConsentView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(S1))
+                    .gap(px(S4))
                     .child(
                         div()
-                            .text_size(px(HEADLINE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
+                            .flex()
+                            .flex_col()
+                            .gap(px(S1))
+                            .child(
+                                div()
+                                    .text_size(px(HEADLINE))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(self.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(LABEL))
+                                    .text_color(quiet())
+                                    .child(self.said.clone()),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(LABEL))
-                            .text_color(quiet())
-                            .child(SharedString::from(format!("{} {said}", self.app))),
-                    ),
+                    .children(who)
+                    .children(body),
             )
             .child(
                 div()
@@ -547,11 +648,207 @@ impl Render for ConsentView {
                     .justify_end()
                     .gap(px(S3))
                     .child(
-                        button("deny", "Deny", None)
+                        button("deny", self.deny.clone(), None)
                             .on_click(cx.listener(|view, _, window, _| view.finish(false, window))),
                     )
                     .child(
-                        button("allow", "Allow", Some(accent))
+                        button("allow", self.grant.clone(), Some(accent))
+                            .on_click(cx.listener(|view, _, window, _| view.finish(true, window))),
+                    ),
+            )
+    }
+}
+
+pub const OPEN_WITH_SIZE: (f32, f32) = (440.0, 420.0);
+const ROW: f32 = 40.0;
+
+/// An app asks which app should open something: the portal starts the one
+/// chosen.
+pub struct Opening {
+    pub app: String,
+    /// Desktop ids without `.desktop`, as the portal sends them.
+    pub choices: Vec<String>,
+    /// The one chosen the last time.
+    pub last: Option<String>,
+    /// The file's name, or else its kind.
+    pub what: Option<String>,
+    /// `None`: cancelled. Dropping it cancels too.
+    pub answer: oneshot::Sender<Option<String>>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Row {
+    /// As the portal sent it, and gets it back.
+    id: String,
+    name: String,
+    icon: Option<PathBuf>,
+}
+
+/// The choices as the user knows them, and the one to start on: the last.
+fn rows(choices: &[String], last: Option<&str>, apps: &[apps::AppEntry]) -> (Vec<Row>, usize) {
+    let rows: Vec<Row> = choices
+        .iter()
+        .map(|id| {
+            // Exactly this desktop file: two choices are never one app.
+            let app = apps.iter().find(|a| a.id.strip_suffix(".desktop").unwrap_or(&a.id) == id);
+            // shortcut: apps hidden from the launcher (NoDisplay) are not in
+            // `apps`, so they go by their id; read their files if that shows.
+            let name = app.map(|a| a.name.clone());
+            let name = name.unwrap_or_else(|| id.rsplit('.').next().unwrap_or(id).to_string());
+            Row { id: id.clone(), name, icon: app.and_then(|a| a.icon.clone()) }
+        })
+        .collect();
+    let at = last.and_then(|last| rows.iter().position(|r| r.id == last)).unwrap_or(0);
+    (rows, at)
+}
+
+pub struct OpenWithView {
+    model: Entity<Model>,
+    said: SharedString,
+    rows: Vec<Row>,
+    chosen: usize,
+    answer: Option<oneshot::Sender<Option<String>>>,
+    focus: FocusHandle,
+}
+
+impl OpenWithView {
+    pub fn new(
+        model: Entity<Model>,
+        opening: Opening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let said = match &opening.what {
+            Some(what) => format!("Choose an app to open {what}"),
+            None => format!("{} asks which app to use", app_name(&model, &opening.app, cx)),
+        };
+        let (rows, chosen) = rows(&opening.choices, opening.last.as_deref(), &model.read(cx).apps);
+        OpenWithView { model, said: said.into(), rows, chosen, answer: Some(opening.answer), focus }
+    }
+
+    /// Opens with the one chosen, or cancels, and closes.
+    fn finish(&mut self, open: bool, window: &mut Window) {
+        let choice = open.then(|| self.rows.get(self.chosen).map(|r| r.id.clone())).flatten();
+        if open && choice.is_none() {
+            return;
+        }
+        if let Some(answer) = self.answer.take() {
+            let _ = answer.send(choice);
+        }
+        window.remove_window();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.rows.len().saturating_sub(1);
+        self.chosen = match event.keystroke.key.as_str() {
+            "escape" => return self.finish(false, window),
+            "enter" | "return" => return self.finish(true, window),
+            "up" => self.chosen.saturating_sub(1),
+            "down" => (self.chosen + 1).min(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        cx.notify();
+    }
+}
+
+impl Render for OpenWithView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = color(self.model.read(cx).state.accent);
+        let mut list = div().flex().flex_col().gap(px(S1));
+        for (at, row) in self.rows.iter().enumerate() {
+            let here = at == self.chosen;
+            let badge = match &row.icon {
+                Some(path) => img(path.clone()).size(px(ICON_LARGE)).flex_none().into_any_element(),
+                None => icon(icons::WINDOW, ICON_LARGE, quiet()).into_any_element(),
+            };
+            list = list.child(
+                div()
+                    .id(("app", at))
+                    .h(px(ROW))
+                    .flex_none()
+                    .px(px(S3))
+                    .flex()
+                    .items_center()
+                    .gap(px(S3))
+                    .rounded(px(PANEL_ROW_RADIUS))
+                    .cursor_pointer()
+                    .text_size(px(BODY))
+                    .when(here, |r| r.bg(chosen(accent)))
+                    .when(!here, |r| r.hover(|r| r.bg(lit())))
+                    .child(badge)
+                    .child(div().truncate().child(row.name.clone()))
+                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                        view.chosen = at;
+                        // A second click opens, like Enter.
+                        if event.click_count() > 1 {
+                            return view.finish(true, window);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let ready = !self.rows.is_empty();
+        let empty = (!ready).then(|| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(quiet())
+                .child("No app can open this")
+        });
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(S4))
+            .p(px(S6))
+            .text_color(ink())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(S1))
+                    .child(
+                        div()
+                            .text_size(px(HEADLINE))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Open with"),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(LABEL))
+                            .text_color(quiet())
+                            .child(self.said.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("apps")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(empty)
+                    .when(ready, |b| b.child(list)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(S3))
+                    .child(
+                        button("cancel", "Cancel", None)
+                            .on_click(cx.listener(|view, _, window, _| view.finish(false, window))),
+                    )
+                    .child(
+                        button("open", "Open", ready.then_some(accent))
                             .on_click(cx.listener(|view, _, window, _| view.finish(true, window))),
                     ),
             )
@@ -578,5 +875,30 @@ mod tests {
         // A list that shrank under the choice.
         assert_eq!(step(9, 2, "x"), 1);
         assert_eq!(step(0, 0, "right"), 0);
+    }
+
+    #[test]
+    fn open_with_lists_every_choice_and_starts_on_the_last() {
+        let app = |id: &str, name: &str| apps::AppEntry {
+            id: format!("{id}.desktop"),
+            name: name.into(),
+            about: String::new(),
+            keywords: String::new(),
+            command: String::new(),
+            class: String::new(),
+            terminal: false,
+            icon: None,
+            mimes: Vec::new(),
+        };
+        let apps = [app("org.gnome.TextEditor", "Text Editor"), app("org.gnome.Text", "Text")];
+        let choices =
+            ["org.gnome.Text".to_string(), "org.gnome.TextEditor".into(), "a.b.vim".into()];
+        let (rows, at) = rows(&choices, Some("org.gnome.TextEditor"), &apps);
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Text", "Text Editor", "vim"], "an app not installed goes by its id");
+        assert_eq!((rows[2].id.as_str(), at), ("a.b.vim", 1));
+        // A last choice that is gone, or none, starts at the top.
+        assert_eq!(super::rows(&choices, Some("gone"), &apps).1, 0);
+        assert!(super::rows(&[], None, &apps).0.is_empty());
     }
 }

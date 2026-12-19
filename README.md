@@ -41,7 +41,7 @@ Some packages make it complete:
 |---|---|
 | `xwayland-satellite` | apps that only know X11 |
 | `xdg-desktop-portal`, `pipewire` | sharing the screen (Jelly is the portal's backend for it) |
-| `xdg-desktop-portal-gtk` | file dialogs |
+| `xdg-desktop-portal-gtk` | the portal's settings and other parts without a window (every dialog is Jelly's own) |
 | `polkit-kde-agent` | asking for your password when a program needs more rights |
 | `brightnessctl`, `wireplumber` | the brightness and volume keys |
 | `networkmanager`, `bluez` | the Wi-Fi and Bluetooth panels (`bluez-utils` only if the bar is not running) |
@@ -284,6 +284,11 @@ What each app needs, from apps Jelly starts:
 Jelly leaves `GTK_USE_PORTAL` and `GDK_DEBUG` alone if they are set
 already. Apps started some other way (a systemd unit, a terminal opened
 elsewhere) need them in their own environment.
+
+The portal's other dialogs are Jelly's too, on the same glass: "Open with"
+(which app opens a file, the last one chosen first), an app asking for the
+camera, the location or the like (Allow or Deny, in the portal's words), and
+an app asking for your name and picture (from your account, and `~/.face`).
 
 ## Settings
 
