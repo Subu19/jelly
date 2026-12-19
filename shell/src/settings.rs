@@ -39,6 +39,8 @@ enum Current {
 
 const LOOKS: &[&str] = &["liquid", "solid", "minimal"];
 const TONES: &[&str] = &["dark", "light"];
+/// What Caps Lock does, as `keyboard.caps` takes it.
+const CAPS: &[&str] = &["caps", "ctrl-esc", "ctrl", "esc"];
 const ACCELERATIONS: &[&str] = &["adaptive", "flat"];
 /// What closing the lid does, as `lid` takes it.
 pub const LIDS: &[&str] = &["suspend", "lock", "off", "nothing"];
@@ -138,6 +140,18 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Repeat after",
                 kind: number(150.0, 800.0, 50.0, true, " ms"),
                 get: |c| Current::Number(f64::from(c.keyboard.repeat_delay)),
+            },
+            Setting {
+                path: &["keyboard", "caps"],
+                label: "Caps Lock",
+                kind: Kind::Choice(CAPS),
+                get: |c| {
+                    use jelly_core::config::Caps;
+                    let at = [Caps::Caps, Caps::CtrlEsc, Caps::Ctrl, Caps::Esc]
+                        .iter()
+                        .position(|caps| *caps == c.keyboard.caps);
+                    Current::Text(CAPS[at.unwrap_or(0)].into())
+                },
             },
             Setting {
                 path: &["touchpad", "tap"],

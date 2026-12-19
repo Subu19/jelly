@@ -864,6 +864,9 @@ fn label_line(label: &str) -> Line {
     Line::Label(label.into())
 }
 
+/// What Caps Lock does, as people say it.
+const CAPS_CHOICES: &[&str] = &["Caps Lock", "Ctrl & Esc", "Ctrl", "Esc"];
+
 /// A choice of a setting under its words.
 fn choose(doc: &Doc, label: &'static str, words: &str, options: &[&str]) -> [Line; 2] {
     let options = options.iter().map(|o| o.to_string()).collect();
@@ -930,6 +933,8 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(label_line("Typing"));
             lines.extend(slider(doc, "Key repeat", "Key repeat · {}", ["Slow", "Fast"]));
             lines.extend(slider(doc, "Repeat after", "Repeat after · {}", ["Soon", "Late"]));
+            let (words, options) = ("Caps Lock · Esc when tapped, Ctrl when held", CAPS_CHOICES);
+            lines.extend(choose(doc, "Caps Lock", words, options));
             lines.extend(keyboards(doc, world.layouts));
             lines.push(label_line("Touchpad"));
             lines.push(switch(doc, "Tap to click", "Tap to click", "A light tap is a click"));
@@ -2051,7 +2056,7 @@ mod tests {
             displays: &Displays::default(),
         };
         let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
-        let found = search(all(), "tap");
+        let found = search(all(), "tap to");
         let keyboard = Line::Head { title: "Keyboard and mouse".into(), value: None, switch: None };
         assert_eq!(found[0], keyboard);
         assert!(

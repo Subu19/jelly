@@ -31,6 +31,19 @@ pub enum Tone {
     Light,
 }
 
+/// What the Caps Lock key does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Caps {
+    #[default]
+    Caps,
+    /// Ctrl while held, Esc when tapped alone, like keyd's
+    /// `overload(control, esc)`.
+    CtrlEsc,
+    Ctrl,
+    Esc,
+}
+
 /// How much the master in the middle moves to the music.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,6 +74,7 @@ pub struct Keyboard {
     pub repeat_rate: i32,
     /// Milliseconds until a held key repeats.
     pub repeat_delay: i32,
+    pub caps: Caps,
 }
 
 impl Default for Keyboard {
@@ -71,6 +85,7 @@ impl Default for Keyboard {
             options: String::new(),
             repeat_rate: 30,
             repeat_delay: 300,
+            caps: Caps::Caps,
         }
     }
 }

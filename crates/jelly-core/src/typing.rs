@@ -240,6 +240,16 @@ mod tests {
     }
 
     #[test]
+    fn caps_held_as_ctrl_is_a_shortcut() {
+        // The filter hears the key itself, Caps Lock, before it becomes Ctrl.
+        let mut t = Typing::default();
+        t.key(58, true, 0, true);
+        t.key(A, true, 10 * MS, true);
+        assert!(!t.quiet(20 * MS), "caps+a");
+        assert!(tap(&mut t, 30 * MS), "caps+click");
+    }
+
+    #[test]
     fn shortcuts_are_not_typing() {
         let mut t = Typing::default();
         t.key(CTRL, true, 0, true);

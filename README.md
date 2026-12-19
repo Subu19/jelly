@@ -328,6 +328,7 @@ variant = ""
 options = ""           # like "grp:alt_shift_toggle"
 repeat_rate = 30
 repeat_delay = 300
+caps = "caps"           # or "ctrl-esc": Ctrl held, Esc tapped; "ctrl"; "esc"
 
 [touchpad]
 tap = true
