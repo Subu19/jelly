@@ -60,7 +60,7 @@ Rules:
 
 ## 5. Shapes
 
-- Corners nest: the inner radius is the outer radius minus the gap (`theme::nested`). Window 26, sidebar 18, card 14, row highlight 10.
+- Corners nest: the inner radius is the outer radius minus the gap (`theme::nested`). Window 26, sidebar 18 (`SIDEBAR_RADIUS`), card 14 (`CARD_RADIUS`), bento tile 22 (`TILE_RADIUS`), row highlight 10 (`ROW_HIGHLIGHT_RADIUS`). App windows still get the compositor's `corners` (14 by default).
 - Buttons, switches, search fields and chips are capsules.
 - Icon tiles are rounded squares, 24 px in the sidebar and 32 to 44 px in hero rows.
 
@@ -70,8 +70,9 @@ Inter (the system sans) throughout.
 
 | Use | Size | Weight | Colour |
 |---|---|---|---|
-| Page title | 24 | semibold | ink |
-| Hero row | 16 | semibold | ink |
+| Big value | 38 or 64 (`DISPLAY`, `HUGE`) | medium, tabular | ink |
+| Page title | 26 (`TITLE`) | bold | ink |
+| Hero row | 16 (`HERO`) | semibold | ink |
 | Section heading | 13 | semibold | `#c4cdce` |
 | Row title, body | 14 | regular | ink `#ecf0ee` |
 | Explanation, caption | 12 | regular | quiet `#9aa6a8` |
@@ -82,8 +83,9 @@ Inter (the system sans) throughout.
 
 ## 7. Colour
 
-- **Accent** (the user's choice, orange by default) marks the one main thing: the chosen item, switches that are on, the primary button. Never more than one accent button in view.
-- **Meanings, never decoration:** red `#ff453a` for recording and danger, orange `#ff9f0a` for the microphone, blue `#0a84ff` for remote control, green for live levels.
+- **Accent** (the user's choice, amber `#f2a65a` by default) marks the one main thing: the chosen item, switches that are on, the primary button. Never more than one accent button in view.
+- **Meanings, never decoration:** red `#ff453a` for recording and danger, orange `#ff9f0a` for the microphone, blue `#0a84ff` for remote control, green `#34c759` for live levels (`theme::recording/microphone/remote/live`).
+- **Jelly's palette** (`theme::PALETTE`): amber `#f2a65a`, rose `#ef6f8a`, lilac `#a98bf0`, sky `#5aa9f2`, mint `#52c7b0`, leaf `#7cc46a`, honey `#e3bd4e`, slate `#8b96a3`. The accents to choose from, and the pages' colours.
 - **Sidebar icon tiles** carry each page's colour, and that's the only place colour is used for identity.
 - Never: gradients on UI, glow, neon, coloured text on coloured fills, emoji as icons, a border plus a fill on the same chip.
 
@@ -99,7 +101,47 @@ Inter (the system sans) throughout.
 - Esc cancels and Return does the main action.
 - Alerts are rare: if it's just information, it's a notification, not an alert.
 
-## 10. Checklist for a new surface
+## 10. Tone
+
+`tone = "dark" | "light"` in the config (default dark; Settings › Appearance › Tone). The compositor reads it and tells the shell in its state, so glass and words always flip together; an older compositor that does not say means dark.
+
+- **Dark:** as above. Ink `#ecf0ee`, quiet `#bac7c8`, cards `#202329` at 92%, window frost `#0f1113` at 50%.
+- **Light:** light glass (no darkening, a pale tint, the face kept bright enough that dark words read at 4.5 : 1 or more), ink `#1b1e24`, quiet `#4f5560`, cards white at 82%, window frost `#f6f7fa` at 72%, fills and rules dark-on-light. Solid and Minimal draw a light fill.
+- The lock screen stays dark in both: its clock sits on the darkened wallpaper.
+- In the shell, colours are functions in `theme.rs` (`ink()`, `quiet()`, `well()`, `card_fill()`…) that read the tone when called. Call them while drawing; never keep what they return.
+- Words on the accent or on a white knob or pill are always dark (`theme::on_accent()`).
+
+## 11. Components
+
+The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALLERY` shows them all (pictures: `pictures_of_the_parts` in the session tests). Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.
+
+| Part | Use for |
+|---|---|
+| `card()` | content: words and rows. Near solid, no border |
+| `list(rows)` | a card of rows with hairlines between them |
+| `section(title)` | a part of a page: small heading, then one card as its child |
+| `page_title(text)` | the page's title |
+| `row(id, title)` `.explain .icon .end .opens .tall .on_click .focused` | one setting: title, one line of explanation, one control at the end; 52 px, 64 with a slider |
+| `hero_row(icon, colour, name, state, control)` | the first row of a page about one thing |
+| `tile(id, icon, colour)` `.corner .value .title .caption .on_click` | a bento tile on an overview |
+| `icon_tile(icon, colour, size)` | a page's colour: white glyph on a rounded square |
+| `sidebar()`, `sidebar_item(id, icon, colour, label, chosen)` | a Settings-style sidebar and its pages; the chosen one rides a raised pill |
+| `search_field(id, text, placeholder, focused)` | showing what is typed to find (the view owns the typing) |
+| `switch(id, on)` `.on_toggle .name .focused` | on or off; the knob stretches as it slides |
+| `slider(id, value)` `.on_change .colour .name .focused` | an amount; the bead turns to squashed glass while dragged |
+| `choice(id, options, chosen)` `.on_change .focused` | one of a few side by side; the pill flows across |
+| `tabs(id, [(icon, name)], chosen)` | a window's few main places, as a tab bar |
+| `button(id, label)` | a plain action (Cancel) |
+| `primary_button(id, label)` | the one main action in view |
+| `round_button(id, icon, name)` | an action shown as an icon; squashes when pressed |
+| `big_value(text, unit, size)` | the number a card is about, tabular |
+| `dial(id, value, caption)` `.on_change .size` | an amount as a 270° arc (volume) |
+| `meter(levels, colour, height)` | a live level, as bars |
+| `glass(el)` | the shell's imitation of glass on a control: lit rim, soft inner light |
+
+Window roots set `.font_family(theme::font())`: Inter where installed, else a sans with real weights.
+
+## 12. Checklist for a new surface
 
 - Is it glass because it floats, or solid because it holds content?
 - Does it grow out of the island?

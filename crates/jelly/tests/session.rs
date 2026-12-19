@@ -2134,6 +2134,140 @@ fn pictures_of_the_island() {
     }
 }
 
+/// Pictures of every part in the shell's `ui`, and of the screens that use
+/// them, in both tones over a busy wallpaper, for a person to look at:
+/// saved to `/tmp/jelly-parts/`. The shell shows its parts through
+/// `JELLY_TEST_GALLERY`:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_the_parts -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_the_parts() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-parts");
+    std::fs::create_dir_all(&out).unwrap();
+    // Soft colour with hard stripes across it: bright, dark and both at once.
+    let wall = std::env::temp_dir().join(format!("jelly-parts-{}.png", std::process::id()));
+    let paint = |x: u32, y: u32| {
+        let (fx, fy) = (x as f32 / 1600.0, y as f32 / 900.0);
+        let base = [60.0 + 160.0 * fx, 90.0 + 120.0 * fy, 200.0 - 120.0 * fx * fy];
+        let stripe = ((x + 2 * y) / 70) % 5;
+        let lift = [0.55, 1.0, 1.35, 0.8, 1.6][stripe as usize];
+        image::Rgb(base.map(|v| (v * lift).clamp(0.0, 255.0) as u8))
+    };
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    for tone in ["dark", "light"] {
+        let conf = std::env::temp_dir().join(format!("jelly-parts-bus-{}", std::process::id()));
+        std::fs::write(&conf, BUS).unwrap();
+        let mut bus = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", conf.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok();
+        let address = bus.as_mut().and_then(|bus| {
+            let mut line = String::new();
+            BufReader::new(bus.stdout.take()?).read_line(&mut line).ok()?;
+            Some(line.trim().to_string())
+        });
+        let address = address.unwrap_or_else(|| "unix:path=/nonexistent".into());
+        let xdg = std::env::temp_dir().join(format!("jelly-parts-xdg-{}", std::process::id()));
+        std::fs::create_dir_all(&xdg).unwrap();
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", address.as_str()),
+            ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+            ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+            ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+            ("JELLY_TEST_GALLERY", "1"),
+        ];
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        let shoot = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(700));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
+        let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
+        let started = Instant::now();
+        while !has(&mut s, "jelly-gallery") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no gallery\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        shoot(&mut s, "gallery");
+        // Used by the pointer: the switch turned off, Minimal chosen, the
+        // slider dragged low and the dial pressed at its left (17 %).
+        let click = |s: &mut Session, x: i32, y: i32| {
+            s.pointer(x, y);
+            std::thread::sleep(Duration::from_millis(100));
+            s.button(LEFT, true);
+            std::thread::sleep(Duration::from_millis(100));
+            s.button(LEFT, false);
+            std::thread::sleep(Duration::from_millis(150));
+        };
+        click(&mut s, 283, 153);
+        click(&mut s, 307, 320);
+        s.pointer(238, 233);
+        std::thread::sleep(Duration::from_millis(100));
+        s.button(LEFT, true);
+        for x in (160..238).rev().step_by(13) {
+            std::thread::sleep(Duration::from_millis(50));
+            s.pointer(x, 236);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        shoot(&mut s, "gallery-dragging");
+        s.button(LEFT, false);
+        click(&mut s, 951, 647);
+        s.pointer(1500, 860);
+        shoot(&mut s, "gallery-used");
+        // Changed while it runs: the glass and the words flip together.
+        let other = if tone == "dark" { "light" } else { "dark" };
+        std::fs::write(s.dir.join("config.toml"), config.replace(tone, other)).unwrap();
+        shoot(&mut s, "gallery-flipped");
+        let solid = config.replace("liquid", "solid");
+        std::fs::write(s.dir.join("config.toml"), &solid).unwrap();
+        shoot(&mut s, "gallery-solid");
+        std::fs::write(s.dir.join("config.toml"), &config).unwrap();
+        s.act("close");
+        let started = Instant::now();
+        while !has(&mut s, "jelly-settings") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Settings\n{}", s.log());
+            s.act("settings");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        shoot(&mut s, "settings-0");
+        for page in 1..4 {
+            s.press("down");
+            shoot(&mut s, &format!("settings-{page}"));
+        }
+        s.act("close");
+        for panel in ["wifi", "power", "sound", "launcher"] {
+            s.act(panel);
+            shoot(&mut s, panel);
+            s.press("escape");
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        s.act("files");
+        let started = Instant::now();
+        while !has(&mut s, "jelly-files") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        shoot(&mut s, "files");
+        s.act("close");
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(s);
+        if let Some(mut bus) = bus {
+            let _ = bus.kill();
+            let _ = bus.wait();
+        }
+    }
+}
+
 // Lock and idle
 
 #[test]
