@@ -1,0 +1,58 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Files, light</title><link rel="stylesheet" href="jelly.css">
+<style>
+.nav{display:flex;align-items:center;gap:11px;height:38px;padding:0 12px;border-radius:12px;font-size:14px;font-weight:500;color:inherit;text-decoration:none}
+.sec{font-size:12px;font-weight:600;margin:18px 12px 6px;opacity:.5}
+.grp{font-size:20px;font-weight:700;letter-spacing:-.01em;margin:22px 0 12px;display:flex;align-items:baseline;gap:10px}
+.item{width:132px;display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px;border-radius:18px;border:0;background:none;font:inherit;color:inherit}
+.folder{width:96px;height:74px;position:relative}
+.folder::before{content:'';position:absolute;left:0;top:0;width:40px;height:16px;border-radius:7px 7px 0 0;background:var(--c);filter:brightness(.85)}
+.folder::after{content:'';position:absolute;left:0;right:0;top:9px;bottom:0;border-radius:13px;background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 45%),var(--c);box-shadow:inset 0 1.5px 0 rgba(255,255,255,.6),0 6px 14px rgba(40,60,120,.18)}
+.doc{width:62px;height:78px;border-radius:12px;background:#fff;box-shadow:0 6px 14px rgba(40,60,120,.14),inset 0 0 0 1px rgba(0,0,0,.05);display:flex;align-items:flex-end;justify-content:center;padding-bottom:10px;box-sizing:border-box;font-size:11px;font-weight:700;color:#fff}
+.nm{font-size:14px;font-weight:500;text-align:center}.ct{font-size:12px;color:#3f7fc6;margin-top:-6px}
+</style></head>
+<body class="light">
+<div style="width:1280px;height:860px;position:relative;overflow:hidden;background:radial-gradient(ellipse at 15% 20%,#a8c6e6 0,transparent 45%),radial-gradient(ellipse at 20% 80%,#5e7d52 0,transparent 45%),radial-gradient(ellipse at 85% 25%,#dfe7f0 0,transparent 45%),radial-gradient(ellipse at 80% 85%,#8fb0c9 0,transparent 45%),#b7c8d4">
+ <div class="glass" style="position:absolute;top:10px;left:560px;width:160px;height:36px;border-radius:18px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px"><span class="tab">15:30</span></div>
+ <div class="frost" style="position:absolute;top:64px;left:70px;width:1140px;height:770px;border-radius:30px;box-shadow:0 40px 90px rgba(20,30,50,.28),inset 0 1.5px 0 rgba(255,255,255,.8),inset 0 0 0 1px rgba(255,255,255,.45);display:flex">
+  <nav aria-label="Places" class="glass" style="margin:12px;width:232px;border-radius:20px;padding:10px;box-sizing:border-box">
+   <div class="sec">Favourites</div>
+   <a href="#" class="nav glass" style="background:rgba(255,255,255,.78)"><svg class="icon" viewBox="0 0 24 24" style="color:#3f7fc6"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Downloads</a>
+   <a href="#" class="nav"><svg class="icon q" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9H3z"/></svg>Home</a>
+   <a href="#" class="nav"><svg class="icon q" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>Documents</a>
+   <a href="#" class="nav"><svg class="icon q" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 15l5-5 4 4 3-3 4 4"/></svg>Pictures</a>
+   <div class="sec">Places</div>
+   <a href="#" class="nav"><svg class="icon q" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7v5l3 2"/></svg>Recent</a>
+   <a href="#" class="nav"><svg class="icon q" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Trash</a>
+   <div class="sec">Devices</div>
+   <a href="#" class="nav" style="justify-content:space-between"><span style="display:flex;gap:11px;align-items:center"><svg class="icon q" viewBox="0 0 24 24"><path d="M3 8h18v8H3zM7 12h.01"/></svg>Data</span><span class="q" style="font-size:12px">412 GB free</span></a>
+   <a href="#" class="nav" style="justify-content:space-between"><span style="display:flex;gap:11px;align-items:center"><svg class="icon q" viewBox="0 0 24 24"><path d="M8 3h8v6H8zM6 9h12v12H6z"/></svg>USB stick</span><button class="round" aria-label="Eject" style="width:26px;height:26px;background:rgba(0,0,0,.06)"><svg class="icon" style="width:14px" viewBox="0 0 24 24"><path d="M12 6l7 8H5zM5 18h14"/></svg></button></a>
+  </nav>
+  <main style="flex:1;padding:22px 30px 22px 18px;box-sizing:border-box;min-width:0">
+   <div style="display:flex;align-items:center;gap:14px">
+    <div class="glass" style="display:flex;border-radius:20px;height:40px;align-items:center;padding:0 4px"><button class="round" aria-label="Back" style="background:none;width:36px;height:36px"><svg class="icon" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button><span style="width:1px;height:18px;background:rgba(0,0,0,.12)"></span><button class="round q" aria-label="Forward" style="background:none;width:36px;height:36px"><svg class="icon" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></div>
+    <h1 style="margin:0;font-size:24px;font-weight:700;flex:1">Downloads</h1>
+    <label class="glass" style="display:flex;align-items:center;gap:8px;height:40px;border-radius:20px;padding:0 14px;width:220px;box-sizing:border-box"><svg class="icon q" style="width:16px" viewBox="0 0 24 24"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4"/></svg><input aria-label="Search in Downloads" placeholder="Search" style="border:0;background:none;outline:0;font:inherit;font-size:14px;width:150px"></label>
+    <div class="glass" style="display:flex;gap:2px;padding:4px;border-radius:20px"><button class="round" aria-label="Icons" style="width:32px;height:32px;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.12)"><svg class="icon" style="width:16px" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></button><button class="round q" aria-label="List" style="width:32px;height:32px;background:none"><svg class="icon" style="width:16px" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button></div>
+   </div>
+   <div class="grp">Today <span class="q" style="font-size:13px;font-weight:500">3 items</span></div>
+   <div style="display:flex;gap:10px">
+    <button class="item glass" style="background:rgba(255,255,255,.55)"><div class="folder" style="--c:#7fa6f0"></div><div class="nm">geist-font</div><div class="ct">6 items</div></button>
+    <button class="item"><div class="folder" style="--c:#7fa6f0"></div><div class="nm">PulseBoard</div><div class="ct">12 items</div></button>
+    <button class="item"><div class="doc" style="background:linear-gradient(180deg,#fff 55%,var(--rose) 55%)">PDF</div><div class="nm">Invoice-0412.pdf</div><div class="ct" style="color:inherit;opacity:.5">218 KB</div></button>
+   </div>
+   <div class="grp">Yesterday <span class="q" style="font-size:13px;font-weight:500">4 items</span></div>
+   <div style="display:flex;gap:10px">
+    <button class="item"><div class="folder" style="--c:#a98bf0"></div><div class="nm">Wallpapers</div><div class="ct">24 items</div></button>
+    <button class="item"><div class="doc" style="background:url() ,linear-gradient(160deg,#bcd6ef,#6e8f6a)"></div><div class="nm">lake.jpg</div><div class="ct" style="color:inherit;opacity:.5">3.1 MB</div></button>
+    <button class="item"><div class="doc" style="background:linear-gradient(180deg,#fff 55%,var(--leaf) 55%)">XLSX</div><div class="nm">budget.xlsx</div><div class="ct" style="color:inherit;opacity:.5">44 KB</div></button>
+    <button class="item"><div class="doc" style="background:linear-gradient(180deg,#fff 55%,var(--slate) 55%)">ZIP</div><div class="nm">jelly-0.9.zip</div><div class="ct" style="color:inherit;opacity:.5">12 MB</div></button>
+   </div>
+   <div class="grp">Earlier this week <span class="q" style="font-size:13px;font-weight:500">2 items</span></div>
+   <div style="display:flex;gap:10px">
+    <button class="item"><div class="folder" style="--c:#52c7b0"></div><div class="nm">Receipts</div><div class="ct">48 items</div></button>
+    <button class="item"><div class="doc" style="background:linear-gradient(180deg,#fff 55%,var(--sky) 55%)">TXT</div><div class="nm">notes.txt</div><div class="ct" style="color:inherit;opacity:.5">2 KB</div></button>
+   </div>
+  </main>
+ </div>
+</div>
+</body></html>

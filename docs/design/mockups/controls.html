@@ -1,0 +1,62 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Jelly glass controls</title><link rel="stylesheet" href="jelly.css">
+<style>
+.half{flex:1;padding:40px 32px;box-sizing:border-box;display:flex;flex-direction:column;gap:26px}
+.row{display:flex;align-items:center;gap:22px}
+.cap{font-size:12px;opacity:.55;width:64px;flex:none}
+.state{font-size:11px;opacity:.5;text-align:center;margin-top:8px}
+.track{width:200px;height:8px;border-radius:4px;position:relative}
+.bead{position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:999px}
+.seg{display:flex;padding:4px;border-radius:20px;position:relative;font-size:13px;font-weight:500}
+.seg span{padding:8px 16px;position:relative;z-index:1}
+h2{margin:0;font-size:22px;font-weight:700}
+</style></head>
+<body>
+<div style="width:1280px;height:760px;display:flex">
+ <div class="half light" style="background:radial-gradient(ellipse at 20% 20%,#bcd6ef 0,transparent 50%),radial-gradient(ellipse at 80% 90%,#9db88f 0,transparent 50%),#d5dee6">
+  <h2>Light</h2>
+  <div class="row"><span class="cap">Switch</span>
+   <div><button class="sw" aria-label="Off"><i></i></button><div class="state">off</div></div>
+   <div><button class="sw on" aria-label="Sliding" style="background:linear-gradient(90deg,var(--amber),rgba(120,130,150,.28))"><i class="glass" style="left:5px;width:38px;height:22px;top:3px;background:rgba(255,255,255,.55)"></i></button><div class="state">sliding: the drop stretches</div></div>
+   <div><button class="sw on" aria-label="On"><i></i></button><div class="state">on</div></div>
+  </div>
+  <div class="row"><span class="cap">Slider</span>
+   <div><div class="track" style="background:rgba(120,130,150,.25)"><div style="width:60%;height:100%;border-radius:4px;background:var(--amber)"></div><div class="bead" style="left:60%;width:22px;height:22px;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.2)"></div></div><div class="state">at rest</div></div>
+   <div><div class="track" style="background:rgba(120,130,150,.25)"><div style="width:60%;height:100%;border-radius:4px;background:var(--amber)"></div><div class="bead glass" style="left:60%;width:40px;height:26px;background:rgba(255,255,255,.4)"></div></div><div class="state">dragging: a glass bead, squished</div></div>
+  </div>
+  <div class="row"><span class="cap">Choice</span>
+   <div><div class="seg glass"><div class="glass" style="position:absolute;left:4px;top:4px;width:84px;bottom:4px;border-radius:16px;background:#fff"></div><span>Liquid</span><span style="opacity:.55">Solid</span><span style="opacity:.55">Minimal</span></div><div class="state">chosen</div></div>
+   <div><div class="seg glass"><div class="glass" style="position:absolute;left:40px;top:6px;width:110px;bottom:6px;border-radius:14px;background:rgba(255,255,255,.6)"></div><span>Liquid</span><span>Solid</span><span style="opacity:.55">Minimal</span></div><div class="state">moving: the pill flows across</div></div>
+  </div>
+  <div class="row"><span class="cap">Buttons</span>
+   <div><button class="round glass" aria-label="Add"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><div class="state">round</div></div>
+   <div><button class="glass" style="height:40px;padding:0 18px;border:0;border-radius:20px;font:inherit;font-size:14px;font-weight:600">Cancel</button><div class="state">plain</div></div>
+   <div><button style="height:40px;padding:0 20px;border:0;border-radius:20px;font:inherit;font-size:14px;font-weight:600;background:var(--amber);color:#2a1a0e;box-shadow:inset 0 1.5px 0 rgba(255,255,255,.5),0 6px 16px rgba(242,166,90,.4)">Connect</button><div class="state">the one main action</div></div>
+   <div><button class="round" aria-label="Pressed" style="width:46px;height:34px;border-radius:17px;background:rgba(255,255,255,.7);box-shadow:inset 0 2px 4px rgba(0,0,0,.08)"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><div class="state">pressed: squished</div></div>
+  </div>
+ </div>
+ <div class="half dark" style="background:radial-gradient(ellipse at 30% 30%,#a0582a 0,transparent 45%),radial-gradient(ellipse at 80% 80%,#5a2f1d 0,transparent 50%),#24160f">
+  <h2>Dark</h2>
+  <div class="row"><span class="cap">Switch</span>
+   <div><button class="sw" aria-label="Off" style="background:rgba(255,255,255,.15)"><i></i></button><div class="state">off</div></div>
+   <div><button class="sw on" aria-label="Sliding" style="background:linear-gradient(90deg,var(--amber),rgba(255,255,255,.15))"><i class="glass" style="left:5px;width:38px;height:22px;top:3px;background:rgba(255,255,255,.35)"></i></button><div class="state">sliding</div></div>
+   <div><button class="sw on" aria-label="On"><i></i></button><div class="state">on</div></div>
+  </div>
+  <div class="row"><span class="cap">Slider</span>
+   <div><div class="track" style="background:rgba(255,255,255,.12)"><div style="width:60%;height:100%;border-radius:4px;background:var(--amber)"></div><div class="bead" style="left:60%;width:22px;height:22px;background:#fff"></div></div><div class="state">at rest</div></div>
+   <div><div class="track" style="background:rgba(255,255,255,.12)"><div style="width:60%;height:100%;border-radius:4px;background:var(--amber)"></div><div class="bead glass" style="left:60%;width:40px;height:26px"></div></div><div class="state">dragging</div></div>
+  </div>
+  <div class="row"><span class="cap">Choice</span>
+   <div><div class="seg glass"><div style="position:absolute;left:4px;top:4px;width:84px;bottom:4px;border-radius:16px;background:#fff"></div><span style="color:#2a1a12">Liquid</span><span style="opacity:.6">Solid</span><span style="opacity:.6">Minimal</span></div><div class="state">chosen</div></div>
+   <div><div class="seg glass"><div class="glass" style="position:absolute;left:40px;top:6px;width:110px;bottom:6px;border-radius:14px;background:rgba(255,255,255,.25)"></div><span>Liquid</span><span>Solid</span><span style="opacity:.6">Minimal</span></div><div class="state">moving</div></div>
+  </div>
+  <div class="row"><span class="cap">Buttons</span>
+   <div><button class="round glass" aria-label="Add" style="color:#fff"><svg class="icon" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button><div class="state">round</div></div>
+   <div><button class="glass" style="height:40px;padding:0 18px;border:0;border-radius:20px;font:inherit;font-size:14px;font-weight:600;color:#fff">Cancel</button><div class="state">plain</div></div>
+   <div><button style="height:40px;padding:0 20px;border:0;border-radius:20px;font:inherit;font-size:14px;font-weight:600;background:var(--amber);color:#2a1a0e;box-shadow:inset 0 1.5px 0 rgba(255,255,255,.5),0 6px 16px rgba(242,166,90,.35)">Connect</button><div class="state">main action</div></div>
+  </div>
+  <div class="row"><span class="cap">Tab bar</span>
+   <div class="glass" style="display:flex;gap:6px;padding:6px;border-radius:28px;color:#fff"><button class="round" aria-label="Home" style="width:44px;height:44px;background:rgba(255,255,255,.9);color:#2a1a12"><svg class="icon" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9H3z"/></svg></button><button class="round" aria-label="Recent" style="width:44px;height:44px;background:none"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7v5l3 2"/></svg></button><button class="round" aria-label="Saved" style="width:44px;height:44px;background:none"><svg class="icon" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg></button></div>
+  </div>
+ </div>
+</div>
+</body></html>
