@@ -86,7 +86,8 @@ impl Screenshot {
         (FAILED, HashMap::new())
     }
 
-    #[zbus(property)]
+    // The portal spec spells it in lower case; zbus would say `Version`.
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         2
     }
@@ -177,7 +178,8 @@ impl ShareSession {
     #[zbus(signal)]
     async fn closed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 
-    #[zbus(property)]
+    // The portal spec spells it in lower case; zbus would say `Version`.
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         1
     }
@@ -452,7 +454,8 @@ impl ScreenCast {
         HIDDEN | EMBEDDED
     }
 
-    #[zbus(property)]
+    // The portal spec spells it in lower case; zbus would say `Version`.
+    #[zbus(property, name = "version")]
     fn version(&self) -> u32 {
         5
     }
