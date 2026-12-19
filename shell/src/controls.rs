@@ -1512,7 +1512,7 @@ impl ControlView {
                     .top(px(11.0))
                     .h(px(6.0))
                     .rounded_full()
-                    .bg(gpui::white().opacity(0.16))
+                    .bg(well())
                     .child(div().h_full().w(gpui::relative(level)).rounded_full().bg(accent));
                 let bar = div()
                     .id(("slider", at))
@@ -1771,7 +1771,7 @@ impl ControlView {
                         .bg(match picture {
                             // Ours is drawn by Jelly: its colours, roughly.
                             None => accent.opacity(0.35),
-                            Some(_) => gpui::white().opacity(0.08),
+                            Some(_) => well(),
                         })
                         .when_some(thumb, |tile, thumb| {
                             tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
@@ -1829,12 +1829,8 @@ impl ControlView {
                 let frame =
                     carry.map_or_else(|| displays::frame(&tiles, width, ARRANGE_H), |c| c.frame);
                 let bounds = self.canvas.clone();
-                let mut area = div()
-                    .relative()
-                    .h(px(ARRANGE_H))
-                    .rounded(px(CARD_RADIUS))
-                    .bg(gpui::white().opacity(0.04))
-                    .child(
+                let mut area =
+                    div().relative().h(px(ARRANGE_H)).rounded(px(CARD_RADIUS)).bg(pane()).child(
                         canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {})
                             .absolute()
                             .size_full(),
@@ -1857,11 +1853,7 @@ impl ControlView {
                             .h(px((h - 4.0).max(8.0)))
                             .rounded(px(nested(CARD_RADIUS, 4.0)))
                             // Frosted glass, the chosen one in the accent.
-                            .bg(if here {
-                                accent.opacity(0.32)
-                            } else {
-                                gpui::white().opacity(0.14)
-                            })
+                            .bg(if here { accent.opacity(0.32) } else { well() })
                             .border_1()
                             .border_color(if here { accent } else { gpui::white().opacity(0.3) })
                             .when(!tile.on, |t| t.opacity(0.45))
@@ -2278,11 +2270,11 @@ fn bars(n: u8, lock: bool) -> impl IntoElement {
     let mut row = div().flex().items_end().gap(px(2.0)).h(px(12.0));
     for (i, h) in [4.0, 7.0, 10.0, 12.0].into_iter().enumerate() {
         row = row.child(
-            div()
-                .w(px(3.0))
-                .h(px(h))
-                .rounded(px(1.0))
-                .bg(gpui::white().opacity(if (i as u8) < n { 1.0 } else { 0.3 })),
+            div().w(px(3.0)).h(px(h)).rounded(px(1.0)).bg(ink().opacity(if (i as u8) < n {
+                1.0
+            } else {
+                0.3
+            })),
         );
     }
     div()
@@ -2328,6 +2320,7 @@ impl Render for ControlView {
         .absolute()
         .size_0();
         let root = div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {

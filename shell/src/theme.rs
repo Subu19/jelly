@@ -11,11 +11,19 @@
 //! - Something free-standing is a [`CARD_RADIUS`] or, if it is a control (a button,
 //!   switch, field, slider or choice), a capsule.
 //! - Words on glass are never thin, and never fainter than [`quiet`].
+//! - Colours follow the [`tone`]: call the functions while drawing, never
+//!   keep what they return.
 //! - The keys' place is one ring, [`focus_ring`]; what is chosen is one
 //!   tint, [`chosen`]; under the pointer and pressed are [`lit`] and
 //!   [`pressed`].
 
-use gpui::{Div, FontFeatures, Hsla, IntoElement, Rgba, Styled, px, rgb, svg};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, AtomicU32, Ordering},
+};
+
+use gpui::{App, Div, FontFeatures, Hsla, IntoElement, Rgba, SharedString, Styled, px, rgb, svg};
+pub use jelly_core::config::Tone;
 pub use jelly_core::theme::{CENTRE_SIZE, PANEL_RADIUS, PILL_HEIGHT, nested};
 
 /// Between the top of the screen and the island.
@@ -44,16 +52,28 @@ pub const ROW_RADIUS: f32 = nested(PANE_RADIUS, LIST_INSET);
 pub const PANEL_INSET: f32 = S3;
 /// A row, or its highlight, in a panel of the island.
 pub const PANEL_ROW_RADIUS: f32 = nested(PANEL_RADIUS, PANEL_INSET);
-/// Something free-standing: a picture, the monitors' canvas, a question.
-pub const CARD_RADIUS: f32 = 12.0;
+/// Something free-standing: a card of rows, a picture, the monitors'
+/// canvas, a question.
+pub const CARD_RADIUS: f32 = 14.0;
+/// The new design's nest: a Settings-style sidebar, a bento tile, and a
+/// row's highlight inside a card.
+pub const SIDEBAR_RADIUS: f32 = 18.0;
+pub const TILE_RADIUS: f32 = 22.0;
+pub const ROW_HIGHLIGHT_RADIUS: f32 = nested(CARD_RADIUS, S1);
 
-/// The type scale. Body is what rows say.
+/// The type scale. Body is what rows say. Big numbers ([`DISPLAY`],
+/// [`HUGE`]) are always [`tabular`].
+pub const HUGE: f32 = 64.0;
 pub const DISPLAY: f32 = 38.0;
+/// A page's title.
 pub const TITLE: f32 = 26.0;
 /// What is typed into a search.
 pub const LARGE: f32 = 20.0;
+/// A hero row's name, a dialog's title.
+pub const HERO: f32 = 16.0;
 pub const HEADLINE: f32 = 15.0;
 pub const BODY: f32 = 14.0;
+/// A section heading, a control's words.
 pub const LABEL: f32 = 13.0;
 pub const CAPTION: f32 = 12.0;
 
@@ -62,14 +82,48 @@ pub const ICON_SMALL: f32 = 16.0;
 pub const ICON: f32 = 18.0;
 pub const ICON_LARGE: f32 = 20.0;
 
-/// Words: the main ones.
-pub fn ink() -> Hsla {
-    rgb(0xecf0ee).into()
+/// Dark or light: every colour below follows it. Set from the compositor's
+/// state (see `Model::hear`), which reads `tone` from the config; a window
+/// drawn before then is dark.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+/// The user's accent, as `[r, g, b]` in one number, for the components.
+static ACCENT: AtomicU32 = AtomicU32::new(0xf2a65a);
+
+/// Changes the tone and the accent; true if either changed, and the windows
+/// need drawing again.
+pub fn set_tone(tone: Tone, [r, g, b]: [u8; 3]) -> bool {
+    let light = LIGHT.swap(tone == Tone::Light, Ordering::Relaxed) != (tone == Tone::Light);
+    let rgb = u32::from_be_bytes([0, r, g, b]);
+    light | (ACCENT.swap(rgb, Ordering::Relaxed) != rgb)
 }
 
-/// Words that say more about something: 3 : 1 on the brightest glass.
+pub fn tone() -> Tone {
+    if LIGHT.load(Ordering::Relaxed) { Tone::Light } else { Tone::Dark }
+}
+
+/// The user's accent: the chosen thing, a switch that is on, the main action.
+pub fn accent() -> Hsla {
+    let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
+    color([r, g, b])
+}
+
+/// `dark` or `light`, by the tone now.
+fn by_tone(dark: Hsla, light: Hsla) -> Hsla {
+    match tone() {
+        Tone::Dark => dark,
+        Tone::Light => light,
+    }
+}
+
+/// Words: the main ones.
+pub fn ink() -> Hsla {
+    by_tone(rgb(0xecf0ee).into(), rgb(0x1b1e24).into())
+}
+
+/// Words that say more about something: 3 : 1 on the brightest glass, and
+/// 4.5 : 1 on a light card.
 pub fn quiet() -> Hsla {
-    rgb(0xbac7c8).into()
+    by_tone(rgb(0xbac7c8).into(), rgb(0x4f5560).into())
 }
 
 /// What cannot be used now.
@@ -81,11 +135,11 @@ pub fn disabled() -> Hsla {
 /// the whole shell answers the same way. The shape is always the control's
 /// own.
 pub fn lit() -> Hsla {
-    gpui::white().opacity(0.1)
+    by_tone(gpui::white().opacity(0.1), gpui::black().opacity(0.06))
 }
 
 pub fn pressed() -> Hsla {
-    gpui::white().opacity(0.18)
+    by_tone(gpui::white().opacity(0.18), gpui::black().opacity(0.11))
 }
 
 /// What is chosen in a list, or open.
@@ -95,17 +149,22 @@ pub fn chosen(accent: Hsla) -> Hsla {
 
 /// The fill of a field, a track or a resting button.
 pub fn well() -> Hsla {
-    gpui::white().opacity(0.1)
+    by_tone(gpui::white().opacity(0.1), Hsla::from(rgb(0x788296)).opacity(0.2))
 }
 
 /// A sidebar or card on a window's glass.
 pub fn pane() -> Hsla {
-    gpui::white().opacity(0.06)
+    by_tone(gpui::white().opacity(0.06), gpui::white().opacity(0.55))
 }
 
-/// The line between groups.
+/// Where words are: a content card, near solid (design.md, "Solid content").
+pub fn card_fill() -> Hsla {
+    by_tone(Hsla::from(rgb(0x202329)).opacity(0.92), gpui::white().opacity(0.82))
+}
+
+/// The line between groups, and between the rows of a card.
 pub fn rule() -> Hsla {
-    gpui::white().opacity(0.12)
+    by_tone(gpui::white().opacity(0.08), gpui::black().opacity(0.07))
 }
 
 /// Where the keys are: one ring, the same everywhere.
@@ -113,27 +172,86 @@ pub fn focus_ring(el: Div, on: bool, accent: Hsla) -> Div {
     el.border_2().border_color(if on { accent.opacity(0.9) } else { gpui::transparent_black() })
 }
 
-/// Smoke over a window's glass, so words read on any wallpaper.
+/// The frost over a window's glass, so words read on any wallpaper: smoke
+/// in the dark, mist in the light.
 pub fn smoke() -> Hsla {
-    Hsla::from(rgb(0x0f1113)).opacity(0.5)
+    by_tone(Hsla::from(rgb(0x0f1113)).opacity(0.5), Hsla::from(rgb(0xf6f7fa)).opacity(0.72))
 }
 
 pub fn faint() -> Hsla {
     ink().opacity(0.16)
 }
 
+/// Danger, in words: red text, never a red fill.
 pub fn alarm() -> Hsla {
-    rgb(0xff5d6c).into()
+    by_tone(rgb(0xff5d6c).into(), rgb(0xd92d3f).into())
+}
+
+/// The accent as words: as it is on dark, deeper on light so it still
+/// reads at 4.5 : 1.
+pub fn accent_text(accent: Hsla) -> Hsla {
+    by_tone(accent, Hsla { l: accent.l * 0.62, ..accent })
+}
+
+/// Words on a fill that stays dark in both tones (the screenshot tool's
+/// labels over the frozen screen).
+pub fn on_dark() -> Hsla {
+    rgb(0xecf0ee).into()
+}
+
+/// Words that sit on the accent, or on any light fill: always dark.
+pub fn on_accent() -> Hsla {
+    rgb(0x2a1a0e).into()
 }
 
 /// The island's activities, one colour each, as on a phone: the screen is
-/// seen, and another computer has the keys.
+/// seen, the microphone is on, another computer has the keys, and a level
+/// that is live. Meanings only, never decoration.
 pub fn recording() -> Hsla {
     rgb(0xff453a).into()
 }
 
+pub fn microphone() -> Hsla {
+    rgb(0xff9f0a).into()
+}
+
 pub fn remote() -> Hsla {
     rgb(0x0a84ff).into()
+}
+
+pub fn live() -> Hsla {
+    rgb(0x34c759).into()
+}
+
+/// Jelly's own palette: each page's colour in the sidebar and on tiles,
+/// the one place colour means "which", and the accents to choose from.
+/// Amber is the default accent.
+pub const AMBER: [u8; 3] = [0xf2, 0xa6, 0x5a];
+pub const ROSE: [u8; 3] = [0xef, 0x6f, 0x8a];
+pub const LILAC: [u8; 3] = [0xa9, 0x8b, 0xf0];
+pub const SKY: [u8; 3] = [0x5a, 0xa9, 0xf2];
+pub const MINT: [u8; 3] = [0x52, 0xc7, 0xb0];
+pub const LEAF: [u8; 3] = [0x7c, 0xc4, 0x6a];
+pub const HONEY: [u8; 3] = [0xe3, 0xbd, 0x4e];
+pub const SLATE: [u8; 3] = [0x8b, 0x96, 0xa3];
+pub const PALETTE: [[u8; 3]; 8] = [AMBER, ROSE, LILAC, SKY, MINT, LEAF, HONEY, SLATE];
+
+static FONT: OnceLock<SharedString> = OnceLock::new();
+
+/// Picks the shell's typeface once, at start: Inter where it is installed,
+/// else a common sans with real weights. GPUI's own default on Linux is
+/// IBM Plex Sans, and where that is missing its stand-in draws every
+/// weight as regular, so titles would not stand out.
+pub fn choose_font(cx: &App) {
+    let installed = cx.text_system().all_font_names();
+    let has = |name: &str| installed.iter().any(|font| font == name);
+    let chosen = ["Inter", "Noto Sans", "DejaVu Sans"].into_iter().find(|name| has(name));
+    let _ = FONT.set(chosen.unwrap_or(".SystemUIFont").into());
+}
+
+/// The typeface every window's root sets, with `.font_family(font())`.
+pub fn font() -> SharedString {
+    FONT.get().cloned().unwrap_or_else(|| ".SystemUIFont".into())
 }
 
 /// Digits all as wide, so a counting number does not shake.
@@ -222,5 +340,31 @@ pub mod icons {
         // The tray's menus: into one, and back out.
         MORE = r#"<path d="M8 5l5 5-5 5"/>"#;
         BACK = r#"<path d="M12 5l-5 5 5 5"/>"#;
+        // Round buttons and the sidebar of the new design.
+        PLUS = r#"<path d="M10 4.500v11M4.500 10h11"/>"#;
+        MINUS = r#"<path d="M4.500 10h11"/>"#;
+        HOME = r#"<path d="M3.500 9L10 3.500 16.500 9v6.500a1.500 1.500 0 0 1-1.500 1.500H5a1.500 1.500 0 0 1-1.500-1.500z"/>"#;
+        GRID = r#"<rect x="3.500" y="3.500" width="5" height="5" rx="1.200"/><rect x="11.500" y="3.500" width="5" height="5" rx="1.200"/><rect x="3.500" y="11.500" width="5" height="5" rx="1.200"/><rect x="11.500" y="11.500" width="5" height="5" rx="1.200"/>"#;
+        SCREEN = r#"<rect x="2.500" y="3.500" width="15" height="10" rx="2"/><path d="M7 16.500h6"/>"#;
+        INFO = r#"<circle cx="10" cy="10" r="7"/><path d="M10 9v4.500"/><circle cx="10" cy="6.500" r=".6"/>"#;
+        SAVED = r#"<path d="M5.500 3h9v14L10 13.500 5.500 17z"/>"#;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tone_flips_every_colour_and_says_when_it_changed() {
+        let dark = ink();
+        assert!(set_tone(Tone::Light, AMBER));
+        assert!(!set_tone(Tone::Light, AMBER));
+        assert_ne!(ink(), dark);
+        assert_eq!(accent(), color(AMBER));
+        assert!(set_tone(Tone::Dark, AMBER));
+        assert_eq!(ink(), dark);
+        assert!(set_tone(Tone::Dark, ROSE));
+        set_tone(Tone::Dark, AMBER);
     }
 }

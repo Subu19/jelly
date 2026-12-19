@@ -72,6 +72,7 @@ impl Render for BubbleView {
         let (levels, accent) = (model.audio.read(cx).0, color(model.state.accent));
         let toggle = self.model.clone();
         div()
+            .font_family(crate::theme::font())
             .id("bubble")
             .size_full()
             .flex()
@@ -508,7 +509,7 @@ impl PillView {
             }
         };
         // Like a phone: a dot while something listens, just inside the end.
-        let mic = model.listening.then(|| dot(6.0, gpui::rgb(0xff9f0a).into()));
+        let mic = model.listening.then(|| dot(6.0, crate::theme::microphone()));
         let wide = END + if mic.is_some() { 6.0 + S1 } else { 0.0 };
         let slot = || div().w(px(wide)).flex_none().flex().items_center().gap(px(S1));
         let requests = model.requests.clone();
@@ -610,6 +611,7 @@ impl Render for PillView {
             requests.act(Action::Notices);
         });
         div()
+            .font_family(crate::theme::font())
             .size_full()
             .flex()
             .justify_center()
@@ -701,6 +703,7 @@ impl Render for DropView {
         let model = self.model.read(cx);
         let accent = color(model.state.accent);
         let all = div()
+            .font_family(crate::theme::font())
             .size_full()
             .overflow_hidden()
             .text_size(px(BODY))

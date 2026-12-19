@@ -17,6 +17,7 @@ mod fakebus;
 mod fileops;
 mod files;
 mod find;
+mod gallery;
 mod keyring;
 mod known;
 mod link;
@@ -37,6 +38,7 @@ mod sum;
 mod system;
 mod theme;
 mod tray;
+mod ui;
 mod update;
 mod walls;
 
@@ -280,6 +282,9 @@ impl Model {
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::State(state) => {
+                if theme::set_tone(state.tone, state.accent) {
+                    cx.refresh_windows();
+                }
                 self.state = state;
                 self.keep_video();
                 self.keep_pills(cx);
@@ -1581,6 +1586,7 @@ fn main() {
     let update = update::load();
     update::watch(tell.clone(), update.clone());
     gpui_platform::application().run(move |cx: &mut App| {
+        theme::choose_font(cx);
         let model: Entity<Model> = cx.new(|cx| Model {
             audio: cx.new(|_| audio::Heard::default()),
             listener: audio::Listener::default(),
@@ -1642,6 +1648,9 @@ fn main() {
             displays: displays::Displays::default(),
             thumbs: HashMap::new(),
         });
+        if testing && std::env::var_os("JELLY_TEST_GALLERY").is_some() {
+            gallery::open(cx);
+        }
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {
                 model.update(cx, |model, cx| model.hear(news, cx));

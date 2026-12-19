@@ -389,6 +389,7 @@ impl Render for PanelView {
             div().px(px(S4)).py(px(S3)).text_color(quiet()).child(words)
         });
         div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()

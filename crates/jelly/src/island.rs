@@ -13,7 +13,6 @@ use std::{
 use jelly_core::{
     blob::GlassShape,
     centre::Centre,
-    config::Look,
     desktop::OutputId,
     geom::Rect,
     goo::Goo,
@@ -53,7 +52,7 @@ use crate::{
     handlers::has_picture,
     ipc::names,
     paint::{Shaders, Still},
-    pane::{Material, Pane, glass, on_output, style},
+    pane::{Material, Pane, Skin, glass, on_output, style},
     state::{ClientState, Jelly},
 };
 
@@ -283,7 +282,7 @@ impl Island {
     pub fn glass(
         &self,
         shaders: &Shaders,
-        look: Look,
+        look: Skin,
         rung: Rung,
         corner: Point<i32, Logical>,
         scale: f32,
@@ -390,7 +389,7 @@ impl Island {
     pub fn centre_glass(
         &self,
         shaders: &Shaders,
-        look: Look,
+        look: Skin,
         rung: Rung,
         accent: [u8; 3],
         corner: Point<i32, Logical>,
@@ -417,7 +416,7 @@ impl Island {
     pub fn knobs(
         &self,
         shaders: &Shaders,
-        look: Look,
+        look: Skin,
         corner: Point<i32, Logical>,
         scale: f32,
         front: bool,
@@ -446,7 +445,7 @@ impl Island {
     pub fn lens(
         &self,
         shaders: &Shaders,
-        look: Look,
+        look: Skin,
         accent: [u8; 3],
         corner: Point<i32, Logical>,
         scale: f32,
@@ -1124,6 +1123,7 @@ impl Jelly {
             windows: self.windows.iter().map(name).collect(),
             deck: self.desktop.deck().len(),
             accent: self.config.accent,
+            tone: self.config.tone,
             terminal: self.terminal(),
         };
         if self.told.as_ref() != Some(&state) {

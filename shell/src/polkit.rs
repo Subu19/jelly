@@ -434,6 +434,7 @@ impl Render for AskView {
         };
         let note = self.note.clone().unwrap_or_else(|| "Enter to go on, Esc to cancel".into());
         div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()

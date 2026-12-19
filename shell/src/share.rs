@@ -403,6 +403,7 @@ impl Render for ShareView {
         });
         let ready = !choices.is_empty();
         div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
@@ -602,6 +603,7 @@ impl Render for ConsentView {
             .clone()
             .map(|body| div().text_size(px(LABEL)).text_color(quiet()).child(body));
         div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, _| {
                 match event.keystroke.key.as_str() {
@@ -802,6 +804,7 @@ impl Render for OpenWithView {
                 .child("No app can open this")
         });
         div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()

@@ -317,6 +317,9 @@ pub struct State {
     /// Cards in the deck.
     pub deck: usize,
     pub accent: [u8; 3],
+    /// Missing from an older compositor, which means dark.
+    #[serde(default)]
+    pub tone: crate::config::Tone,
     pub terminal: String,
 }
 
@@ -514,5 +517,15 @@ mod tests {
             let line = serde_json::to_string(&event).unwrap();
             assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
         }
+    }
+
+    #[test]
+    fn a_state_without_a_tone_is_dark() {
+        let old = r#"{"monitors":[],"windows":[],"deck":0,"accent":[1,2,3],"terminal":"foot"}"#;
+        let state: State = serde_json::from_str(old).unwrap();
+        assert_eq!(state.tone, crate::config::Tone::Dark);
+        let light = State { tone: crate::config::Tone::Light, ..state };
+        let line = serde_json::to_string(&light).unwrap();
+        assert!(line.contains(r#""tone":"light""#), "{line}");
     }
 }

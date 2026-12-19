@@ -134,6 +134,7 @@ impl FilesView {
         let menu = self.menu.as_ref().map(|menu| menu.at).map(|at| self.menu_view(at, cx));
         let overlay = self.overlay_view(window, cx);
         div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
@@ -870,7 +871,7 @@ impl FilesView {
             .flex()
             .flex_col()
             .rounded(px(CARD_RADIUS))
-            .bg(gpui::Hsla::from(gpui::rgb(0x16191c)).opacity(0.95))
+            .bg(crate::theme::card_fill())
             .border_1()
             .border_color(rule())
             .shadow_lg()

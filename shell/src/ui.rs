@@ -1,0 +1,1246 @@
+//! The parts every screen is built from, as `docs/design.md` draws them:
+//! surfaces (cards, tiles, rows), controls (switches, sliders, choices,
+//! buttons, tabs) and pictures of numbers (big values, dials, meters).
+//!
+//! Each follows the tone through `theme`, uses the user's accent from
+//! [`theme::accent`], answers the pointer (lit under it, pressed), shows
+//! the keys' place when told it has it (`.focused(true)` or [`ring`]),
+//! and names itself for screen readers. The controls' glass is drawn here,
+//! a rim and a soft inner light ([`glass`]); the compositor's real lenses
+//! are only for what floats.
+//!
+//! Controls hand changes back through callbacks shaped like
+//! `cx.listener`'s, so a view writes
+//! `switch("wifi", on).on_toggle(cx.listener(|view, on: &bool, _, cx| …))`.
+
+use std::{rc::Rc, sync::Arc, time::Instant};
+
+use gpui::{
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement,
+    MouseButton, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Role, SharedString, Stateful,
+    Toggled, Window, canvas, div, point, prelude::*, px, relative,
+};
+use jelly_core::spring::{Spring, Tuning};
+
+use crate::theme::{
+    self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_SMALL, LABEL, ROW_HIGHLIGHT_RADIUS,
+    S1, S2, S3, S4, SIDEBAR_RADIUS, TILE_RADIUS, TITLE, Tone, icon, icons, ink, lit, pressed,
+    quiet, rule, tabular, well,
+};
+
+type Handler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
+
+/// The id of a part of the element `id`, for the state it keeps.
+fn part(id: &ElementId, name: &'static str) -> ElementId {
+    ElementId::NamedChild(Arc::new(id.clone()), name.into())
+}
+
+/// Words on white: a chosen pill or a white knob, in either tone.
+fn on_white() -> Hsla {
+    gpui::rgb(0x1b1e24).into()
+}
+
+fn light() -> bool {
+    theme::tone() == Tone::Light
+}
+
+// Surfaces
+
+/// Use for: the shell's own imitation of glass on a control or sidebar, a
+/// lit rim on top, a fainter one below and a soft light inside, with a
+/// shadow under it. Never on something that already sits on glass twice.
+pub fn glass<E: Styled>(el: E) -> E {
+    el.bg(glass_fill()).shadow(glass_shadows())
+}
+
+fn glass_fill() -> Hsla {
+    if light() { gpui::white().opacity(0.5) } else { gpui::white().opacity(0.11) }
+}
+
+/// Glass under the pointer: a little more light in it.
+fn glass_lit() -> Hsla {
+    if light() { gpui::white().opacity(0.72) } else { gpui::white().opacity(0.18) }
+}
+
+fn glass_shadows() -> Vec<BoxShadow> {
+    let (top, bottom, inner, drop) =
+        if light() { (0.8, 0.3, 0.14, 0.12) } else { (0.42, 0.1, 0.06, 0.28) };
+    let white = gpui::white();
+    vec![
+        BoxShadow::new(px(0.0), px(1.5), white.opacity(top)).inset(),
+        BoxShadow::new(px(0.0), px(-1.0), white.opacity(bottom)).inset(),
+        BoxShadow::new(px(0.0), px(0.0), white.opacity(inner)).blur_radius(px(12.0)).inset(),
+        BoxShadow::new(px(0.0), px(4.0), gpui::black().opacity(drop)).blur_radius(px(14.0)),
+    ]
+}
+
+/// Use for: content, the words and rows of a page. Near solid, no border;
+/// group with cards, never with lines around them.
+pub fn card() -> Div {
+    solid(div()).flex().flex_col().rounded(px(CARD_RADIUS))
+}
+
+/// A card's fill and shadow on anything.
+fn solid<E: Styled>(el: E) -> E {
+    let shadows = if light() {
+        vec![
+            BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.04)).blur_radius(px(2.0)),
+            BoxShadow::new(px(0.0), px(6.0), gpui::black().opacity(0.06)).blur_radius(px(18.0)),
+        ]
+    } else {
+        vec![BoxShadow::new(px(0.0), px(1.0), gpui::white().opacity(0.06)).inset()]
+    };
+    el.bg(theme::card_fill()).shadow(shadows)
+}
+
+/// Use for: a card of [`row`]s, with a hairline between each two.
+pub fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    let mut card = card();
+    for (at, row) in rows.into_iter().enumerate() {
+        if at > 0 {
+            card = card.child(div().mx(px(S4)).h(px(1.0)).bg(rule()));
+        }
+        card = card.child(row);
+    }
+    card
+}
+
+/// Use for: a part of a page: a small heading, then (as its child) one
+/// card. `section("Output").child(list([...]))`.
+pub fn section(title: impl Into<SharedString>) -> Div {
+    div().flex().flex_col().gap(px(S2)).child(
+        div()
+            .px(px(S1))
+            .text_size(px(LABEL))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink().opacity(0.8))
+            .child(title.into()),
+    )
+}
+
+/// Use for: a page's title, at the top left of a Settings-style window.
+pub fn page_title(title: impl Into<SharedString>) -> Div {
+    div().text_size(px(TITLE)).font_weight(FontWeight::BOLD).text_color(ink()).child(title.into())
+}
+
+/// Use for: the left column of a Settings-style window, holding a
+/// [`search_field`] and [`sidebar_item`]s. Imitates the Panel's rim.
+pub fn sidebar() -> Div {
+    let (fill, rim) = if light() { (0.55, 0.85) } else { (0.06, 0.22) };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .p(px(10.0))
+        .w(px(236.0))
+        .rounded(px(SIDEBAR_RADIUS))
+        .bg(gpui::white().opacity(fill))
+        .shadow(vec![
+            BoxShadow::new(px(0.0), px(1.0), gpui::white().opacity(rim)).inset(),
+            BoxShadow::new(px(0.0), px(0.0), gpui::white().opacity(rim * 0.35))
+                .spread_radius(px(1.0))
+                .inset(),
+        ])
+}
+
+/// Use for: the keys' place, laid over anything with `radius` corners:
+/// `.relative().when(focused, |e| e.child(ring(20.0)))`.
+pub fn ring(radius: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(-3.0))
+        .left(px(-3.0))
+        .right(px(-3.0))
+        .bottom(px(-3.0))
+        .rounded(px(radius + 3.0))
+        .border_2()
+        .border_color(theme::accent().opacity(0.9))
+}
+
+/// Use for: a page's colour as a picture: a white glyph on a rounded
+/// square, 24 in the sidebar, 32 to 44 in hero rows and tiles.
+pub fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(colour)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(glyph, (size * 0.56).round(), gpui::white()))
+}
+
+/// Use for: a number that is the point of a card, "84 %" or "62 %":
+/// [`DISPLAY`] (38) in tiles, [`theme::HUGE`] (64) in a dial. Tabular, so
+/// it does not shake as it counts.
+pub fn big_value(text: impl Into<SharedString>, unit: impl Into<SharedString>, size: f32) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(size * 0.04))
+        .font_features(tabular())
+        .text_color(ink())
+        .child(
+            div()
+                .text_size(px(size))
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(px(size * 1.1))
+                .child(text.into()),
+        )
+        .child(div().text_size(px(size * 0.5)).font_weight(FontWeight::MEDIUM).child(unit.into()))
+}
+
+/// Use for: one setting or thing in a [`list`]: title, an optional
+/// one-line explanation, and one control at the end. 52 px, 64 with a
+/// slider ([`Row::tall`]).
+pub fn row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Row {
+    Row {
+        id: id.into(),
+        title: title.into(),
+        explain: None,
+        glyph: None,
+        end: None,
+        opens: false,
+        tall: false,
+        focused: false,
+        click: None,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Row {
+    id: ElementId,
+    title: SharedString,
+    explain: Option<SharedString>,
+    glyph: Option<&'static [u8]>,
+    end: Option<AnyElement>,
+    opens: bool,
+    tall: bool,
+    focused: bool,
+    click: Option<Handler<ClickEvent>>,
+}
+
+impl Row {
+    /// The one line under the title.
+    pub fn explain(mut self, text: impl Into<SharedString>) -> Self {
+        self.explain = Some(text.into());
+        self
+    }
+
+    /// A plain glyph before the title.
+    pub fn icon(mut self, glyph: &'static [u8]) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
+    /// The control at the end: a switch, a value, a button.
+    pub fn end(mut self, el: impl IntoElement) -> Self {
+        self.end = Some(el.into_any_element());
+        self
+    }
+
+    /// It opens something: ends in a chevron.
+    pub fn opens(mut self) -> Self {
+        self.opens = true;
+        self
+    }
+
+    /// 64 px, for a slider under the title.
+    pub fn tall(mut self) -> Self {
+        self.tall = true;
+        self
+    }
+
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for Row {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(div().text_size(px(BODY)).text_color(ink()).truncate().child(self.title.clone()))
+            .children(self.explain.map(|text| {
+                div().text_size(px(CAPTION)).text_color(quiet()).truncate().child(text)
+            }));
+        div()
+            .id(self.id)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .h(px(if self.tall { 64.0 } else { 52.0 }))
+            .px(px(S4))
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
+            .role(if self.click.is_some() { Role::Button } else { Role::ListItem })
+            .aria_label(self.title)
+            .children(self.glyph.map(|glyph| icon(glyph, ICON, quiet())))
+            .child(words)
+            .children(self.end)
+            .when(self.opens, |row| row.child(icon(icons::MORE, ICON_SMALL, quiet())))
+            .when_some(self.click, |row, click| {
+                row.cursor_pointer()
+                    .hover(|s| s.bg(lit()))
+                    .active(|s| s.bg(pressed()))
+                    .on_click(move |event, window, cx| click(event, window, cx))
+            })
+            .when(self.focused, |row| row.child(ring(ROW_HIGHLIGHT_RADIUS)))
+    }
+}
+
+/// Use for: the first row of a page about one thing (Wi-Fi, Bluetooth):
+/// its 44 px tile, its name, its state in words, and its main control.
+pub fn hero_row(
+    glyph: &'static [u8],
+    colour: Hsla,
+    name: impl Into<SharedString>,
+    state: impl Into<SharedString>,
+    end: impl IntoElement,
+) -> Div {
+    card().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(S3 + 2.0))
+            .p(px(S4))
+            .child(icon_tile(glyph, colour, 44.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(HERO))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink())
+                            .truncate()
+                            .child(name.into()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(LABEL))
+                            .text_color(quiet())
+                            .truncate()
+                            .child(state.into()),
+                    ),
+            )
+            .child(end),
+    )
+}
+
+/// Use for: a bento tile on an overview: a colour dot (icon tile) at the
+/// top left, a small control in the corner, and at the bottom a big
+/// value or a name with a caption.
+pub fn tile(id: impl Into<ElementId>, glyph: &'static [u8], colour: Hsla) -> Tile {
+    Tile {
+        id: id.into(),
+        glyph,
+        colour,
+        corner: None,
+        value: None,
+        title: None,
+        caption: None,
+        focused: false,
+        click: None,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Tile {
+    id: ElementId,
+    glyph: &'static [u8],
+    colour: Hsla,
+    corner: Option<AnyElement>,
+    value: Option<(SharedString, SharedString)>,
+    title: Option<SharedString>,
+    caption: Option<SharedString>,
+    focused: bool,
+    click: Option<Handler<ClickEvent>>,
+}
+
+impl Tile {
+    /// A switch, or a word like "Balanced", at the top right.
+    pub fn corner(mut self, el: impl IntoElement) -> Self {
+        self.corner = Some(el.into_any_element());
+        self
+    }
+
+    /// A big number and its unit, "84" "%".
+    pub fn value(mut self, text: impl Into<SharedString>, unit: impl Into<SharedString>) -> Self {
+        self.value = Some((text.into(), unit.into()));
+        self
+    }
+
+    pub fn title(mut self, text: impl Into<SharedString>) -> Self {
+        self.title = Some(text.into());
+        self
+    }
+
+    pub fn caption(mut self, text: impl Into<SharedString>) -> Self {
+        self.caption = Some(text.into());
+        self
+    }
+
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for Tile {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let name = self.title.clone().unwrap_or_default();
+        let bottom =
+            div()
+                .flex()
+                .flex_col()
+                .children(self.value.map(|(text, unit)| big_value(text, unit, DISPLAY)))
+                .children(self.title.map(|text| {
+                    div()
+                        .text_size(px(HERO + 1.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink())
+                        .truncate()
+                        .child(text)
+                }))
+                .children(self.caption.map(|text| {
+                    div().text_size(px(LABEL)).text_color(quiet()).truncate().child(text)
+                }));
+        solid(div().id(self.id))
+            .relative()
+            .min_h(px(150.0))
+            .p(px(18.0))
+            .rounded(px(TILE_RADIUS))
+            .role(Role::Group)
+            .flex()
+            .flex_col()
+            .justify_between()
+            .aria_label(name)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .child(icon_tile(self.glyph, self.colour, 36.0))
+                    .children(self.corner.map(|corner| {
+                        div().text_size(px(LABEL)).text_color(quiet()).child(corner)
+                    })),
+            )
+            .child(bottom)
+            .when_some(self.click, |tile, click| {
+                tile.cursor_pointer()
+                    .hover(|s| s.opacity(0.92))
+                    .on_click(move |event, window, cx| click(event, window, cx))
+            })
+            .when(self.focused, |tile| tile.child(ring(TILE_RADIUS)))
+    }
+}
+
+// Motion
+
+/// A number that springs to `target`, kept from frame to frame under `id`,
+/// so a change mid-way turns round from where it is. Asks for frames
+/// until it rests.
+fn follow(
+    id: impl Into<ElementId>,
+    target: f32,
+    tuning: Tuning,
+    window: &mut Window,
+    cx: &mut App,
+) -> Spring {
+    let state = window.use_keyed_state(id, cx, |_, _| (Spring::new(target), Instant::now()));
+    let (mut spring, last) = *state.read(cx);
+    let now = Instant::now();
+    // A long pause between frames is not motion.
+    let dt = now.duration_since(last).as_secs_f32().min(1.0 / 30.0);
+    if spring.step(target, tuning, dt) {
+        window.request_animation_frame();
+    }
+    state.update(cx, |state, _| *state = (spring, now));
+    spring
+}
+
+/// The jelly of a switch's knob: quick, a little bounce.
+const KNOB: Tuning = Tuning { response: 0.32, damping: 0.72 };
+
+/// Where a press or drag falls on a control, `0..=1` across (or by angle
+/// for a dial), told on every move until the button is let go.
+struct Drag {
+    bounds: Bounds<Pixels>,
+    held: bool,
+}
+
+/// The pointer over `bounds` as a value: across, or round a dial.
+type Measure = fn(Bounds<Pixels>, gpui::Point<Pixels>) -> f32;
+
+/// Makes `el` a drag area: it keeps its bounds, and while held reports
+/// every move through `change`. Returns it and whether it is held now.
+fn draggable(
+    id: ElementId,
+    el: Stateful<Div>,
+    measure: Measure,
+    change: Option<Handler<f32>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Stateful<Div>, bool) {
+    let drag =
+        window.use_keyed_state(id, cx, |_, _| Drag { bounds: Bounds::default(), held: false });
+    let held = drag.read(cx).held;
+    let Some(change) = change else { return (el, false) };
+    let (down, keep, track) = (drag.clone(), drag.clone(), drag);
+    let pressed = change.clone();
+    let el = el
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            let bounds = down.update(cx, |drag, cx| {
+                drag.held = true;
+                cx.notify();
+                drag.bounds
+            });
+            pressed(&measure(bounds, event.position), window, cx);
+        })
+        .child(
+            canvas(
+                move |bounds, _, cx| keep.update(cx, |drag, _| drag.bounds = bounds),
+                move |_, _, window, cx| {
+                    if !track.read(cx).held {
+                        return;
+                    }
+                    let moved = track.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Bubble && event.dragging() {
+                            let bounds = moved.read(cx).bounds;
+                            change(&measure(bounds, event.position), window, cx);
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                        track.update(cx, |drag, cx| {
+                            drag.held = false;
+                            cx.notify();
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        );
+    (el, held)
+}
+
+// Controls
+
+/// Use for: on or off, at the end of a row or in a tile's corner. The knob
+/// is a drop of jelly: it stretches as it slides and settles at the end.
+pub fn switch(id: impl Into<ElementId>, on: bool) -> Switch {
+    Switch { id: id.into(), on, name: None, focused: false, toggle: None, pose: None }
+}
+
+#[derive(IntoElement)]
+pub struct Switch {
+    id: ElementId,
+    on: bool,
+    name: Option<SharedString>,
+    focused: bool,
+    toggle: Option<Handler<bool>>,
+    pose: Option<(f32, f32)>,
+}
+
+impl Switch {
+    /// What it switches, for screen readers.
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    /// Told the new state on a click.
+    pub fn on_toggle(mut self, f: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.toggle = Some(Rc::new(f));
+        self
+    }
+
+    /// Drawn still, part way (0 off, 1 on) and stretched so much (0 to 1):
+    /// for pictures of it moving.
+    pub fn pose(mut self, at: f32, stretch: f32) -> Self {
+        self.pose = Some((at, stretch));
+        self
+    }
+}
+
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let target = if self.on { 1.0 } else { 0.0 };
+        let (at, stretch) = self.pose.unwrap_or_else(|| {
+            let spring = follow(part(&self.id, "knob"), target, KNOB, window, cx);
+            (spring.value, (spring.velocity.abs() / 6.0).min(1.0))
+        });
+        let (w, h) = (34.0 + 6.0 * stretch, 24.0 - 2.0 * stretch);
+        let left = 2.0 + at.clamp(0.0, 1.0) * (46.0 - 4.0 - w);
+        let off = if light() { Hsla::from(gpui::rgb(0x788296)).opacity(0.28) } else { well() };
+        let knob = div()
+            .absolute()
+            .left(px(left))
+            .top(px((28.0 - h) / 2.0))
+            .w(px(w))
+            .h(px(h))
+            .rounded_full();
+        // At rest a white knob; on the move it turns to glass.
+        let knob = if stretch > 0.05 {
+            glass(knob).bg(gpui::white().opacity(if light() { 0.55 } else { 0.38 }))
+        } else {
+            knob.bg(gpui::white()).shadow(vec![
+                BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(5.0)),
+                BoxShadow::new(px(0.0), px(1.0), gpui::white()).inset(),
+            ])
+        };
+        let on = self.on;
+        div()
+            .id(self.id)
+            .relative()
+            .flex_none()
+            .w(px(46.0))
+            .h(px(28.0))
+            .rounded_full()
+            .bg(off)
+            .role(Role::Switch)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .when_some(self.name, |el, name| el.aria_label(name))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded_full()
+                    .bg(theme::accent())
+                    .opacity(at.clamp(0.0, 1.0)),
+            )
+            .child(knob)
+            .when_some(self.toggle, |el, toggle| {
+                el.cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .on_click(move |_, window, cx| toggle(&!on, window, cx))
+            })
+            .when(self.focused, |el| el.child(ring(14.0)))
+    }
+}
+
+/// Use for: an amount, under a row's title or across a card. Its bead is
+/// white at rest and turns to squashed glass while dragged. Say what the
+/// ends mean beside it, never a bare number.
+pub fn slider(id: impl Into<ElementId>, value: f32) -> Slider {
+    Slider {
+        id: id.into(),
+        value,
+        colour: None,
+        name: None,
+        focused: false,
+        change: None,
+        held: None,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct Slider {
+    id: ElementId,
+    value: f32,
+    colour: Option<Hsla>,
+    name: Option<SharedString>,
+    focused: bool,
+    change: Option<Handler<f32>>,
+    held: Option<bool>,
+}
+
+impl Slider {
+    /// The fill, if not the accent: honey for brightness, say.
+    pub fn colour(mut self, colour: Hsla) -> Self {
+        self.colour = Some(colour);
+        self
+    }
+
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    /// Told each new value, 0 to 1, as it is pressed and dragged.
+    pub fn on_change(mut self, f: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
+        self.change = Some(Rc::new(f));
+        self
+    }
+
+    /// Drawn as if held: for pictures of it being dragged.
+    pub fn pose(mut self, held: bool) -> Self {
+        self.held = Some(held);
+        self
+    }
+}
+
+/// The bead's half width: the track keeps clear of it at both ends.
+const BEAD: f32 = 11.0;
+
+fn across(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> f32 {
+    let (x, w) = (f32::from(bounds.origin.x) + BEAD, f32::from(bounds.size.width) - 2.0 * BEAD);
+    ((f32::from(at.x) - x) / w.max(1.0)).clamp(0.0, 1.0)
+}
+
+impl RenderOnce for Slider {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let value = self.value.clamp(0.0, 1.0);
+        let el = div()
+            .id(self.id.clone())
+            .relative()
+            .h(px(28.0))
+            .min_w(px(120.0))
+            .flex_1()
+            .role(Role::Slider)
+            .aria_numeric_value(f64::from(value))
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(1.0)
+            .when_some(self.name, |el, name| el.aria_label(name));
+        let (el, held) = draggable(part(&self.id, "drag"), el, across, self.change, window, cx);
+        let held = self.held.unwrap_or(held);
+        let squash = match self.held {
+            Some(_) => f32::from(u8::from(held)),
+            None => {
+                follow(part(&self.id, "bead"), f32::from(u8::from(held)), KNOB, window, cx).value
+            }
+        };
+        let squash = squash.clamp(0.0, 1.2);
+        let (w, h) = (22.0 + 18.0 * squash, 22.0 + 4.0 * squash);
+        let track = if light() { Hsla::from(gpui::rgb(0x788296)).opacity(0.25) } else { well() };
+        let bead = div()
+            .absolute()
+            .left(relative(value))
+            .ml(px(-w / 2.0))
+            .top(px((28.0 - h) / 2.0))
+            .w(px(w))
+            .h(px(h))
+            .rounded_full();
+        let bead = if held {
+            glass(bead).bg(gpui::white().opacity(if light() { 0.4 } else { 0.18 }))
+        } else {
+            bead.bg(gpui::white()).shadow(vec![
+                BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(6.0)),
+            ])
+        };
+        el.cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(BEAD))
+                    .right(px(BEAD))
+                    .top(px(10.0))
+                    .h(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(track)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(value))
+                            .rounded(px(4.0))
+                            .bg(self.colour.unwrap_or_else(theme::accent)),
+                    ),
+            )
+            .child(div().absolute().left(px(BEAD)).right(px(BEAD)).h_full().child(bead))
+            .when(self.focused, |el| el.child(ring(14.0)))
+    }
+}
+
+/// What a [`choice`] or [`tabs`] holds: words, or an icon with a name.
+#[derive(Clone)]
+enum Item {
+    Words(SharedString),
+    Icon(&'static [u8], SharedString),
+}
+
+/// Use for: one of a few, side by side: the look, an output, a period.
+/// A white pill marks the chosen one and flows across as glass when it
+/// changes.
+pub fn choice(
+    id: impl Into<ElementId>,
+    options: impl IntoIterator<Item = impl Into<SharedString>>,
+    chosen: usize,
+) -> Choice {
+    let items = options.into_iter().map(|o| Item::Words(o.into())).collect();
+    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None }
+}
+
+/// Use for: moving between a window's few main places: round icon tabs in
+/// a glass capsule, like a phone's tab bar. Each is `(icon, name)`.
+pub fn tabs(
+    id: impl Into<ElementId>,
+    items: impl IntoIterator<Item = (&'static [u8], &'static str)>,
+    chosen: usize,
+) -> Choice {
+    let items = items.into_iter().map(|(glyph, name)| Item::Icon(glyph, name.into())).collect();
+    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None }
+}
+
+#[derive(IntoElement)]
+pub struct Choice {
+    id: ElementId,
+    items: Vec<Item>,
+    chosen: usize,
+    focused: bool,
+    change: Option<Handler<usize>>,
+    pose: Option<f32>,
+}
+
+impl Choice {
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    /// Told the one clicked.
+    pub fn on_change(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.change = Some(Rc::new(f));
+        self
+    }
+
+    /// Drawn still with the pill at this place (1.5 is half way from the
+    /// second to the third): for pictures of it moving.
+    pub fn pose(mut self, at: f32) -> Self {
+        self.pose = Some(at);
+        self
+    }
+}
+
+impl RenderOnce for Choice {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let n = self.items.len().max(1);
+        let chosen = self.chosen.min(n - 1);
+        let at = match self.pose {
+            Some(at) => at,
+            None => follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx).value,
+        };
+        let moving = (at - chosen as f32).abs() > 0.02;
+        let icons = matches!(self.items.first(), Some(Item::Icon(..)));
+        // Equal parts, as wide as the longest words need.
+        let part = match icons {
+            true => 44.0,
+            false => {
+                let longest = self.items.iter().map(|item| match item {
+                    Item::Words(words) | Item::Icon(_, words) => words.chars().count(),
+                });
+                longest.max().unwrap_or(0) as f32 * 7.4 + 32.0
+            }
+        };
+        let (height, gap) = if icons { (44.0, 6.0) } else { (32.0, 0.0) };
+        let stride = part + gap;
+        let pill = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(at.clamp(0.0, (n - 1) as f32) * stride))
+            .w(px(part))
+            .h(px(height))
+            .rounded_full();
+        let pill = if moving {
+            glass(pill).bg(gpui::white().opacity(if light() { 0.6 } else { 0.25 }))
+        } else {
+            pill.bg(gpui::white().opacity(if icons { 0.9 } else { 1.0 })).shadow(vec![
+                BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
+            ])
+        };
+        let mut parts = div().relative().flex().gap(px(gap)).child(pill);
+        for (at_item, item) in self.items.into_iter().enumerate() {
+            let here = at_item == chosen;
+            let words = match here && !moving {
+                true => on_white(),
+                false if here => ink(),
+                false => ink().opacity(0.6),
+            };
+            let (content, name) = match item {
+                Item::Words(text) => (
+                    div().text_size(px(LABEL)).font_weight(FontWeight::MEDIUM).child(text.clone()),
+                    text,
+                ),
+                Item::Icon(glyph, name) => (div().child(icon(glyph, ICON_LARGE_TAB, words)), name),
+            };
+            let change = self.change.clone();
+            parts = parts.child(
+                div()
+                    .id(at_item)
+                    .w(px(part))
+                    .h(px(height))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .text_color(words)
+                    .role(if icons { Role::Tab } else { Role::RadioButton })
+                    .aria_label(name)
+                    .aria_selected(here)
+                    .when(!here, |el| el.hover(|s| s.bg(lit())))
+                    .when_some(change, |el, change| {
+                        el.cursor_pointer().on_click(move |_, window, cx| {
+                            change(&at_item, window, cx);
+                        })
+                    })
+                    .child(content),
+            );
+        }
+        let pad = if icons { 6.0 } else { 4.0 };
+        glass(
+            div()
+                .id(self.id)
+                .relative()
+                .flex_none()
+                .p(px(pad))
+                .rounded_full()
+                .role(if icons { Role::TabList } else { Role::RadioGroup })
+                .child(parts),
+        )
+        .when(self.focused, |el| el.child(ring((height + 2.0 * pad) / 2.0)))
+    }
+}
+
+const ICON_LARGE_TAB: f32 = 20.0;
+
+/// Use for: an action beside others: Cancel, Forget, Add. A glass capsule.
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    glass(capsule(id))
+        .px(px(18.0))
+        .text_color(ink())
+        .hover(|s| s.bg(glass_lit()))
+        .active(|s| s.bg(pressed()))
+        .aria_label(label.clone())
+        .child(label)
+}
+
+/// Use for: the one main action in view (Connect, Save): the accent.
+/// Never two at once.
+pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let (label, accent) = (label.into(), theme::accent());
+    capsule(id)
+        .px(px(20.0))
+        .bg(accent)
+        .text_color(theme::on_accent())
+        .shadow(vec![
+            BoxShadow::new(px(0.0), px(1.5), gpui::white().opacity(0.5)).inset(),
+            BoxShadow::new(px(0.0), px(6.0), accent.opacity(0.38)).blur_radius(px(16.0)),
+        ])
+        .hover(|s| s.opacity(0.92))
+        .active(|s| s.opacity(0.8))
+        .aria_label(label.clone())
+        .child(label)
+}
+
+fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .relative()
+        .flex_none()
+        .h(px(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_size(px(BODY))
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .role(Role::Button)
+}
+
+/// Use for: an action shown as an icon (+, mute, the mic). `name` is what
+/// screen readers say. Pressed, it squashes.
+pub fn round_button(
+    id: impl Into<ElementId>,
+    glyph: &'static [u8],
+    name: impl Into<SharedString>,
+) -> Stateful<Div> {
+    glass(div().id(id.into()))
+        .relative()
+        .flex_none()
+        .size(px(40.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .role(Role::Button)
+        .aria_label(name.into())
+        .hover(|s| s.bg(glass_lit()))
+        // Squashed, in the same room: wider and lower.
+        .active(|s| s.mx(px(-3.0)).w(px(46.0)).my(px(3.0)).h(px(34.0)).bg(pressed()))
+        .child(icon(glyph, ICON, ink()))
+}
+
+/// Use for: an amount as an arc, the volume on the Sound page: 270° of
+/// track, the accent up to `value`, a white bead at its end, and a big
+/// value inside. Drag round it to change it.
+pub fn dial(id: impl Into<ElementId>, value: f32, caption: impl Into<SharedString>) -> Dial {
+    Dial { id: id.into(), value, caption: caption.into(), size: 220.0, change: None }
+}
+
+#[derive(IntoElement)]
+pub struct Dial {
+    id: ElementId,
+    value: f32,
+    caption: SharedString,
+    size: f32,
+    change: Option<Handler<f32>>,
+}
+
+impl Dial {
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn on_change(mut self, f: impl Fn(&f32, &mut Window, &mut App) + 'static) -> Self {
+        self.change = Some(Rc::new(f));
+        self
+    }
+}
+
+/// The arc starts at the bottom left and turns 270° clockwise.
+const ARC_FROM: f32 = 135.0;
+const ARC_SPAN: f32 = 270.0;
+
+fn round_dial(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> f32 {
+    let c = bounds.center();
+    let (dx, dy) = (f32::from(at.x - c.x), f32::from(at.y - c.y));
+    let turned = (dy.atan2(dx).to_degrees() - ARC_FROM).rem_euclid(360.0);
+    // Past the end, in the gap at the bottom: the nearer end.
+    if turned > ARC_SPAN {
+        if turned > ARC_SPAN + 45.0 { 0.0 } else { 1.0 }
+    } else {
+        turned / ARC_SPAN
+    }
+}
+
+impl RenderOnce for Dial {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let value = self.value.clamp(0.0, 1.0);
+        let size = self.size;
+        let stroke = (size / 18.0).round();
+        let (track, fill) = (well(), theme::accent());
+        let percent = format!("{}", (value * 100.0).round() as i32);
+        let el = div()
+            .id(self.id.clone())
+            .relative()
+            .flex_none()
+            .size(px(size))
+            .role(Role::Slider)
+            .aria_label(self.caption.clone())
+            .aria_numeric_value(f64::from(value));
+        let (el, _) = draggable(part(&self.id, "drag"), el, round_dial, self.change, window, cx);
+        el.child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let c = bounds.center();
+                    let r = f32::from(bounds.size.width) / 2.0 - stroke;
+                    let at = |turn: f32| {
+                        let a = (ARC_FROM + ARC_SPAN * turn).to_radians();
+                        point(c.x + px(r * a.cos()), c.y + px(r * a.sin()))
+                    };
+                    let arc = |to: f32| {
+                        let mut path = PathBuilder::stroke(px(stroke));
+                        path.move_to(at(0.0));
+                        let steps = (to * 90.0).ceil().max(1.0) as usize;
+                        for step in 1..=steps {
+                            path.line_to(at(to * step as f32 / steps as f32));
+                        }
+                        path.build().ok()
+                    };
+                    // Round ends, drawn as dots.
+                    let dot = |window: &mut Window, turn: f32, d: f32, colour: Hsla| {
+                        let p = at(turn);
+                        let bounds = Bounds::new(
+                            point(p.x - px(d / 2.0), p.y - px(d / 2.0)),
+                            gpui::size(px(d), px(d)),
+                        );
+                        window.paint_quad(gpui::fill(bounds, colour).corner_radii(px(d / 2.0)));
+                    };
+                    if let Some(path) = arc(1.0) {
+                        window.paint_path(path, track);
+                    }
+                    dot(window, 0.0, stroke, track);
+                    dot(window, 1.0, stroke, track);
+                    if value > 0.0
+                        && let Some(path) = arc(value)
+                    {
+                        window.paint_path(path, fill);
+                    }
+                    dot(window, 0.0, stroke, if value > 0.0 { fill } else { track });
+                    let bead = stroke + 14.0;
+                    dot(window, value, bead + 2.0, gpui::black().opacity(0.12));
+                    dot(window, value, bead, gpui::white());
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(big_value(percent, "%", (size * 0.29).round()))
+                .child(div().text_size(px(LABEL)).text_color(quiet()).child(self.caption)),
+        )
+    }
+}
+
+/// Use for: a live level, the microphone's: bars that rise and fall,
+/// quiet bands as dots. In [`theme::live`] green, never decoration.
+pub fn meter(levels: &[f32], colour: Hsla, tall: f32) -> Div {
+    let mut bars = div().flex().items_end().gap(px(4.0)).h(px(tall));
+    for &level in levels {
+        let level = level.clamp(0.0, 1.0);
+        bars = bars.child(if level < 0.08 {
+            div().size(px(6.0)).mb(px(0.0)).rounded_full().bg(theme::faint())
+        } else {
+            div().w(px(6.0)).h(px((tall * level).max(8.0))).rounded_full().bg(colour)
+        });
+    }
+    bars
+}
+
+/// Use for: what is typed to find something, at the top of a sidebar or
+/// list. The view owns the typing; this shows it, or `placeholder`.
+pub fn search_field(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    placeholder: impl Into<SharedString>,
+    focused: bool,
+) -> Stateful<Div> {
+    let (text, placeholder) = (text.into(), placeholder.into());
+    let empty = text.is_empty();
+    let fill = if light() { gpui::white().opacity(0.75) } else { well() };
+    div()
+        .id(id.into())
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .h(px(36.0))
+        .px(px(S3 + 2.0))
+        .rounded_full()
+        .bg(fill)
+        .shadow(if light() {
+            vec![BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.05)).blur_radius(px(3.0))]
+        } else {
+            vec![]
+        })
+        .role(Role::SearchInput)
+        .aria_label(placeholder.clone())
+        .cursor_text()
+        .child(icon(icons::FIND, ICON_SMALL, quiet()))
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_size(px(BODY))
+                .text_color(if empty { quiet() } else { ink() })
+                .child(if empty { placeholder } else { text }),
+        )
+        .when(focused, |el| el.child(ring(18.0)))
+}
+
+/// Use for: a page in a Settings-style sidebar: its colour tile, its
+/// name; the chosen one rides on a raised glass pill.
+pub fn sidebar_item(
+    id: impl Into<ElementId>,
+    glyph: &'static [u8],
+    colour: Hsla,
+    label: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    let el = div()
+        .id(id.into())
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(38.0))
+        .px(px(10.0))
+        .rounded(px(ROW_HIGHLIGHT_RADIUS))
+        .cursor_pointer()
+        .role(Role::Tab)
+        .aria_selected(chosen)
+        .aria_label(label.clone())
+        .child(icon_tile(glyph, colour, 26.0))
+        .child(
+            div()
+                .text_size(px(BODY))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink())
+                .truncate()
+                .child(label),
+        );
+    match (chosen, light()) {
+        (true, true) => el.bg(gpui::white()).shadow(vec![
+            BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.08)).blur_radius(px(8.0)),
+        ]),
+        (true, false) => glass(el).bg(gpui::white().opacity(0.16)),
+        (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds() -> Bounds<Pixels> {
+        Bounds::new(point(px(100.0), px(0.0)), gpui::size(px(222.0), px(222.0)))
+    }
+
+    #[test]
+    fn a_slider_reads_the_pointer_inside_its_bead_room() {
+        let b = bounds();
+        assert_eq!(across(b, point(px(100.0), px(5.0))), 0.0);
+        assert_eq!(across(b, point(px(111.0), px(5.0))), 0.0);
+        assert_eq!(across(b, point(px(211.0), px(5.0))), 0.5);
+        assert_eq!(across(b, point(px(400.0), px(5.0))), 1.0);
+    }
+
+    #[test]
+    fn a_dial_reads_the_angle_and_its_gap_goes_to_the_nearer_end() {
+        let b = bounds();
+        let c = b.center();
+        let at = |dx: f32, dy: f32| round_dial(b, point(c.x + px(dx), c.y + px(dy)));
+        // Straight up is half way round the 270°.
+        assert!((at(0.0, -50.0) - 0.5).abs() < 1e-3);
+        // Left is a third of the way, right two thirds.
+        assert!((at(-50.0, 0.0) - 1.0 / 6.0).abs() < 1e-3);
+        assert!((at(50.0, 0.0) - 5.0 / 6.0).abs() < 1e-3);
+        // In the gap: just right of the bottom is the end, just left the start.
+        assert_eq!(at(5.0, 50.0), 1.0);
+        assert_eq!(at(-5.0, 50.0), 0.0);
+    }
+}
