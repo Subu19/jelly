@@ -20,6 +20,14 @@ pub enum Request {
     /// held thumb, 2 a clear selection or button, 3 a pressed button. The
     /// compositor makes them glass.
     Knobs(Vec<[f32; 5]>),
+    /// From the shell: live lenses on the controls of its window `app` (an
+    /// app id), while one is touched or moves, as `[x, y, w, h]` capsules
+    /// from the window's corner; empty when they settle. Only sent when
+    /// [`State::lenses`] says the compositor draws them.
+    Lenses {
+        app: String,
+        lenses: Vec<[f32; 4]>,
+    },
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
     /// From the shell: who holds the screens on (D-Bus apps, the portal, a
@@ -321,6 +329,10 @@ pub struct State {
     #[serde(default)]
     pub tone: crate::config::Tone,
     pub terminal: String,
+    /// The compositor draws [`Request::Lenses`] and lens knobs: the look
+    /// bends light. Missing from an older compositor, which means no.
+    #[serde(default)]
+    pub lenses: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

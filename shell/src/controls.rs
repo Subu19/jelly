@@ -2899,7 +2899,8 @@ impl Render for ControlView {
                         .child(measure)
                         .children(body),
                 );
-            return root.relative().flex().flex_col().p(px(PAD)).child(rows);
+            let lenses = self.lenses(cx);
+            return root.relative().flex().flex_col().p(px(PAD)).child(rows).child(lenses);
         }
         let name = pages::PAGES[self.page].1;
         let title = match () {
@@ -2938,6 +2939,23 @@ impl Render for ControlView {
             .bg(smoke())
             .child(self.sidebar(cx))
             .child(page)
+            .child(self.lenses(cx))
+    }
+}
+
+impl ControlView {
+    /// Where its controls' live lenses go: on a panel, the island's knobs.
+    fn lenses(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (requests, window) = (self.model.read(cx).requests.clone(), self.window);
+        ui::lenses(move |lenses| {
+            requests.send(match window {
+                true => Request::Lenses { app: APP_ID.into(), lenses },
+                // 6: a live lens, placed exactly where drawn.
+                false => {
+                    Request::Knobs(lenses.iter().map(|&[x, y, w, h]| [x, y, w, h, 6.0]).collect())
+                }
+            })
+        })
     }
 }
 

@@ -285,7 +285,7 @@ impl Model {
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::State(state) => {
-                if theme::set_tone(state.tone, state.accent) {
+                if theme::set_tone(state.tone, state.accent) | crate::ui::set_lenses(state.lenses) {
                     cx.refresh_windows();
                 }
                 self.state = state;
@@ -1728,7 +1728,7 @@ fn main() {
             thumbs: HashMap::new(),
         });
         if testing && std::env::var_os("JELLY_TEST_GALLERY").is_some() {
-            gallery::open(cx);
+            gallery::open(model.read(cx).requests.clone(), cx);
         }
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

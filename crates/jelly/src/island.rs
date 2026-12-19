@@ -105,7 +105,8 @@ pub struct Island {
     pub knobs: Vec<[f32; 5]>,
     /// Their glass, and what kind each is: 0 a frosted thumb, 1 one held
     /// and lifted into a clear lens, 2 a clear selection or button, 3 a
-    /// button under a press, 4 a clear one and 5 a thumb under the pointer.
+    /// button under a press, 4 a clear one, 5 a thumb under the pointer
+    /// and 6 a live lens on a control the shell moves, exactly where drawn.
     knob_panes: Vec<(Pane, u8)>,
     /// Where the open panel's surface is.
     panel_at: Option<Rect>,
@@ -121,6 +122,9 @@ pub struct Opening {
     keys: Vec<(Keycode, ModifiersState)>,
     timer: Option<RegistrationToken>,
 }
+
+/// A knob that is a live lens: a control the shell moves under the pointer.
+const LIVE: u8 = 6;
 
 /// How far a knob moves before it counts as another knob, not a slide.
 const JUMP: f32 = 40.0;
@@ -336,7 +340,7 @@ impl Island {
                 // sit on them, not be squeezed into the growing glass.
                 let (sx, sy, ox, oy) = (1.0, 1.0, at.x, at.y);
                 let place = |&[x, y, w, h, kind]: &[f32; 5]| {
-                    let kind = kind.round().clamp(0.0, 5.0) as u8;
+                    let kind = kind.round().clamp(0.0, 6.0) as u8;
                     // Lifted, it swells into a lens; pressed, it swells;
                     // under the pointer, a little, and wobbles as it does.
                     let grow = match kind {
@@ -373,7 +377,9 @@ impl Island {
                 // springs of their own would trail behind, as if sliding in.
                 // A panel that only changes size stays put: a switch flipped
                 // as it does still slides.
-                Some(rect) if riding && !self.steady => {
+                // A live lens: the shell springs it already; a spring here
+                // would trail behind the control it lies on.
+                Some(rect) if riding && !self.steady || *kind == LIVE => {
                     pane.set(Some(rect), rect.h.min(rect.w) / 2.0, self.jelly);
                     pane.settle();
                 }
@@ -423,7 +429,10 @@ impl Island {
     ) -> Vec<GlassElement> {
         // Thumbs lie in front of what the panel draws; selections behind
         // its words, which stay sharp.
-        let here = |(_, kind): &&(Pane, u8)| (*kind < 2 || *kind == 5) == front;
+        let here = |(_, kind): &&(Pane, u8)| (*kind < 2 || *kind >= 5) == front;
+        // A live lens only where glass bends: elsewhere its tint is solid
+        // and would hide the control.
+        let liquid = look.0 == jelly_core::config::Look::Liquid;
         // ponytail: one element per knob, each copies what is behind it.
         // Fine for the handful a panel has; share one pass if it shows up.
         let tint = |kind: u8| match kind {
@@ -435,8 +444,10 @@ impl Island {
             5 => [1.0, 1.0, 1.0, 0.94],
             _ => [1.0, 1.0, 1.0, 0.12],
         };
-        let glass = |(pane, kind): &(Pane, u8)| {
-            pane.glass_tinted(shaders, look, corner, scale, tint(*kind))
+        let glass = |(pane, kind): &(Pane, u8)| match *kind {
+            LIVE if !liquid => None,
+            LIVE => pane.glass_as(shaders, look, corner, scale, Material::Control, None),
+            kind => pane.glass_as(shaders, look, corner, scale, Material::Panel, Some(tint(kind))),
         };
         self.knob_panes.iter().filter(here).filter_map(glass).collect()
     }
@@ -455,7 +466,8 @@ impl Island {
             return None;
         }
         let [r, g, b] = accent.map(|v| f32::from(v) / 255.0);
-        self.lens.glass_tinted(shaders, look, corner, scale, [r, g, b, 0.5])
+        let tint = Some([r, g, b, 0.5]);
+        self.lens.glass_as(shaders, look, corner, scale, Material::Panel, tint)
     }
 }
 
@@ -1125,6 +1137,7 @@ impl Jelly {
             accent: self.config.accent,
             tone: self.config.tone,
             terminal: self.terminal(),
+            lenses: self.config.look == jelly_core::config::Look::Liquid,
         };
         if self.told.as_ref() != Some(&state) {
             self.tell(&Event::State(state.clone()));

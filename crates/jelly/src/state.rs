@@ -281,6 +281,10 @@ pub struct Jelly {
     pub visible: Vec<(OutputId, WindowId)>,
     pub ghosts: Vec<Ghost>,
     pub islands: HashMap<OutputId, Island>,
+    /// Live lenses on the controls of the shell's windows, by app id, from
+    /// the window's corner. Kept by name: the shell says where they are
+    /// before its window shows.
+    pub lenses: HashMap<String, Vec<(Id, [f32; 4])>>,
     pub opening: Option<Opening>,
     pub shell_starts: Vec<Instant>,
     /// Connections that want to hear about changes.
@@ -532,6 +536,7 @@ impl Jelly {
             visible: Vec::new(),
             ghosts: Vec::new(),
             islands: HashMap::new(),
+            lenses: HashMap::new(),
             opening: None,
             shell_starts: Vec::new(),
             listeners: Vec::new(),
