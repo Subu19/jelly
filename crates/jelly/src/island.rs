@@ -665,6 +665,25 @@ impl Jelly {
         shell || self.options.test && names(window).0.starts_with("jelly-")
     }
 
+    /// The shell's window `id` closing at `from`: its glass goes on as the
+    /// island's panel glass and flows back into the pill or the master as a
+    /// panel does, goo and all. `false` while a panel holds that glass.
+    pub fn pour_back(&mut self, id: WindowId, from: Rect, radius: f32) -> bool {
+        let here = self.desktop.placements().into_iter().find(|p| p.window == id);
+        let Some(output) = here.map(|p| p.output).or_else(|| self.desktop.current_output()) else {
+            return false;
+        };
+        let Some(island) = self.islands.get_mut(&output) else { return false };
+        if island.panel.wanted() || island.panel_at.is_some() {
+            return false;
+        }
+        island.panel.start_from(from, radius, island.jelly);
+        // It shows nothing of a panel before.
+        island.ghost = None;
+        self.queue_redraw();
+        true
+    }
+
     /// Where the shell's window `id` grows out of and goes back into: the
     /// master while it is down in the middle of the window's monitor, else
     /// the pill, which stretches after it.

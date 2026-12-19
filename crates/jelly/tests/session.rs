@@ -1285,6 +1285,10 @@ fn the_shells_own_window_grows_out_of_the_island_and_back() {
     wait(&mut [&mut app], || s.windows().is_empty());
     idle(&mut [&mut app], Duration::from_millis(30));
     s.step(60);
+    // What it showed fades where it is, as a panel's words do...
+    assert_ne!(s.screenshot().at(middle.0, middle.1), RED, "its content goes first");
+    // ...while its glass, the island's now, flows up into it.
+    s.step(400);
     let going = s.screenshot();
     assert_eq!(going.at(low.0, low.1), wall.at(low.0, low.1), "it goes up, not out where it was");
     s.step(2000);

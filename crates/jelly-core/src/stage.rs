@@ -720,6 +720,26 @@ impl Stage {
         self.views.get(&(output, number)).map(|view| view.rect.rect())
     }
 
+    /// Where a window is drawn now and how round: what it hands over when
+    /// its glass goes on as the island's.
+    pub fn drawn(&self, window: WindowId) -> Option<(Rect, f32)> {
+        let actor = self.actors.iter().find(|a| a.window == window && !a.closing)?;
+        (actor.alpha.get() > 0.0).then(|| (actor.rect.rect(), actor.radius.value))
+    }
+
+    /// The window is gone and its glass went on as the island's: what was
+    /// drawn fades where it is, as a panel's words do while its glass goes.
+    pub fn fade_away(&mut self, window: WindowId) -> bool {
+        let Some(actor) = self.actors.iter_mut().find(|a| a.window == window) else {
+            return false;
+        };
+        actor.closing = true;
+        actor.was = actor.rect.rect();
+        actor.sprout = None;
+        actor.target = actor.rect.rect();
+        true
+    }
+
     /// The window is gone; what was drawn last fades out, or, with `into`,
     /// shrinks back into the island there. Returns `false` if there is
     /// nothing to draw.
@@ -1188,6 +1208,23 @@ mod tests {
         assert!(leaving.alpha == 1.0 && leaving.rect.h < grown.rect.h, "{leaving:?}");
         play.rest();
         assert!(play.find(1).is_none(), "gone into the island");
+    }
+
+    #[test]
+    fn a_window_whose_glass_the_island_takes_fades_where_it_is() {
+        let mut play = Play::new(1);
+        let (at, _) = play.stage.drawn(WindowId(1)).unwrap();
+        play.desktop.close(WindowId(1));
+        assert!(play.stage.fade_away(WindowId(1)));
+        assert_eq!(play.stage.drawn(WindowId(1)), None, "closing, it has nothing to hand over");
+        play.sync();
+        for _ in 0..3 {
+            play.stage.step(DT);
+        }
+        let leaving = play.find(1).unwrap();
+        assert!(leaving.alpha < 1.0 && leaving.rect == at, "{leaving:?}");
+        play.rest();
+        assert!(play.find(1).is_none(), "faded");
     }
 
     #[test]
