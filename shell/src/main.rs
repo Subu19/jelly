@@ -722,9 +722,9 @@ impl Model {
     /// Changes sound or power; the lists come again when it is done.
     /// Reads again what a page of the settings shows.
     pub fn refresh_for(&mut self, page: usize, _: &mut Context<Self>) {
-        match page {
-            3 | 6 => system::refresh(self.tell.clone()),
-            4 => {
+        match pages::PAGES[page % pages::PAGES.len()].1 {
+            "Overview" | "Sound" | "Power" => system::refresh(self.tell.clone()),
+            "Displays" => {
                 system::refresh(self.tell.clone());
                 self.requests.send(Request::Outputs);
             }

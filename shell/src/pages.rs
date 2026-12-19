@@ -10,7 +10,7 @@ use crate::{
     radio::{Field, Job, OTHER, Question, Radios, Security},
     settings::Doc,
     system::System,
-    theme::icons,
+    theme::{AMBER, HONEY, LEAF, LILAC, MINT, ROSE, SKY, SLATE, icons},
     update::Update,
 };
 
@@ -47,8 +47,6 @@ pub enum Act {
     Flip(&'static str),
     /// Start typing something, in a field under this row.
     Type(Typing),
-    /// Chooses a wallpaper in Files.
-    Wallpaper,
     /// Takes away a keyboard layout, by its place.
     Unlayout(usize),
     /// Adds a keyboard layout, by its xkb code.
@@ -141,6 +139,8 @@ pub enum Tail {
     None,
     /// Signal from 0 to 4, and a lock if it wants a password.
     Bars(u8, bool),
+    /// The microphone's level as it is heard now; the view listens.
+    Meter,
     Check,
     Text(String),
     Switch(bool),
@@ -173,10 +173,13 @@ pub enum Line {
     },
     /// A word above the next thing.
     Label(String),
+    /// An amount. Under a label it is a row with the label's words and
+    /// what its ends mean; alone, an icon before it.
     Slider {
         icon: &'static [u8],
         level: f32,
         to: Slide,
+        ends: [&'static str; 2],
     },
     Choice {
         options: Vec<String>,
@@ -213,6 +216,85 @@ pub enum Line {
         tiles: Vec<Tile>,
         chosen: usize,
     },
+    /// The looks as small pictures of the desktop: Liquid, Solid, Minimal.
+    Looks(usize),
+    /// Where sound plays, as tiles.
+    Outputs(Vec<Output>),
+    /// The Overview's greeting, the date, and how Jelly's updates stand.
+    Hello {
+        date: String,
+        greeting: String,
+        update: String,
+        /// Up to date (`Some(true)`), wants something (`Some(false)`).
+        good: Option<bool>,
+        act: Option<Act>,
+    },
+    /// A tile of the Overview.
+    Glance(Glance),
+}
+
+/// A place sound can play.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    pub name: String,
+    pub about: String,
+    pub icon: &'static [u8],
+    pub chosen: bool,
+    pub act: Act,
+}
+
+/// What a tile of the Overview shows. A click opens its page; its switch
+/// or slider acts at once.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Glance {
+    /// Wi-Fi or Bluetooth, by page: what it is on, and its switch.
+    Radio {
+        page: usize,
+        title: String,
+        caption: String,
+        switch: Option<(bool, Act)>,
+    },
+    Sound {
+        level: f32,
+        muted: bool,
+        /// Short names of the outputs, the one in use, and how to choose each.
+        outputs: Vec<(String, Act)>,
+        chosen: usize,
+        /// The apps playing, and how loud.
+        apps: Vec<(String, f32)>,
+    },
+    Battery {
+        level: Option<f32>,
+        caption: String,
+        profile: String,
+    },
+    Quiet {
+        on: bool,
+        caption: String,
+    },
+    Display {
+        level: Option<f32>,
+        night: String,
+    },
+    Look {
+        name: String,
+        colors: Vec<[u8; 3]>,
+        chosen: usize,
+    },
+}
+
+impl Glance {
+    /// The page it opens.
+    pub fn page(&self) -> usize {
+        page(match self {
+            Glance::Radio { page: at, .. } => return *at,
+            Glance::Sound { .. } => "Sound",
+            Glance::Battery { .. } => "Power",
+            Glance::Quiet { .. } => "Notifications",
+            Glance::Display { .. } => "Displays",
+            Glance::Look { .. } => "Appearance",
+        })
+    }
 }
 
 impl Line {
@@ -224,8 +306,13 @@ impl Line {
             Line::Slider { .. }
             | Line::Choice { .. }
             | Line::Swatches { .. }
-            | Line::Pictures { .. }
-            | Line::Arrange { .. } => 1,
+            | Line::Arrange { .. }
+            | Line::Looks(_)
+            | Line::Outputs(_)
+            | Line::Glance(_) => 1,
+            // The pictures, and the tile that adds one.
+            Line::Pictures { .. } => 2,
+            Line::Hello { act: Some(_), .. } => 1,
             Line::Buttons(buttons) => buttons.len(),
             _ => 0,
         }
@@ -240,6 +327,20 @@ fn label(text: &str) -> Line {
     Line::Label(text.into())
 }
 
+/// A slider with an icon before it, as in the panels.
+fn level(icon: &'static [u8], level: f32, to: Slide) -> Line {
+    Line::Slider { icon, level, to, ends: ["", ""] }
+}
+
+/// "strong", for how well a network is heard.
+fn strength(percent: u8) -> &'static str {
+    match percent {
+        67.. => "strong",
+        34.. => "good",
+        _ => "weak",
+    }
+}
+
 /// What went wrong with the last job.
 fn status(radios: &Radios) -> Option<Line> {
     radios.trouble.clone().map(Line::Note)
@@ -248,7 +349,7 @@ fn status(radios: &Radios) -> Option<Line> {
 /// A job runs: said beside the switch, which stays and shows what the job
 /// is meant to do. No line comes or goes, so nothing below moves.
 fn working(radios: &Radios) -> Option<String> {
-    radios.job.as_ref().map(|_| "working…".into())
+    radios.job.as_ref().map(|_| "Working…".into())
 }
 
 // ----- Wi-Fi and Bluetooth (feat/radios-native) -----
@@ -285,15 +386,19 @@ fn shield(security: Security) -> &'static str {
 
 pub fn wifi(radios: &Radios) -> Vec<Line> {
     let Some(wifi) = &radios.wifi else {
-        let words = if radios.loaded { "Wi-Fi is not available" } else { "looking…" };
-        return vec![
-            Line::Head { title: "Wi-Fi".into(), value: None, switch: None },
-            Line::Note(words.into()),
-        ];
+        let words = if radios.loaded { "Not available on this computer" } else { "Looking…" };
+        return vec![Line::Head { title: "Wi-Fi".into(), value: Some(words.into()), switch: None }];
+    };
+    let active = wifi.networks.iter().find(|n| n.active);
+    let state = match (working(radios), active) {
+        (Some(working), _) => working,
+        _ if !wifi.on => "Off".into(),
+        (None, Some(n)) => format!("Connected to {}", n.ssid),
+        (None, None) => "On, not connected".into(),
     };
     let head = Line::Head {
         title: "Wi-Fi".into(),
-        value: working(radios),
+        value: Some(state),
         switch: Some((wifi.on, Act::Radio(Job::WifiPower(!wifi.on)))),
     };
     let mut lines = vec![head];
@@ -303,23 +408,23 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
         lines.push(row("Sign in to the network", "It wants a sign-in page first", Tail::None, act));
     }
     if wifi.on {
-        for network in &wifi.networks {
+        let network_row = |network: &crate::radio::Network| {
             let ssid = network.ssid.clone();
             let busy = matches!(&radios.job, Some(Job::Join { ssid: s, .. } | Job::Leave(s)) if *s == ssid);
             let (about, act) = if network.active {
-                ("connected", Some(Act::Radio(Job::Leave(ssid.clone()))))
+                ("Connected", Some(Act::Radio(Job::Leave(ssid.clone()))))
             } else if network.security == Security::Enterprise {
-                ("company login: not supported yet", None)
+                ("Company login: not supported yet", None)
             } else if network.known || !network.security.needs_password() {
                 let join = Job::Join { ssid: ssid.clone(), password: None, hidden: false };
-                (if network.known { "saved" } else { "open" }, Some(Act::Radio(join)))
+                (if network.known { "Saved" } else { "Open" }, Some(Act::Radio(join)))
             } else {
                 let ask = Question::Password { ssid: ssid.clone(), hidden: false, again: false };
-                ("secured", Some(Act::Ask(ask)))
+                ("Needs a password", Some(Act::Ask(ask)))
             };
             let about = match busy {
-                true if network.active => "leaving…",
-                true => "joining…",
+                true if network.active => "Leaving…",
+                true => "Joining…",
                 false => about,
             };
             let lock = network.security.needs_password() && !network.known;
@@ -327,47 +432,66 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
                 Box::new(Tail::Bars(bars(network.signal), lock)),
                 Act::Details(Detail::Network(ssid)),
             );
-            lines.push(row(&network.ssid, about, tail, act));
+            row(&network.ssid, about, tail, act)
+        };
+        if let Some(network) = active {
+            lines.push(label("This network"));
+            lines.push(network_row(network));
         }
+        lines.push(label(if active.is_some() { "Other networks" } else { "Networks" }));
+        lines.extend(wifi.networks.iter().filter(|n| !n.active).map(network_row));
         // Just turned on, it has not looked around yet.
         if wifi.networks.is_empty() && radios.job.is_none() {
-            lines.push(Line::Note("no networks in reach".into()));
+            lines.push(Line::Note(
+                "No networks in reach. Move closer to one, or join it by name".into(),
+            ));
         }
         let hidden = Some(Act::Ask(Question::Hidden));
         lines.push(row(OTHER, "One that does not show its name", Tail::None, hidden));
     } else {
-        lines.push(Line::Note("Wi-Fi is off".into()));
+        lines.push(Line::Note("Wi-Fi is off. Turn it on to see the networks around you".into()));
+    }
+    if wifi.wired.is_some() || !wifi.vpns.is_empty() {
+        lines.push(label("Other connections"));
     }
     if let Some(wired) = wifi.wired {
-        lines.push(row("Wired", if wired { "connected" } else { "no cable" }, Tail::None, None));
+        let about = if wired { "Connected" } else { "No cable plugged in" };
+        lines.push(row("Wired", about, Tail::None, None));
     }
-    if !wifi.vpns.is_empty() {
-        lines.push(label("VPN"));
-        for (name, on) in &wifi.vpns {
-            let act = Some(Act::Radio(Job::Vpn(name.clone(), !on)));
-            lines.push(row(name, if *on { "connected" } else { "off" }, Tail::Switch(*on), act));
-        }
+    for (name, on) in &wifi.vpns {
+        let act = Some(Act::Radio(Job::Vpn(name.clone(), !on)));
+        let about = if *on { "VPN · connected" } else { "VPN · off" };
+        lines.push(row(name, about, Tail::Switch(*on), act));
     }
     lines.push(Line::Sep);
     let airplane = !wifi.on && radios.bluetooth.as_ref().is_none_or(|b| !b.on);
     let act = Some(Act::Radio(Job::Airplane(!airplane)));
     lines.push(row("Airplane mode", "Wi-Fi and Bluetooth off", Tail::Switch(airplane), act));
-    lines.push(row("Wi-Fi settings…", "", Tail::None, Some(Act::Settings(1))));
+    lines.push(row("Wi-Fi settings", "", Tail::None, Some(Act::Settings(page("Wi-Fi")))));
     place(&mut lines, radios, false);
     lines
 }
 
 pub fn bluetooth(radios: &Radios) -> Vec<Line> {
     let Some(bluetooth) = &radios.bluetooth else {
-        let words = if radios.loaded { "Bluetooth is not available" } else { "looking…" };
-        return vec![
-            Line::Head { title: "Bluetooth".into(), value: None, switch: None },
-            Line::Note(words.into()),
-        ];
+        let words = if radios.loaded { "Not available on this computer" } else { "Looking…" };
+        return vec![Line::Head {
+            title: "Bluetooth".into(),
+            value: Some(words.into()),
+            switch: None,
+        }];
+    };
+    let connected = bluetooth.devices.iter().filter(|d| d.connected).count();
+    let state = match working(radios) {
+        Some(working) => working,
+        None if bluetooth.blocked && !bluetooth.on => "Blocked, as in airplane mode".into(),
+        None if !bluetooth.on => "Off".into(),
+        None if connected > 0 => format!("On · {connected} connected"),
+        None => "On".into(),
     };
     let head = Line::Head {
         title: "Bluetooth".into(),
-        value: working(radios),
+        value: Some(state),
         switch: Some((bluetooth.on, Act::Radio(Job::BluetoothPower(!bluetooth.on)))),
     };
     let mut lines = vec![head];
@@ -375,14 +499,14 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
     if !bluetooth.on {
         let words = match bluetooth.blocked {
             true => "Blocked, as in airplane mode: the switch lifts it",
-            false => "Bluetooth is off",
+            false => "Bluetooth is off. Turn it on to use your headphones and mice",
         };
         lines.push(Line::Note(words.into()));
     } else {
         let busy = |address: &str| match &radios.job {
-            Some(Job::Connect(a)) if a == address => Some("connecting…"),
-            Some(Job::Disconnect(a)) if a == address => Some("disconnecting…"),
-            Some(Job::Pair(a)) if a == address => Some("pairing…"),
+            Some(Job::Connect(a)) if a == address => Some("Connecting…"),
+            Some(Job::Disconnect(a)) if a == address => Some("Disconnecting…"),
+            Some(Job::Pair(a)) if a == address => Some("Pairing…"),
             _ => None,
         };
         let (mine, nearby): (Vec<_>, Vec<_>) = bluetooth.devices.iter().partition(|d| d.paired);
@@ -393,10 +517,10 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
             let address = device.address.clone();
             let (about, job) = match device.connected {
                 true if device.audio => {
-                    ("connected · sound plays here", Job::Disconnect(address.clone()))
+                    ("Connected · sound plays here", Job::Disconnect(address.clone()))
                 }
-                true => ("connected", Job::Disconnect(address.clone())),
-                false => ("not connected", Job::Connect(address.clone())),
+                true => ("Connected", Job::Disconnect(address.clone())),
+                false => ("Not connected", Job::Connect(address.clone())),
             };
             let about = busy(&address).unwrap_or(about);
             let battery = device.battery.map(|b| format!("{b}%")).unwrap_or_default();
@@ -408,14 +532,16 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
         let shown: Vec<_> = nearby.iter().filter(|d| d.named || radios.unnamed).collect();
         for device in &shown {
             let address = device.address.clone();
-            let about = busy(&address).unwrap_or("pair and connect");
+            let about = busy(&address).unwrap_or("Pair and connect");
             let signal = device.signal.map_or(0, |dbm| (i32::from(dbm) + 98).clamp(0, 48) * 2);
             let tail = Tail::Bars(bars(signal as u8), false);
             lines.push(row(&device.name, about, tail, Some(Act::Radio(Job::Pair(address)))));
         }
         if shown.is_empty() {
-            let words =
-                if bluetooth.scanning { "looking for devices…" } else { "nothing nearby" };
+            let words = match bluetooth.scanning {
+                true => "Looking for devices… Put yours in pairing mode",
+                false => "Nothing nearby. Put your device in pairing mode",
+            };
             lines.push(Line::Note(words.into()));
         }
         let unnamed = nearby.len() - shown.len();
@@ -425,7 +551,7 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
         }
     }
     lines.push(Line::Sep);
-    lines.push(row("Bluetooth settings…", "", Tail::None, Some(Act::Settings(2))));
+    lines.push(row("Bluetooth settings", "", Tail::None, Some(Act::Settings(page("Bluetooth")))));
     place(&mut lines, radios, true);
     lines
 }
@@ -433,7 +559,14 @@ pub fn bluetooth(radios: &Radios) -> Vec<Line> {
 /// What there is to know about a network or a device, and what to do
 /// with it.
 pub fn details(radios: &Radios, detail: &Detail) -> Vec<Line> {
-    let mut lines = vec![row("‹ Back", "", Tail::None, Some(Act::Back))];
+    let back = Line::Row {
+        icon: Some(icons::BACK),
+        title: "Back".into(),
+        about: String::new(),
+        tail: Tail::None,
+        act: Some(Act::Back),
+    };
+    let mut lines = vec![back];
     let facts = |lines: &mut Vec<Line>, facts: Vec<(&str, String)>| {
         for (what, value) in facts {
             lines.push(row(what, "", Tail::Text(value), None));
@@ -444,7 +577,8 @@ pub fn details(radios: &Radios, detail: &Detail) -> Vec<Line> {
             let wifi = radios.wifi.as_ref();
             let found = wifi.and_then(|w| w.networks.iter().find(|n| n.ssid == *ssid));
             let (Some(wifi), Some(network)) = (wifi, found) else {
-                lines.push(Line::Note("It is out of reach now".into()));
+                lines
+                    .push(Line::Note("It is out of reach now. Move closer to see it again".into()));
                 return lines;
             };
             lines.push(Line::Head { title: ssid.clone(), value: working(radios), switch: None });
@@ -479,7 +613,7 @@ pub fn details(radios: &Radios, detail: &Detail) -> Vec<Line> {
         Detail::Device(address) => {
             let devices = radios.bluetooth.iter().flat_map(|b| &b.devices);
             let Some(device) = devices.into_iter().find(|d| d.address == *address) else {
-                lines.push(Line::Note("It is gone".into()));
+                lines.push(Line::Note("It is gone. Turn it on, or bring it closer".into()));
                 return lines;
             };
             lines.push(Line::Head {
@@ -489,9 +623,9 @@ pub fn details(radios: &Radios, detail: &Detail) -> Vec<Line> {
             });
             lines.extend(status(radios));
             let state = match (device.connected, device.paired) {
-                (true, _) => "connected",
-                (false, true) => "paired",
-                _ => "not paired",
+                (true, _) => "Connected",
+                (false, true) => "Paired",
+                _ => "Not paired",
             };
             let mut known = vec![("Status", state.to_string()), ("Address", address.clone())];
             known.extend(device.battery.map(|b| ("Battery", format!("{b}%"))));
@@ -520,17 +654,20 @@ pub fn details(radios: &Radios, detail: &Detail) -> Vec<Line> {
 
 pub fn sound(system: &System) -> Vec<Line> {
     let percent = system.volume.map(|(level, muted)| match muted {
-        true => "muted".to_string(),
+        true => "Muted".to_string(),
         false => format!("{:.0}%", level * 100.0),
     });
     let mut lines = vec![Line::Head { title: "Sound".into(), value: percent, switch: None }];
     if !system.loaded {
-        lines.push(Line::Note("looking…".into()));
+        lines.push(Line::Note("Looking…".into()));
         return lines;
     }
-    if let Some((level, muted)) = system.volume {
+    if let Some((volume, muted)) = system.volume {
         let icon = if muted { icons::MUTED } else { icons::SPEAKER };
-        lines.push(Line::Slider { icon, level, to: Slide::Volume });
+        lines.push(level(icon, volume, Slide::Volume));
+    }
+    if !system.sinks.is_empty() {
+        lines.push(label("Play sound on"));
     }
     for sink in &system.sinks {
         let tail = if sink.default { Tail::Check } else { Tail::None };
@@ -538,7 +675,7 @@ pub fn sound(system: &System) -> Vec<Line> {
         lines.push(row(&sink.name, "", tail, Some(act)));
     }
     if system.volume.is_none() && system.sinks.is_empty() {
-        lines.push(Line::Note("No sound devices found".into()));
+        lines.push(Line::Note(NO_SPEAKERS.into()));
     }
     if !system.streams.is_empty() || system.mic.is_some() {
         lines.push(Line::Sep);
@@ -546,59 +683,65 @@ pub fn sound(system: &System) -> Vec<Line> {
     for stream in &system.streams {
         lines.push(label(&stream.name));
         let icon = if stream.muted { icons::MUTED } else { icons::SPEAKER };
-        lines.push(Line::Slider { icon, level: stream.level, to: Slide::Stream(stream.id) });
+        lines.push(level(icon, stream.level, Slide::Stream(stream.id)));
     }
-    if let Some((level, muted)) = system.mic {
+    if let Some((volume, muted)) = system.mic {
         lines.push(label(if muted { "Microphone · muted" } else { "Microphone" }));
         let icon = if muted { icons::MIC_OFF } else { icons::MIC };
-        lines.push(Line::Slider { icon, level, to: Slide::Mic });
+        lines.push(level(icon, volume, Slide::Mic));
     }
     lines.push(Line::Sep);
-    lines.push(row("Sound settings…", "", Tail::None, Some(Act::Settings(3))));
+    lines.push(row("Sound settings", "", Tail::None, Some(Act::Settings(page("Sound")))));
     lines
 }
+
+const NO_SPEAKERS: &str = "No speakers found. Plug in headphones or turn on Bluetooth";
 
 fn profile_name(name: &str) -> String {
     match name {
         "power-saver" => "Saver".into(),
-        name => {
-            let mut chars = name.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect())
-                .unwrap_or_default()
-        }
+        // "Performance" leaves no room for three in a panel.
+        "performance" => "Fast".into(),
+        name => capital(name),
     }
+}
+
+/// Power profiles, saver first, as people read it: less to more.
+fn profiles(system: &System) -> Option<Line> {
+    if system.profiles.is_empty() {
+        return None;
+    }
+    let mut profiles = system.profiles.clone();
+    profiles.sort_by_key(|(name, _)| match name.as_str() {
+        "power-saver" => 0,
+        "balanced" => 1,
+        _ => 2,
+    });
+    let chosen = profiles.iter().position(|(_, on)| *on).unwrap_or(0);
+    let options = profiles.iter().map(|(name, _)| profile_name(name)).collect();
+    let names = profiles.into_iter().map(|(name, _)| name).collect();
+    Some(Line::Choice { options, chosen, to: Pick::Profile(names) })
+}
+
+/// The battery as a big number, and what is left of it.
+fn charge(system: &System, battery: Option<Battery>) -> Option<Line> {
+    let battery = battery?;
+    let about = system
+        .battery_left
+        .clone()
+        .unwrap_or_else(|| if battery.charging { "Charging" } else { "On battery" }.into());
+    Some(Line::Big { text: format!("{:.0}%", battery.level * 100.0), about })
 }
 
 /// Battery, how much power to use, the screen, and leaving.
 pub fn power(system: &System, battery: Option<Battery>) -> Vec<Line> {
-    let mut lines = Vec::new();
-    if let Some(battery) = battery {
-        let about = system
-            .battery_left
-            .clone()
-            .unwrap_or_else(|| if battery.charging { "charging" } else { "on battery" }.into());
-        lines.push(Line::Big { text: format!("{:.0}%", battery.level * 100.0), about });
-    }
-    if !system.profiles.is_empty() {
-        // Saver first, as people read it: less to more.
-        let mut profiles = system.profiles.clone();
-        profiles.sort_by_key(|(name, _)| match name.as_str() {
-            "power-saver" => 0,
-            "balanced" => 1,
-            _ => 2,
-        });
-        let chosen = profiles.iter().position(|(_, on)| *on).unwrap_or(0);
-        let options = profiles.iter().map(|(name, _)| profile_name(name)).collect();
-        let names = profiles.into_iter().map(|(name, _)| name).collect();
-        lines.push(Line::Choice { options, chosen, to: Pick::Profile(names) });
-    }
-    if let Some(level) = system.brightness {
-        lines.push(Line::Slider { icon: icons::SUN, level, to: Slide::Brightness });
+    let mut lines: Vec<Line> = charge(system, battery).into_iter().collect();
+    lines.extend(profiles(system));
+    if let Some(bright) = system.brightness {
+        lines.push(level(icons::SUN, bright, Slide::Brightness));
     }
     lines.push(Line::Buttons(leave()));
-    lines.push(row("Power settings…", "", Tail::None, Some(Act::Settings(6))));
+    lines.push(row("Power settings", "", Tail::None, Some(Act::Settings(page("Power")))));
     lines
 }
 
@@ -615,13 +758,14 @@ fn leave() -> Vec<(&'static [u8], &'static str, Act)> {
 pub fn notices(past: &[Notice], quiet: bool) -> Vec<Line> {
     let mut lines = vec![Line::Head {
         title: "Notifications".into(),
-        value: Some("Do not disturb".into()),
+        value: Some(if quiet { "Do not disturb is on" } else { "Do not disturb" }.into()),
         switch: Some((quiet, Act::Quiet)),
     }];
     if past.is_empty() {
-        lines.push(Line::Note("Nothing new".into()));
+        lines.push(Line::Note("Nothing new. Notices you miss wait here".into()));
         return lines;
     }
+    lines.push(label("Earlier"));
     for notice in past {
         let about = if notice.body.is_empty() { notice.app.clone() } else { notice.body.clone() };
         let about = match notice.progress {
@@ -642,21 +786,27 @@ pub fn notices(past: &[Notice], quiet: bool) -> Vec<Line> {
     lines
 }
 
-/// The pages of the settings: icon, name, and the words under the name.
-pub const PAGES: &[(&[u8], &str, &str)] = &[
-    (icons::PICTURE, "Appearance", "Wallpaper, colour, glass and motion"),
-    (icons::WIFI, "Wi-Fi", "Networks around you"),
-    (icons::BLUETOOTH, "Bluetooth", "Your devices"),
-    (icons::SPEAKER, "Sound", "Output, input and apps"),
-    (icons::SUN, "Displays", "Arrangement, resolution and night light"),
-    (icons::DECK, "Keyboard", "Layouts, typing and touchpad"),
-    (icons::CHARGE, "Power", "Battery, sleep and locking"),
-    (icons::WINDOW, "Default apps", "What opens links and files"),
-    (icons::CLOCK, "Date & time", "Time zone and the clock"),
-    (icons::RUN, "Shortcuts", "Every key Jelly knows"),
-    (icons::BELL, "Notifications", "Do not disturb"),
-    (icons::SETTINGS, "About", "This computer"),
+/// The pages of the settings: icon, name, and colour.
+pub const PAGES: &[(&[u8], &str, [u8; 3])] = &[
+    (icons::GRID, "Overview", SLATE),
+    (icons::PICTURE, "Appearance", LILAC),
+    (icons::WIFI, "Wi-Fi", SKY),
+    (icons::BLUETOOTH, "Bluetooth", SKY),
+    (icons::SPEAKER, "Sound", ROSE),
+    (icons::SCREEN, "Displays", MINT),
+    (icons::KEYBOARD, "Keyboard and mouse", SLATE),
+    (icons::CHARGE, "Power", LEAF),
+    (icons::WINDOW, "Default apps", AMBER),
+    (icons::CLOCK, "Date and time", SLATE),
+    (icons::RUN, "Shortcuts", LILAC),
+    (icons::BELL, "Notifications", HONEY),
+    (icons::INFO, "About", SLATE),
 ];
+
+/// A page by its name; Overview if there is none.
+pub fn page(name: &str) -> usize {
+    PAGES.iter().position(|(_, page, _)| *page == name).unwrap_or(0)
+}
 
 /// What the settings read besides the config.
 pub struct World<'a> {
@@ -678,18 +828,20 @@ pub struct World<'a> {
     pub displays: &'a Displays,
 }
 
-fn switch(doc: &Doc, label: &'static str, about: &str) -> Line {
-    row(label, about, Tail::Switch(doc.on(label)), Some(Act::Flip(label)))
+fn switch(doc: &Doc, label: &'static str, title: &str, about: &str) -> Line {
+    row(title, about, Tail::Switch(doc.on(label)), Some(Act::Flip(label)))
 }
 
-fn slider(doc: &Doc, label: &'static str, icon: &'static [u8], words: &str) -> [Line; 2] {
+/// A setting's slider under its words, "Corners · Of windows and panels",
+/// with what its ends mean. `{}` in the words is its value now.
+fn slider(doc: &Doc, label: &'static str, words: &str, ends: [&'static str; 2]) -> [Line; 2] {
     [
-        Line::Label(format!("{words} · {}", doc.shown_by(label))),
-        Line::Slider { icon, level: doc.level(label), to: Slide::Setting(label) },
+        Line::Label(words.replace("{}", &doc.shown_by(label))),
+        Line::Slider { icon: icons::SUM, level: doc.level(label), to: Slide::Setting(label), ends },
     ]
 }
 
-fn minutes(doc: &Doc, label: &'static str, choices: &'static [f64]) -> [Line; 2] {
+fn minutes(doc: &Doc, label: &'static str, words: &str, choices: &'static [f64]) -> [Line; 2] {
     let now = doc.number(label);
     let chosen = choices.iter().position(|m| *m == now).unwrap_or_else(|| {
         // Nearest, with never as never.
@@ -706,17 +858,35 @@ fn minutes(doc: &Doc, label: &'static str, choices: &'static [f64]) -> [Line; 2]
         .iter()
         .map(|m| if *m == 0.0 { "Never".into() } else { format!("{m} min") })
         .collect();
-    [label_line(label), Line::Choice { options, chosen, to: Pick::Minutes(label, choices) }]
+    [label_line(words), Line::Choice { options, chosen, to: Pick::Minutes(label, choices) }]
 }
 
 fn label_line(label: &str) -> Line {
     Line::Label(label.into())
 }
 
+/// A choice of a setting under its words.
+fn choose(doc: &Doc, label: &'static str, words: &str, options: &[&str]) -> [Line; 2] {
+    let options = options.iter().map(|o| o.to_string()).collect();
+    [
+        label_line(words),
+        Line::Choice { options, chosen: doc.choice(label), to: Pick::Setting(label) },
+    ]
+}
+
 pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
     let mut lines = Vec::new();
-    match page {
-        0 => {
+    match PAGES[page % PAGES.len()].1 {
+        "Overview" => lines = overview(doc, world, 0, ""),
+        "Appearance" => {
+            lines.push(label_line("Look"));
+            lines.push(Line::Looks(doc.choice("Look")));
+            lines.extend(choose(
+                doc,
+                "Tone",
+                "Tone · Dark or light glass and words",
+                &["Dark", "Light"],
+            ));
             lines.push(label_line("Wallpaper"));
             let now = doc.wallpaper();
             let mut pictures = vec![None];
@@ -727,72 +897,85 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             pictures.extend(world.walls.iter().cloned().map(Some));
             let chosen = pictures.iter().position(|p| p.as_deref() == now);
             lines.push(Line::Pictures { pictures, chosen });
-            if world.walls.is_empty() {
-                lines.push(Line::Note("Pictures in ~/Pictures/Wallpapers show here".into()));
-            }
-            let about = "Any picture, in Files; its folder shows here too";
-            lines.push(row("Choose a picture…", about, Tail::None, Some(Act::Wallpaper)));
-            let looks = ["Liquid", "Solid", "Minimal"].map(String::from).to_vec();
-            lines.push(label_line("Glass"));
-            lines.push(Line::Choice {
-                options: looks,
-                chosen: doc.choice("Look"),
-                to: Pick::Setting("Look"),
-            });
-            lines.push(label_line("Tone"));
-            lines.push(Line::Choice {
-                options: ["Dark", "Light"].map(String::from).to_vec(),
-                chosen: doc.choice("Tone"),
-                to: Pick::Setting("Tone"),
-            });
-            lines.push(label_line("Accent"));
+            lines.push(label_line("Colour and motion"));
+            lines.push(label_line("Accent colour · Buttons, switches and the chosen row"));
             lines.push(Line::Swatches {
                 colors: doc.colors("Accent"),
                 chosen: Some(doc.choice("Accent")),
             });
-            lines.extend(slider(doc, "Jelly", icons::LOCK, "Jelly — how much things wobble"));
-            lines.extend(slider(doc, "Corners", icons::WINDOW, "Corners"));
-            lines.extend(slider(doc, "Gap between windows", icons::DECK, "Gap between windows"));
-            lines.push(Line::Sep);
-            lines.push(switch(doc, "The master in the middle", "On an empty workspace"));
-            lines.push(switch(doc, "Hot corner", "Top left opens the overview"));
+            lines.extend(slider(
+                doc,
+                "Jelly",
+                "Jelly · How much things wobble",
+                ["Calm", "Wobbly"],
+            ));
+            lines.extend(slider(
+                doc,
+                "Corners",
+                "Corners · Of windows and panels",
+                ["Square", "Round"],
+            ));
+            let gap = "Space between windows · {}";
+            lines.extend(slider(doc, "Gap between windows", gap, ["None", "Wide"]));
+            lines.push(label_line("Desktop"));
+            let about = "On an empty workspace the island rests in the centre";
+            lines.push(switch(doc, "The master in the middle", "Island in the middle", about));
+            let about = "Pointing at the top left corner opens the overview";
+            lines.push(switch(doc, "Hot corner", "Hot corner", about));
         }
-        1 => lines = own(wifi(world.radios)),
-        2 => lines = own(bluetooth(world.radios)),
-        3 => lines = sound_settings(world.system),
-        4 => lines = displays_page(doc, world),
-        5 => {
-            lines.extend(slider(doc, "Key repeat", icons::RUN, "Key repeat"));
-            lines.extend(slider(doc, "Repeat after", icons::RUN, "Repeat after"));
+        "Wi-Fi" => lines = own(wifi(world.radios)),
+        "Bluetooth" => lines = own(bluetooth(world.radios)),
+        "Sound" => lines = sound_settings(world.system),
+        "Displays" => lines = displays_page(doc, world),
+        "Keyboard and mouse" => {
+            lines.push(label_line("Typing"));
+            lines.extend(slider(doc, "Key repeat", "Key repeat · {}", ["Slow", "Fast"]));
+            lines.extend(slider(doc, "Repeat after", "Repeat after · {}", ["Soon", "Late"]));
             lines.extend(keyboards(doc, world.layouts));
-            lines.push(switch(doc, "Tap to click", "Touchpad"));
-            lines.push(switch(doc, "Natural scrolling", "Content follows the fingers"));
-            lines.push(switch(doc, "Off while typing", "The touchpad rests while keys are typed"));
-            lines.push(switch(doc, "Middle click", "Both buttons together"));
-            for (speed, acceleration) in
-                [("Touchpad speed", "Touchpad acceleration"), ("Mouse speed", "Mouse acceleration")]
-            {
-                lines.extend(slider(doc, speed, icons::RUN, speed));
-                lines.push(label_line(acceleration));
-                let options = ["Adaptive", "Flat"].map(String::from).to_vec();
-                let chosen = doc.choice(acceleration);
-                lines.push(Line::Choice { options, chosen, to: Pick::Setting(acceleration) });
+            lines.push(label_line("Touchpad"));
+            lines.push(switch(doc, "Tap to click", "Tap to click", "A light tap is a click"));
+            let about = "Content follows the fingers";
+            lines.push(switch(doc, "Natural scrolling", "Natural scrolling", about));
+            let about = "The touchpad rests while keys are typed";
+            lines.push(switch(doc, "Off while typing", "Off while typing", about));
+            lines.push(switch(doc, "Middle click", "Middle click", "Both buttons together"));
+            for (speed, acceleration, heading) in [
+                ("Touchpad speed", "Touchpad acceleration", None),
+                ("Mouse speed", "Mouse acceleration", Some("Mouse")),
+            ] {
+                lines.extend(heading.map(label_line));
+                lines.extend(slider(
+                    doc,
+                    speed,
+                    &format!("{speed} · How far the pointer goes"),
+                    ["Slow", "Fast"],
+                ));
+                let words = format!("{acceleration} · Adaptive speeds up with quick moves");
+                lines.extend(choose(doc, acceleration, &words, &["Adaptive", "Flat"]));
             }
         }
-        6 => {
-            lines.extend(
-                own(power(world.system, world.battery))
-                    .into_iter()
-                    .filter(|l| !matches!(l, Line::Buttons(_))),
-            );
-            lines.extend(minutes(doc, "Lock after", &[5.0, 15.0, 30.0, 0.0]));
-            lines.push(switch(doc, "Lock before sleep", "Ask for the password on waking"));
+        "Power" => {
+            lines.extend(charge(world.system, world.battery));
+            if let Some(choice) = profiles(world.system) {
+                lines.push(label_line("Power mode · How much power to use"));
+                lines.push(choice);
+            }
+            lines.push(label_line("Locking"));
+            lines.extend(minutes(
+                doc,
+                "Lock after",
+                "Lock after · Without a key or a move",
+                &[5.0, 15.0, 30.0, 0.0],
+            ));
+            let about = "Ask for the password on waking";
+            lines.push(switch(doc, "Lock before sleep", "Lock before sleep", about));
+            lines.push(label_line("Leave"));
             lines.push(Line::Buttons(leave()));
         }
-        7 => lines = default_apps(doc, world),
-        8 => lines = date_and_time(world),
-        9 => lines = shortcuts(doc),
-        10 => {
+        "Default apps" => lines = default_apps(doc, world),
+        "Date and time" => lines = date_and_time(world),
+        "Shortcuts" => lines = shortcuts(doc),
+        "Notifications" => {
             let about = "Only urgent notices show; the rest wait in the list";
             lines.push(row("Do not disturb", about, Tail::Switch(world.quiet), Some(Act::Quiet)));
         }
@@ -801,6 +984,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 text: format!("Jelly {}", env!("JELLY_VERSION")),
                 about: "A desktop that feels alive".into(),
             });
+            lines.push(label_line("This computer"));
             for (what, value) in world.about {
                 lines.push(row(what, "", Tail::Text(value.clone()), None));
             }
@@ -809,6 +993,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             // Builds the newest Jelly: the shell starts anew at once, a new
             // compositor when Jelly restarts. Says how it goes here and on
             // the island, and once at a time.
+            lines.push(label_line("Updates"));
             let update = world.update;
             let act = match update {
                 Update::Restart => Some(Act::Restart),
@@ -825,6 +1010,135 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         }
     }
     lines
+}
+
+/// Everything at a glance: a greeting, then a tile for each thing that
+/// changes often. `notices` is how many wait; `name` whom to greet.
+pub fn overview(doc: &Doc, world: &World, notices: usize, name: &str) -> Vec<Line> {
+    let now = chrono::Local::now();
+    let hour = chrono::Timelike::hour(&now);
+    let greeting = match hour {
+        5..12 => "Good morning",
+        12..18 => "Good afternoon",
+        _ => "Good evening",
+    };
+    let greeting = if name.is_empty() { greeting.into() } else { format!("{greeting}, {name}") };
+    let update = world.update;
+    let (words, good, act) = match update {
+        Update::Idle => ("Check for updates".into(), None, Some(Act::CheckUpdate)),
+        Update::Current => (update.words(), Some(true), Some(Act::CheckUpdate)),
+        Update::Ready(_) => (update.words(), Some(false), Some(Act::Update)),
+        Update::Restart => (update.words(), Some(false), Some(Act::Restart)),
+        Update::Failed(_) => {
+            ("Jelly did not update".into(), Some(false), Some(Act::Settings(page("About"))))
+        }
+        _ => (update.words(), None, None),
+    };
+    let mut lines = vec![Line::Hello {
+        date: now.format("%A %-d %B").to_string(),
+        greeting,
+        update: words,
+        good,
+        act,
+    }];
+    let radios = world.radios;
+    let wifi = match &radios.wifi {
+        None => ("Wi-Fi".to_string(), "Not available".to_string(), None),
+        Some(w) => {
+            let switch = Some((w.on, Act::Radio(Job::WifiPower(!w.on))));
+            match w.networks.iter().find(|n| n.active) {
+                _ if !w.on => ("Wi-Fi".into(), "Off".into(), switch),
+                Some(n) => (n.ssid.clone(), format!("Wi-Fi · {}", strength(n.signal)), switch),
+                None => ("Wi-Fi".into(), "Not connected".into(), switch),
+            }
+        }
+    };
+    lines.push(Line::Glance(Glance::Radio {
+        page: page("Wi-Fi"),
+        title: wifi.0,
+        caption: wifi.1,
+        switch: wifi.2,
+    }));
+    let bluetooth = match &radios.bluetooth {
+        None => ("Bluetooth".to_string(), "Not available".to_string(), None),
+        Some(b) => {
+            let switch = Some((b.on, Act::Radio(Job::BluetoothPower(!b.on))));
+            let on: Vec<_> = b.devices.iter().filter(|d| d.connected).collect();
+            match on.first() {
+                _ if !b.on => ("Bluetooth".into(), "Off".into(), switch),
+                Some(d) if on.len() > 1 => {
+                    (d.name.clone(), format!("And {} more", on.len() - 1), switch)
+                }
+                Some(d) => (d.name.clone(), "Bluetooth · connected".into(), switch),
+                None => ("Bluetooth".into(), "Nothing connected".into(), switch),
+            }
+        }
+    };
+    lines.push(Line::Glance(Glance::Radio {
+        page: page("Bluetooth"),
+        title: bluetooth.0,
+        caption: bluetooth.1,
+        switch: bluetooth.2,
+    }));
+    let system = world.system;
+    let (volume, muted) = system.volume.unwrap_or((0.0, false));
+    let outputs: Vec<(String, Act)> = system
+        .sinks
+        .iter()
+        .take(3)
+        .map(|s| (short(&s.name), Act::Change(format!("wpctl set-default {}", s.id))))
+        .collect();
+    let chosen = system.sinks.iter().position(|s| s.default).unwrap_or(0);
+    let apps = system.streams.iter().take(3).map(|s| (s.name.clone(), s.level)).collect();
+    lines.push(Line::Glance(Glance::Sound { level: volume, muted, outputs, chosen, apps }));
+    let profile = system.profiles.iter().find(|(_, on)| *on).map(|(n, _)| profile_name(n));
+    let caption = match (world.battery, &system.battery_left) {
+        (Some(_), Some(left)) => left.clone(),
+        (Some(b), None) if b.charging => "Charging".into(),
+        (Some(_), None) => "On battery".into(),
+        (None, _) => "Plugged in".into(),
+    };
+    lines.push(Line::Glance(Glance::Battery {
+        level: world.battery.map(|b| b.level),
+        caption,
+        profile: profile.unwrap_or_default(),
+    }));
+    let caption = match notices {
+        0 => "Nothing new".into(),
+        1 => "1 notice waits".into(),
+        n => format!("{n} notices wait"),
+    };
+    lines.push(Line::Glance(Glance::Quiet { on: world.quiet, caption }));
+    let night = match doc.on("Night light") {
+        true => format!("Night light from {}", clock(doc.night_time(true))),
+        false => "Night light off".into(),
+    };
+    lines.push(Line::Glance(Glance::Display { level: system.brightness, night }));
+    let looks = ["Liquid", "Solid", "Minimal"];
+    let tones = ["Dark", "Light"];
+    let name = format!(
+        "{} · {}",
+        looks.get(doc.choice("Look")).unwrap_or(&"Liquid"),
+        tones.get(doc.choice("Tone")).unwrap_or(&"Dark")
+    );
+    lines.push(Line::Glance(Glance::Look {
+        name,
+        colors: doc.colors("Accent"),
+        chosen: doc.choice("Accent"),
+    }));
+    lines
+}
+
+/// An output's name, short enough for a tab: "Built-in Audio Analog
+/// Stereo" is "Built-in".
+fn short(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    match words.as_slice() {
+        [] => "Output".into(),
+        [one] => one.to_string(),
+        [first, second, ..] if first.len() + second.len() < 9 => format!("{first} {second}"),
+        [first, ..] => first.to_string(),
+    }
 }
 
 /// "20:00" from minutes after midnight.
@@ -943,27 +1257,36 @@ fn displays_page(doc: &Doc, world: &World) -> Vec<Line> {
         ));
         lines.push(Line::Sep);
     }
-    if let Some(level) = world.system.brightness {
+    lines.push(label_line("Light"));
+    if let Some(bright) = world.system.brightness {
         lines.push(label_line("Brightness"));
-        lines.push(Line::Slider { icon: icons::SUN, level, to: Slide::Brightness });
+        lines.push(Line::Slider {
+            icon: icons::SUN,
+            level: bright,
+            to: Slide::Brightness,
+            ends: ["Dim", "Bright"],
+        });
     }
     let (from, to) = (doc.night_time(true), doc.night_time(false));
     let about = format!("Warmer colours from {} to {}", clock(from), clock(to));
-    lines.push(switch(doc, "Night light", &about));
+    lines.push(switch(doc, "Night light", "Night light", &about));
     for (from, words, minutes) in [(true, "Night light from", from), (false, "Night light to", to)]
     {
         lines.push(Line::Label(format!("{words} · {}", clock(minutes))));
         let level = minutes as f32 / (24.0 * 60.0);
-        lines.push(Line::Slider { icon: icons::CLOCK, level, to: Slide::Night(from) });
+        lines.push(Line::Slider {
+            icon: icons::CLOCK,
+            level,
+            to: Slide::Night(from),
+            ends: ["0:00", "24:00"],
+        });
     }
-    lines.extend(slider(doc, "Warmth", icons::SUN, "Warmth"));
-    lines.extend(minutes(doc, "Screen off after", &[5.0, 10.0, 30.0, 0.0]));
-    lines.push(label_line("When the lid closes"));
-    lines.push(Line::Choice {
-        options: ["Suspend", "Lock", "Turn the screen off", "Nothing"].map(String::from).to_vec(),
-        chosen: doc.choice("When the lid closes"),
-        to: Pick::Setting("When the lid closes"),
-    });
+    lines.extend(slider(doc, "Warmth", "Warmth · {}", ["Warm", "Cool"]));
+    lines.push(label_line("When idle"));
+    let words = "Screen off after · Without a key or a move";
+    lines.extend(minutes(doc, "Screen off after", words, &[5.0, 10.0, 30.0, 0.0]));
+    let options = ["Suspend", "Lock", "Screen off", "Nothing"];
+    lines.extend(choose(doc, "When the lid closes", "When the lid closes", &options));
     lines
 }
 
@@ -1011,47 +1334,117 @@ pub fn find_layouts<'a>(known: &'a [(String, String)], typed: &str) -> Vec<&'a (
     found
 }
 
-/// Every output and input with its own volume, a test for each kind, and
-/// the apps playing.
+/// Where sound plays, as tiles, its volume, the microphone with its live
+/// level, and the apps playing.
 fn sound_settings(system: &System) -> Vec<Line> {
     let mut lines = Vec::new();
     if !system.loaded {
-        return vec![Line::Note("looking…".into())];
+        return vec![Line::Note("Looking…".into())];
     }
     lines.extend(system.trouble.clone().map(Line::Note));
-    let kinds = [
-        ("Output", &system.sinks, icons::SPEAKER, TEST_SOUND),
-        ("Input", &system.sources, icons::MIC, TEST_MIC),
-    ];
-    for (kind, devices, icon, test) in kinds {
-        lines.push(label_line(kind));
-        for device in devices {
-            let about = if device.default { "in use" } else { "" };
-            let tail = if device.default { Tail::Check } else { Tail::None };
-            let act = Act::Change(format!("wpctl set-default {}", device.id));
-            lines.push(row(&device.name, about, tail, Some(act)));
-            if let Some((level, muted)) = device.volume {
-                let icon = if muted { icons::MUTED } else { icon };
-                lines.push(Line::Slider { icon, level, to: Slide::Device(device.id) });
+    lines.push(label_line("Play sound on"));
+    let outputs: Vec<Output> = system
+        .sinks
+        .iter()
+        .map(|sink| {
+            let name = sink.name.to_lowercase();
+            let icon = match () {
+                _ if ["hdmi", "displayport", "monitor"].iter().any(|w| name.contains(w)) => {
+                    icons::SCREEN
+                }
+                _ if ["headphone", "headset", "buds", "airpods"]
+                    .iter()
+                    .any(|w| name.contains(w)) =>
+                {
+                    icons::BLUETOOTH
+                }
+                _ => icons::SPEAKER,
+            };
+            Output {
+                name: short(&sink.name),
+                about: match () {
+                    _ if sink.default => "In use".into(),
+                    _ if short(&sink.name) != sink.name => sink.name.clone(),
+                    _ => String::new(),
+                },
+                icon,
+                chosen: sink.default,
+                act: Act::Change(format!("wpctl set-default {}", sink.id)),
             }
-        }
-        if devices.is_empty() {
-            lines.push(Line::Note(format!("No {} found", kind.to_lowercase())));
-            continue;
-        }
-        let (title, about) = match kind {
-            "Output" => ("Play a test sound", "On the output in use"),
-            _ => ("Test the microphone", "Records three seconds and plays them back"),
+        })
+        .collect();
+    if outputs.is_empty() {
+        lines.push(Line::Note(NO_SPEAKERS.into()));
+    } else {
+        lines.push(Line::Outputs(outputs));
+    }
+    if let Some(sink) = system.sinks.iter().find(|s| s.default) {
+        let (volume, muted) = sink.volume.or(system.volume).unwrap_or((0.0, false));
+        let words = if muted {
+            "Volume · muted".into()
+        } else {
+            format!("Volume · {:.0}%", volume * 100.0)
         };
-        lines.push(row(title, about, Tail::None, Some(Act::Change(test.into()))));
+        lines.push(Line::Label(words));
+        lines.push(Line::Slider {
+            icon: icons::SPEAKER,
+            level: volume,
+            to: Slide::Device(sink.id),
+            ends: ["Quiet", "Loud"],
+        });
+        let act = Some(Act::Change(TEST_SOUND.into()));
+        lines.push(row("Play a test sound", "On the output in use", Tail::None, act));
+    }
+    lines.push(label_line("Listen with"));
+    for source in &system.sources {
+        let act = Act::Change(format!("wpctl set-default {}", source.id));
+        let (about, tail) = match source.default {
+            true => ("In use: the bars move as it hears you", Tail::Meter),
+            false => ("", Tail::None),
+        };
+        lines.push(row(&source.name, about, tail, Some(act)));
+    }
+    match system.sources.iter().find(|s| s.default) {
+        None if system.sources.is_empty() => {
+            let words = "No microphone found. Plug one in, or connect a headset";
+            lines.push(Line::Note(words.into()));
+        }
+        None => {}
+        Some(source) => {
+            let (volume, muted) = source.volume.unwrap_or((0.0, false));
+            let words = match muted {
+                true => "Input volume · muted".into(),
+                false => format!("Input volume · {:.0}%", volume * 100.0),
+            };
+            lines.push(Line::Label(words));
+            let icon = if muted { icons::MIC_OFF } else { icons::MIC };
+            lines.push(Line::Slider {
+                icon,
+                level: volume,
+                to: Slide::Device(source.id),
+                ends: ["Quiet", "Loud"],
+            });
+            let about = "Records three seconds and plays them back";
+            lines.push(row(
+                "Test the microphone",
+                about,
+                Tail::None,
+                Some(Act::Change(TEST_MIC.into())),
+            ));
+        }
     }
     if !system.streams.is_empty() {
-        lines.push(label_line("Apps"));
+        lines.push(label_line("Apps playing now"));
     }
     for stream in &system.streams {
         lines.push(label_line(&stream.name));
         let icon = if stream.muted { icons::MUTED } else { icons::SPEAKER };
-        lines.push(Line::Slider { icon, level: stream.level, to: Slide::Stream(stream.id) });
+        lines.push(Line::Slider {
+            icon,
+            level: stream.level,
+            to: Slide::Stream(stream.id),
+            ends: ["", ""],
+        });
     }
     lines
 }
@@ -1103,6 +1496,7 @@ fn date_and_time(world: &World) -> Vec<Line> {
     let zone = if known.zone.is_empty() { "not known".to_string() } else { known.zone.clone() };
     let mut lines = vec![label_line("Time zone")];
     lines.push(row(zone, "", Tail::Text("Change".into()), Some(Act::Type(Typing::Zone))));
+    lines.push(label_line("Clock"));
     if let Some(ntp) = known.ntp {
         let about = "From the network; asks for your password";
         lines.push(row(
@@ -1186,7 +1580,7 @@ pub fn search<'a>(pages: impl Iterator<Item = (&'a str, Vec<Line>)>, query: &str
     found
 }
 
-fn capital(word: &str) -> String {
+pub fn capital(word: &str) -> String {
     let mut chars = word.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
@@ -1216,6 +1610,79 @@ pub fn about() -> Vec<(String, String)> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// A made-up world for pictures of the shell (`JELLY_TEST_WORLD`): a
+/// test session has no radios, sound or battery of its own.
+pub fn sample() -> (Radios, System, Option<Battery>) {
+    use crate::{
+        radio::{Bluetooth, Device, Network, Wifi},
+        system::{Sink, Stream},
+    };
+    let net = |ssid: &str, signal, security, active, known| Network {
+        ssid: ssid.into(),
+        signal,
+        security,
+        active,
+        known,
+    };
+    let wifi = Wifi {
+        on: true,
+        networks: vec![
+            net("Home 5G", 92, Security::Sae, true, true),
+            net("Office", 70, Security::Psk, false, true),
+            net("Cafe Bloom", 55, Security::Open, false, false),
+            net("Neighbour-2G", 30, Security::Psk, false, false),
+        ],
+        details: vec![("Security", "WPA3".into()), ("Address", "192.168.18.115".into())],
+        ..Wifi::default()
+    };
+    let device = |name: &str, paired, connected, battery| Device {
+        address: name.into(),
+        name: name.into(),
+        paired,
+        connected,
+        named: true,
+        audio: connected,
+        battery,
+        signal: Some(-60),
+    };
+    let bluetooth = Bluetooth {
+        on: true,
+        devices: vec![
+            device("AirPods Pro", true, true, Some(80)),
+            device("MX Keys", true, false, None),
+            device("Pixel 8", false, false, None),
+        ],
+        ..Bluetooth::default()
+    };
+    let radios =
+        Radios { loaded: true, wifi: Some(wifi), bluetooth: Some(bluetooth), ..Radios::default() };
+    let sink = |id, name: &str, default, volume| Sink { id, name: name.into(), default, volume };
+    let system = System {
+        loaded: true,
+        sinks: vec![
+            sink(41, "Speakers", false, Some((0.4, false))),
+            sink(42, "AirPods Pro", true, Some((0.62, false))),
+            sink(43, "HDMI Monitor", false, Some((1.0, false))),
+        ],
+        sources: vec![sink(51, "Built-in microphone", true, Some((0.74, false)))],
+        volume: Some((0.62, false)),
+        mic: Some((0.74, false)),
+        streams: vec![
+            Stream { id: 7, name: "Firefox".into(), level: 1.0, muted: false },
+            Stream { id: 8, name: "Spotify".into(), level: 0.7, muted: false },
+        ],
+        profiles: vec![
+            ("power-saver".into(), false),
+            ("balanced".into(), true),
+            ("performance".into(), false),
+        ],
+        brightness: Some(0.8),
+        battery_left: Some("3 h 10 min left".into()),
+        ..System::default()
+    };
+    (radios, system, Some(Battery { level: 0.84, charging: false }))
 }
 
 #[cfg(test)]
@@ -1252,20 +1719,22 @@ mod tests {
             lines[0],
             Line::Head {
                 title: "Wi-Fi".into(),
-                value: None,
+                value: Some("Connected to Home".into()),
                 switch: Some((true, Act::Radio(Job::WifiPower(false))))
             }
         );
-        let Line::Row { tail, about, act, .. } = &lines[1] else { panic!() };
-        assert_eq!((bars_of(tail), about.as_str()), (&Tail::Bars(4, false), "connected"));
+        assert_eq!(lines[1], Line::Label("This network".into()));
+        let Line::Row { tail, about, act, .. } = &lines[2] else { panic!() };
+        assert_eq!((bars_of(tail), about.as_str()), (&Tail::Bars(4, false), "Connected"));
         assert_eq!(act, &Some(Act::Radio(Job::Leave("Home".into()))));
-        let Line::Row { tail, act, .. } = &lines[3] else { panic!() };
+        assert_eq!(lines[3], Line::Label("Other networks".into()));
+        let Line::Row { tail, act, .. } = &lines[5] else { panic!() };
         assert_eq!(bars_of(tail), &Tail::Bars(1, true), "a lock when it wants a password");
         let ask = Question::Password { ssid: "Lab".into(), hidden: false, again: false };
         assert_eq!(act, &Some(Act::Ask(ask.clone())));
 
         let asking = Radios { question: Some(ask), ..radios.clone() };
-        let Line::Ask { field, .. } = &wifi(&asking)[4] else { panic!("asked under its row") };
+        let Line::Ask { field, .. } = &wifi(&asking)[6] else { panic!("asked under its row") };
         assert_eq!(field, &Field::Text { secret: true });
 
         let off = Radios {
@@ -1273,13 +1742,13 @@ mod tests {
             wifi: Some(Wifi { on: false, ..Wifi::default() }),
             ..Default::default()
         };
-        assert_eq!(wifi(&off)[1], Line::Note("Wi-Fi is off".into()));
+        assert!(matches!(&wifi(&off)[1], Line::Note(words) if words.starts_with("Wi-Fi is off")));
 
         let failed = Radios { trouble: Some("wrong password".into()), ..off.clone() };
         assert_eq!(wifi(&failed)[1], Line::Note("wrong password".into()));
         let busy = Radios { job: Some(Job::WifiPower(true)), ..failed };
         let Line::Head { value, .. } = &wifi(&busy)[0] else { panic!() };
-        assert_eq!(value.as_deref(), Some("working…"));
+        assert_eq!(value.as_deref(), Some("Working…"));
     }
 
     #[test]
@@ -1293,8 +1762,8 @@ mod tests {
         let heights =
             |lines: &[Line]| lines.iter().map(crate::controls::height).collect::<Vec<_>>();
         assert_eq!(heights(&idle), heights(&working), "no line comes, goes or moves");
-        let Line::Row { about, .. } = &working[1] else { panic!() };
-        assert_eq!(about, "joining…", "the row says what it does");
+        let Line::Row { about, .. } = &working[2] else { panic!() };
+        assert_eq!(about, "Joining…", "the row says what it does");
         let Line::Head { switch, .. } = &working[0] else { panic!() };
         assert!(switch.is_some(), "the switch stays while it works");
 
@@ -1355,7 +1824,7 @@ mod tests {
                 "Nearby",
                 "Phone",
                 "Show 1 without a name",
-                "Bluetooth settings…"
+                "Bluetooth settings"
             ]
         );
         let all = bluetooth(&Radios { unnamed: true, ..radios.clone() });
@@ -1404,7 +1873,7 @@ mod tests {
         let lines = power(&system, Some(Battery { level: 0.87, charging: false }));
         assert_eq!(lines[0], Line::Big { text: "87%".into(), about: "3 h left".into() });
         let Line::Choice { options, chosen, to } = &lines[1] else { panic!() };
-        assert_eq!(options, &["Saver", "Balanced", "Performance"]);
+        assert_eq!(options, &["Saver", "Balanced", "Fast"]);
         assert_eq!(*chosen, 1);
         assert_eq!(
             to,
@@ -1413,7 +1882,8 @@ mod tests {
         let out = lines.iter().find(|line| matches!(line, Line::Buttons(_))).unwrap();
         assert_eq!(out.stops(), 5, "five ways out");
         let more = lines.last().unwrap();
-        assert!(matches!(more, Line::Row { act: Some(Act::Settings(6)), .. }), "and the settings");
+        let power = page("Power");
+        assert!(matches!(more, Line::Row { act: Some(Act::Settings(p)), .. } if *p == power));
     }
 
     #[test]
@@ -1472,7 +1942,7 @@ mod tests {
             displays: &Displays::default(),
         };
         let pictures = |doc: &Doc| {
-            let lines = settings(0, doc, &world);
+            let lines = settings(page("Appearance"), doc, &world);
             let found = lines.into_iter().find_map(|l| match l {
                 Line::Pictures { pictures, chosen } => Some((pictures, chosen)),
                 _ => None,
@@ -1527,7 +1997,8 @@ mod tests {
         };
         let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
         let found = search(all(), "tap");
-        assert_eq!(found[0], Line::Head { title: "Keyboard".into(), value: None, switch: None });
+        let keyboard = Line::Head { title: "Keyboard and mouse".into(), value: None, switch: None };
+        assert_eq!(found[0], keyboard);
         assert!(
             matches!(&found[1], Line::Row { title, tail: Tail::Switch(_), .. } if title == "Tap to click")
         );
@@ -1597,7 +2068,7 @@ mod tests {
         assert!(
             wifi(&radios)
                 .iter()
-                .any(|l| matches!(l, Line::Row { act: Some(Act::Settings(1)), .. }))
+                .any(|l| matches!(l, Line::Row { act: Some(Act::Settings(2)), .. }))
         );
     }
 
@@ -1698,5 +2169,70 @@ mod tests {
             assert!(reading || stops > 0, "{name} has nothing to change");
             assert!(!lines.is_empty(), "{name} is empty");
         }
+    }
+
+    #[test]
+    fn the_overview_has_a_tile_for_each_and_each_opens_its_page() {
+        let doc = Doc::parse("").unwrap();
+        let (radios, system, battery) = sample();
+        let world = World {
+            radios: &radios,
+            system: &system,
+            battery,
+            about: &[],
+            update: &Update::Current,
+            walls: &[],
+            layouts: &[],
+            apps: &[],
+            known: &Known::default(),
+            quiet: false,
+            clock12: false,
+            displays: &Displays::default(),
+        };
+        let lines = overview(&doc, &world, 3, "Subu");
+        let Line::Hello { greeting, update, good, .. } = &lines[0] else { panic!() };
+        assert!(greeting.ends_with(", Subu"), "{greeting}");
+        assert_eq!((update.as_str(), *good), ("Jelly is up to date", Some(true)));
+        let pages: Vec<&str> = lines[1..]
+            .iter()
+            .map(|l| match l {
+                Line::Glance(glance) => PAGES[glance.page()].1,
+                l => panic!("{l:?}"),
+            })
+            .collect();
+        assert_eq!(
+            pages,
+            ["Wi-Fi", "Bluetooth", "Sound", "Power", "Notifications", "Displays", "Appearance"]
+        );
+        let Line::Glance(Glance::Radio { title, caption, switch, .. }) = &lines[1] else {
+            panic!()
+        };
+        assert_eq!((title.as_str(), caption.as_str()), ("Home 5G", "Wi-Fi · strong"));
+        assert_eq!(switch, &Some((true, Act::Radio(Job::WifiPower(false)))));
+        let Line::Glance(Glance::Sound { outputs, chosen, .. }) = &lines[3] else { panic!() };
+        assert_eq!((outputs.len(), *chosen), (3, 1), "the one in use is chosen");
+        assert!(
+            matches!(&lines[5], Line::Glance(Glance::Quiet { caption, .. }) if caption == "3 notices wait")
+        );
+        let stops: usize = lines.iter().map(Line::stops).sum();
+        assert_eq!(stops, 8, "the update and every tile");
+        assert_eq!(short("Built-in Audio Analog Stereo"), "Built-in");
+        assert_eq!(short("HDMI Monitor"), "HDMI");
+        assert_eq!(short("USB Mic"), "USB Mic");
+    }
+
+    #[test]
+    fn sound_shows_outputs_as_tiles_and_says_what_to_do_without_any() {
+        let (_, system, _) = sample();
+        let lines = sound_settings(&system);
+        let Some(Line::Outputs(outputs)) = lines.iter().find(|l| matches!(l, Line::Outputs(_)))
+        else {
+            panic!("{lines:?}")
+        };
+        assert_eq!(outputs.iter().filter(|o| o.chosen).count(), 1);
+        assert!(lines.iter().any(|l| matches!(l, Line::Row { tail: Tail::Meter, .. })));
+        let none = System { loaded: true, ..System::default() };
+        let lines = sound_settings(&none);
+        assert!(lines.contains(&Line::Note(NO_SPEAKERS.into())), "{lines:?}");
     }
 }
