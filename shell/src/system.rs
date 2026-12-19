@@ -330,7 +330,7 @@ pub fn keep(mic: &str, change: impl FnOnce(&mut Mic) + Send + 'static) {
 
 /// Keeps `mic` boosted or not, at `level`.
 pub fn keep_mic(mic: &str, boost: bool, level: f32) {
-    keep(mic, |kept| (kept.boost, kept.level) = (boost, level));
+    keep(mic, move |kept| (kept.boost, kept.level) = (boost, level));
 }
 
 /// The level to put a boosted microphone back to, if it is not there: it

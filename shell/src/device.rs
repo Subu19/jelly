@@ -95,8 +95,8 @@ pub fn sound_events(mut fresh: impl FnMut() -> bool, mut heard: impl FnMut(&str)
     let mut wait = Duration::from_secs(1);
     while fresh() {
         let started = std::time::Instant::now();
-        let events = Command::new("pactl").arg("subscribe").stdout(std::process::Stdio::piped());
-        let events = events.spawn();
+        let events =
+            Command::new("pactl").arg("subscribe").stdout(std::process::Stdio::piped()).spawn();
         // No pactl at all: nothing will ever answer.
         if events.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             return;
