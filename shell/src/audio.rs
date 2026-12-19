@@ -86,28 +86,22 @@ pub fn watch_streams(tell: Teller) {
             let loudest = crate::system::loudest(&playing);
             loudest.map(|stream| (stream.name.clone(), stream.app_id.clone()))
         };
-        let mut heard = ask();
-        let _ = tell.unbounded_send(News::Sounding(heard.clone()));
-        let Ok(mut events) = Command::new("pactl").arg("subscribe").stdout(Stdio::piped()).spawn()
-        else {
-            return;
+        let heard = std::cell::RefCell::new(None);
+        let fresh = || {
+            *heard.borrow_mut() = ask();
+            tell.unbounded_send(News::Sounding(heard.borrow().clone())).is_ok()
         };
-        let Some(lines) = events.stdout.take() else { return };
-        use std::io::BufRead;
-        for line in std::io::BufReader::new(lines).lines() {
-            let Ok(line) = line else { break };
+        crate::device::sound_events(fresh, |line| {
             if !line.contains("sink-input") {
-                continue;
+                return true;
             }
             let now = ask();
-            if now != heard {
-                heard = now;
-                if tell.unbounded_send(News::Sounding(heard.clone())).is_err() {
-                    break;
-                }
+            if *heard.borrow() == now {
+                return true;
             }
-        }
-        let _ = events.kill();
+            *heard.borrow_mut() = now.clone();
+            tell.unbounded_send(News::Sounding(now)).is_ok()
+        });
     });
 }
 

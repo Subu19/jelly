@@ -1497,12 +1497,28 @@ impl Model {
         if let Some(path) = state_path("apps.json")
             && let Ok(text) = serde_json::to_string(&self.used)
         {
-            let folder = path.parent().map(std::fs::create_dir_all);
-            if let Err(error) = folder.unwrap_or(Ok(())).and_then(|()| std::fs::write(path, text)) {
-                log::warn!("could not remember which apps are used: {error}");
-            }
+            // shortcut: two launches in the same instant may write in either
+            // order; the counts are only for ranking.
+            std::thread::spawn(move || {
+                if let Err(error) = write_whole(&path, text.as_bytes()) {
+                    log::warn!("could not remember which apps are used: {error}");
+                }
+            });
         }
     }
+}
+
+/// Writes a small state file whole: to a name beside it, then renamed over
+/// it, so a crash or a full disk never leaves half of one. Slow: never on
+/// the UI thread.
+pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut new = path.as_os_str().to_owned();
+    new.push(".new");
+    std::fs::write(&new, bytes)?;
+    std::fs::rename(&new, path)
 }
 
 pub fn state_path(name: &str) -> Option<PathBuf> {
@@ -1592,6 +1608,10 @@ fn fake_island(what: &str, tell: link::Teller) {
 fn main() {
     // `jelly-shell --open PATH...`: asks the running shell to show them.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // For the updater: a new shell that cannot even start is not installed.
+    if args.first().is_some_and(|arg| arg == "--version") {
+        return println!("jelly-shell {}", env!("CARGO_PKG_VERSION"));
+    }
     if args.first().is_some_and(|arg| arg == "--open") {
         std::process::exit(files::bus::open(&args[1..]));
     }

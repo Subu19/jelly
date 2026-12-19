@@ -724,7 +724,7 @@ impl ControlView {
             }),
             Act::Echo(on) => self.model.update(cx, |model, cx| {
                 if let Some(mic) = &model.system.mic_key {
-                    system::keep(mic, |kept| kept.echo = on);
+                    system::keep(mic, move |kept| kept.echo = on);
                 }
                 // Shown at once; starting the filter may take a moment.
                 model.system.echo = on;
@@ -1039,7 +1039,7 @@ impl ControlView {
             Pick::Studio => self.model.update(cx, |model, cx| {
                 let Some(tier) = Tier::ALL.get(chosen).copied() else { return };
                 if let Some(mic) = &model.system.mic_key {
-                    system::keep(mic, |kept| kept.tier = tier);
+                    system::keep(mic, move |kept| kept.tier = tier);
                 }
                 model.system.tier = tier;
                 model.refresh_for(pages::page("Sound"), cx);

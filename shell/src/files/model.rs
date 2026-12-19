@@ -181,8 +181,26 @@ pub fn read(dir: &Path) -> std::io::Result<Vec<Entry>> {
     let now = Local::now();
     Ok(std::fs::read_dir(dir)?
         .flatten()
+        .filter(|e| !left_by_the_dead(&e.path()))
         .map(|e| Entry::at(&e.path(), e.file_name().into(), now))
         .collect())
+}
+
+/// A half copy from a shell that is gone (ended by an update mid-copy):
+/// `.jelly-<pid>-<n>.part` of a pid that no longer runs. Taken away.
+fn left_by_the_dead(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let Some(pid) = part_pid(name) else { return false };
+    let gone = pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists();
+    gone && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && std::fs::remove_file(path).is_ok()
+}
+
+/// The pid in a half copy's name, as `fileops` makes it.
+fn part_pid(name: &str) -> Option<u32> {
+    let (pid, n) = name.strip_prefix(".jelly-")?.strip_suffix(".part")?.split_once('-')?;
+    n.parse::<u64>().ok()?;
+    pid.parse().ok()
 }
 
 pub fn size_text(bytes: u64) -> String {
@@ -1514,6 +1532,22 @@ pub mod tests {
         assert!(folder.end_search());
         assert!(folder.found(asked, Vec::new(), true).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn half_copies_of_a_shell_that_is_gone_are_taken_away() {
+        assert_eq!(part_pid(".jelly-123-4.part"), Some(123));
+        assert_eq!(part_pid(".jelly-x-4.part"), None);
+        assert_eq!(part_pid("jelly-1-2.part"), None);
+        let dir = scratch("dead-parts");
+        // No pid is this high on Linux: it never runs.
+        let dead = dir.join(".jelly-4294967294-0.part");
+        let mine = dir.join(format!(".jelly-{}-0.part", std::process::id()));
+        std::fs::write(&dead, b"half").unwrap();
+        std::fs::write(&mine, b"half").unwrap();
+        let names: Vec<_> = read(&dir).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, [mine.file_name().unwrap().to_str().unwrap()]);
+        assert!(!dead.exists() && mine.exists());
     }
 
     #[test]

@@ -1082,7 +1082,7 @@ impl Jelly {
         }
         warn!("{PROGRAM} hangs, starting it again");
         let command = self.unanswered.take().and_then(|(_, command)| command);
-        self.listeners.retain(|(stream, shell)| {
+        self.listeners.retain(|(stream, shell, _)| {
             if *shell {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
@@ -1152,14 +1152,14 @@ impl Jelly {
         let Ok(mut line) = serde_json::to_vec(event) else { return false };
         line.push(b'\n');
         // Whoever does not keep up is dropped, not waited for.
-        self.listeners.retain_mut(|(stream, _)| {
+        self.listeners.retain_mut(|(stream, _, _)| {
             let ok = stream.write_all(&line).is_ok();
             if !ok {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
             }
             ok
         });
-        self.listeners.iter().any(|(_, shell)| *shell)
+        self.listeners.iter().any(|(_, shell, _)| *shell)
     }
 
     /// Tells the shell what changed since the last time.

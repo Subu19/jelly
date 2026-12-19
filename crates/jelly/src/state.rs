@@ -291,7 +291,8 @@ pub struct Jelly {
     pub shell_starts: Vec<Instant>,
     /// Connections that want to hear about changes.
     /// Who wants to hear of changes, and whether it is our shell.
-    pub listeners: Vec<(UnixStream, bool)>,
+    /// Subscribed connections: whether it is the shell, and its number.
+    pub listeners: Vec<(UnixStream, bool, u64)>,
     /// Input through libei, for the portals.
     pub eis: crate::eis::Eis,
     pub shell_pid: Option<u32>,
@@ -970,6 +971,12 @@ impl Jelly {
             Err(error) => return error!("keeping the old config, {}: {error}", path.display()),
         };
         info!("config reloaded");
+        if !config.unknown.is_empty() {
+            warn!(
+                "config keys this Jelly does not know, left alone: {}",
+                config.unknown.join(", ")
+            );
+        }
         // It has the kept monitor settings now, if the shell wrote them.
         self.kept_outputs.clear();
         let old = std::mem::replace(&mut self.config, config);

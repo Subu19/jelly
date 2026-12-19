@@ -302,17 +302,35 @@ fn write_mics(mics: &Mics) -> String {
 }
 
 /// Changes what is kept of `mic`, the rest as it was.
-pub fn keep(mic: &str, change: impl FnOnce(&mut Mic)) {
-    let mut mics = read_mics();
-    change(mics.entry(mic.to_string()).or_default());
-    let Some(path) = mics_path() else { return };
-    let _ = path.parent().map(std::fs::create_dir_all);
-    let _ = std::fs::write(path, write_mics(&mics));
+/// Off the UI thread, on one worker of its own, so changes land in the
+/// order they were made and none is lost between a read and a write.
+pub fn keep(mic: &str, change: impl FnOnce(&mut Mic) + Send + 'static) {
+    type Change = Box<dyn FnOnce(&mut Mics) + Send>;
+    static WORKER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Change>>> =
+        std::sync::OnceLock::new();
+    let worker = WORKER.get_or_init(|| {
+        let (give, take) = std::sync::mpsc::channel::<Change>();
+        // Parked on the channel while nothing changes.
+        std::thread::spawn(move || {
+            for change in take {
+                let mut mics = read_mics();
+                change(&mut mics);
+                let Some(path) = mics_path() else { continue };
+                if let Err(error) = crate::write_whole(&path, write_mics(&mics).as_bytes()) {
+                    log::warn!("could not remember the microphone: {error}");
+                }
+            }
+        });
+        std::sync::Mutex::new(give)
+    });
+    let mic = mic.to_string();
+    let change: Change = Box::new(move |mics| change(mics.entry(mic).or_default()));
+    let _ = worker.lock().unwrap_or_else(|e| e.into_inner()).send(change);
 }
 
 /// Keeps `mic` boosted or not, at `level`.
 pub fn keep_mic(mic: &str, boost: bool, level: f32) {
-    keep(mic, |kept| (kept.boost, kept.level) = (boost, level));
+    keep(mic, move |kept| (kept.boost, kept.level) = (boost, level));
 }
 
 /// The level to put a boosted microphone back to, if it is not there: it

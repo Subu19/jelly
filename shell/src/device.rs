@@ -66,35 +66,63 @@ pub fn watch(tell: Teller) {
 pub fn watch_microphone(tell: Teller) {
     std::thread::spawn(move || {
         let ask = || output("pactl -f json list source-outputs").is_some_and(|t| listening(&t));
-        let mut heard = ask();
-        let _ = tell.unbounded_send(News::Listening(heard));
-        let Ok(mut events) =
-            Command::new("pactl").arg("subscribe").stdout(std::process::Stdio::piped()).spawn()
-        else {
-            return;
+        let heard = std::cell::Cell::new(false);
+        let fresh = || {
+            heard.set(ask());
+            tell.unbounded_send(News::Listening(heard.get())).is_ok()
         };
-        let Some(lines) = events.stdout.take() else { return };
-        use std::io::BufRead;
-        for line in std::io::BufReader::new(lines).lines() {
-            let Ok(line) = line else { break };
+        sound_events(fresh, |line| {
             // A microphone that comes, or another one in use, gets its
             // boost back (`system::mic_again`).
             if line.contains("'new' on source") || line.contains("on server") {
                 crate::system::refresh(tell.clone());
             }
             if !line.contains("source-output") {
-                continue;
+                return true;
             }
             let now = ask();
-            if now != heard {
-                heard = now;
-                if tell.unbounded_send(News::Listening(heard)).is_err() {
-                    break;
+            now == heard.replace(now) || tell.unbounded_send(News::Listening(now)).is_ok()
+        });
+    });
+}
+
+/// Follows the sound server's events, line by line, for as long as `heard`
+/// says to go on. When the server goes away (PipeWire restarts) it waits
+/// and listens again, first calling `fresh` for what is true now, as it
+/// does at the start; either returning false ends it.
+pub fn sound_events(mut fresh: impl FnMut() -> bool, mut heard: impl FnMut(&str) -> bool) {
+    use std::io::BufRead;
+    let mut wait = Duration::from_secs(1);
+    while fresh() {
+        let started = std::time::Instant::now();
+        let events =
+            Command::new("pactl").arg("subscribe").stdout(std::process::Stdio::piped()).spawn();
+        // No pactl at all: nothing will ever answer.
+        if events.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            return;
+        }
+        if let Ok(mut events) = events {
+            let lines = events.stdout.take().map(std::io::BufReader::new);
+            for line in lines.into_iter().flat_map(|lines| lines.lines()) {
+                let Ok(line) = line else { break };
+                if !heard(&line) {
+                    let _ = events.kill();
+                    let _ = events.wait();
+                    return;
                 }
             }
+            let _ = events.kill();
+            let _ = events.wait();
         }
-        let _ = events.kill();
-    });
+        // A subscription that lasted was a server that restarted: try soon.
+        if started.elapsed() > Duration::from_secs(60) {
+            wait = Duration::from_secs(1);
+        }
+        // No event says the sound server is back.
+        // cost: one try after 1 s, doubling to a minute, only while there is none.
+        std::thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
 }
 
 /// Whether an app records from a microphone: not our own beat listener,

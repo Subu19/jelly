@@ -212,7 +212,7 @@ impl Jelly {
         let places: Vec<_> = saved.places.into_iter().filter(|place| back(&place.app_id)).collect();
         self.reopen.extend(places.iter().filter_map(|place| session::shell_event(&place.app_id)));
         self.expect(places);
-        if self.listeners.iter().any(|(_, shell)| *shell) {
+        if self.listeners.iter().any(|(_, shell, _)| *shell) {
             for event in std::mem::take(&mut self.reopen) {
                 self.tell(&event);
             }

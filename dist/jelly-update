@@ -5,6 +5,7 @@
 #
 #   jelly-update          update if there is something new
 #   jelly-update check    only say whether there is something new
+#   jelly-update back     go back to the version installed before
 #
 # How far it is goes to $XDG_STATE_HOME/jelly/update, which the shell shows
 # in Settings, on the island and in the bar; what it did goes to update.log
@@ -57,6 +58,26 @@ if [ "${1:-}" = check ]; then
     exit 0
 fi
 
+# Runs a script as root: with sudo in a terminal, else with pkexec.
+as_root() {
+    if [ -t 0 ]; then ask=sudo; else ask=pkexec; fi
+    got=0
+    if [ "$ask" = pkexec ]; then
+        # Its own session and no input: with no password dialog to answer,
+        # pkexec cannot fall back to a terminal and freeze; it says so instead.
+        setsid -w pkexec sh -eu -c "$1" sh "$repo" </dev/null >>"$log" 2>&1 9>&- || got=$?
+    else
+        sudo sh -eu -c "$1" sh "$repo" >>"$log" 2>&1 9>&- || got=$?
+    fi
+    case $got in
+    0) ;;
+    # What pkexec says: the dialog was dismissed, or the password refused.
+    126) fail "no password was given" ;;
+    127) fail "the password was not accepted, or no password dialog could open" ;;
+    *) fail "it could not be copied into place" ;;
+    esac
+}
+
 # What it does now, for the shell: written whole, then named.
 step() {
     echo "$1" >"$dir/update.new"
@@ -67,6 +88,23 @@ fail() {
     say "Jelly could not update" "$1; see $log"
     exit 1
 }
+
+if [ "${1:-}" = back ]; then
+    ls /usr/local/bin/jelly.old /usr/local/bin/jelly-shell.old >/dev/null 2>&1 ||
+        fail "there is no version from before to go back to"
+    step installing
+    date >"$log"
+    as_root 'for program in jelly jelly-shell jelly-update; do
+    to=/usr/local/bin/$program
+    [ -e "$to.old" ] || continue
+    cp -p "$to.old" "$to.new"
+    mv -f "$to.new" "$to"
+done'
+    # The next check offers the newer one again.
+    [ ! -e "$dir/installed.old" ] || mv -f "$dir/installed.old" "$dir/installed"
+    step done && say "Jelly went back" "restart Jelly to finish: on the island, or Settings, About"
+    exit 0
+fi
 
 step checking
 date >"$log"
@@ -130,7 +168,15 @@ copy='cd "$1"
 for new in target/release/jelly target/release/jelly-shell target/jelly-update; do
     to=/usr/local/bin/${new##*/}
     cmp -s "$new" "$to" && continue
+    # A program that cannot even start is not put in place.
+    case $new in
+    */jelly) "$new" --help >/dev/null ;;
+    */jelly-shell) "$new" --version >/dev/null ;;
+    *) sh -n "$new" ;;
+    esac || { echo "$new does not start"; exit 1; }
     install -Dm755 "$new" "$to.new"
+    # The one before is kept, for jelly-update back.
+    [ ! -e "$to" ] || ln -f "$to" "$to.old"
     mv -f "$to.new" "$to"
 done
 # New portals and apps come with an update too, not only programs.
@@ -142,22 +188,8 @@ sh dist/needs'
 portals_changed=
 cmp -s dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal || portals_changed=1
 cmp -s dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf || portals_changed=1
-if [ -t 0 ]; then ask=sudo; else ask=pkexec; fi
-got=0
-if [ "$ask" = pkexec ]; then
-    # Its own session and no input: with no password dialog to answer,
-    # pkexec cannot fall back to a terminal and freeze; it says so instead.
-    setsid -w pkexec sh -eu -c "$copy" sh "$repo" </dev/null >>"$log" 2>&1 9>&- || got=$?
-else
-    sudo sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 9>&- || got=$?
-fi
-case $got in
-0) ;;
-# What pkexec says: the dialog was dismissed, or the password refused.
-126) fail "no password was given" ;;
-127) fail "the password was not accepted, or no password dialog could open" ;;
-*) fail "it could not be copied into place" ;;
-esac
+as_root "$copy"
+[ ! -e "$dir/installed" ] || cp "$dir/installed" "$dir/installed.old"
 git rev-parse HEAD >"$dir/installed"
 # The portal service reads its list at start: apps see new portals only then.
 [ -z "$portals_changed" ] || systemctl --user try-restart xdg-desktop-portal.service >>"$log" 2>&1 9>&- || true

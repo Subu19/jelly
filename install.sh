@@ -55,7 +55,15 @@ install)
         for new in target/release/jelly target/release/jelly-shell target/jelly-update; do
             to=/usr/local/bin/${new##*/}
             cmp -s "$new" "$to" && continue
+            # A program that cannot even start is not put in place.
+            case $new in
+            */jelly) "$new" --help >/dev/null ;;
+            */jelly-shell) "$new" --version >/dev/null ;;
+            *) sh -n "$new" ;;
+            esac || { echo "$new does not start"; exit 1; }
             install -Dm755 "$new" "$to.new"
+            # The one before is kept, for jelly-update back.
+            [ ! -e "$to" ] || ln -f "$to" "$to.old"
             mv -f "$to.new" "$to"
         done
         install -Dm644 dist/jelly.desktop "$1"

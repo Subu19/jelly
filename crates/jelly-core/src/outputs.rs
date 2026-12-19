@@ -182,7 +182,7 @@ impl WantedMode {
 
 /// What the config says about one monitor, under `[output."<key>"]`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct OutputConfig {
     pub mode: Option<WantedMode>,
     pub scale: Option<f64>,

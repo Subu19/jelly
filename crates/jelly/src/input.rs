@@ -150,8 +150,11 @@ impl Jelly {
             }
             InputEvent::PointerMotion { event } => self.on_motion::<B>(&event),
             InputEvent::PointerMotionAbsolute { event } => {
-                let Some(screen) = self.screens.first() else { return };
-                let area = screen.area();
+                // A tablet, or a pointer from a virtual machine, spans every
+                // monitor, as the desktop is laid out.
+                let mut areas = self.screens.iter().map(|screen| screen.area());
+                let Some(first) = areas.next() else { return };
+                let area = areas.fold(first, |all, area| all.merge(area));
                 let at = event.position_transformed(area.size) + area.loc.to_f64();
                 self.move_pointer(at, Event::time(&event));
             }
