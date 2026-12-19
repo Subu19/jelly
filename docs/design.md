@@ -153,3 +153,8 @@ Window roots set `.font_family(theme::font())`: Inter where installed, else a sa
 - Could a picture, tile or meter replace a sentence?
 - One control per row, one accent action in view?
 - Do the corners nest? Are numbers tabular? Is the empty state helpful?
+- Does it cost nothing while unseen? Capture, processing, drawing and
+  polling run only while the result is on screen or needed: not when
+  hidden, covered by a fullscreen window, locked, asleep or switched off.
+  Helper processes stop entirely; events beat polling; nothing redraws
+  when nothing changed. Every saving counts.
