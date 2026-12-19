@@ -103,8 +103,8 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 
 ## 6. The rules themselves
 
-- [ ] `docs/engineering.md`: the ledger example says the recorder stops after 2 s of quiet. It does not, until 3.1 is fixed.
-- [ ] `dev/check` misses calloop's `TimeoutAction::ToDuration` and `recv_timeout` loops, and reads only added lines.
+- [x] `docs/engineering.md`: the ledger example says the recorder stops after 2 s of quiet. It does not, until 3.1 is fixed. *(In #99: the example now says what it does.)*
+- [x] `dev/check` misses calloop's `TimeoutAction::ToDuration` and `recv_timeout` loops, and reads only added lines. *(It sees them now, takes a cost anywhere in the comment block above, and `dev/check sweep` reads the whole tree: none left.)*
 
 ## Found sound
 
