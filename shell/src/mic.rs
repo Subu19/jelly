@@ -259,6 +259,8 @@ struct Engine {
     echo: bool,
     /// The tier last set on the running filter.
     applied: Option<Tier>,
+    /// What it failed to start with, not to be tried again on every read.
+    failed: Option<(Tier, bool)>,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -358,7 +360,7 @@ pub fn follow(tier: Tier, echo: bool) {
     let Ok(mut engine) = ENGINE.lock() else { return };
     let engine = engine.get_or_insert_with(|| {
         end_leftover();
-        Engine { child: None, echo: false, applied: None }
+        Engine { child: None, echo: false, applied: None, failed: None }
     });
     // Gone on its own: a plugin failed, or PipeWire restarted.
     if let Some(child) = &mut engine.child
@@ -366,6 +368,9 @@ pub fn follow(tier: Tier, echo: bool) {
     {
         log::warn!("the studio mic stopped");
         engine.child = None;
+    }
+    if engine.child.is_none() && engine.failed == Some((tier, echo)) {
+        return;
     }
     let running = engine.child.as_ref().map(|_| engine.echo);
     match plan(running, tier, echo) {
@@ -382,8 +387,14 @@ pub fn follow(tier: Tier, echo: bool) {
     }
     let nodes = find_nodes(Duration::from_secs(5));
     if nodes.is_empty() {
+        log::warn!("the studio mic did not start: run pipewire -c $XDG_RUNTIME_DIR/jelly-mic.conf");
+        if let Some(child) = &mut engine.child {
+            stop(child);
+        }
+        (engine.child, engine.failed) = (None, Some((tier, echo)));
         return;
     }
+    engine.failed = None;
     apply(tier, &nodes);
     engine.applied = Some(tier);
 }
