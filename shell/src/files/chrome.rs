@@ -286,13 +286,12 @@ impl FilesView {
                         div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(words)
                     });
                     let eject = away.then(|| {
-                        ui::round_button(("eject", at), g::EJECT, "Eject")
-                            .size(px(28.0))
-                            .active(|s| s.mx(px(-2.0)).w(px(32.0)).my(px(2.0)).h(px(24.0)))
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                        ui::round_button(("eject", at), g::EJECT, "Eject").size(px(28.0)).on_click(
+                            cx.listener(move |view, _, _, cx| {
                                 cx.stop_propagation();
                                 view.start(task.clone(), None, cx)
-                            }))
+                            }),
+                        )
                     });
                     bar = bar.child(
                         row.child(div().flex_1()).children(free).children(eject).pr(px(5.0)),
@@ -553,14 +552,9 @@ impl FilesView {
                 }));
             strip = strip.child(ui::raised(tab, on));
         }
-        strip.child(
-            ui::round_button("new-tab", g::PLUS, "New tab")
-                .size(px(34.0))
-                .active(|s| s.mx(px(-2.0)).w(px(38.0)).my(px(2.0)).h(px(30.0)))
-                .on_click(cx.listener(|v, _, window, cx| {
-                    v.new_tab(v.pane().folder.dir.clone(), window, cx)
-                })),
-        )
+        strip.child(ui::round_button("new-tab", g::PLUS, "New tab").size(px(34.0)).on_click(
+            cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
+        ))
     }
 
     // The status line: quiet words under the folder, and what is being

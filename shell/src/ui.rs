@@ -17,8 +17,8 @@ use std::{rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement,
-    MouseButton, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Role, SharedString, Stateful,
-    Toggled, Window, canvas, div, point, prelude::*, px, relative,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Role,
+    SharedString, Stateful, Toggled, Window, canvas, div, point, prelude::*, px, relative,
 };
 use jelly_core::spring::{Spring, Tuning};
 
@@ -1104,21 +1104,105 @@ pub fn round_button(
     glyph: &'static [u8],
     name: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    glass(div().id(id.into()))
+    let id = id.into();
+    div()
+        .id(id.clone())
         .relative()
         .flex_none()
-        .size(px(40.0))
+        .size(px(ROUND))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(name.into())
-        .hover(|s| s.bg(glass_lit()))
-        // Squashed, in the same room: wider and lower.
-        .active(|s| s.mx(px(-3.0)).w(px(46.0)).my(px(3.0)).h(px(34.0)).bg(pressed()))
+        // Draws nothing itself: GPUI redraws as the pointer comes and goes,
+        // and the jelly below reads it.
+        .hover(|s| s.cursor_pointer())
+        .child(Jelly { id: part(&id, "jelly") })
         .child(icon(glyph, ICON, ink()))
+}
+
+/// A round button's size at rest.
+const ROUND: f32 = 40.0;
+
+/// A round button's glass as a drop of jelly: it swells a little under the
+/// pointer, squashes wide and low when pressed and springs back with a
+/// wobble when let go, as the switches' knobs do. Only the glass moves,
+/// never the icon. At once with reduced motion.
+#[derive(IntoElement)]
+struct Jelly {
+    id: ElementId,
+}
+
+/// Where a jelly is and whether it is held, kept between frames.
+#[derive(Clone, Copy, Default)]
+struct Touch {
+    bounds: Bounds<Pixels>,
+    held: bool,
+}
+
+impl RenderOnce for Jelly {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let touch = window.use_keyed_state(part(&self.id, "touch"), cx, |_, _| Touch::default());
+        let Touch { bounds, held } = *touch.read(cx);
+        let over = bounds.contains(&window.mouse_position());
+        let lit = follow(
+            part(&self.id, "lit"),
+            f32::from(u8::from(over || held)),
+            Tuning::SNAP,
+            window,
+            cx,
+        );
+        let squash = follow(part(&self.id, "squash"), f32::from(u8::from(held)), KNOB, window, cx);
+        let (lit, squash) = (lit.value.clamp(0.0, 1.0), squash.value.clamp(-0.4, 1.3));
+        // Swells 2 px under the pointer; pressed, 6 px wider and lower.
+        // As insets, so it fits a button of any size.
+        let swell = 2.0 * lit * (1.0 - squash.clamp(0.0, 1.0));
+        let (out_x, out_y) = ((swell + 6.0 * squash) / 2.0, (swell - 6.0 * squash) / 2.0);
+        let fill = match held {
+            true => pressed(),
+            false => glass_fill().blend(glass_lit().opacity(lit)),
+        };
+        let (keep, track) = (touch.clone(), touch);
+        let glass = div()
+            .absolute()
+            .left(px(-out_x))
+            .right(px(-out_x))
+            .top(px(-out_y))
+            .bottom(px(-out_y))
+            .rounded_full()
+            .bg(fill)
+            .shadow(glass_shadows());
+        // The button's whole round, measured to tell hover and press.
+        div().absolute().size_full().child(glass).child(
+            canvas(
+                move |bounds, _, cx| keep.update(cx, |touch, _| touch.bounds = bounds),
+                move |_, _, window, _| {
+                    let down = track.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                        let ours = down.read(cx).bounds.contains(&event.position);
+                        if phase == gpui::DispatchPhase::Bubble && ours {
+                            down.update(cx, |touch, cx| {
+                                touch.held = true;
+                                cx.notify();
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                        if track.read(cx).held {
+                            track.update(cx, |touch, cx| {
+                                touch.held = false;
+                                cx.notify();
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
 }
 
 /// Use for: an amount as an arc, the volume on the Sound page: 270° of
