@@ -334,6 +334,19 @@ caps = "caps"           # or "ctrl-esc": Ctrl held, Esc tapped; "ctrl"; "esc"
 tap = true
 natural_scroll = true
 
+[glass]                # Liquid only; every material together. 1 is as designed
+clarity = 1.0          # 0.5 frosted to 2 clear
+bend = 1.0             # 0.25 flat to 1.5 strong
+shine = 1.0            # 0 to 1.5: the bright rim
+tint = "neutral"       # or "accent", "warm"
+
+[ui]                   # the shell's type, room and motion
+text = "default"       # or "smaller", "larger"
+density = "comfortable" # or "compact"
+font = ""              # a family; empty is Inter
+motion = 1.0           # 0.5 calm to 2 snappy
+reduce_motion = false  # fades instead of grows, nothing wobbles
+
 [scale]                # by the name of the monitor, see `jelly msg outputs`
 # "eDP-1" = 1.5
 

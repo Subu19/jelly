@@ -19,7 +19,7 @@ use super::{
 use crate::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, LARGE, ROW_HIGHLIGHT_RADIUS, S1, S2, S3,
-        Tone, accent_text, chosen, ink, lit, quiet,
+        Tone, accent_text, chosen, ink, lit, quiet, sp, tx,
     },
     ui,
 };
@@ -158,12 +158,12 @@ impl FilesView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(S2))
+                .gap(sp(S2))
                 .pb(px(40.0))
-                .child(ui::icon_tile(glyph, theme::color(theme::SLATE), 44.0).mb(px(S2)))
+                .child(ui::icon_tile(glyph, theme::color(theme::SLATE), 44.0).mb(sp(S2)))
                 .child(
                     div()
-                        .text_size(px(HERO))
+                        .text_size(tx(HERO))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink())
                         .child(title),
@@ -172,7 +172,7 @@ impl FilesView {
                     div()
                         .max_w(px(440.0))
                         .text_center()
-                        .text_size(px(LABEL))
+                        .text_size(tx(LABEL))
                         .text_color(quiet())
                         .child(words),
                 )
@@ -324,7 +324,7 @@ impl FilesView {
             && *name == entry.name
         {
             return line_view(line)
-                .px(px(S1))
+                .px(sp(S1))
                 .rounded(px(6.0))
                 .bg(theme::card_fill())
                 .border_1()
@@ -399,10 +399,10 @@ impl FilesView {
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(px(S2))
+                .pt(sp(S2))
                 .px(px(6.0))
                 .rounded(px(CARD_RADIUS))
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
                 .child(picture)
@@ -412,7 +412,7 @@ impl FilesView {
                         .w_full()
                         .text_center()
                         .truncate()
-                        .text_size(px(CAPTION))
+                        .text_size(tx(CAPTION))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(if accented { accent_text(self.accent) } else { quiet() })
                         .child(caption),
@@ -445,17 +445,17 @@ impl FilesView {
             .flex()
             .items_end()
             .gap(px(10.0))
-            .px(px(S2))
-            .pb(px(S3))
+            .px(sp(S2))
+            .pb(sp(S3))
             .child(
                 div()
-                    .text_size(px(LARGE))
+                    .text_size(tx(LARGE))
                     .font_weight(FontWeight::BOLD)
                     .text_color(ink())
                     .child(words),
             )
             .child(
-                div().pb(px(2.0)).text_size(px(LABEL)).text_color(quiet()).child(count_text(count)),
+                div().pb(px(2.0)).text_size(tx(LABEL)).text_color(quiet()).child(count_text(count)),
             )
             .into_any_element()
     }
@@ -491,7 +491,7 @@ impl FilesView {
         ui::card()
             .flex_1()
             .min_h_0()
-            .p(px(S1))
+            .p(sp(S1))
             .child(self.list_head(searching, cx))
             .child(
                 div()
@@ -534,11 +534,11 @@ impl FilesView {
             .flex_none()
             .flex()
             .items_center()
-            .px(px(S3))
+            .px(sp(S3))
             .mb(px(2.0))
             .border_b_1()
             .border_color(theme::rule())
-            .text_size(px(CAPTION))
+            .text_size(tx(CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(quiet());
         // Each column with the width it keeps in the settings.
@@ -627,7 +627,7 @@ impl FilesView {
                 .flex_none()
                 .pl(px(10.0))
                 .truncate()
-                .text_size(px(CAPTION))
+                .text_size(tx(CAPTION))
                 .text_color(quiet())
         };
         let name = div()
@@ -635,7 +635,7 @@ impl FilesView {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(S2))
+            .gap(sp(S2))
             .child(picture)
             .child(self.name_view(&entry, false))
             .children(entry.within().filter(|_| many).map(|w| {
@@ -643,7 +643,7 @@ impl FilesView {
                     .flex_none()
                     .max_w(px(220.0))
                     .truncate()
-                    .text_size(px(CAPTION))
+                    .text_size(tx(CAPTION))
                     .text_color(quiet())
                     .child(SharedString::from(w.to_string()))
             }));
@@ -654,9 +654,9 @@ impl FilesView {
             .h(px(ROW))
             .flex()
             .items_center()
-            .px(px(S2))
+            .px(sp(S2))
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
-            .text_size(px(BODY))
+            .text_size(tx(BODY))
             .text_color(ink())
             .when(selected, |b| b.bg(chosen(accent)))
             .when(!selected, |b| b.hover(|b| b.bg(lit())))
@@ -677,7 +677,7 @@ impl FilesView {
         let chosen_dir = p.folder.entry().is_some_and(|e| e.dir);
         let above = !p.above.dir.as_os_str().is_empty() && p.folder.dir.parent().is_some();
         let column = |el: AnyElement| ui::card().flex_1().min_w_0().h_full().child(el);
-        let mut row = div().flex_1().min_h_0().flex().gap(px(S2));
+        let mut row = div().flex_1().min_h_0().flex().gap(sp(S2));
         if above {
             row = row.child(column(self.column(pane, Part::Above, id, above_scroll, cx)));
         }
@@ -716,7 +716,7 @@ impl FilesView {
             return div()
                 .p(px(14.0))
                 .text_color(quiet())
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .child(words)
                 .into_any_element();
         }
@@ -735,7 +735,7 @@ impl FilesView {
         )
         .track_scroll(&scroll)
         .flex_1()
-        .p(px(S1))
+        .p(sp(S1))
         .into_any_element()
     }
 
@@ -767,10 +767,10 @@ impl FilesView {
             .h(px(ROW - 4.0))
             .flex()
             .items_center()
-            .gap(px(S2))
-            .px(px(S2))
+            .gap(sp(S2))
+            .px(sp(S2))
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
-            .text_size(px(LABEL))
+            .text_size(tx(LABEL))
             .text_color(if here { ink() } else { quiet() })
             .when(here, |b| b.bg(chosen(accent)))
             .hover(|b| b.bg(lit()))
@@ -824,10 +824,10 @@ impl FilesView {
             .h(px(ROW - 4.0))
             .flex()
             .items_center()
-            .gap(px(S2))
-            .px(px(S2))
+            .gap(sp(S2))
+            .px(sp(S2))
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
-            .text_size(px(LABEL))
+            .text_size(tx(LABEL))
             .when(selected, |b| b.bg(chosen(accent)))
             .when(!selected, |b| b.hover(|b| b.bg(lit())))
             .when(cursor && !selected, |b| b.child(ui::ring(ROW_HIGHLIGHT_RADIUS - 3.0)))

@@ -18,12 +18,15 @@
 //!   [`pressed`].
 
 use std::sync::{
-    OnceLock,
+    OnceLock, RwLock,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
-use gpui::{App, Div, FontFeatures, Hsla, IntoElement, Rgba, SharedString, Styled, px, rgb, svg};
+use gpui::{
+    App, Div, FontFeatures, Hsla, IntoElement, Pixels, Rgba, SharedString, Styled, px, rgb, svg,
+};
 pub use jelly_core::config::Tone;
+use jelly_core::config::Ui;
 pub use jelly_core::theme::{CENTRE_SIZE, PANEL_RADIUS, PILL_HEIGHT, nested};
 
 /// Between the top of the screen and the island.
@@ -60,6 +63,34 @@ pub const CARD_RADIUS: f32 = 14.0;
 pub const SIDEBAR_RADIUS: f32 = 18.0;
 pub const TILE_RADIUS: f32 = 22.0;
 pub const ROW_HIGHLIGHT_RADIUS: f32 = nested(CARD_RADIUS, S1);
+
+/// The user's density, as `f32` bits: how much every space of the scale is.
+static SPACE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+/// The user's text size, as `f32` bits: how much every size of the type
+/// scale is.
+static TEXT: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// A space of the scale, [`S1`] to [`S6`], at the user's density. Use it
+/// for every gap and padding: `.gap(sp(S2))`.
+pub fn sp(space: f32) -> Pixels {
+    px(spaced(space, f32::from_bits(SPACE.load(Ordering::Relaxed))))
+}
+
+/// A size of the type scale at the user's text size: `.text_size(tx(BODY))`.
+pub fn tx(size: f32) -> Pixels {
+    px(text_size(size))
+}
+
+/// [`tx`] as a number, for sizes worked out from it.
+pub fn text_size(size: f32) -> f32 {
+    spaced(size, f32::from_bits(TEXT.load(Ordering::Relaxed)))
+}
+
+/// A token at the user's scale, on whole pixels so text and edges stay
+/// sharp; as designed at 1.
+fn spaced(token: f32, scale: f32) -> f32 {
+    if scale == 1.0 { token } else { (token * scale).round() }
+}
 
 /// The type scale. Body is what rows say. Big numbers ([`DISPLAY`],
 /// [`HUGE`]) are always [`tabular`].
@@ -242,22 +273,87 @@ pub const HONEY: [u8; 3] = [0xe3, 0xbd, 0x4e];
 pub const SLATE: [u8; 3] = [0x8b, 0x96, 0xa3];
 pub const PALETTE: [[u8; 3]; 8] = [AMBER, ROSE, LILAC, SKY, MINT, LEAF, HONEY, SLATE];
 
-static FONT: OnceLock<SharedString> = OnceLock::new();
+/// Jelly's own typeface, as [`choose_font`] found it.
+static OWN_FONT: OnceLock<SharedString> = OnceLock::new();
+/// The typeface in use: Jelly's own, or the user's.
+static FONT: RwLock<Option<SharedString>> = RwLock::new(None);
+/// Every font family installed, as GPUI found them at start.
+static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
+/// Fonts offered instead of Jelly's own, found when first asked.
+static FONTS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Sans fonts with real weights worth offering, where installed.
+const OFFERED: &[&str] = &[
+    "Inter",
+    "Noto Sans",
+    "Cantarell",
+    "Roboto",
+    "Ubuntu",
+    "Fira Sans",
+    "Open Sans",
+    "Source Sans 3",
+    "IBM Plex Sans",
+    "Lato",
+    "DejaVu Sans",
+];
 
 /// Picks the shell's typeface once, at start: Inter where it is installed,
 /// else a common sans with real weights. GPUI's own default on Linux is
 /// IBM Plex Sans, and where that is missing its stand-in draws every
-/// weight as regular, so titles would not stand out.
+/// weight as regular, so titles would not stand out. Also finds the fonts
+/// the user may choose instead.
 pub fn choose_font(cx: &App) {
     let installed = cx.text_system().all_font_names();
     let has = |name: &str| installed.iter().any(|font| font == name);
     let chosen = ["Inter", "Noto Sans", "DejaVu Sans"].into_iter().find(|name| has(name));
-    let _ = FONT.set(chosen.unwrap_or(".SystemUIFont").into());
+    let _ = OWN_FONT.set(chosen.unwrap_or(".SystemUIFont").into());
+    let _ = INSTALLED.set(installed);
+}
+
+fn installed() -> &'static [String] {
+    INSTALLED.get().map_or(&[], Vec::as_slice)
+}
+
+/// Fonts offered instead of Jelly's own, where installed: the system's
+/// sans first. Asked of fontconfig only once Settings shows them.
+pub fn fonts() -> &'static [String] {
+    FONTS.get_or_init(|| {
+        let has = |name: &str| installed().iter().any(|font| font == name);
+        let system = std::process::Command::new("fc-match")
+            .args(["-f", "%{family[0]}", "sans-serif"])
+            .output()
+            .ok()
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .filter(|name| has(name));
+        let mut fonts: Vec<String> = system.into_iter().collect();
+        for name in OFFERED.iter().filter(|name| has(name)) {
+            if !fonts.iter().any(|f| f == name) {
+                fonts.push(name.to_string());
+            }
+        }
+        fonts
+    })
 }
 
 /// The typeface every window's root sets, with `.font_family(font())`.
 pub fn font() -> SharedString {
-    FONT.get().cloned().unwrap_or_else(|| ".SystemUIFont".into())
+    let own = || OWN_FONT.get().cloned().unwrap_or_else(|| ".SystemUIFont".into());
+    FONT.read().ok().and_then(|font| font.clone()).unwrap_or_else(own)
+}
+
+/// Takes the user's text size, density, font and motion; true if the
+/// windows need drawing again. A font not installed is Jelly's own.
+pub fn set_ui(ui: &Ui) -> bool {
+    jelly_core::spring::set_motion(ui.motion, ui.reduce_motion);
+    let text = ui.text.scale().to_bits();
+    let space = ui.density.scale().to_bits();
+    let font = Some(ui.font.clone()).filter(|f| installed().contains(f)).map(SharedString::from);
+    let changed = TEXT.swap(text, Ordering::Relaxed) != text;
+    let changed = SPACE.swap(space, Ordering::Relaxed) != space || changed;
+    let Ok(mut now) = FONT.write() else { return changed };
+    let changed = *now != font || changed;
+    *now = font;
+    changed
 }
 
 /// Digits all as wide, so a counting number does not shake.
@@ -369,6 +465,26 @@ mod tests {
         crate::ui::set_lenses(true);
         assert!(smoke().a < 1.0, "Liquid: the glass shows");
         crate::ui::set_lenses(was);
+    }
+
+    #[test]
+    fn tokens_are_as_designed_until_the_user_scales_them() {
+        for token in [S1, S2, S3, S4, S5, S6, CAPTION, LABEL, BODY, HERO, TITLE, DISPLAY, HUGE] {
+            assert_eq!(spaced(token, 1.0), token);
+        }
+        assert_eq!(spaced(BODY, 1.1), 15.0, "larger, on a whole pixel");
+        assert_eq!(spaced(S4, 0.75), 12.0, "compact");
+        assert_eq!(spaced(HUGE, 0.92), 59.0);
+        // Within reach: never so small that words or gaps go, nor so large
+        // that a row of fixed height cannot hold them.
+        use jelly_core::config::{Density, TextSize};
+        for size in [TextSize::Smaller, TextSize::Default, TextSize::Larger] {
+            assert!((0.9..=1.1).contains(&size.scale()), "{size:?}");
+            assert!(spaced(CAPTION, size.scale()) >= 11.0);
+        }
+        for density in [Density::Compact, Density::Comfortable] {
+            assert!(spaced(S1, density.scale()) >= 3.0, "{density:?}");
+        }
     }
 
     #[test]

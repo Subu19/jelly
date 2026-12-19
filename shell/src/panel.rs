@@ -15,7 +15,7 @@ use crate::{
     find::{self, Do, Item, Picture, Sources},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON_LARGE, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, S1, S2, S3,
-        icon, icons, ink, nested, quiet,
+        icon, icons, ink, nested, quiet, sp, tx,
     },
     ui::{self, PICK_ROW},
 };
@@ -243,7 +243,7 @@ impl PanelView {
                 .into_any_element(),
             Picture::Image(image) => img(image.clone())
                 .size(px(32.0))
-                .rounded(px(S1))
+                .rounded(sp(S1))
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
         }
@@ -301,7 +301,7 @@ impl PanelView {
     fn preview(&self) -> impl IntoElement + use<> {
         // Long words on a card, never on the clear glass.
         let pane =
-            ui::card().w(px(PREVIEW - S3)).flex_none().gap(px(S3)).p(px(S3)).overflow_hidden();
+            ui::card().w(px(PREVIEW - S3)).flex_none().gap(sp(S3)).p(sp(S3)).overflow_hidden();
         let Some(item) = self.items.get(self.chosen) else { return pane };
         let Do::Copy(copy) = &item.does else { return pane };
         let (body, about) = match copy {
@@ -320,7 +320,7 @@ impl PanelView {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .text_size(px(LABEL))
+                    .text_size(tx(LABEL))
                     .line_height(px(19.0))
                     .child(SharedString::from(shown));
                 (body, about)
@@ -346,7 +346,7 @@ impl PanelView {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .text_size(px(LABEL))
+                    .text_size(tx(LABEL))
                     .line_height(px(19.0))
                     .child(SharedString::from(shown.join("\n")));
                 (body, about)
@@ -355,7 +355,7 @@ impl PanelView {
         let foot = div()
             .flex()
             .justify_between()
-            .text_size(px(CAPTION))
+            .text_size(tx(CAPTION))
             .text_color(quiet())
             .child(SharedString::from(about))
             .child(SharedString::from(item.about.rsplit(" · ").next().unwrap_or("").to_string()));
@@ -402,8 +402,8 @@ impl Render for PanelView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(S3))
-                .text_size(px(BODY))
+                .gap(sp(S3))
+                .text_size(tx(BODY))
                 .text_color(quiet())
                 .child(icon(sign, 28.0, quiet()))
                 .child(words)
@@ -420,10 +420,10 @@ impl Render for PanelView {
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(S2))
+                .gap(sp(S2))
                 .child(grid)
                 .children(name.map(|name| {
-                    div().text_size(px(LABEL)).text_color(quiet()).child(SharedString::from(name))
+                    div().text_size(tx(LABEL)).text_color(quiet()).child(SharedString::from(name))
                 }))
         } else {
             let rows: Vec<_> = shown.iter().map(|(at, item)| self.row(*at, item, cx)).collect();
@@ -437,12 +437,12 @@ impl Render for PanelView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(S2))
+            .gap(sp(S2))
             .p(px(PANEL_INSET))
-            .text_size(px(BODY))
+            .text_size(tx(BODY))
             .text_color(ink())
             .child(field)
-            .child(div().flex_1().min_h_0().flex().gap(px(S3)).child(list).children(
+            .child(div().flex_1().min_h_0().flex().gap(sp(S3)).child(list).children(
                 (self.panel == Panel::Clipboard && !self.items.is_empty()).then(|| self.preview()),
             ))
     }

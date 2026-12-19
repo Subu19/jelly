@@ -15,7 +15,7 @@ use crate::{
     Model, apps,
     theme::{
         BODY, CARD_RADIUS, HEADLINE, ICON_LARGE, ICON_SMALL, LABEL, S1, S2, S3, S4, S6, icon,
-        icons, ink, quiet, well,
+        icons, ink, quiet, sp, tx, well,
     },
     ui,
 };
@@ -310,17 +310,17 @@ impl ShareView {
             .w(px(CARD.0))
             .flex()
             .flex_col()
-            .gap(px(S2))
+            .gap(sp(S2))
             .cursor_pointer()
             .role(gpui::Role::ListBoxOption)
             .aria_selected(here)
             .aria_label(choice.name.clone())
             .child(shot)
             .child(
-                div().px(px(S1)).flex().items_center().gap(px(S2)).child(badge).child(
+                div().px(sp(S1)).flex().items_center().gap(sp(S2)).child(badge).child(
                     div()
                         .truncate()
-                        .text_size(px(LABEL))
+                        .text_size(tx(LABEL))
                         .text_color(if here { ink() } else { quiet() })
                         .child(choice.name.clone()),
                 ),
@@ -339,7 +339,7 @@ impl ShareView {
 /// Cancel, and the main action on the right when there is something to do
 /// it to: Esc and Return do the same.
 fn buttons(cancel: impl IntoElement, main: Option<gpui::Stateful<gpui::Div>>) -> impl IntoElement {
-    div().flex().justify_end().gap(px(S3)).child(cancel).children(main)
+    div().flex().justify_end().gap(sp(S3)).child(cancel).children(main)
 }
 
 impl Render for ShareView {
@@ -352,7 +352,7 @@ impl Render for ShareView {
         });
         let kinds = ui::choice("kinds", names, self.kind)
             .on_change(cx.listener(|view, at: &usize, _, cx| view.turn(*at, cx)));
-        let mut grid = div().flex().flex_wrap().gap(px(S4)).p(px(S1));
+        let mut grid = div().flex().flex_wrap().gap(sp(S4)).p(sp(S1));
         for (at, choice) in choices.iter().enumerate() {
             grid = grid.child(self.card(at, choice, cx));
         }
@@ -368,7 +368,7 @@ impl Render for ShareView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(S3))
+                .gap(sp(S3))
                 .text_color(quiet())
                 .child(icon(icons::WINDOW, 28.0, quiet()))
                 .child(words)
@@ -381,14 +381,14 @@ impl Render for ShareView {
         let content = div()
             .flex()
             .flex_col()
-            .gap(px(S4))
-            .p(px(S6))
+            .gap(sp(S4))
+            .p(sp(S6))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(S4))
+                    .gap(sp(S4))
                     .child(ui::dialog_head("Share your screen", said))
                     .when(self.kinds.len() > 1, |row| row.child(kinds)),
             )
@@ -406,7 +406,7 @@ impl Render for ShareView {
             .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .text_size(px(BODY))
+            .text_size(tx(BODY))
             .text_color(ink())
     }
 }
@@ -518,7 +518,7 @@ fn face(name: &SharedString, picture: Option<PathBuf>) -> gpui::AnyElement {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(HEADLINE))
+            .text_size(tx(HEADLINE))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .child(name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
             .into_any_element(),
@@ -528,14 +528,14 @@ fn face(name: &SharedString, picture: Option<PathBuf>) -> gpui::AnyElement {
 impl Render for ConsentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let who = self.who.clone().map(|(name, picture)| {
-            div().flex().items_center().gap(px(S3)).child(face(&name, picture)).child(
-                div().text_size(px(BODY)).font_weight(gpui::FontWeight::SEMIBOLD).child(name),
+            div().flex().items_center().gap(sp(S3)).child(face(&name, picture)).child(
+                div().text_size(tx(BODY)).font_weight(gpui::FontWeight::SEMIBOLD).child(name),
             )
         });
         let body = self
             .body
             .clone()
-            .map(|body| div().text_size(px(LABEL)).text_color(quiet()).child(body));
+            .map(|body| div().text_size(tx(LABEL)).text_color(quiet()).child(body));
         let deny = ui::button("deny", self.deny.clone())
             .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
         let allow = ui::primary_button("allow", self.grant.clone())
@@ -543,12 +543,12 @@ impl Render for ConsentView {
         let content = div()
             .flex()
             .flex_col()
-            .gap(px(S4))
-            .p(px(S6))
+            .gap(sp(S4))
+            .p(sp(S6))
             .child(ui::dialog_head(self.title.clone(), self.said.clone()))
             .children(who)
             .children(body)
-            .child(div().pt(px(S2)).child(buttons(deny, Some(allow))));
+            .child(div().pt(sp(S2)).child(buttons(deny, Some(allow))));
         // As tall as what the app says.
         ui::fit_height(content)
             .font_family(crate::theme::font())
@@ -688,8 +688,8 @@ impl Render for OpenWithView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(S3))
-                .text_size(px(BODY))
+                .gap(sp(S3))
+                .text_size(tx(BODY))
                 .text_color(quiet())
                 .child(icon(icons::WINDOW, 28.0, quiet()))
                 .child(
@@ -710,8 +710,8 @@ impl Render for OpenWithView {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(S4))
-            .p(px(S6))
+            .gap(sp(S4))
+            .p(sp(S6))
             .text_color(ink())
             .child(ui::dialog_head("Open with", self.said.clone()))
             .child(

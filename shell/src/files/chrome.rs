@@ -19,7 +19,7 @@ use crate::{
     fileops::{State, Task},
     theme::{
         BODY, CAPTION, HONEY, ICON_SMALL, LABEL, ROW_HIGHLIGHT_RADIUS, S1, S2, S3, S4, SLATE, Tone,
-        alarm, color, disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, well,
+        alarm, color, disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx, well,
     },
     ui,
 };
@@ -86,9 +86,9 @@ fn item(words: impl Into<SharedString>, keys: &'static str, act: Act) -> Item {
 fn head(words: &'static str) -> Div {
     div()
         .px(px(S2 + 2.0))
-        .pt(px(S4))
+        .pt(sp(S4))
         .pb(px(S1 + 2.0))
-        .text_size(px(CAPTION))
+        .text_size(tx(CAPTION))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(quiet())
         .child(words)
@@ -125,7 +125,7 @@ pub fn line_view(line: &Line) -> Div {
 impl FilesView {
     pub(super) fn root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panes = self.tabs[self.tab].panes.len();
-        let mut content = div().flex_1().min_h_0().flex().gap(px(S3));
+        let mut content = div().flex_1().min_h_0().flex().gap(sp(S3));
         for at in 0..panes {
             content = content.child(self.pane_view(at, cx));
         }
@@ -143,9 +143,9 @@ impl FilesView {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(S3))
+            .gap(sp(S3))
             .px(px(GUTTER))
-            .pt(px(S3))
+            .pt(sp(S3))
             .child(self.toolbar(cx))
             .children((self.tabs.len() > 1).then(|| self.tab_strip(cx)))
             .child(content)
@@ -188,7 +188,7 @@ impl FilesView {
             .flex()
             // The sidebar inset from the window's edge, its corners nested in the window's.
             .p(px(INSET))
-            .text_size(px(BODY))
+            .text_size(tx(BODY))
             .text_color(ink())
             // Frost over the glass, so names read on any wallpaper, and
             // without glass (the plain look) on any window behind.
@@ -217,7 +217,7 @@ impl FilesView {
                     view.pin(path, cx);
                 }
             }));
-        bar = bar.child(favourites.pt(px(S1)));
+        bar = bar.child(favourites.pt(sp(S1)));
         for (at, place) in self.places.clone().into_iter().enumerate() {
             let on = place.path == here && !listed;
             let name = place.name.into();
@@ -283,7 +283,7 @@ impl FilesView {
                     let away = drive.removable || drive.ejectable;
                     let free = drive.free.filter(|_| !away).map(|free| {
                         let words = format!("{} free", size_text(free));
-                        div().flex_none().text_size(px(CAPTION)).text_color(quiet()).child(words)
+                        div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(words)
                     });
                     let eject = away.then(|| {
                         ui::round_button(("eject", at), g::EJECT, "Eject")
@@ -402,7 +402,7 @@ impl FilesView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(S3))
+            .gap(sp(S3))
             .child(history)
             .child(self.title(cx))
             .child(self.search_box(cx))
@@ -437,7 +437,7 @@ impl FilesView {
                 .px(px(S3 + 2.0))
                 .rounded_full()
                 .bg(field_fill())
-                .text_size(px(BODY))
+                .text_size(tx(BODY))
                 .child(line_view(line))
                 .child(ui::ring(18.0))
                 .into_any_element();
@@ -458,7 +458,7 @@ impl FilesView {
                     .id("title")
                     .min_w_0()
                     .truncate()
-                    .px(px(S1))
+                    .px(sp(S1))
                     .rounded(px(8.0))
                     .when(fixed, |b| {
                         b.cursor_pointer().hover(|b| b.bg(lit())).on_click(cx.listener(
@@ -489,14 +489,14 @@ impl FilesView {
             .w(px(240.0))
             .flex_none()
             .children(
-                hint.map(|h| div().flex_none().text_size(px(CAPTION)).text_color(quiet()).child(h)),
+                hint.map(|h| div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(h)),
             )
             .on_click(cx.listener(|view, _, _, cx| view.start_search(cx)))
     }
 
     fn tab_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = self.accent;
-        let mut strip = div().flex().flex_none().gap(px(S1)).h(px(34.0));
+        let mut strip = div().flex().flex_none().gap(sp(S1)).h(px(34.0));
         for at in 0..self.tabs.len() {
             let tab = &self.tabs[at];
             let folder = &tab.panes[tab.active].folder;
@@ -514,12 +514,12 @@ impl FilesView {
                 .max_w(px(220.0))
                 .flex()
                 .items_center()
-                .gap(px(S2))
+                .gap(sp(S2))
                 .pl(px(S3 + 2.0))
-                .pr(px(S1))
+                .pr(sp(S1))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(if on { ink() } else { quiet() })
                 .role(gpui::Role::Tab)
@@ -592,7 +592,7 @@ impl FilesView {
         if !self.ahead.0.is_empty() && self.ahead.1.elapsed() < super::model::AHEAD {
             left += &format!(" · “{}”", self.ahead.0);
         }
-        let mut right = div().flex_1().flex().justify_end().items_center().gap(px(S2)).min_w_0();
+        let mut right = div().flex_1().flex().justify_end().items_center().gap(sp(S2)).min_w_0();
         if let Some(job) = self.jobs.first() {
             let (done, total) = match job.total_bytes {
                 0 => (job.done_items, job.total_items),
@@ -630,7 +630,7 @@ impl FilesView {
             let name = if paused { "Go on" } else { "Pause" };
             right = right.child(
                 ui::glass(
-                    div().flex().items_center().gap(px(S2)).h(px(32.0)).pl(px(S3)).pr(px(S1)),
+                    div().flex().items_center().gap(sp(S2)).h(px(32.0)).pl(sp(S3)).pr(sp(S1)),
                 )
                 .rounded_full()
                 .min_w_0()
@@ -669,10 +669,10 @@ impl FilesView {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(S4))
-            .px(px(S2))
-            .pb(px(S1))
-            .text_size(px(CAPTION))
+            .gap(sp(S4))
+            .px(sp(S2))
+            .pb(sp(S1))
+            .text_size(tx(CAPTION))
             .text_color(quiet())
             .child(div().flex_none().child(left))
             .child(right)
@@ -846,11 +846,11 @@ impl FilesView {
         let mut list = ui::card()
             .id("menu")
             .w(px(260.0))
-            .p(px(S1))
+            .p(sp(S1))
             .bg(float_fill())
             .shadow_lg()
             .occlude()
-            .text_size(px(LABEL))
+            .text_size(tx(LABEL))
             // Or the window's own press closes the menu before an item hears it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
@@ -863,7 +863,7 @@ impl FilesView {
                         .h(px(32.0))
                         .flex()
                         .items_center()
-                        .px(px(S3))
+                        .px(sp(S3))
                         .rounded(px(ROW_HIGHLIGHT_RADIUS))
                         .role(gpui::Role::MenuItem)
                         .aria_label(it.words.clone())
@@ -873,7 +873,7 @@ impl FilesView {
                             b.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed()))
                         })
                         .child(div().flex_1().truncate().child(it.words))
-                        .child(div().text_size(px(CAPTION)).text_color(quiet()).child(it.keys))
+                        .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(it.keys))
                         .when(it.on, |b| {
                             b.on_click(cx.listener(move |view, _, window, cx| {
                                 view.run(act.clone(), window, cx)

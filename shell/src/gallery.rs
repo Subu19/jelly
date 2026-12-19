@@ -13,7 +13,7 @@ use jelly_core::ipc::Request;
 use crate::{
     theme::{
         self, CAPTION, HONEY, LEAF, LILAC, MINT, ROSE, S2, S3, S4, S6, SKY, SLATE, Tone, color,
-        icons, quiet, smoke,
+        icons, quiet, smoke, sp, tx,
     },
     ui::{
         big_value, button, card, choice, dial, hero_row, lenses, list, meter, page_title,
@@ -62,11 +62,11 @@ pub fn open(requests: crate::link::Requests, cx: &mut App) {
 
 /// A line of the left half: what it is, then its states, each named.
 fn line(name: &str, states: Vec<(gpui::AnyElement, &'static str)>) -> impl IntoElement {
-    let mut line = div().flex().items_start().gap(px(S6)).child(
+    let mut line = div().flex().items_start().gap(sp(S6)).child(
         div()
             .w(px(64.0))
-            .pt(px(S2))
-            .text_size(px(CAPTION))
+            .pt(sp(S2))
+            .text_size(tx(CAPTION))
             .text_color(quiet())
             .child(name.to_string()),
     );
@@ -76,7 +76,7 @@ fn line(name: &str, states: Vec<(gpui::AnyElement, &'static str)>) -> impl IntoE
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(S2))
+                .gap(sp(S2))
                 .child(el)
                 .child(div().text_size(px(11.0)).text_color(quiet()).child(said)),
         );
@@ -226,7 +226,7 @@ impl Render for Gallery {
                 vec![(
                     div()
                         .flex()
-                        .gap(px(S2))
+                        .gap(sp(S2))
                         .children(
                             theme::PALETTE
                                 .map(|hue| div().size(px(22.0)).rounded_full().bg(color(hue))),
@@ -245,7 +245,7 @@ impl Render for Gallery {
             (icons::BELL, HONEY, "Notifications"),
         ];
         let mut side =
-            sidebar().child(search_field("search", "", "Search", false)).child(div().h(px(S2)));
+            sidebar().child(search_field("search", "", "Search", false)).child(div().h(sp(S2)));
         for (at, (glyph, colour, name)) in pages.into_iter().enumerate() {
             side = side.child(
                 sidebar_item(("page", at), glyph, color(colour), name, at == self.page).on_click(
@@ -259,7 +259,7 @@ impl Render for Gallery {
         let on = self.on;
         let tiles = div()
             .flex()
-            .gap(px(S4))
+            .gap(sp(S4))
             .child(
                 div().flex_1().child(
                     tile("wifi", icons::WIFI, color(SKY))
@@ -307,8 +307,8 @@ impl Render for Gallery {
         let sound = card()
             .flex_row()
             .items_center()
-            .gap(px(S6))
-            .p(px(S4))
+            .gap(sp(S6))
+            .p(sp(S4))
             .child(dial("volume", self.volume, "Volume").size(180.0).on_change(cx.listener(
                 |view, volume: &f32, _, cx| {
                     view.volume = *volume;
@@ -319,13 +319,13 @@ impl Render for Gallery {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(S3))
+                    .gap(sp(S3))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Microphone"))
                     .child(meter(&[0.2, 0.5, 0.7, 0.9, 0.6, 0.4, 0.0, 0.0], theme::live(), 36.0))
                     .child(
                         div()
                             .flex()
-                            .gap(px(S2))
+                            .gap(sp(S2))
                             .child(round_button("mute", icons::MUTED, "Mute"))
                             .child(round_button("mic", icons::MIC, "Microphone")),
                     ),
@@ -334,7 +334,7 @@ impl Render for Gallery {
             .flex_1()
             .flex()
             .flex_col()
-            .gap(px(S4))
+            .gap(sp(S4))
             .child(hero_row(
                 icons::WIFI,
                 color(SKY),
@@ -351,8 +351,8 @@ impl Render for Gallery {
             .bg(smoke())
             .text_color(theme::ink())
             .flex()
-            .gap(px(S6))
-            .p(px(S6))
+            .gap(sp(S6))
+            .p(sp(S6))
             .child(controls)
             .child(side)
             .child(content)

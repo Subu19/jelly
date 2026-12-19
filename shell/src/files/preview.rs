@@ -25,7 +25,7 @@ use super::{
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
     self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, Tone, alarm, ink, nested,
-    quiet, well,
+    quiet, sp, tx, well,
 };
 use crate::ui;
 
@@ -277,10 +277,10 @@ impl FilesView {
                 .child(ui::icon_tile(g::FILE, theme::color(theme::SLATE), 56.0))
                 .child(
                     div()
-                        .text_size(px(HERO))
+                        .text_size(tx(HERO))
                         .child(format!("{} selected", count_text(pane.sel.len()))),
                 )
-                .child(div().text_size(px(CAPTION)).text_color(quiet()).child(size_text(size)))
+                .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(size_text(size)))
                 .into_any_element();
         }
         let Some(entry) = pane.folder.entry().cloned() else {
@@ -307,16 +307,16 @@ impl FilesView {
                 div()
                     .w_full()
                     .text_center()
-                    .text_size(px(BODY))
+                    .text_size(tx(BODY))
                     .line_clamp(3)
                     .child(SharedString::from(entry.shown().to_string())),
             )
-            .child(div().text_size(px(CAPTION)).text_color(quiet()).child(entry.kind_text.clone()));
+            .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(entry.kind_text.clone()));
         let fact = |label: &'static str, value: SharedString| {
             div()
                 .w_full()
                 .flex()
-                .text_size(px(CAPTION))
+                .text_size(tx(CAPTION))
                 .child(div().w(px(80.0)).flex_none().text_color(quiet()).child(label))
                 .child(div().flex_1().min_w_0().truncate().child(value))
         };
@@ -339,7 +339,7 @@ impl FilesView {
                         .rounded(px(nested(CARD_RADIUS, 6.0)))
                         .bg(well())
                         .font_family("monospace")
-                        .text_size(px(CAPTION))
+                        .text_size(tx(CAPTION))
                         .text_color(ink())
                         .child(lines),
                 );
@@ -434,7 +434,7 @@ impl FilesView {
                     .rounded(px(nested(PANEL_RADIUS, S3)))
                     .bg(well())
                     .font_family("monospace")
-                    .text_size(px(LABEL))
+                    .text_size(tx(LABEL))
                     .children(
                         text.lines()
                             .take(2000)
@@ -493,13 +493,13 @@ impl FilesView {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(HERO))
+                                .text_size(tx(HERO))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(SharedString::from(entry.shown().to_string())),
                         )
                         .child(
                             div()
-                                .text_size(px(CAPTION))
+                                .text_size(tx(CAPTION))
                                 .text_color(quiet())
                                 .child(format!("{}  {}{zoomed}", entry.kind_text, entry.size_text)),
                         )
@@ -522,7 +522,7 @@ impl FilesView {
             div()
                 .flex()
                 .gap(px(12.0))
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .child(div().w(px(110.0)).flex_none().text_color(quiet()).child(label))
                 .child(div().flex_1().min_w_0().child(value))
         };
@@ -579,7 +579,7 @@ impl FilesView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(HERO))
+                            .text_size(tx(HERO))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(name),
                     )
@@ -621,12 +621,12 @@ impl FilesView {
             .gap(px(12.0))
             .child(
                 div()
-                    .text_size(px(HERO))
+                    .text_size(tx(HERO))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(format!("“{name}” is already there")),
             )
             .child(
-                div().text_size(px(CAPTION)).text_color(quiet()).truncate().child(
+                div().text_size(tx(CAPTION)).text_color(quiet()).truncate().child(
                     clash.target.parent().map_or(String::new(), |p| p.display().to_string()),
                 ),
             )
@@ -635,7 +635,7 @@ impl FilesView {
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .text_size(px(LABEL))
+                    .text_size(tx(LABEL))
                     .child(side(
                         "Coming",
                         clash.source_dir,
@@ -655,7 +655,7 @@ impl FilesView {
                 div()
                     .flex()
                     .items_center()
-                    .text_size(px(LABEL))
+                    .text_size(tx(LABEL))
                     .child(div().flex_1().child("Do the same for every clash  (A)"))
                     .child(
                         ui::switch("clash-all", all).name("Do the same for every clash").on_toggle(
@@ -673,7 +673,7 @@ impl FilesView {
                     .flex()
                     .flex_wrap()
                     .justify_end()
-                    .gap(px(S2))
+                    .gap(sp(S2))
                     .child(choice("clash-cancel", "Stop", None))
                     .child(choice("clash-skip", "Skip", Some(Choice::Skip)))
                     .child(choice("clash-both", "Keep both", Some(Choice::KeepBoth)))
@@ -701,7 +701,7 @@ impl FilesView {
                 div()
                     .flex()
                     .flex_col()
-                    .text_size(px(LABEL))
+                    .text_size(tx(LABEL))
                     .child(div().truncate().child(failure.path.display().to_string()))
                     .child(div().text_color(quiet()).child(failure.reason.clone())),
             );
@@ -711,7 +711,7 @@ impl FilesView {
             .p(px(20.0))
             .gap(px(12.0))
             .child(
-                div().text_size(px(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
+                div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
                     "{}: {} not done",
                     title,
                     count_text(failures.len())
@@ -743,11 +743,11 @@ impl FilesView {
             .gap(px(16.0))
             .child(
                 div()
-                    .text_size(px(HERO))
+                    .text_size(tx(HERO))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(words.to_string()),
             )
-            .child(div().flex().justify_end().gap(px(S2)).child(no).child(yes))
+            .child(div().flex().justify_end().gap(sp(S2)).child(no).child(yes))
             .into_any_element()
     }
 }
@@ -797,7 +797,7 @@ fn keys_view() -> AnyElement {
                 .w(relative(0.5))
                 .flex()
                 .gap(px(10.0))
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .child(div().w(px(150.0)).flex_none().text_color(ink()).child(keys))
                 .child(div().flex_1().text_color(quiet()).child(what)),
         );
@@ -810,7 +810,7 @@ fn keys_view() -> AnyElement {
         .rounded(px(PANEL_RADIUS))
         .bg(super::chrome::float_fill())
         .shadow_lg()
-        .child(div().text_size(px(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keys"))
+        .child(div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keys"))
         .child(grid)
         .into_any_element()
 }
@@ -862,7 +862,7 @@ impl gpui::Render for DragView {
             .rounded_full()
             .bg(crate::theme::card_fill())
             .shadow_lg()
-            .text_size(px(LABEL))
+            .text_size(tx(LABEL))
             .text_color(ink())
             .child(self.words.clone())
             .when(!how.is_empty(), |b| b.child(div().text_color(quiet()).child(how)))

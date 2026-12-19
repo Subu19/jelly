@@ -2,7 +2,7 @@
 
 use jelly_core::{
     blob::{Blob, GlassShape},
-    config::{Look, Tone},
+    config::{Glass, GlassTint, Look, Tone},
     geom::Rect,
     stage::Fade,
 };
@@ -38,12 +38,80 @@ pub enum Material {
     Control,
 }
 
-/// The look and the tone together: all that decides how glass looks.
-pub type Skin = (Look, Tone);
+/// All that decides how glass looks: the look, the tone, and the user's
+/// knobs with the accent they may lean to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skin {
+    pub look: Look,
+    pub tone: Tone,
+    pub glass: Glass,
+    pub accent: [u8; 3],
+}
 
-/// The glass for `material` in `look` and `tone`. Only Liquid bends the
-/// light. Light glass is bright enough behind it for dark words.
-pub fn style((look, tone): Skin, material: Material, scale: f32) -> GlassStyle {
+impl Skin {
+    /// Jelly's own glass, without the user's knobs.
+    #[cfg(test)]
+    pub fn plain(look: Look, tone: Tone) -> Skin {
+        Skin { look, tone, glass: Glass::default(), accent: [0xf2, 0xa6, 0x5a] }
+    }
+
+    /// The same, as glass that bends whatever the look.
+    pub fn liquid(self) -> Skin {
+        Skin { look: Look::Liquid, ..self }
+    }
+}
+
+/// How far a leaning tint goes from the material's own colour: enough to
+/// see, never enough to colour the words.
+const LEAN: f32 = 0.25;
+/// A warm lean, like evening light through the glass.
+const WARM: [f32; 3] = [1.0, 0.74, 0.5];
+/// The least frost, as a part of the material's own, that words still read
+/// through: dark words on light glass need more of it.
+const FROST_FLOOR: (f32, f32) = (0.6, 0.75);
+
+/// The user's knobs on Liquid glass: every material by the same multiples,
+/// so a lens stays clearer than a panel. At the defaults it is `style`
+/// exactly.
+fn tuned(style: GlassStyle, glass: Glass, light: bool, accent: [u8; 3]) -> GlassStyle {
+    // Clearer than designed goes down to the floor at the end of the
+    // slider, so every step of it shows.
+    let floor = if light { FROST_FLOOR.1 } else { FROST_FLOOR.0 };
+    let frost = match glass.clarity {
+        clarity if clarity <= 1.0 => 1.0 / clarity,
+        clarity => 1.0 + (floor - 1.0) * (clarity - 1.0) / (Glass::CLARITY.1 - 1.0),
+    };
+    let mut tint = style.tint;
+    // A little more tint with more frost, as frosted glass is whiter.
+    tint[3] = (tint[3] * (1.0 + 0.2 * (frost - 1.0))).min(1.0);
+    let lean = match glass.tint {
+        GlassTint::Neutral => None,
+        GlassTint::Accent => Some(accent.map(|v| f32::from(v) / 255.0)),
+        GlassTint::Warm => Some(WARM),
+    };
+    if let Some(lean) = lean {
+        for (part, to) in tint.iter_mut().zip(lean) {
+            *part += (to - *part) * LEAN;
+        }
+    }
+    GlassStyle {
+        blur: style.blur * frost,
+        refraction: style.refraction * glass.bend,
+        outer_refraction: style.outer_refraction * glass.bend,
+        depth: style.depth * glass.bend,
+        rim: style.rim * glass.shine,
+        dispersion: style.dispersion * glass.shine,
+        iris: (style.iris * glass.shine).min(1.0),
+        tint,
+        ..style
+    }
+}
+
+/// The glass for `material` in the skin's look and tone. Only Liquid bends
+/// the light, and only Liquid takes the user's knobs. Light glass is bright
+/// enough behind it for dark words.
+pub fn style(skin: Skin, material: Material, scale: f32) -> GlassStyle {
+    let Skin { look, tone, .. } = skin;
     let light = tone == Tone::Light;
     let style = match look {
         Look::Liquid => match material {
@@ -97,6 +165,10 @@ pub fn style((look, tone): Skin, material: Material, scale: f32) -> GlassStyle {
             let shadow = if look == Look::Minimal { 0.0 } else { GlassStyle::solid().shadow };
             GlassStyle { tint, darkness, shadow, ..GlassStyle::solid() }
         }
+    };
+    let style = match look {
+        Look::Liquid => tuned(style, skin.glass, light, skin.accent),
+        Look::Solid | Look::Minimal => style,
     };
     style.scaled(scale)
 }
@@ -309,6 +381,8 @@ pub fn glass(
     let values = shapes.iter().flat_map(numbers).chain(tint);
     // The look eases between materials, so the glass changes in place.
     let look = [style.blur, style.rim_blur, style.refraction, style.iris, style.darkness];
+    // The user's knobs move these too.
+    let look = look.into_iter().chain([style.rim, style.dispersion, style.depth]);
     let look = look.into_iter().chain([style.range.0, style.range.1]);
     let commit = fingerprint(values.chain([fuse, style.opacity, style.shadow]).chain(look));
     GlassElement::new(shaders.glass.clone(), id, commit, shapes, fuse, style, rung)
@@ -331,14 +405,85 @@ mod tests {
     #[test]
     fn light_glass_is_bright_behind_dark_words_and_dark_glass_is_unchanged() {
         for material in [Material::Lens, Material::Panel, Material::Window] {
-            let light = style((Look::Liquid, Tone::Light), material, 1.0);
+            let light = style(Skin::plain(Look::Liquid, Tone::Light), material, 1.0);
             assert_eq!(light.darkness, 0.0);
             assert!(light.range.0 >= 0.5, "{material:?}");
         }
-        assert_eq!(style((Look::Liquid, Tone::Dark), Material::Panel, 1.0), GlassStyle::panel());
-        assert_eq!(style((Look::Liquid, Tone::Dark), Material::Lens, 1.0), GlassStyle::lens());
-        let solid = style((Look::Solid, Tone::Light), Material::Panel, 1.0);
+        let dark = Skin::plain(Look::Liquid, Tone::Dark);
+        assert_eq!(style(dark, Material::Panel, 1.0), GlassStyle::panel());
+        assert_eq!(style(dark, Material::Lens, 1.0), GlassStyle::lens());
+        let solid = style(Skin::plain(Look::Solid, Tone::Light), Material::Panel, 1.0);
         assert!(solid.tint[0] > 0.9 && solid.darkness == 0.0);
+    }
+
+    const MATERIALS: [Material; 4] =
+        [Material::Lens, Material::Panel, Material::Window, Material::Control];
+
+    #[test]
+    fn jellys_own_knobs_leave_every_material_exactly_as_designed() {
+        for tone in [Tone::Dark, Tone::Light] {
+            for material in MATERIALS {
+                let own = style(Skin::plain(Look::Liquid, tone), material, 1.0);
+                let accent = Skin { accent: [1, 2, 3], ..Skin::plain(Look::Liquid, tone) };
+                assert_eq!(style(accent, material, 1.0), own, "{material:?} {tone:?}");
+                assert_eq!(tuned(own, Glass::default(), tone == Tone::Light, [9; 3]), own);
+            }
+        }
+    }
+
+    #[test]
+    fn the_knobs_move_every_material_together_within_their_floors() {
+        let skin = |tone, glass| Skin { glass, ..Skin::plain(Look::Liquid, tone) };
+        let clear = Glass { clarity: Glass::CLARITY.1, ..Glass::default() };
+        let flat = Glass { bend: Glass::BEND.0, ..Glass::default() };
+        for (tone, floor) in [(Tone::Dark, FROST_FLOOR.0), (Tone::Light, FROST_FLOOR.1)] {
+            for material in MATERIALS {
+                let own = style(skin(tone, Glass::default()), material, 1.0);
+                let cleared = style(skin(tone, clear), material, 1.0);
+                let kept = cleared.blur / own.blur;
+                assert!((kept - floor).abs() < 1e-4, "{material:?} {tone:?} keeps its frost");
+                assert!(cleared.tint[3] <= own.tint[3]);
+                let flattened = style(skin(tone, flat), material, 1.0);
+                assert_eq!(flattened.refraction, own.refraction * Glass::BEND.0);
+                assert!(flattened.refraction > 0.0, "flat still bends a little: it is glass");
+            }
+        }
+        // The lens stays clearer than the panel at any clarity.
+        for clarity in [Glass::CLARITY.0, 1.0, Glass::CLARITY.1] {
+            let glass = Glass { clarity, ..Glass::default() };
+            let at = |material| style(skin(Tone::Dark, glass), material, 1.0).blur;
+            assert!(at(Material::Lens) < at(Material::Panel), "{clarity}");
+        }
+        // Solid and Minimal are not glass: the knobs leave them.
+        let frosted = Glass { clarity: 0.5, bend: 1.5, shine: 0.0, tint: GlassTint::Warm };
+        for look in [Look::Solid, Look::Minimal] {
+            let own = style(Skin::plain(look, Tone::Dark), Material::Panel, 1.0);
+            assert_eq!(
+                style(
+                    Skin { glass: frosted, ..Skin::plain(look, Tone::Dark) },
+                    Material::Panel,
+                    1.0
+                ),
+                own
+            );
+        }
+    }
+
+    #[test]
+    fn a_tint_leans_a_little_to_the_accent_or_warm() {
+        let skin = |tint| Skin {
+            glass: Glass { tint, ..Glass::default() },
+            accent: [255, 0, 0],
+            ..Skin::plain(Look::Liquid, Tone::Light)
+        };
+        let own = style(skin(GlassTint::Neutral), Material::Panel, 1.0).tint;
+        let red = style(skin(GlassTint::Accent), Material::Panel, 1.0).tint;
+        assert_eq!(red[0], own[0] + (1.0 - own[0]) * LEAN);
+        assert_eq!(red[1], own[1] + (0.0 - own[1]) * LEAN);
+        assert_eq!(red[3], own[3], "as strong as before");
+        assert!(red[1] > 0.7, "light glass stays light behind dark words");
+        let warm = style(skin(GlassTint::Warm), Material::Panel, 1.0).tint;
+        assert!(warm[0] > warm[2]);
     }
 
     #[test]

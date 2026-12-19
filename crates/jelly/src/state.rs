@@ -1075,7 +1075,8 @@ impl Jelly {
 fn stage_style(config: &Config) -> Style {
     let minimal = config.look == Look::Minimal;
     let radius = if minimal { 0.0 } else { config.corners };
-    Style { jelly: config.jelly, still: minimal, radius }
+    jelly_core::spring::set_motion(config.ui.motion, config.ui.reduce_motion);
+    Style { jelly: config.wobble(), still: minimal, radius }
 }
 
 /// Where Mesa says it does OpenGL, for apps that must not ask NVIDIA.

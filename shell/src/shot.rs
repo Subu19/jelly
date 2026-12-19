@@ -16,7 +16,7 @@ use jelly_core::{geom::Rect, ipc::Request};
 
 use crate::{
     link::Requests,
-    theme::{CAPTION, ICON, S2, icon, icons, ink, lit, pressed, rule},
+    theme::{CAPTION, ICON, S2, icon, icons, ink, lit, pressed, rule, sp, tx},
 };
 
 /// The glass toolbar, centred near the bottom of the screen.
@@ -738,7 +738,7 @@ impl Render for ShotView {
                     .py(px(3.0))
                     .rounded_full()
                     .bg(gpui::black().opacity(0.55 * shown))
-                    .text_size(px(CAPTION))
+                    .text_size(tx(CAPTION))
                     .text_color(crate::theme::on_dark().opacity(shown))
                     .child(label),
             );
@@ -817,10 +817,10 @@ impl Render for ToolsView {
             let shot = self.shot.read(cx);
             (shot.tool, shot.color)
         };
-        let gap = || div().w(px(1.0)).h(px(22.0)).mx(px(S2)).bg(rule());
+        let gap = || div().w(px(1.0)).h(px(22.0)).mx(sp(S2)).bg(rule());
         let mut row =
             // The end buttons 8 px from the capsule all round, as from its top.
-            div().size_full().font_family(crate::theme::font()).flex().items_center().justify_center().gap(px(2.0)).px(px(S2));
+            div().size_full().font_family(crate::theme::font()).flex().items_center().justify_center().gap(px(2.0)).px(sp(S2));
         for (id, (each, data, _)) in ["v", "p", "a", "r", "m", "t", "x"].into_iter().zip(TOOLS) {
             let button = self.button(id, tool == each, move |shot, _| shot.tool = each);
             row = row.child(button.child(icon(data, ICON, ink())));

@@ -14,7 +14,7 @@ use std::{
     sync::mpsc::{Receiver, Sender, channel},
 };
 
-use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, FocusHandle, KeyDownEvent, SharedString, Window, div, prelude::*};
 use jelly_core::desktop::Action;
 use zbus::{
     blocking::{Connection, connection::Builder},
@@ -25,7 +25,7 @@ use zbus::{
 
 use crate::{
     link::{News, Requests, Teller},
-    theme::{CAPTION, S2, S3, S4, S6, ink, quiet},
+    theme::{CAPTION, S2, S3, S4, S6, ink, quiet, sp, tx},
     ui,
 };
 
@@ -468,7 +468,7 @@ impl Render for AskView {
         let ask = if self.checking { "Checking…" } else { "Password" };
         // Only what is worth reading: a wrong password, or what PAM says.
         let note = self.note.clone().map(|note| {
-            div().text_size(px(CAPTION)).text_color(quiet()).child(SharedString::from(note))
+            div().text_size(tx(CAPTION)).text_color(quiet()).child(SharedString::from(note))
         });
         let cancel = ui::button("cancel", "Cancel")
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
@@ -477,18 +477,18 @@ impl Render for AskView {
         let content = div()
             .flex()
             .flex_col()
-            .gap(px(S4))
-            .p(px(S6))
+            .gap(sp(S4))
+            .p(sp(S6))
             .child(ui::dialog_head(self.heading.clone(), self.message.clone()))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(S2))
+                    .gap(sp(S2))
                     .child(ui::typing_field("password", None, dots, ask))
                     .children(note),
             )
-            .child(div().flex().justify_end().gap(px(S3)).child(cancel).child(go));
+            .child(div().flex().justify_end().gap(sp(S3)).child(cancel).child(go));
         // As tall as the message needs: polkit's and the keyring's run long.
         ui::fit_height(content)
             .font_family(crate::theme::font())

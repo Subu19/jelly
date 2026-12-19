@@ -352,6 +352,10 @@ pub struct State {
     /// Nothing can be seen: the screens are off, or locked.
     #[serde(default)]
     pub unseen: bool,
+    /// The user's type, space, font and motion. Missing from an older
+    /// compositor, which means Jelly's own.
+    #[serde(default)]
+    pub ui: crate::config::Ui,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -575,6 +579,7 @@ mod tests {
         let old = r#"{"monitors":[],"windows":[],"deck":0,"accent":[1,2,3],"terminal":"foot"}"#;
         let state: State = serde_json::from_str(old).unwrap();
         assert_eq!(state.tone, crate::config::Tone::Dark);
+        assert_eq!(state.ui, crate::config::Ui::default(), "Jelly's own type and motion");
         let light = State { tone: crate::config::Tone::Light, ..state };
         let line = serde_json::to_string(&light).unwrap();
         assert!(line.contains(r#""tone":"light""#), "{line}");
