@@ -44,10 +44,10 @@ const FAILED: u32 = 2;
 const KEYBOARD: u32 = 1;
 const POINTER: u32 = 2;
 
-#[derive(Default)]
 /// Clipboard transfers waiting for an app's answer at most.
 const MOST_TRANSFERS: u32 = 16;
 
+#[derive(Default)]
 struct Session {
     capture: bool,
     app: String,
