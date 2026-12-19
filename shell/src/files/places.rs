@@ -50,8 +50,6 @@ pub struct Place {
     pub name: String,
     pub path: PathBuf,
     pub icon: &'static [u8],
-    /// The icon theme's name for its folder picture.
-    pub theme: &'static str,
 }
 
 /// Home and the person's own folders, as `user-dirs.dirs` names them, in
@@ -66,22 +64,20 @@ pub fn favourites(config: &Path, home: &Path) -> Vec<Place> {
             line.map(|v| v.trim().trim_matches('"').replace("$HOME", &home.to_string_lossy()));
         value.map_or_else(|| home.join(or), PathBuf::from)
     };
-    let home_place =
-        Place { name: "Home".into(), path: home.into(), icon: g::HOME, theme: "user-home" };
-    let mut places = vec![home_place];
-    for (key, or, icon, theme) in [
-        ("DESKTOP", "Desktop", g::DESKTOP, "user-desktop"),
-        ("DOCUMENTS", "Documents", g::DOCUMENTS, "folder-documents"),
-        ("DOWNLOAD", "Downloads", g::DOWNLOADS, "folder-download"),
-        ("PICTURES", "Pictures", g::PICTURES, "folder-pictures"),
-        ("MUSIC", "Music", g::MUSIC, "folder-music"),
-        ("VIDEOS", "Videos", g::VIDEOS, "folder-videos"),
+    let mut places = vec![Place { name: "Home".into(), path: home.into(), icon: g::HOME }];
+    for (key, or, icon) in [
+        ("DESKTOP", "Desktop", g::DESKTOP),
+        ("DOCUMENTS", "Documents", g::DOCUMENTS),
+        ("DOWNLOAD", "Downloads", g::DOWNLOADS),
+        ("PICTURES", "Pictures", g::PICTURES),
+        ("MUSIC", "Music", g::MUSIC),
+        ("VIDEOS", "Videos", g::VIDEOS),
     ] {
         let path = named(key, or);
         // `XDG_DESKTOP_DIR="$HOME/"` means there is none.
         if path != home && path.is_dir() {
             let name = path.file_name().map_or(or.into(), |n| n.to_string_lossy().into_owned());
-            places.push(Place { name, path, icon, theme });
+            places.push(Place { name, path, icon });
         }
     }
     places
@@ -124,7 +120,7 @@ impl Default for Prefs {
     fn default() -> Prefs {
         Prefs {
             view: View::Grid,
-            icon: 64.0,
+            icon: 96.0,
             hidden: false,
             preview: false,
             sort: Sort::Name,

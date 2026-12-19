@@ -1369,6 +1369,84 @@ pub fn fit_height(content: impl IntoElement) -> Div {
     })
 }
 
+/// Use for: a switch between a few ways of showing the same thing, in a
+/// toolbar beside buttons (Files' icons, list and columns): [`tabs`] at a
+/// button's height, 40 px. Each is `(icon, name)`.
+pub fn view_switch(
+    id: impl Into<ElementId>,
+    items: impl IntoIterator<Item = (&'static [u8], &'static str)>,
+    chosen: usize,
+) -> ViewSwitch {
+    ViewSwitch { id: id.into(), items: items.into_iter().collect(), chosen, change: None }
+}
+
+#[derive(IntoElement)]
+pub struct ViewSwitch {
+    id: ElementId,
+    items: Vec<(&'static [u8], &'static str)>,
+    chosen: usize,
+    change: Option<Handler<usize>>,
+}
+
+impl ViewSwitch {
+    /// Told the one clicked.
+    pub fn on_change(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        self.change = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ViewSwitch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const PART: f32 = 32.0;
+        let n = self.items.len().max(1);
+        let chosen = self.chosen.min(n - 1);
+        let at = follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx).value;
+        let pill = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(at.clamp(0.0, (n - 1) as f32) * PART))
+            .size(px(PART))
+            .rounded_full()
+            .bg(gpui::white().opacity(if light() { 1.0 } else { 0.9 }))
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
+            ]);
+        let mut parts = div().relative().flex().child(pill);
+        for (at_item, (glyph, name)) in self.items.into_iter().enumerate() {
+            let here = at_item == chosen;
+            let change = self.change.clone();
+            parts = parts.child(
+                div()
+                    .id(at_item)
+                    .size(px(PART))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .role(Role::Tab)
+                    .aria_label(SharedString::from(name))
+                    .aria_selected(here)
+                    .when(!here, |el| el.hover(|s| s.bg(lit())))
+                    .when_some(change, |el, change| {
+                        el.cursor_pointer().on_click(move |_, window, cx| {
+                            change(&at_item, window, cx);
+                        })
+                    })
+                    .child(icon(
+                        glyph,
+                        ICON_SMALL,
+                        if here { on_white() } else { ink().opacity(0.6) },
+                    )),
+            );
+        }
+        glass(
+            div().id(self.id).relative().flex_none().p(px(4.0)).rounded_full().role(Role::TabList),
+        )
+        .child(parts)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

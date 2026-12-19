@@ -118,6 +118,8 @@ pub struct Entry {
     pub size_text: SharedString,
     pub date_text: SharedString,
     pub kind_text: SharedString,
+    /// Which group it falls in when sorted by date ([`day_of`]).
+    pub day: u16,
     /// In the trash view: what it is in the trash.
     pub trashed: Option<Arc<TrashItem>>,
 }
@@ -156,6 +158,7 @@ impl Entry {
             size_text: if dir { SharedString::default() } else { size_text(size).into() },
             date_text: modified.map_or_else(SharedString::default, |m| date_text(m, now).into()),
             kind_text: kind.text(&name).into(),
+            day: day_of(modified, now),
             name,
             trashed: None,
         }
@@ -192,6 +195,39 @@ pub fn date_text(time: SystemTime, now: DateTime<Local>) -> String {
     time.format(format).to_string()
 }
 
+/// The group a time falls in, newest first: today, yesterday, earlier
+/// this week, last week, earlier this month, earlier this year, then a
+/// group for each year before (6 is last year). Unknown times come last.
+pub fn day_of(time: Option<SystemTime>, now: DateTime<Local>) -> u16 {
+    let Some(time) = time else { return u16::MAX };
+    let (day, today) = (DateTime::<Local>::from(time).date_naive(), now.date_naive());
+    let back = (today - day).num_days();
+    let week = today.weekday().num_days_from_monday() as i64;
+    match back {
+        ..=0 => 0,
+        1 => 1,
+        _ if back <= week => 2,
+        _ if back <= week + 7 => 3,
+        _ if day.month() == today.month() && day.year() == today.year() => 4,
+        _ if day.year() == today.year() => 5,
+        _ => (6 + (today.year() - day.year() - 1).clamp(0, 1000)) as u16,
+    }
+}
+
+/// What a date group is called, in the year `year`.
+pub fn day_word(day: u16, year: i32) -> String {
+    match day {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2 => "Earlier this week".into(),
+        3 => "Last week".into(),
+        4 => "Earlier this month".into(),
+        5 => "Earlier this year".into(),
+        u16::MAX => "No date".into(),
+        back => (year - 1 - (back as i32 - 6)).to_string(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sort {
     Name,
@@ -222,7 +258,8 @@ impl Sort {
 
 /// Which entries show, in what order: folders first, hidden ones only if
 /// asked for, and only those whose names hold the filter. `rev` turns the
-/// sort around; folders stay first.
+/// sort around; folders stay first. By date they come in [`day_of`]'s
+/// groups, folders first within each.
 pub fn arrange(entries: &[Entry], sort: Sort, rev: bool, hidden: bool, filter: &str) -> Vec<usize> {
     let filter = filter.to_lowercase();
     let shown = |e: &Entry| (hidden || !e.hidden()) && e.low.contains(&filter);
@@ -236,7 +273,12 @@ pub fn arrange(entries: &[Entry], sort: Sort, rev: bool, hidden: bool, filter: &
             Sort::Kind => a.kind_text.cmp(&b.kind_text),
         };
         let by = by.then_with(|| a.low.cmp(&b.low));
-        b.dir.cmp(&a.dir).then(if rev { by.reverse() } else { by })
+        let day = match sort {
+            Sort::Date => a.day.cmp(&b.day),
+            _ => Ordering::Equal,
+        };
+        let day = if rev { day.reverse() } else { day };
+        day.then(b.dir.cmp(&a.dir)).then(if rev { by.reverse() } else { by })
     });
     order
 }
@@ -459,67 +501,149 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// `icon` is the picture's side; the name takes two lines below it.
+    /// `icon` is the picture's side; the name takes two lines below it, and
+    /// a quiet line (its size, or what a folder holds) below that.
     pub fn at(width: f32, icon: f32) -> Grid {
-        let least = icon + 36.0;
+        let least = icon + 56.0;
         let cols = ((width / least).floor() as usize).max(1);
-        Grid { cols, cell_w: (width / cols as f32).max(least), cell_h: icon + 52.0 }
-    }
-
-    pub fn rows(&self, count: usize) -> usize {
-        count.div_ceil(self.cols)
-    }
-
-    /// The item an arrow leads to from `at`; stays put at an edge, except
-    /// that down from the last full row lands on the last item.
-    pub fn step(&self, at: usize, count: usize, dx: isize, dy: isize) -> usize {
-        if count == 0 {
-            return 0;
-        }
-        let (col, row) = ((at % self.cols) as isize, (at / self.cols) as isize);
-        let col = col + dx;
-        if !(0..self.cols as isize).contains(&col) {
-            return at;
-        }
-        let row = row + dy;
-        if row < 0 {
-            return at;
-        }
-        let to = row as usize * self.cols + col as usize;
-        if to < count {
-            to
-        } else if dy > 0 && (row as usize) < self.rows(count) {
-            count - 1
-        } else {
-            at
-        }
+        Grid { cols, cell_w: (width / cols as f32).max(least), cell_h: icon + 82.0 }
     }
 }
 
-/// The items a rubber band touches, from its corners in the content's own
-/// coordinates (scrolling included). A list is a grid of one column.
-pub fn band_hits(
-    from: (f32, f32),
-    to: (f32, f32),
-    cols: usize,
-    cell: (f32, f32),
-    count: usize,
-) -> Vec<usize> {
-    let (x0, x1) = (from.0.min(to.0).max(0.0), from.0.max(to.0));
-    let (y0, y1) = (from.1.min(to.1).max(0.0), from.1.max(to.1));
-    if count == 0 || x1 < 0.0 || y1 < 0.0 {
-        return Vec::new();
+/// One line of the icon grid: a group's heading, or a row of items (the
+/// items shown from `start` up to `end`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shelf {
+    Head { first: usize, count: usize },
+    Row { start: usize, end: usize },
+}
+
+/// The grid's lines, top to bottom: rows of `cols`, and when grouped, each
+/// group under its heading starting a row of its own. A list is a grid of
+/// one column.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shelves {
+    pub cols: usize,
+    pub lines: Vec<Shelf>,
+}
+
+impl Shelves {
+    /// `count` items in rows of `cols`; `group` says which group each is
+    /// in, when they are grouped.
+    pub fn new(count: usize, cols: usize, group: Option<&dyn Fn(usize) -> u16>) -> Shelves {
+        let cols = cols.max(1);
+        let mut lines = Vec::with_capacity(count.div_ceil(cols) + 8);
+        let mut first = 0;
+        while first < count {
+            let end = match group {
+                Some(group) => {
+                    let g = group(first);
+                    (first + 1..count).find(|&i| group(i) != g).unwrap_or(count)
+                }
+                None => count,
+            };
+            if group.is_some() {
+                lines.push(Shelf::Head { first, count: end - first });
+            }
+            lines.extend(
+                (first..end)
+                    .step_by(cols)
+                    .map(|start| Shelf::Row { start, end: (start + cols).min(end) }),
+            );
+            first = end;
+        }
+        Shelves { cols, lines }
     }
-    let rows = count.div_ceil(cols);
-    let (c0, r0) = ((x0 / cell.0) as usize, (y0 / cell.1) as usize);
-    if c0 >= cols || r0 >= rows {
-        return Vec::new();
+
+    /// The line an item's row is.
+    pub fn line_of(&self, item: usize) -> usize {
+        let after = self.lines.partition_point(|line| match *line {
+            Shelf::Head { first, .. } => first <= item,
+            Shelf::Row { start, .. } => start <= item,
+        });
+        after.saturating_sub(1)
     }
-    let (c1, r1) = (((x1 / cell.0) as usize).min(cols - 1), ((y1 / cell.1) as usize).min(rows - 1));
-    (r0..=r1)
-        .flat_map(|row| (c0..=c1).map(move |col| row * cols + col))
-        .filter(|&at| at < count)
-        .collect()
+
+    /// The item an arrow leads to from `at`: along its row, or to the
+    /// same column of the row above or below, the end of a shorter one;
+    /// it stays put at an edge.
+    pub fn step(&self, at: usize, dx: isize, dy: isize) -> usize {
+        let line = self.line_of(at);
+        let Some(&Shelf::Row { start, end }) = self.lines.get(line) else { return at };
+        if dy == 0 {
+            let to = at as isize + dx;
+            return if (start as isize..end as isize).contains(&to) { to as usize } else { at };
+        }
+        let col = at - start;
+        let rows = |line: &usize| match self.lines.get(*line) {
+            Some(&Shelf::Row { start, end }) => Some((start + col).min(end - 1)),
+            _ => None,
+        };
+        match dy > 0 {
+            true => (line + 1..self.lines.len()).find_map(|l| rows(&l)),
+            false => (0..line).rev().find_map(|l| rows(&l)),
+        }
+        .unwrap_or(at)
+    }
+
+    /// How tall a line is: a heading `head`, a row `row`.
+    pub fn height(&self, line: usize, head: f32, row: f32) -> f32 {
+        match self.lines.get(line) {
+            Some(Shelf::Head { .. }) => head,
+            _ => row,
+        }
+    }
+
+    /// How far down a line starts.
+    pub fn top(&self, line: usize, head: f32, row: f32) -> f32 {
+        (0..line.min(self.lines.len())).map(|l| self.height(l, head, row)).sum()
+    }
+
+    /// The line `y` down falls on, and how far into it.
+    pub fn offset_at(&self, y: f32, head: f32, row: f32) -> gpui::ListOffset {
+        let mut top = 0.0;
+        for line in 0..self.lines.len() {
+            let tall = self.height(line, head, row);
+            if top + tall > y {
+                return gpui::ListOffset { item_ix: line, offset_in_item: gpui::px(y - top) };
+            }
+            top += tall;
+        }
+        gpui::ListOffset { item_ix: self.lines.len(), offset_in_item: gpui::px(0.0) }
+    }
+
+    /// The items a rubber band touches, from its corners in the content's
+    /// own coordinates (scrolling included), cells `cell` wide and rows
+    /// `cell` high, headings `head` high.
+    pub fn hits(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        cell: (f32, f32),
+        head: f32,
+    ) -> Vec<usize> {
+        let (x0, x1) = (from.0.min(to.0).max(0.0), from.0.max(to.0));
+        let (y0, y1) = (from.1.min(to.1), from.1.max(to.1));
+        if x1 < 0.0 || y1 < 0.0 || (x0 / cell.0) as usize >= self.cols {
+            return Vec::new();
+        }
+        let (c0, c1) = ((x0 / cell.0) as usize, ((x1 / cell.0) as usize).min(self.cols - 1));
+        let mut hits = Vec::new();
+        let mut top = 0.0;
+        for line in &self.lines {
+            let tall = if matches!(line, Shelf::Head { .. }) { head } else { cell.1 };
+            if top > y1 {
+                break;
+            }
+            if let Shelf::Row { start, end } = *line
+                && top + tall > y0
+            {
+                hits.extend((start + c0..=start + c1).filter(|&at| at < end));
+            }
+            top += tall;
+        }
+        hits
+    }
 }
 
 /// A line being typed: the path, the search, a new name.
@@ -1015,6 +1139,7 @@ pub mod tests {
             size_text: Default::default(),
             date_text: Default::default(),
             kind_text: kind.text(name).into(),
+            day: 0,
             trashed: None,
         }
     }
@@ -1174,28 +1299,102 @@ pub mod tests {
     #[test]
     fn the_grid_fills_the_width_and_arrows_walk_it() {
         let g = Grid::at(500.0, 64.0);
-        assert_eq!(g.cols, 5, "100 a cell fits five");
-        assert_eq!(g.cell_w, 100.0);
+        assert_eq!(g.cols, 4, "120 a cell fits four");
+        assert_eq!(g.cell_w, 125.0);
         assert_eq!(Grid::at(10.0, 64.0).cols, 1, "never none");
-        assert_eq!(g.rows(11), 3);
-        assert_eq!(g.step(0, 11, 1, 0), 1);
-        assert_eq!(g.step(4, 11, 1, 0), 4, "the right edge holds");
-        assert_eq!(g.step(1, 11, 0, 1), 6);
-        assert_eq!(g.step(7, 11, 0, 1), 10, "down to a short last row lands on its end");
-        assert_eq!(g.step(10, 11, 0, 1), 10);
-        assert_eq!(g.step(2, 11, 0, -1), 2);
+        let s = Shelves::new(11, 5, None);
+        assert_eq!(s.step(0, 1, 0), 1);
+        assert_eq!(s.step(4, 1, 0), 4, "the right edge holds");
+        assert_eq!(s.step(1, 0, 1), 6);
+        assert_eq!(s.step(7, 0, 1), 10, "down to a short last row lands on its end");
+        assert_eq!(s.step(10, 0, 1), 10);
+        assert_eq!(s.step(2, 0, -1), 2);
+    }
+
+    #[test]
+    fn grouped_rows_start_under_their_heading_and_arrows_skip_it() {
+        // Groups of 3, 1 and 4 in rows of 2.
+        let groups = [0, 0, 0, 1, 2, 2, 2, 2];
+        let s = Shelves::new(8, 2, Some(&|i| groups[i]));
+        use Shelf::*;
+        assert_eq!(
+            s.lines,
+            [
+                Head { first: 0, count: 3 },
+                Row { start: 0, end: 2 },
+                Row { start: 2, end: 3 },
+                Head { first: 3, count: 1 },
+                Row { start: 3, end: 4 },
+                Head { first: 4, count: 4 },
+                Row { start: 4, end: 6 },
+                Row { start: 6, end: 8 },
+            ]
+        );
+        assert_eq!((s.line_of(0), s.line_of(2), s.line_of(3), s.line_of(7)), (1, 2, 4, 7));
+        assert_eq!(s.step(1, 0, 1), 2, "down to a shorter row lands on its end");
+        assert_eq!(s.step(2, 0, 1), 3, "over the heading");
+        assert_eq!(s.step(3, 0, -1), 2);
+        assert_eq!(s.step(2, 1, 0), 2, "a group's row ends early");
+        assert_eq!(s.step(5, 0, -1), 3);
+        assert_eq!(s.top(4, 40.0, 100.0), 280.0, "two headings and two rows above");
+        assert!(Shelves::new(0, 3, Some(&|_| 0)).lines.is_empty());
     }
 
     #[test]
     fn a_rubber_band_hits_what_it_crosses() {
         // Five columns of 100 by 120; twelve items.
-        let hits = |a, b| band_hits(a, b, 5, (100.0, 120.0), 12);
+        let s = Shelves::new(12, 5, None);
+        let hits = |a, b| s.hits(a, b, (100.0, 120.0), 0.0);
         assert_eq!(hits((150.0, 10.0), (250.0, 130.0)), [1, 2, 6, 7]);
         assert_eq!(hits((250.0, 130.0), (150.0, 10.0)), [1, 2, 6, 7], "either way round");
         assert_eq!(hits((0.0, 250.0), (499.0, 300.0)), [10, 11], "past the end is nothing");
         assert_eq!(hits((-50.0, -50.0), (10.0, 10.0)), [0]);
         // A list is one column.
-        assert_eq!(band_hits((5.0, 35.0), (5.0, 95.0), 1, (400.0, 30.0), 3), [1, 2]);
+        let list = Shelves::new(3, 1, None);
+        assert_eq!(list.hits((5.0, 35.0), (5.0, 95.0), (400.0, 30.0), 0.0), [1, 2]);
+        // Headings take room and are never hit.
+        let groups = [0, 0, 1];
+        let g = Shelves::new(3, 5, Some(&|i| groups[i]));
+        assert_eq!(g.hits((0.0, 0.0), (500.0, 30.0), (100.0, 120.0), 40.0), Vec::<usize>::new());
+        assert_eq!(g.hits((0.0, 0.0), (500.0, 50.0), (100.0, 120.0), 40.0), [0, 1]);
+        assert_eq!(g.hits((0.0, 170.0), (50.0, 210.0), (100.0, 120.0), 40.0), [2]);
+    }
+
+    #[test]
+    fn dates_fall_in_groups_from_today_back() {
+        use chrono::TimeZone;
+        // A Thursday.
+        let now = Local.with_ymd_and_hms(2026, 12, 17, 15, 0, 0).unwrap();
+        let at =
+            |y, m, d| Some(SystemTime::from(Local.with_ymd_and_hms(y, m, d, 9, 0, 0).unwrap()));
+        let day = |y, m, d| day_of(at(y, m, d), now);
+        assert_eq!(day(2026, 12, 17), 0);
+        assert_eq!(day(2026, 12, 18), 0, "a time ahead of the clock is today");
+        assert_eq!(day(2026, 12, 16), 1);
+        assert_eq!(day(2026, 12, 14), 2, "Monday");
+        assert_eq!(day(2026, 12, 13), 3, "Sunday is last week");
+        assert_eq!(day(2026, 12, 7), 3);
+        assert_eq!(day(2026, 12, 2), 4);
+        assert_eq!(day(2026, 3, 2), 5);
+        assert_eq!((day(2025, 12, 30), day(2023, 1, 1)), (6, 8));
+        assert_eq!(day_of(None, now), u16::MAX);
+        let words: Vec<String> =
+            [0, 2, 6, 8, u16::MAX].iter().map(|&d| day_word(d, 2026)).collect();
+        assert_eq!(words, ["Today", "Earlier this week", "2025", "2023", "No date"]);
+    }
+
+    #[test]
+    fn by_date_folders_lead_each_day_not_the_whole_folder() {
+        let mut all = [
+            entry("old.txt", false, 1, 9),
+            entry("olddir", true, 0, 8),
+            entry("new.txt", false, 1, 1),
+            entry("newdir", true, 0, 2),
+        ];
+        (all[0].day, all[1].day, all[2].day, all[3].day) = (3, 3, 0, 0);
+        let by = |rev| names(&all, &arrange(&all, Sort::Date, rev, false, ""));
+        assert_eq!(by(false), ["newdir", "new.txt", "olddir", "old.txt"]);
+        assert_eq!(by(true), ["olddir", "old.txt", "newdir", "new.txt"]);
     }
 
     #[test]
