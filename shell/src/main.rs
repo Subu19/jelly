@@ -119,7 +119,7 @@ pub struct Model {
     /// Some app records from the microphone.
     pub listening: bool,
     /// The app that plays sound now, by name: shown when no music plays.
-    pub sounding: Option<String>,
+    pub sounding: Option<(String, Option<String>)>,
     /// What apps see of the screen now, and the handle that stops it.
     pub shared: Vec<jelly_core::ipc::CastTarget>,
     /// When the screen began to be seen, for the pill's timer.
@@ -302,6 +302,7 @@ impl Model {
                 {
                     cx.refresh_windows();
                 }
+                crate::system::set_windows(&state.windows);
                 self.state = state;
                 self.listen();
                 self.keep_video();
@@ -1549,7 +1550,7 @@ fn fake_island(what: &str, tell: link::Teller) {
             }
             // Again and again: the real watches say nothing plays.
             if game && step % 30 == 0 {
-                let _ = tell.unbounded_send(News::Sounding(Some("Minecraft".into())));
+                let _ = tell.unbounded_send(News::Sounding(Some(("Minecraft".into(), None))));
             }
             // Again and again: the real microphone watch says it is off.
             if mic {

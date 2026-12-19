@@ -187,8 +187,9 @@ fn app_sound(
     if music || model.state.still || levels.iter().all(|level| *level <= 0.0) {
         return None;
     }
-    let name = model.sounding.as_ref()?;
-    let ranked = model.apps.iter().filter_map(|app| Some((crate::apps::owns(app, name)?, app)));
+    let (name, app_id) = model.sounding.as_ref()?;
+    let key = app_id.as_deref().unwrap_or(name);
+    let ranked = model.apps.iter().filter_map(|app| Some((crate::apps::owns(app, key)?, app)));
     Some(match ranked.min_by_key(|(rank, _)| *rank) {
         Some((_, app)) => (app.name.clone(), app.icon.clone()),
         None => (name.clone(), None),

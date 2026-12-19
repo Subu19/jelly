@@ -82,11 +82,9 @@ fn hushed(quiet: &mut usize, raw: &Levels) -> bool {
 pub fn watch_streams(tell: Teller) {
     std::thread::spawn(move || {
         let ask = || {
-            let out = Command::new("pactl").args(["-f", "json", "list", "sink-inputs"]).output();
-            let json = out.ok().filter(|out| out.status.success()).map(|out| out.stdout);
-            crate::system::loudest(&crate::system::streams(&String::from_utf8_lossy(
-                &json.unwrap_or_default(),
-            )))
+            let playing = crate::system::playing();
+            let loudest = crate::system::loudest(&playing);
+            loudest.map(|stream| (stream.name.clone(), stream.app_id.clone()))
         };
         let mut heard = ask();
         let _ = tell.unbounded_send(News::Sounding(heard.clone()));
@@ -224,7 +222,10 @@ mod tests {
         };
         let on = |monitors: Vec<_>| State { monitors, ..State::default() };
         let pill = on(vec![monitor(false, false)]);
-        let sink = |json: &str| crate::system::loudest(&crate::system::streams(json)).is_some();
+        let sink = |json: &str| {
+            let playing = crate::system::streams(json, &String::new, &[], &|_| None);
+            crate::system::loudest(&playing).is_some()
+        };
         let stream = |props: &str, extra: &str| {
             format!(
                 r#"[{{"index":7,"mute":false,"volume":{{"front-left":{{"value_percent":"80%"}}}},"properties":{{{props}}}{extra}}}]"#

@@ -3,6 +3,8 @@
 
 use std::process::Command;
 
+use jelly_core::ipc::WindowName;
+
 use crate::{
     link::{News, Teller},
     mic::Tier,
@@ -54,14 +56,89 @@ pub struct Stream {
     /// Its streams, as `pactl` numbers them.
     pub ids: Vec<u32>,
     pub name: String,
+    /// The app id of the window it plays for, when one was found: what its
+    /// icon is found by.
+    pub app_id: Option<String>,
     /// 0 to 1.
     pub level: f32,
     pub muted: bool,
 }
 
-/// `pactl -f json list sink-inputs`: the apps playing, by name, each once.
-pub fn streams(json: &str) -> Vec<Stream> {
+/// What apps call a stream when they do not say whose it is: never a name.
+const GENERIC: [&str; 12] = [
+    "playback stream",
+    "playback",
+    "audio stream",
+    "audiostream",
+    "audio",
+    "stream",
+    "output",
+    "sound",
+    "alsa playback",
+    "simple directmedia layer",
+    "sdl audio",
+    "openal soft",
+];
+
+fn generic(name: &str) -> bool {
+    GENERIC.contains(&name.trim().to_lowercase().as_str())
+}
+
+/// "java" as "Java"; a name with capitals of its own stays as it is.
+fn pretty(name: &str) -> String {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if !name.chars().any(char::is_uppercase) => {
+            first.to_uppercase().chain(chars).collect()
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// A window's title as an app's name: "Minecraft* 26.3 - Multiplayer" is
+/// "Minecraft 26.3", without what it is doing now.
+fn title_name(title: &str) -> Option<String> {
+    let name = title.split(" - ").next()?.replace('*', "");
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then_some(name)
+}
+
+/// The window a process plays for: its own, by pid; or, through the X11
+/// bridge whose pid every X11 window has, the one whose app id's last part
+/// ("minecraft" of com.mojang.minecraft) is in the process's command line.
+/// `cmdline` reads a process's command line, lowercased.
+fn window_of<'a>(
+    pid: u32,
+    windows: &'a [WindowName],
+    cmdline: &dyn Fn(u32) -> Option<String>,
+) -> Option<&'a WindowName> {
+    if let Some(own) = windows.iter().find(|window| window.pid == Some(pid)) {
+        return Some(own);
+    }
+    let line = cmdline(pid)?;
+    windows.iter().find(|window| {
+        let last = window.app_id.rsplit('.').next().unwrap_or_default().to_lowercase();
+        let x11 = window.pid.and_then(cmdline).is_some_and(|its| its.contains("xwayland"));
+        x11 && last.len() >= 3 && line.contains(&last)
+    })
+}
+
+/// `pactl -f json list sink-inputs`: the apps playing, each once, by the
+/// app's own name; else the window it plays for (`clients` is `pactl -f
+/// json list clients`, read only then, for whose process it is); else its
+/// program's; else what it calls the stream, unless that says nothing.
+pub fn streams(
+    json: &str,
+    clients: &dyn Fn() -> String,
+    windows: &[WindowName],
+    cmdline: &dyn Fn(u32) -> Option<String>,
+) -> Vec<Stream> {
     let Ok(serde_json::Value::Array(all)) = serde_json::from_str(json) else { return Vec::new() };
+    let pids = std::cell::OnceCell::new();
+    let pid_of = |client: &serde_json::Value| -> Option<u32> {
+        let client = client.as_u64().or_else(|| client.as_str()?.parse().ok())?;
+        pids.get_or_init(|| client_pids(&clients())).get(&client).copied()
+    };
     let read = |v: &serde_json::Value| -> Option<Stream> {
         let props = &v["properties"];
         let says = |key: &str| props[key].as_str().filter(|said| !said.is_empty());
@@ -74,11 +151,25 @@ pub fn streams(json: &str) -> Vec<Stream> {
         if props["node.virtual"] == "true" || ours || v["corked"] == true {
             return None;
         }
-        // "Playback Stream" is what many apps call every stream: the app's
-        // own name first.
-        let name = ["application.name", "application.process.binary", "media.name", "node.name"]
-            .iter()
-            .find_map(|key| says(key))?;
+        let program = says("application.process.binary").or(says("node.name"));
+        // An app named only by its program ("java") says less than its window.
+        let own = says("application.name").filter(|name| {
+            !generic(name) && program.is_none_or(|program| !name.eq_ignore_ascii_case(program))
+        });
+        let window = match own {
+            Some(_) => None,
+            None => {
+                let pid = says("application.process.id").and_then(|pid| pid.parse().ok());
+                pid.or_else(|| pid_of(&v["client"]))
+                    .and_then(|pid| window_of(pid, windows, cmdline))
+            }
+        };
+        let name = own
+            .map(str::to_string)
+            .or_else(|| window.and_then(|window| title_name(&window.title)))
+            .or_else(|| says("application.name").or(program).filter(|n| !generic(n)).map(pretty))
+            .or_else(|| says("media.name").filter(|n| !generic(n)).map(str::to_string))
+            .unwrap_or_else(|| "Unnamed app".to_string());
         let channels = v["volume"].as_object()?;
         let percent: Vec<f32> = channels
             .values()
@@ -87,7 +178,8 @@ pub fn streams(json: &str) -> Vec<Stream> {
         let level = percent.iter().copied().fold(0.0, f32::max) / 100.0;
         let muted = v["mute"].as_bool().unwrap_or(false);
         let ids = vec![v["index"].as_u64()? as u32];
-        Some(Stream { ids, name: name.to_string(), level, muted })
+        let app_id = window.map(|window| window.app_id.clone());
+        Some(Stream { ids, name, app_id, level, muted })
     };
     let mut apps: Vec<Stream> = Vec::new();
     for stream in all.iter().filter_map(read) {
@@ -103,11 +195,53 @@ pub fn streams(json: &str) -> Vec<Stream> {
     apps
 }
 
-/// The app that plays loudest by its own volume, unmuted, by its name.
+/// `pactl -f json list clients`: each sound client's process, by the
+/// client's number, as the server saw it connect.
+fn client_pids(json: &str) -> std::collections::HashMap<u64, u32> {
+    let Ok(serde_json::Value::Array(all)) = serde_json::from_str(json) else {
+        return Default::default();
+    };
+    let read = |client: &serde_json::Value| {
+        let props = &client["properties"];
+        let pid = ["pipewire.sec.pid", "application.process.id"]
+            .iter()
+            .find_map(|key| props[key].as_str()?.parse().ok())?;
+        Some((client["index"].as_u64()?, pid))
+    };
+    all.iter().filter_map(read).collect()
+}
+
+/// The windows on screen, as the compositor last said: whose sound is
+/// whose. Kept by the UI thread, read by the threads that ask the server.
+static WINDOWS: std::sync::Mutex<Vec<WindowName>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_windows(windows: &[WindowName]) {
+    if let Ok(mut kept) = WINDOWS.lock()
+        && *kept != windows
+    {
+        *kept = windows.to_vec();
+    }
+}
+
+/// The apps playing now. Blocks: off the UI thread only.
+pub fn playing() -> Vec<Stream> {
+    let Some(json) = output("pactl", &["-f", "json", "list", "sink-inputs"]) else {
+        return Vec::new();
+    };
+    let clients = || output("pactl", &["-f", "json", "list", "clients"]).unwrap_or_default();
+    let cmdline = |pid: u32| {
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        Some(String::from_utf8_lossy(&line).replace('\0', " ").to_lowercase())
+    };
+    let windows = WINDOWS.lock().map(|windows| windows.clone()).unwrap_or_default();
+    streams(&json, &clients, &windows, &cmdline)
+}
+
+/// The app that plays loudest by its own volume, unmuted.
 // shortcut: by volume, not by what is heard; the mix cannot tell apps apart.
-pub fn loudest(streams: &[Stream]) -> Option<String> {
+pub fn loudest(streams: &[Stream]) -> Option<&Stream> {
     let playing = streams.iter().filter(|stream| !stream.muted && stream.level > 0.0);
-    playing.max_by(|a, b| a.level.total_cmp(&b.level)).map(|stream| stream.name.clone())
+    playing.max_by(|a, b| a.level.total_cmp(&b.level))
 }
 
 /// What is kept of one microphone: boosted or not and its level then, how
@@ -185,7 +319,8 @@ pub fn keep_mic(mic: &str, boost: bool, level: f32) {
 /// came back, or became the one in use, and PipeWire put it at 100%.
 pub fn mic_again(mics: &Mics, mic: &str, now: f32) -> Option<f32> {
     let kept = mics.get(mic)?;
-    (kept.boost && (kept.level - now).abs() > 0.01).then_some(kept.level)
+    // Half a slider step: 2.0 read back as 1.99 is already there.
+    (kept.boost && (kept.level - now).abs() > 0.015).then_some(kept.level)
 }
 
 /// Hours and minutes from what is left and how fast it goes.
@@ -313,9 +448,7 @@ fn read(tell: Teller, trouble: Option<String>) {
             mic_key: output("pactl", &["get-default-source"])
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty() && t != crate::mic::NODE),
-            streams: output("pactl", &["-f", "json", "list", "sink-inputs"])
-                .map(|t| streams(&t))
-                .unwrap_or_default(),
+            streams: playing(),
             brightness: output("brightnessctl", &["-m"])
                 .and_then(|t| crate::device::brightness(&t)),
             battery_left: battery_left(),
@@ -440,10 +573,16 @@ Video
             "properties":{"node.virtual":"true","media.name":"Virtual Source output"}},
           {"index":1321,"mute":true,"volume":{"front-left":{"value_percent":"40%"},"front-right":{"value_percent":"55%"}},
             "properties":{"application.name":"Firefox","media.name":"Video"}}]"#;
-        let found = streams(json);
-        let firefox = Stream { ids: vec![1321], name: "Firefox".into(), level: 0.55, muted: true };
+        let found = streams(json, &String::new, &[], &|_| None);
+        let firefox = Stream {
+            ids: vec![1321],
+            name: "Firefox".into(),
+            app_id: None,
+            level: 0.55,
+            muted: true,
+        };
         assert_eq!(found, [firefox]);
-        assert!(streams("not json").is_empty());
+        assert!(streams("not json", &String::new, &[], &|_| None).is_empty());
     }
 
     #[test]
@@ -470,9 +609,107 @@ Video
             stream(4, r#""application.name":"Spotify","media.name":"Song""#, r#","corked":true"#),
             stream(5, r#""media.name":"Playback Stream""#, ""),
         );
-        let names: Vec<_> = streams(&json).into_iter().map(|s| (s.name, s.ids)).collect();
-        let want = [("discord".to_string(), vec![1, 2]), ("Playback Stream".to_string(), vec![5])];
-        assert_eq!(names, want, "one row per app, none of ours or paused");
+        let found = streams(&json, &String::new, &[], &|_| None);
+        let names: Vec<_> = found.into_iter().map(|s| (s.name, s.ids)).collect();
+        let want = [("Discord".to_string(), vec![1, 2]), ("Unnamed app".to_string(), vec![5])];
+        assert_eq!(names, want, "one row per app, none of ours or paused, never a stream's name");
+    }
+
+    /// Minecraft as PipeWire saw it: two OpenAL streams that say only
+    /// "Playback Stream" and "java", from a process found by its client.
+    fn java(index: u32, client: u32) -> String {
+        format!(
+            r#"{{"index":{index},"client":"{client}","mute":false,"volume":{{"front-left":{{"value_percent":"100%"}}}},
+            "properties":{{"node.name":"java","media.name":"Playback Stream","media.role":"game","client.id":"84"}}}}"#
+        )
+    }
+    const CLIENTS: &str = r#"[{"index":172,"properties":{"pipewire.sec.pid":"2229","application.process.binary":"java"}},
+        {"index":254,"properties":{"application.process.id":"2229"}},
+        {"index":9,"properties":{}}]"#;
+
+    fn window(id: u64, app_id: &str, title: &str, pid: u32) -> WindowName {
+        WindowName { id, app_id: app_id.into(), title: title.into(), pid: Some(pid) }
+    }
+
+    #[test]
+    fn a_game_is_named_by_its_window() {
+        let json = format!("[{},{}]", java(173, 172), java(255, 254));
+        // Through the X11 bridge: the window has the bridge's pid.
+        let minecraft = window(4, "com.mojang.minecraft", "Minecraft* 26.3 - Multiplayer", 1362);
+        let windows = [window(1, "kitty", "~", 900), minecraft];
+        let cmdline = |pid: u32| match pid {
+            2229 => {
+                Some("/usr/bin/java -cp x net.minecraft.client.main.main --version 26.3".into())
+            }
+            1362 => Some("xwayland-satellite :0 -listenfd 56".into()),
+            900 => Some("kitty".into()),
+            _ => None,
+        };
+        let found = streams(&json, &|| CLIENTS.to_string(), &windows, &cmdline);
+        let named: Vec<_> = found.iter().map(|s| (s.name.as_str(), s.app_id.as_deref())).collect();
+        assert_eq!(named, [("Minecraft 26.3", Some("com.mojang.minecraft"))]);
+        assert_eq!(found[0].ids, [173, 255], "both its streams, one row");
+
+        // No window to be found: its program's name, never "Playback Stream".
+        let found = streams(&json, &|| CLIENTS.to_string(), &[], &cmdline);
+        assert_eq!((found[0].name.as_str(), found[0].app_id.as_deref()), ("Java", None));
+        let lost = streams(&json, &String::new, &windows, &|_| None);
+        assert_eq!(lost[0].name, "Java", "no clients answered");
+    }
+
+    #[test]
+    fn a_wayland_window_is_found_by_its_pid() {
+        let json = format!("[{}]", java(173, 172));
+        // Its own window, though another X11 window's app id is in its line.
+        let windows = [
+            window(1, "org.other.java", "Other", 1362),
+            window(2, "net.game", "Game - Level 2", 2229),
+        ];
+        let cmdline = |pid: u32| (pid == 1362).then(|| "xwayland-satellite".to_string());
+        let found = streams(&json, &|| CLIENTS.to_string(), &windows, &cmdline);
+        assert_eq!(
+            (found[0].name.as_str(), found[0].app_id.as_deref()),
+            ("Game", Some("net.game"))
+        );
+        // A window that is not through the bridge is never guessed at.
+        let windows = [window(1, "com.mojang.minecraft", "Minecraft", 77)];
+        let cmdline = |_| Some("java net.minecraft".to_string());
+        let found = streams(&json, &|| CLIENTS.to_string(), &windows, &cmdline);
+        assert_eq!(found[0].name, "Java");
+    }
+
+    #[test]
+    fn an_apps_own_name_comes_first_and_says_something() {
+        let stream = |props: &str| {
+            let json = format!(
+                r#"[{{"index":1,"client":"172","mute":false,"volume":{{"front-left":{{"value_percent":"50%"}}}},"properties":{{{props}}}}}]"#
+            );
+            let windows = [window(2, "org.app", "The App - page", 2229)];
+            streams(&json, &|| CLIENTS.to_string(), &windows, &|_| None)[0].name.clone()
+        };
+        assert_eq!(stream(r#""application.name":"Firefox","node.name":"firefox""#), "Firefox");
+        assert_eq!(stream(r#""application.name":"java","node.name":"java""#), "The App");
+        assert_eq!(stream(r#""application.name":"Playback Stream""#), "The App");
+        assert_eq!(stream(r#""media.name":"Lo-fi radio""#), "The App", "the window first");
+        let alone = |props: &str| {
+            let json = format!(
+                r#"[{{"index":1,"mute":false,"volume":{{"front-left":{{"value_percent":"50%"}}}},"properties":{{{props}}}}}]"#
+            );
+            streams(&json, &String::new, &[], &|_| None)[0].name.clone()
+        };
+        assert_eq!(alone(r#""media.name":"Lo-fi radio""#), "Lo-fi radio");
+        for said in [
+            "Playback Stream",
+            "audio stream",
+            "ALSA Playback",
+            "Simple DirectMedia Layer",
+            "AudioStream",
+            "playback",
+        ] {
+            assert_eq!(alone(&format!(r#""media.name":"{said}""#)), "Unnamed app", "{said}");
+        }
+        assert_eq!(alone(r#""node.name":"mpv","media.name":"Playback Stream""#), "Mpv");
+        assert_eq!(alone(r#""application.process.binary":"VLC""#), "VLC", "its own capitals");
     }
 
     #[test]
@@ -483,6 +720,8 @@ Video
         mics.insert("plain".into(), kept(false, 0.5));
         assert_eq!(mic_again(&mics, "usb-mic", 1.0), Some(1.6), "back at 100%: put back");
         assert_eq!(mic_again(&mics, "usb-mic", 1.6), None, "already there: not fought");
+        mics.insert("full".into(), kept(true, 2.0));
+        assert_eq!(mic_again(&mics, "full", 1.99), None, "2.0 read back as 1.99");
         assert_eq!(mic_again(&mics, "plain", 1.0), None, "not boosted: left alone");
         assert_eq!(mic_again(&mics, "new", 1.0), None);
         assert_eq!(parse_mics(&write_mics(&mics)), mics, "kept as it was");

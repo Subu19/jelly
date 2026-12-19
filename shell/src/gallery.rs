@@ -151,6 +151,15 @@ impl Render for Gallery {
                         "chosen",
                     ),
                     (choice("moving", looks, 1).pose(0.5).into_any_element(), "moving"),
+                    // Too narrow for its words: it fits, the words cut short.
+                    (
+                        div()
+                            .w(px(190.0))
+                            .flex()
+                            .child(choice("narrow", ["Off", "Clear voice", "Studio"], 2))
+                            .into_any_element(),
+                        "narrow",
+                    ),
                 ],
             ))
             .child(line(
