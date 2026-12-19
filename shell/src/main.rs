@@ -1440,8 +1440,7 @@ fn fake_island(what: &str, tell: link::Teller) {
         let _ = tell.unbounded_send(News::Sharing(shown));
     }
     let _ = tell.unbounded_send(News::Inputs(says("inputs")));
-    let _ = tell.unbounded_send(News::Listening(says("mic")));
-    let (flash, notice) = (says("flash"), says("notice"));
+    let (flash, notice, mic) = (says("flash"), says("notice"), says("mic"));
     // Music that moves, a flash that never runs out, and a notice once the
     // island has settled.
     std::thread::spawn(move || {
@@ -1454,6 +1453,10 @@ fn fake_island(what: &str, tell: link::Teller) {
                 let icon = theme::icons::SPEAKER;
                 let flash = device::Flash { icon, level: Some(0.6), text: "60%".into() };
                 let _ = tell.unbounded_send(News::Flash(flash));
+            }
+            // Again and again: the real microphone watch says it is off.
+            if mic {
+                let _ = tell.unbounded_send(News::Listening(true));
             }
             if notice && step == 45 {
                 let notice = notices::Notice {

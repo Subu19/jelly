@@ -613,15 +613,22 @@ impl DropView {
     }
 }
 
-/// The app's own picture, or a bell.
+/// The app's own picture, or a bell on a tile of the same shape.
 fn picture(notice: &Notice, size: f32, tone: gpui::Hsla) -> gpui::AnyElement {
+    let rounded = px(size * 0.22);
+    let bell = move || {
+        let tile = div().size(px(size)).flex_none().rounded(rounded).bg(well());
+        tile.flex()
+            .items_center()
+            .justify_center()
+            .child(icon(icons::BELL, ICON_SMALL, tone))
+            .into_any_element()
+    };
     let source: gpui::ImageSource = match &notice.icon {
         Some(Icon::File(path)) => path.clone().into(),
         Some(Icon::Pixels(image)) => image.clone().into(),
-        _ => return icon(icons::BELL, size, tone).into_any_element(),
+        _ => return bell(),
     };
-    let rounded = px(size * 0.22);
-    let bell = move || icon(icons::BELL, size, tone).into_any_element();
     let picture = gpui::img(source).size(px(size)).flex_none().rounded(rounded);
     picture.with_fallback(bell).into_any_element()
 }

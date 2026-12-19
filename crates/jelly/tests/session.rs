@@ -2029,12 +2029,18 @@ fn pictures_of_the_island() {
             let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
             let name =
                 format!("{}-{}", if centre { "centre" } else { "top" }, state.replace(',', "+"));
-            let (x, y, w, h) = if centre { (550, 250, 500, 400) } else { (500, 0, 600, 200) };
             let shoot = |s: &mut Session, what: &str| {
                 s.screenshot();
                 let picture = image::open(s.dir.join("shot.png")).unwrap();
-                let part = picture.crop_imm(x, y, w, h);
-                part.save(out.join(format!("{name}{what}.png"))).unwrap();
+                picture
+                    .crop_imm(500, 0, 600, 260)
+                    .save(out.join(format!("{name}{what}.png")))
+                    .unwrap();
+                // The centre's master, and the top where its drops fly.
+                if centre {
+                    let part = picture.crop_imm(550, 250, 500, 400);
+                    part.save(out.join(format!("{name}{what}-middle.png"))).unwrap();
+                }
             };
             std::thread::sleep(Duration::from_millis(3000));
             shoot(&mut s, "");
