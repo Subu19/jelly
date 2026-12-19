@@ -1598,13 +1598,13 @@ impl ControlView {
                     Typing::Command(_) => ("A command", "Enter keeps it · Esc"),
                     Typing::Zone => ("A city or region", "Enter takes the first · Esc"),
                 };
-                let shown = if typed.is_empty() { hint.to_string() } else { format!("{typed}▏") };
+
                 div()
                     .h(px(56.0))
                     .px(px(S4))
                     .flex()
                     .items_center()
-                    .child(typed_field(shown, typed.is_empty()).child(words(keys)))
+                    .child(typed_field(typed, hint).child(words(keys)))
                     .into_any_element()
             }
             Line::Ask { prompt, field } => self.question(prompt, *field, cx),
@@ -1931,12 +1931,11 @@ impl ControlView {
         let mut main = None;
         match field {
             Field::Text { secret } => {
-                let shown = match () {
-                    _ if self.typed.is_empty() => "Type here".to_string(),
-                    _ if secret && !self.reveal => "•".repeat(self.typed.chars().count()),
-                    _ => self.typed.clone(),
+                let shown = match secret && !self.reveal {
+                    true => "•".repeat(self.typed.chars().count()),
+                    false => self.typed.clone(),
                 };
-                entry = Some(typed_field(shown, self.typed.is_empty()));
+                entry = Some(typed_field(&shown, "Type here"));
                 if secret {
                     let words = if self.reveal { "Hide" } else { "Show" };
                     buttons = buttons.child(ui::button("ask-show", words).on_click(cx.listener(
@@ -2516,12 +2515,16 @@ impl ControlView {
     /// The list of pages, under the search.
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.query.is_empty();
-        let mut side = ui::sidebar().flex_none().child(div().mb(px(S2)).child(ui::search_field(
-            "find",
-            self.query.clone(),
-            "Search",
-            searching,
-        )));
+        // Letters typed while the list has the keys search: the caret says so.
+        let at = (searching || self.side).then(|| self.query.chars().count());
+        let mut side =
+            ui::sidebar().flex_none().child(div().mb(px(S2)).child(ui::search_field_at(
+                "find",
+                self.query.clone(),
+                "Search",
+                at,
+                searching,
+            )));
         for (i, (glyph, name, colour)) in pages::PAGES.iter().enumerate() {
             let here = i == self.page && !searching;
             let ringed = here && self.side && self.keyed;
@@ -2724,8 +2727,8 @@ fn swatch(
         .child(div().size_full().rounded_full().bg(color(rgb)))
 }
 
-/// What is typed: a capsule with the keys' ring, as it has them.
-fn typed_field(shown: String, empty: bool) -> gpui::Div {
+/// What is typed: a capsule with the keys' ring and caret, as it has them.
+fn typed_field(typed: &str, hint: &str) -> gpui::Div {
     div()
         .relative()
         .flex_1()
@@ -2738,13 +2741,9 @@ fn typed_field(shown: String, empty: bool) -> gpui::Div {
         .items_center()
         .gap(px(S2))
         .child(
-            div()
+            ui::field_words(typed, hint, Some(typed.chars().count()), 18.0)
                 .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(BODY))
-                .text_color(if empty { quiet() } else { ink() })
-                .child(shown),
+                .text_size(px(BODY)),
         )
         .child(ui::ring(18.0))
 }
@@ -2948,12 +2947,13 @@ impl ControlView {
     fn lenses(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (requests, window) = (self.model.read(cx).requests.clone(), self.window);
         ui::lenses(move |lenses| {
+            let (rects, shown) = lenses.iter().map(|&[x, y, w, h, s]| ([x, y, w, h], s)).unzip();
             requests.send(match window {
-                true => Request::Lenses { app: APP_ID.into(), lenses },
+                true => Request::Lenses { app: APP_ID.into(), lenses: rects, shown },
                 // 6: a live lens, placed exactly where drawn.
-                false => {
-                    Request::Knobs(lenses.iter().map(|&[x, y, w, h]| [x, y, w, h, 6.0]).collect())
-                }
+                false => Request::Knobs(
+                    lenses.iter().map(|&[x, y, w, h, s]| [x, y, w, h, jelly_core::ipc::live_kind(s)]).collect(),
+                ),
             })
         })
     }

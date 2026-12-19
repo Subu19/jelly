@@ -458,7 +458,7 @@ impl Jelly {
                 if frosted && s.above.is_none() {
                     let (sx, sy) = (by.x as f32, by.y as f32);
                     let lens = style((Look::Liquid, tone), Material::Control, p.scale as f32);
-                    for (id, [x, y, w, h]) in lenses.into_iter().flatten() {
+                    for (id, [x, y, w, h], shown) in lenses.into_iter().flatten() {
                         let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
                         let rect = Rect {
                             x: s.rect.x + x * sx,
@@ -468,7 +468,7 @@ impl Jelly {
                         };
                         let shape = backdrop_shape(rect, rect.w.min(rect.h) / 2.0);
                         let shape = on_output(shape, p.corner, p.scale as f32);
-                        let style = GlassStyle { opacity: alpha, ..lens };
+                        let style = GlassStyle { opacity: alpha * shown, ..lens };
                         let lens =
                             glass(p.shaders, id.clone(), vec![shape], 0.0, style, Rung::Full);
                         p.scene.push(lens.into());

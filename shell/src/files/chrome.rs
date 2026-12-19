@@ -118,16 +118,8 @@ fn field_fill() -> Hsla {
 }
 
 /// A typed line with its caret.
-pub fn line_view(line: &Line, accent: Hsla) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .child(SharedString::from(line.before().to_string()))
-        .child(div().w(px(1.5)).h(px(16.0)).flex_none().bg(accent))
-        .child(SharedString::from(line.after().to_string()))
+pub fn line_view(line: &Line) -> Div {
+    ui::field_words(&line.text, "", Some(line.cursor), 16.0)
 }
 
 impl FilesView {
@@ -434,7 +426,6 @@ impl FilesView {
     /// go up it, and Ctrl+L turns it into a field to type a path into,
     /// with Tab filling in folder names.
     fn title(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let accent = self.accent;
         if let Some(Field::Path(line)) = &self.field {
             return div()
                 .relative()
@@ -447,7 +438,7 @@ impl FilesView {
                 .rounded_full()
                 .bg(field_fill())
                 .text_size(px(BODY))
-                .child(line_view(line, accent))
+                .child(line_view(line))
                 .child(ui::ring(18.0))
                 .into_any_element();
         }
@@ -482,10 +473,11 @@ impl FilesView {
 
     fn search_box(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = &self.pane().folder;
-        let (typing, now) = match &self.field {
-            Some(Field::Search(line)) => (true, line.text.clone()),
-            _ => (false, folder.search.clone().unwrap_or_else(|| folder.filter.clone())),
+        let (at, now) = match &self.field {
+            Some(Field::Search(line)) => (Some(line.cursor), line.text.clone()),
+            _ => (None, folder.search.clone().unwrap_or_else(|| folder.filter.clone())),
         };
+        let typing = at.is_some();
         let hint = if folder.searching {
             Some("searching…")
         } else if typing && folder.search.is_none() && !now.is_empty() {
@@ -493,7 +485,7 @@ impl FilesView {
         } else {
             None
         };
-        ui::search_field("search", now, "Search", typing)
+        ui::search_field_at("search", now, "Search", at, typing)
             .w(px(240.0))
             .flex_none()
             .children(

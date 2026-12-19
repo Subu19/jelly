@@ -205,17 +205,21 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
-            Request::Lenses { app, lenses } => {
+            Request::Lenses { app, lenses, shown } => {
                 // A few at most, each a real size: one per control in motion.
                 let fine =
                     |l: &[f32; 4]| l.iter().all(|v| v.is_finite()) && l[2] > 0.0 && l[3] > 0.0;
-                let lenses: Vec<_> = lenses.into_iter().filter(fine).take(4).collect();
+                let shown =
+                    shown.into_iter().map(|s| if s.is_finite() { s.clamp(0.0, 1.0) } else { 1.0 });
+                let lenses = lenses.into_iter().zip(shown.chain(std::iter::repeat(1.0)));
+                let lenses: Vec<_> = lenses.filter(|(l, _)| fine(l)).take(4).collect();
                 let ids =
-                    self.lenses.remove(&app).unwrap_or_default().into_iter().map(|(id, _)| id);
+                    self.lenses.remove(&app).unwrap_or_default().into_iter().map(|(id, ..)| id);
                 let ids =
                     ids.chain(std::iter::repeat_with(smithay::backend::renderer::element::Id::new));
                 if !lenses.is_empty() {
-                    self.lenses.insert(app, ids.zip(lenses).collect());
+                    let lenses = ids.zip(lenses).map(|(id, (lens, shown))| (id, lens, shown));
+                    self.lenses.insert(app, lenses.collect());
                 }
                 self.queue_redraw();
                 Reply::Ok

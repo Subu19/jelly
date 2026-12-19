@@ -648,7 +648,7 @@ fn name_view(name: &Name, typing: bool, accent: Hsla) -> AnyElement {
     if !typing {
         return row.child(SharedString::from(text.clone())).into_any_element();
     }
-    super::chrome::line_view(&name.line, accent).into_any_element()
+    super::chrome::line_view(&name.line).into_any_element()
 }
 
 #[cfg(test)]

@@ -1485,12 +1485,16 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
     let mut app = App::open(&mut s, "lensed");
     s.rest(&mut [&mut app]);
     let plain = s.screenshot();
-    let lens = |lenses| Request::Lenses { app: "test".into(), lenses };
+    let lens = |lenses| Request::Lenses { app: "test".into(), lenses, shown: vec![] };
     assert_eq!(s.ask(&lens(vec![[40.0, 40.0, 40.0, 26.0]])), Reply::Ok);
     s.rest(&mut [&mut app]);
     // The lens and its small shadow, nothing more.
     let changed = s.screenshot().changed(&plain);
     assert!((100..6000).contains(&changed), "{changed}");
+    let faded = Request::Lenses { app: "test".into(), lenses: vec![[40.0; 4]], shown: vec![0.0] };
+    assert_eq!(s.ask(&faded), Reply::Ok);
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.screenshot().changed(&plain), 0, "faded all the way: unseen");
     assert_eq!(s.ask(&lens(vec![])), Reply::Ok);
     s.rest(&mut [&mut app]);
     assert_eq!(s.screenshot().changed(&plain), 0, "cleared: gone");
@@ -4355,4 +4359,109 @@ fn typing_never_leaves_a_button_down_and_can_be_turned_off() {
     s.device(1_020, true, Button { code: LEFT, pressed: false });
     idle(&mut [&mut app], Duration::from_millis(50));
     assert_eq!(app.data.pointer_buttons, [(LEFT, true), (LEFT, false)]);
+/// Frames of a tap on the gallery's tabs, a switch flipped and a slider
+/// held, every few milliseconds of their motion (the shell in slow motion,
+/// ten times), in both tones: the control turns to glass once and back,
+/// never white for a frame in between. Each strip, and the brightness of
+/// the control frame by frame, go to `JELLY_LENS_OUT` (else
+/// `/tmp/jelly-lens-frames`):
+/// `JELLY_TEST_SHELL=… cargo test --test session frames_of_lenses -- --ignored`
+#[test]
+#[ignore]
+fn frames_of_lenses() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::env::var_os("JELLY_LENS_OUT").unwrap_or("/tmp/jelly-lens-frames".into());
+    let out = std::path::PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let wall = std::env::temp_dir().join(format!("jelly-lens-{}.png", std::process::id()));
+    let paint = |x: u32, y: u32| {
+        let stripe = ((x + 2 * y) / 70) % 5;
+        let lift = [0.55, 1.0, 1.35, 0.8, 1.6][stripe as usize];
+        image::Rgb([90.0 * lift, 120.0 * lift, 170.0 * lift].map(|v: f32| v.min(255.0) as u8))
+    };
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    for tone in ["dark", "light"] {
+        let xdg = std::env::temp_dir().join(format!("jelly-lens-xdg-{}", std::process::id()));
+        std::fs::create_dir_all(&xdg).unwrap();
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+            ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+            ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+            ("JELLY_TEST_GALLERY", "1"),
+            ("JELLY_TEST_SLOW", "10"),
+        ];
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        let started = Instant::now();
+        while !s.windows().iter().any(|w| w.app_id == "jelly-gallery") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no gallery\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let shot = s.screenshot();
+        drop(shot);
+        std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-gallery.png"))).unwrap();
+        // What to touch, where it is, and how long the finger stays.
+        let parts = [
+            ("tabs", (198, 512), (118, 482, 160, 60), 60),
+            ("switch", (285, 153), (255, 136, 60, 36), 60),
+            ("slider", (238, 233), (205, 215, 70, 36), 1200),
+        ];
+        for (name, (x, y), (cx, cy, cw, ch), hold) in parts {
+            s.pointer(x, y);
+            std::thread::sleep(Duration::from_millis(300));
+            s.button(LEFT, true);
+            std::thread::sleep(Duration::from_millis(hold));
+            s.button(LEFT, false);
+            // Away, so the pointer's light is not in the pictures.
+            s.pointer(1500, 860);
+            let mut frames = Vec::new();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(7) {
+                let at = started.elapsed().as_millis() / 10;
+                s.screenshot();
+                let picture = image::open(s.dir.join("shot.png")).unwrap().to_rgb8();
+                frames.push((at, image::imageops::crop_imm(&picture, cx, cy, cw, ch).to_image()));
+            }
+            let light = |frame: &image::RgbImage| {
+                let sum: f64 =
+                    frame.pixels().map(|p| p.0.iter().map(|&v| f64::from(v)).sum::<f64>()).sum();
+                sum / (3.0 * f64::from(frame.width() * frame.height()))
+            };
+            let lights: Vec<f64> = frames.iter().map(|(_, f)| light(f)).collect();
+            // Ten frames a row, read like a page.
+            let rows = frames.len().div_ceil(10) as u32;
+            let mut strip = image::RgbImage::new(cw * 10, ch * rows);
+            for (i, (_, frame)) in frames.iter().enumerate() {
+                let (x, y) = (i64::from(cw) * (i % 10) as i64, i64::from(ch) * (i / 10) as i64);
+                image::imageops::replace(&mut strip, frame, x, y);
+            }
+            strip.save(out.join(format!("{tone}-{name}-strip.png"))).unwrap();
+            let log: Vec<String> =
+                frames.iter().zip(&lights).map(|((at, _), l)| format!("{at}ms {l:.1}")).collect();
+            std::fs::write(out.join(format!("{tone}-{name}.txt")), log.join("\n")).unwrap();
+            // Brighter than both its resting and its glassiest look, in
+            // the middle of the motion: a white flash.
+            let (rest, end) = (lights[0], *lights.last().unwrap());
+            let low = lights.iter().copied().fold(f64::MAX, f64::min);
+            let dip = lights.iter().position(|&l| l == low).unwrap();
+            let back = lights[..dip].iter().any(|&l| l > rest.max(end) + 3.0)
+                || lights
+                    .windows(3)
+                    .skip(dip)
+                    .any(|w| w[1] > w[0] + 3.0 && w[1] > w[2] + 3.0 && w[1] > end + 3.0);
+            eprintln!(
+                "{tone} {name}: rest {rest:.1} low {low:.1} end {end:.1} frames {}",
+                lights.len()
+            );
+            assert!(!back, "{tone} {name} flashed: {lights:?}");
+        }
+        drop(s);
+    }
 }
