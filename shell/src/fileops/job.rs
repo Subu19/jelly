@@ -15,6 +15,7 @@ use std::{
 };
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use gio::prelude::*;
 
 use super::{
     World,
@@ -230,6 +231,8 @@ pub(super) struct Job {
     /// Wakes a paused job, one waiting for an answer, or one waiting for its count.
     pub wake: Condvar,
     pub cancelled: AtomicBool,
+    /// Stops what GIO is doing for the job, as `cancelled` stops ours.
+    pub cancellable: gio::Cancellable,
 }
 
 #[derive(Default)]
@@ -332,6 +335,7 @@ impl Engine {
             ctl: Mutex::default(),
             wake: Condvar::new(),
             cancelled: AtomicBool::new(false),
+            cancellable: gio::Cancellable::new(),
         });
         lock(&self.0.jobs).push(job.clone());
         self.0.emit(info);
@@ -382,6 +386,7 @@ impl Engine {
     pub fn cancel(&self, id: JobId) {
         if let Some(job) = self.find(id) {
             job.cancelled.store(true, Ordering::SeqCst);
+            job.cancellable.cancel();
             job.nudge();
         }
     }

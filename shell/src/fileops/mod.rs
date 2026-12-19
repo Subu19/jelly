@@ -4,6 +4,11 @@
 //! because every job runs on threads of its own and says how it goes in
 //! [`JobInfo`] updates the view polls or awaits.
 //!
+//! Files are copied, moved, deleted and trashed through GIO, drives come from
+//! its volume monitor (GVfs adds phones and network shares), and file types
+//! and apps from its shared-mime-info and desktop entries. Undo, the clash
+//! questions and the queues are ours.
+//!
 //! Everything that touches the world outside a folder (where the trash is,
 //! which places share a disk, how much space is free) comes in through a
 //! [`World`], so tests run in a temporary folder and never see the real trash
@@ -48,7 +53,12 @@ pub struct World {
     /// Whether a file and a folder are on one filesystem, so a rename moves
     /// the one into the other.
     pub same_fs: Pair,
-    /// The top folder (mount point) of the filesystem a file is on.
+    /// Trash through GIO. Tests cannot point GIO at a trash of their own (it
+    /// reads `$XDG_DATA_HOME` once per process and refuses `/tmp`), so they
+    /// trash by the specification into their folders instead.
+    pub gio_trash: bool,
+    /// The top folder (mount point) of the filesystem a file is on, for
+    /// trashing without GIO.
     pub top_dir: Look<Option<PathBuf>>,
     /// Top folders of every mounted filesystem, to find their trashes.
     pub tops: Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>,
@@ -69,7 +79,9 @@ impl World {
                 let file = std::fs::symlink_metadata(file).map(|meta| meta.dev()).ok();
                 file.is_some() && file == device(folder)
             }),
-            top_dir: Arc::new(top_dir),
+            gio_trash: true,
+            // GIO finds it when it trashes.
+            top_dir: Arc::new(|_| None),
             tops: Arc::new(|| drives::mounts().into_iter().map(|mount| mount.point).collect()),
             free_space: Arc::new(free_space),
         }
@@ -79,20 +91,6 @@ impl World {
 /// The device of a place, or of the nearest folder above it that exists.
 pub(crate) fn device(path: &Path) -> Option<u64> {
     path.ancestors().find_map(|place| std::fs::metadata(place).ok()).map(|meta| meta.dev())
-}
-
-/// Walks up from the file's folder while the disk stays the same.
-fn top_dir(path: &Path) -> Option<PathBuf> {
-    let path = std::path::absolute(path).ok()?;
-    let dev = std::fs::symlink_metadata(&path).ok()?.dev();
-    let mut top = path.parent()?.to_path_buf();
-    while let Some(up) = top.parent() {
-        if std::fs::metadata(up).ok()?.dev() != dev {
-            break;
-        }
-        top = up.to_path_buf();
-    }
-    Some(top)
 }
 
 /// Space this user may still fill on the disk of `path`.

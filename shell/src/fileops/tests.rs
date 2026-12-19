@@ -55,6 +55,7 @@ impl Sandbox {
             home_trash: self.at("home/.local/share/Trash"),
             // SAFETY: getuid cannot fail.
             uid: unsafe { libc::getuid() },
+            gio_trash: false,
             same_fs: Arc::new(move |a, b| a.starts_with(&same) == b.starts_with(&same)),
             top_dir: Arc::new(move |path| path.starts_with(&top).then(|| top.clone())),
             tops: Arc::new(move || vec![disk.clone()]),
@@ -300,24 +301,37 @@ fn a_folder_cannot_go_inside_itself() {
     assert_eq!(sandbox.names("home/f"), ["sub"]);
 }
 
+/// A folder of many files, so copying it is not over before a pause lands.
+fn big_folder(sandbox: &Sandbox, rel: &str) -> Vec<u8> {
+    let big: Vec<u8> = (0..256u32 << 10).map(|n| (n / 7) as u8).collect();
+    for n in 0..FILES {
+        sandbox.write(&format!("{rel}/{n}.bin"), &big);
+    }
+    big
+}
+
+const FILES: u64 = 200;
+
+// GIO tells progress once a file on local copies, so a pause lands between
+// files there, never in the middle of one: these copy many files.
 #[test]
-fn cancelling_mid_copy_leaves_no_half_file_and_the_source_as_it_was() {
+fn cancelling_a_paused_move_leaves_nothing_and_the_source_as_it_was() {
     let sandbox = Sandbox::new("cancel");
-    let big: Vec<u8> = (0..32u32 << 20).map(|n| n as u8).collect();
-    let source = sandbox.write("home/big.bin", &big);
+    let big = big_folder(&sandbox, "home/f");
     fs::create_dir(sandbox.at("disk/dst")).unwrap();
     let engine = sandbox.engine();
     // Across disks, so it is a copy and the original is deleted after.
-    let task = Task::Move { sources: vec![source.clone()], into: sandbox.at("disk/dst") };
+    let task = Task::Move { sources: vec![sandbox.at("home/f")], into: sandbox.at("disk/dst") };
     let id = engine.start(task);
     wait_for(&engine, id, |info| info.done_bytes > 0);
     engine.pause(id, true);
     let paused = wait_for(&engine, id, |info| info.state == State::Paused);
-    assert!(paused.done_bytes < big.len() as u64, "paused in the middle of the file");
+    assert!(paused.done_bytes < FILES * big.len() as u64, "paused in the middle");
     engine.cancel(id);
     assert_eq!(wait(&engine, id).state, State::Cancelled);
     assert!(sandbox.names("disk/dst").is_empty(), "{:?}", sandbox.names("disk/dst"));
-    assert_eq!(fs::read(&source).unwrap(), big);
+    assert_eq!(sandbox.names("home/f").len(), FILES as usize);
+    assert_eq!(fs::read(sandbox.at("home/f/7.bin")).unwrap(), big);
 }
 
 #[test]
@@ -681,21 +695,24 @@ fn one_thing_can_be_deleted_from_the_trash() {
 #[test]
 fn a_paused_copy_resumes_to_the_end() {
     let sandbox = Sandbox::new("resume");
-    let big: Vec<u8> = (0..32u32 << 20).map(|n| (n / 7) as u8).collect();
-    let source = sandbox.write("home/big.bin", &big);
+    let big = big_folder(&sandbox, "home/f");
     fs::create_dir(sandbox.at("disk/dst")).unwrap();
     let engine = sandbox.engine();
-    let id = engine.start(Task::Copy { sources: vec![source], into: sandbox.at("disk/dst") });
+    let task = Task::Copy { sources: vec![sandbox.at("home/f")], into: sandbox.at("disk/dst") };
+    let id = engine.start(task);
+    let all = FILES * big.len() as u64;
     wait_for(&engine, id, |info| info.done_bytes > 0);
     engine.pause(id, true);
-    wait_for(&engine, id, |info| info.state == State::Paused);
+    let paused = wait_for(&engine, id, |info| info.state == State::Paused);
+    assert!(paused.done_bytes < all, "paused in the middle");
     std::thread::sleep(Duration::from_millis(30));
-    assert_eq!(engine.job(id).unwrap().state, State::Paused, "stays paused");
+    let held = engine.job(id).unwrap();
+    assert_eq!((held.state, held.done_bytes), (State::Paused, paused.done_bytes), "stays paused");
     engine.pause(id, false);
     let info = wait(&engine, id);
     assert_eq!(info.state, State::Done);
-    assert_eq!((info.done_bytes, info.total_bytes), (big.len() as u64, big.len() as u64));
-    assert_eq!(fs::read(sandbox.at("disk/dst/big.bin")).unwrap(), big);
+    assert_eq!((info.done_bytes, info.total_bytes), (all, all));
+    assert_eq!(fs::read(sandbox.at("disk/dst/f/3.bin")).unwrap(), big);
 }
 
 #[test]
@@ -726,4 +743,54 @@ fn deleting_a_big_tree_counts_it_all_first() {
     assert!(info.counted);
     assert_eq!((info.done_items, info.total_items), (3031, 3031));
     assert!(!sandbox.at("home/big").exists());
+}
+
+/// The real machine, through GIO and the real trash: run it with
+/// `cargo test fileops::tests::on_this_machine -- --ignored --nocapture`.
+/// Works in a folder of its own under home, and puts back what it trashes.
+#[test]
+#[ignore]
+fn on_this_machine() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let root = home.join(format!(".cache/jelly-fileops-check-{}", std::process::id()));
+    let write = |rel: &str, bytes: &[u8]| {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    write("src/tree/a", b"new a");
+    write("src/tree/b", b"b");
+    write("dst/tree/a", b"old a");
+    let engine = Engine::new(World::real());
+    let task = Task::Copy { sources: vec![root.join("src/tree")], into: root.join("dst") };
+    let id = engine.start(task);
+    assert!(clash(&engine, id).target_dir);
+    engine.answer(id, answer(Choice::Replace, false));
+    let a = root.join("dst/tree/a");
+    wait_for(&engine, id, |info| matches!(&info.state, State::Asking(c) if c.target == a));
+    engine.answer(id, answer(Choice::KeepBoth, false));
+    let info = wait(&engine, id);
+    assert_eq!((info.state, info.failures), (State::Done, vec![]));
+    let mut names: Vec<_> = fs::read_dir(root.join("dst/tree")).unwrap().flatten().collect();
+    names.sort_by_key(|entry| entry.file_name());
+    let names: Vec<_> = names.iter().map(|entry| entry.file_name()).collect();
+    assert_eq!(names, ["a", "a (2)", "b"]);
+    assert_eq!(fs::read(root.join("dst/tree/a (2)")).unwrap(), b"new a");
+    // To the real trash, and back.
+    let b = root.join("dst/tree/b");
+    let info = wait(&engine, engine.start(Task::Trash(vec![b.clone()])));
+    assert_eq!(info.failures, []);
+    assert!(!b.exists());
+    let found = trash::list(engine.world()).into_iter().find(|item| item.original == b).unwrap();
+    assert!(found.file.exists() && found.info.exists(), "{found:?}");
+    assert_eq!(wait(&engine, engine.undo().unwrap()).failures, []);
+    assert_eq!(fs::read(&b).unwrap(), b"b");
+    assert!(!found.file.exists() && !found.info.exists(), "nothing left in the trash");
+    let drives = drives::list();
+    eprintln!("{} drives", drives.len());
+    for drive in drives {
+        eprintln!("drive: {drive:?}");
+    }
+    fs::remove_dir_all(&root).unwrap();
 }

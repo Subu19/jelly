@@ -4,15 +4,22 @@
 //! never leaves half a file under the real name; a moved file's original is
 //! deleted only after its copy is whole; links are copied as links and never
 //! followed when deleting.
+//!
+//! Each file is copied and deleted by GIO, which copies in the kernel (a
+//! reflink on btrfs) and keeps modes, times and extended attributes; the
+//! walk through folders, the clash questions and the renames are ours.
+//! GIO tells progress once a file on fast local copies, so a pause holds
+//! between such files, and mid-file only where GIO copies in pieces (to
+//! another kind of disk, or through GVfs).
 
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
-    fs::{self, File, FileTimes, Metadata},
-    io::{self, Read, Write},
+    fs::{self, Metadata},
+    io,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
-        fs::{MetadataExt, OpenOptionsExt},
+        fs::MetadataExt,
     },
     path::{Path, PathBuf},
     sync::{
@@ -21,6 +28,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+use gio::{FileCopyFlags, IOErrorEnum, glib, prelude::*};
 
 use super::{
     drives,
@@ -45,6 +54,16 @@ enum Mode {
 fn fatal(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::ENOSPC | libc::EDQUOT | libc::EROFS))
 }
+
+/// What GIO says went wrong, without "Error opening file /x: ", which
+/// would show a temporary name.
+fn said(error: &glib::Error) -> String {
+    let text = error.message();
+    text.rsplit_once(": ").map_or(text, |(_, why)| why).to_string()
+}
+
+/// Copies what GIO copies: modes, times, extended attributes; never through a link.
+const METADATA: FileCopyFlags = FileCopyFlags::NOFOLLOW_SYMLINKS.union(FileCopyFlags::ALL_METADATA);
 
 /// Temporary names are short and plain, whatever the real name is.
 fn temporary(target: &Path) -> PathBuf {
@@ -149,7 +168,6 @@ fn count(job: &Job, roots: &[(PathBuf, bool)], bytes: bool) {
 pub(super) struct Work<'a> {
     inner: &'a Inner,
     job: &'a Arc<Job>,
-    buf: Vec<u8>,
     /// An answer given for every clash.
     all: Option<Choice>,
     /// Flush each copy to the disk, when its original will be deleted.
@@ -172,7 +190,6 @@ impl<'a> Work<'a> {
         Work {
             inner,
             job,
-            buf: Vec::new(),
             all: None,
             durable: false,
             dest: None,
@@ -460,6 +477,15 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
+    /// The same for an error from GIO.
+    fn fail_gio(&self, path: &Path, error: &glib::Error) -> Result<(), Stop> {
+        if error.matches(IOErrorEnum::NoSpace) || error.matches(IOErrorEnum::ReadOnly) {
+            return Err(Stop::Fatal(said(error)));
+        }
+        self.fail_why(path, said(error));
+        Ok(())
+    }
+
     fn ask(
         &mut self,
         source: &Path,
@@ -662,12 +688,7 @@ impl<'a> Work<'a> {
     fn copy(&mut self, source: &Path, meta: &Metadata, to: &Path) -> Result<bool, Stop> {
         self.check()?;
         let kind = meta.file_type();
-        if kind.is_symlink() {
-            let made = fs::read_link(source).and_then(|link| std::os::unix::fs::symlink(link, to));
-            self.done(1, 0);
-            return made.map(|()| true).or_else(|error| self.fail(source, error).map(|()| false));
-        }
-        if kind.is_file() {
+        if kind.is_file() || kind.is_symlink() {
             self.current(source);
             return self.copy_file(source, meta, to);
         }
@@ -704,59 +725,56 @@ impl<'a> Work<'a> {
             }
         }
         // Last, so a read-only folder is filled first and keeps its time.
-        let _ = fs::set_permissions(to, meta.permissions());
-        if let Ok(folder) = File::open(to) {
-            let _ = folder.set_times(times(meta));
-        }
+        let (from, to) = (gio::File::for_path(source), gio::File::for_path(to));
+        let _ = from.copy_attributes(&to, METADATA, gio::Cancellable::NONE);
         self.done(1, 0);
         Ok(whole)
     }
 
+    /// A file, or a link as a link.
     fn copy_file(&mut self, source: &Path, meta: &Metadata, to: &Path) -> Result<bool, Stop> {
-        let mut from = match File::open(source) {
-            Ok(file) => file,
-            Err(error) => return self.fail(source, error).map(|()| false),
-        };
-        let mut file =
-            match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to) {
-                Ok(file) => file,
-                Err(error) => return self.fail(to, error).map(|()| false),
-            };
-        if self.buf.is_empty() {
-            self.buf = vec![0; 1 << 20];
-        }
-        let mut copied = 0;
-        let written = loop {
-            self.check()?;
-            let read = match from.read(&mut self.buf) {
-                Ok(0) => break Ok(()),
-                Ok(read) => read,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => break Err((source, error)),
-            };
-            if let Err(error) = file.write_all(&self.buf[..read]) {
-                break Err((to, error));
+        let bytes = if meta.is_file() { meta.len() } else { 0 };
+        let job = self.job.clone();
+        let (mut copied, mut stopped) = (0, None);
+        let mut progress = |now: i64, _total: i64| {
+            let now = (now.max(0) as u64).min(bytes);
+            self.done(0, now.saturating_sub(copied));
+            copied = copied.max(now);
+            // A pause holds GIO right here; a cancel stops it.
+            if stopped.is_none()
+                && let Err(stop) = self.check()
+            {
+                stopped = Some(stop);
+                job.cancellable.cancel();
             }
-            copied += read as u64;
-            self.done(0, read as u64);
         };
-        let written = written.and_then(|()| {
-            if self.durable {
-                file.sync_all().map_err(|error| (to, error))?;
-            }
-            Ok(())
-        });
-        if let Err((path, error)) = written {
-            drop(file);
-            let _ = fs::remove_file(to);
-            // What it got so far no longer counts.
-            self.job.set(|info| info.done_bytes = info.done_bytes.saturating_sub(copied));
-            return self.fail(path, error).map(|()| false);
+        let (from, file) = (gio::File::for_path(source), gio::File::for_path(to));
+        let made = from.copy(&file, METADATA, Some(&job.cancellable), Some(&mut progress));
+        if let Some(stop) = stopped {
+            return Err(stop);
         }
-        let _ = file.set_permissions(meta.permissions());
-        let _ = file.set_times(times(meta));
-        self.done(1, meta.len().saturating_sub(copied));
-        Ok(true)
+        if made.as_ref().is_err_and(|error| error.matches(IOErrorEnum::Cancelled)) {
+            return Err(Stop::Cancelled);
+        }
+        let synced = match &made {
+            // A moved file's original goes next: its copy must be on the disk first.
+            Ok(()) if self.durable && meta.is_file() => {
+                fs::File::open(to).and_then(|file| file.sync_all())
+            }
+            _ => Ok(()),
+        };
+        if made.is_ok() && synced.is_ok() {
+            self.done(1, bytes.saturating_sub(copied));
+            return Ok(true);
+        }
+        let _ = fs::remove_file(to);
+        // What it got so far no longer counts.
+        self.job.set(|info| info.done_bytes = info.done_bytes.saturating_sub(copied));
+        let failed = match made {
+            Err(error) => self.fail_gio(source, &error),
+            Ok(()) => synced.or_else(|error| self.fail(to, error)),
+        };
+        failed.map(|()| false)
     }
 
     // ---- deleting and the rest ----
@@ -789,12 +807,9 @@ impl<'a> Work<'a> {
                 }
             }
         }
-        if whole {
-            let gone = if meta.is_dir() { fs::remove_dir(path) } else { fs::remove_file(path) };
-            if let Err(error) = gone {
-                whole = false;
-                self.fail(path, error)?;
-            }
+        if whole && let Err(error) = gio::File::for_path(path).delete(gio::Cancellable::NONE) {
+            whole = false;
+            self.fail_gio(path, &error)?;
         }
         self.done(1, 0);
         Ok(whole)
@@ -859,15 +874,4 @@ impl<'a> Work<'a> {
             Err(why) => self.fail_why(path, why),
         }
     }
-}
-
-fn times(meta: &Metadata) -> FileTimes {
-    let mut times = FileTimes::new();
-    if let Ok(at) = meta.accessed() {
-        times = times.set_accessed(at);
-    }
-    if let Ok(at) = meta.modified() {
-        times = times.set_modified(at);
-    }
-    times
 }

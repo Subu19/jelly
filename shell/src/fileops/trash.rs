@@ -4,6 +4,12 @@
 //! disk's `.Trash/$uid` (when an administrator made `.Trash` safe) or
 //! `.Trash-$uid`. A file that cannot be trashed stays; it is never deleted
 //! instead.
+//!
+//! GIO does the trashing. It does not say where a file went, so it is found
+//! after by where it came from. Reading the trash, putting back and emptying
+//! work on the same folders directly.
+// shortcut: lists the trash folders rather than `trash:///`, which needs GVfs
+// and reads the same folders; upgrade if the trash must show items GVfs adds.
 
 use std::{
     ffi::OsString,
@@ -15,6 +21,8 @@ use std::{
     },
     path::{Path, PathBuf},
 };
+
+use gio::prelude::*;
 
 use super::{World, clip, rename_new, say};
 
@@ -118,6 +126,12 @@ pub fn parse_info(text: &str) -> Option<(PathBuf, String)> {
 /// Moves one file or folder to its trash.
 pub fn trash(world: &World, path: &Path) -> Result<TrashItem, String> {
     let path = std::path::absolute(path).map_err(|error| say(&error))?;
+    if world.gio_trash {
+        let trashed = gio::File::for_path(&path).trash(gio::Cancellable::NONE);
+        trashed.map_err(|error| error.message().to_string())?;
+        return find(world, &path)
+            .ok_or_else(|| "It went to the trash, but was not found there to undo".into());
+    }
     let meta = fs::symlink_metadata(&path).map_err(|error| say(&error))?;
     let (dir, written) = choose(world, &path)?;
     if path.starts_with(&dir) || dir.starts_with(&path) {
@@ -202,39 +216,78 @@ pub fn places(world: &World) -> Vec<Place> {
     places
 }
 
-/// Everything in every trash, newest first. Reads the disks: not for the UI thread.
-pub fn list(world: &World) -> Vec<TrashItem> {
+/// What a trash holds, of the names and then the places it came from that
+/// `keep` lets through; read in that order, so the rest are never sized.
+fn items(
+    place: &Place,
+    name_ok: impl Fn(&[u8]) -> bool,
+    from_ok: impl Fn(&Path) -> bool,
+) -> Vec<TrashItem> {
     let mut found = Vec::new();
-    for place in places(world) {
-        let infos = fs::read_dir(place.dir.join("info")).into_iter().flatten().flatten();
-        for entry in infos {
-            let info = entry.path();
-            let Some(name) =
-                info.file_name().and_then(|n| n.as_bytes().strip_suffix(b".trashinfo"))
-            else {
-                continue;
-            };
-            let file = place.dir.join("files").join(OsString::from_vec(name.to_vec()));
-            let Ok(meta) = fs::symlink_metadata(&file) else { continue };
-            let Some((path, deleted)) =
-                fs::read(&info).ok().and_then(|text| parse_info(&String::from_utf8_lossy(&text)))
-            else {
-                continue;
-            };
-            let original = match &place.top {
-                Some(top) if path.is_relative() => top.join(path),
-                _ => path,
-            };
-            found.push(TrashItem {
-                original,
-                deleted,
-                size: size(&file),
-                dir: meta.is_dir(),
-                file,
-                info,
-            });
+    let infos = fs::read_dir(place.dir.join("info")).into_iter().flatten().flatten();
+    for entry in infos {
+        let info = entry.path();
+        let Some(name) = info.file_name().and_then(|n| n.as_bytes().strip_suffix(b".trashinfo"))
+        else {
+            continue;
+        };
+        if !name_ok(name) {
+            continue;
+        }
+        let file = place.dir.join("files").join(OsString::from_vec(name.to_vec()));
+        let Ok(meta) = fs::symlink_metadata(&file) else { continue };
+        let Some((path, deleted)) =
+            fs::read(&info).ok().and_then(|text| parse_info(&String::from_utf8_lossy(&text)))
+        else {
+            continue;
+        };
+        let original = match &place.top {
+            Some(top) if path.is_relative() => top.join(path),
+            _ => path,
+        };
+        if from_ok(&original) {
+            let size = size(&file);
+            found.push(TrashItem { original, deleted, size, dir: meta.is_dir(), file, info });
         }
     }
+    found
+}
+
+/// Everything in every trash, newest first. Reads the disks: not for the UI thread.
+pub fn list(world: &World) -> Vec<TrashItem> {
+    let places = places(world);
+    let mut found: Vec<TrashItem> =
+        places.iter().flat_map(|place| items(place, |_| true, |_| true)).collect();
     found.sort_by(|a, b| b.deleted.cmp(&a.deleted));
     found
+}
+
+/// Whether GIO could have named a file `name` in the trash: "a.txt", or
+/// "a.2.txt" when that was taken (".2.bashrc" for ".bashrc").
+fn gio_name(name: &[u8], trashed: &[u8]) -> bool {
+    let (stem, rest) = name.split_at(name.iter().position(|&b| b == b'.').unwrap_or(name.len()));
+    let number = trashed.strip_prefix(stem).and_then(|n| n.strip_prefix(b"."));
+    let number = number.and_then(|n| n.strip_suffix(rest));
+    trashed == name || number.is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
+}
+
+/// The newest thing trashed from `path`.
+fn find(world: &World, path: &Path) -> Option<TrashItem> {
+    let name = path.file_name()?.as_bytes();
+    let found = places(world)
+        .into_iter()
+        .flat_map(|place| items(&place, |trashed| gio_name(name, trashed), |from| from == path));
+    found.max_by(|a, b| a.deleted.cmp(&b.deleted))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_gio_gives_in_the_trash() {
+        let yes = |name: &str, trashed: &str| super::gio_name(name.as_ref(), trashed.as_ref());
+        assert!(yes("a.txt", "a.txt") && yes("a.txt", "a.2.txt") && yes("a.tar.gz", "a.3.tar.gz"));
+        assert!(yes("notes", "notes.12") && yes(".bashrc", ".2.bashrc"));
+        assert!(!yes("a.txt", "a.txt.2") && !yes("a.txt", "ab.txt") && !yes("a.txt", "a..txt"));
+        assert!(!yes(".bashrc", ".profile"));
+    }
 }
