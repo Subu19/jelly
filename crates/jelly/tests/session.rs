@@ -1972,12 +1972,20 @@ fn pictures_of_the_shell() {
             "AppChooser",
             &["ChooseApplication", "ossasa{sv}", "/r/1", "org.example.Mail", ""]
                 .into_iter()
-                .chain(["3", "jelly-files", "foot", "org.example.NotInstalled"])
-                .chain(["2", "last_choice", "s", "foot", "filename", "s", "Quarterly report.txt"])
+                .chain(["3", "jelly-files", "Alacritty", "org.example.NotInstalled"])
+                .chain([
+                    "2",
+                    "last_choice",
+                    "s",
+                    "Alacritty",
+                    "filename",
+                    "s",
+                    "Quarterly report.txt",
+                ])
                 .collect::<Vec<_>>(),
             "enter",
         );
-        assert!(opened.contains("\"choice\" s \"foot\""), "{opened}");
+        assert!(opened.contains("\"choice\" s \"Alacritty\""), "{opened}");
         let args = ["ChooseApplication", "ossasa{sv}", "/r/1", "org.example.Mail", "", "0", "0"];
         let none = ask("open-with-none", "AppChooser", &args, "escape");
         assert!(none.starts_with("ua{sv} 1"), "{none}");
