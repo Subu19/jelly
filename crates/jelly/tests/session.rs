@@ -12,8 +12,12 @@ use std::{
 use common::{App, SUPER, Session, code, idle, read_all, wait};
 use jelly_core::{
     desktop::Adjust,
-    ipc::{CastTarget, Event, Panel, Reply, Request},
+    ipc::{Barrier, Captured, CastTarget, Event, Panel, Reply, Request},
     outputs::Transform,
+};
+use smithay::reexports::reis::{
+    ei,
+    event::{DeviceCapability, EiEvent},
 };
 
 const RED: [u8; 3] = [200, 60, 60];
@@ -3365,4 +3369,115 @@ fn blob_sheet() {
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header().unwrap().write_image_data(&sheet).unwrap();
     eprintln!("contact sheet: {}", path.display());
+}
+
+// Deskflow, by libei
+
+/// Talks libei like Deskflow: binds the keyboard and pointer and passes on
+/// what it hears, from a thread of its own.
+fn libei(s: &Session, capture: bool) -> (ei::Context, std::sync::mpsc::Receiver<EiEvent>) {
+    let kind = if capture { "capture" } else { "control" };
+    let path = s.dir.join(format!("jelly-{}.{kind}.eis", s.display));
+    let context = ei::Context::new(UnixStream::connect(path).unwrap()).unwrap();
+    let (tell, heard) = std::sync::mpsc::channel();
+    let ours = context.clone();
+    std::thread::spawn(move || {
+        let role = if capture {
+            ei::handshake::ContextType::Receiver
+        } else {
+            ei::handshake::ContextType::Sender
+        };
+        let (_connection, events) = context.handshake_blocking("deskflow", role).unwrap();
+        for event in events {
+            let Ok(event) = event else { return };
+            if let EiEvent::SeatAdded(added) = &event {
+                added
+                    .seat
+                    .bind_capabilities(DeviceCapability::Pointer | DeviceCapability::Keyboard);
+                let _ = context.flush();
+            }
+            if tell.send(event).is_err() {
+                return;
+            }
+        }
+    });
+    (ours, heard)
+}
+
+fn heard(from: &std::sync::mpsc::Receiver<EiEvent>, what: impl Fn(&EiEvent) -> bool) -> EiEvent {
+    loop {
+        let event = from.recv_timeout(Duration::from_secs(5)).expect("libei went quiet");
+        if what(&event) {
+            return event;
+        }
+    }
+}
+
+fn capture_told(from: &mut BufReader<UnixStream>) -> Option<Captured> {
+    loop {
+        if let Event::Capture(captured) = event(from) {
+            return captured;
+        }
+    }
+}
+
+#[test]
+fn deskflow_takes_the_input_past_a_barrier_and_gives_it_back() {
+    let mut s = session!("");
+    let mut shell = subscribe(&s);
+    let (_context, taker) = libei(&s, true);
+    heard(&taker, |e| matches!(e, EiEvent::DeviceResumed(_)));
+    // The right edge of the 1600 by 900 monitor.
+    let barrier = Barrier { id: 7, line: [1600, 0, 1600, 899] };
+    assert_eq!(s.ask(&Request::Capture(vec![barrier])), Reply::Ok);
+    s.pointer(1590, 450);
+    s.pointer(1620, 450);
+    let captured = capture_told(&mut shell).expect("captured");
+    assert_eq!((captured.barrier, captured.at), (7, [1600.0, 450.0]));
+    let EiEvent::DeviceStartEmulating(start) =
+        heard(&taker, |e| matches!(e, EiEvent::DeviceStartEmulating(_)))
+    else {
+        unreachable!()
+    };
+    assert_eq!(start.sequence, captured.activation);
+    assert_eq!(s.ask(&Request::CaptureRelease(Some([800.0, 450.0]))), Reply::Ok);
+    assert_eq!(capture_told(&mut shell), None);
+    heard(&taker, |e| matches!(e, EiEvent::DeviceStopEmulating(_)));
+    // No barriers, no capture.
+    assert_eq!(s.ask(&Request::Capture(Vec::new())), Reply::Ok);
+    s.pointer(1590, 450);
+    s.pointer(1620, 450);
+    s.step(50);
+    assert_eq!(s.log().matches("input is captured").count(), 1);
+}
+
+#[test]
+fn deskflow_controls_the_desktop() {
+    let mut s = session!("");
+    let (context, sender) = libei(&s, false);
+    let EiEvent::DeviceResumed(resumed) = heard(
+        &sender,
+        |e| matches!(e, EiEvent::DeviceResumed(r) if r.device.interface::<ei::Keyboard>().is_some()),
+    ) else {
+        unreachable!()
+    };
+    let (device, serial) = (resumed.device.device().clone(), resumed.serial);
+    let keys = resumed.device.interface::<ei::Keyboard>().unwrap();
+    device.start_emulating(serial, 1);
+    for (key, state) in [
+        (SUPER, ei::keyboard::KeyState::Press),
+        (code("2"), ei::keyboard::KeyState::Press),
+        (code("2"), ei::keyboard::KeyState::Released),
+        (SUPER, ei::keyboard::KeyState::Released),
+    ] {
+        keys.key(key, state);
+        device.frame(serial, 1);
+    }
+    device.stop_emulating(serial);
+    context.flush().unwrap();
+    let started = Instant::now();
+    while s.workspace() != 2 {
+        assert!(started.elapsed() < Duration::from_secs(5), "Super+2 through libei did nothing");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

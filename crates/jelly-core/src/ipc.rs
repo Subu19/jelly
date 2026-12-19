@@ -110,6 +110,63 @@ pub enum Request {
     /// sharing chooser: written a moment later as PNG files into
     /// [`thumbnail_dir`], named `m-MONITOR.png` and `w-ID.png`.
     Thumbnails(u32),
+    /// From the shell's input capture portal: when the pointer crosses one
+    /// of these, keys and pointer go to the capturing app (Deskflow) instead
+    /// of the desktop, until `CaptureRelease`. Empty: nothing captures.
+    Capture(Vec<Barrier>),
+    /// Gives keys and pointer back to the desktop, the pointer put here if
+    /// the app says where.
+    CaptureRelease(Option<[f64; 2]>),
+}
+
+/// A line on the edge of a monitor, in layout pixels, that starts input
+/// capture when the pointer crosses it. Either flat or upright.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Barrier {
+    pub id: u32,
+    /// `[x1, y1, x2, y2]`.
+    pub line: [i32; 4],
+}
+
+impl Barrier {
+    /// Where the pointer going from `from` to `to` goes through it, if it
+    /// does. Upright ones are crossed when x passes from one side to the
+    /// other: `x < at` to `x >= at`, or back, since the pointer stays in
+    /// `0..width` on a monitor `width` wide.
+    pub fn crossed(&self, from: [f64; 2], to: [f64; 2]) -> Option<[f64; 2]> {
+        let [x1, y1, x2, y2] = self.line.map(f64::from);
+        let (axis, at, span) = match () {
+            _ if x1 == x2 => (0, x1, (y1.min(y2), y1.max(y2))),
+            _ if y1 == y2 => (1, y1, (x1.min(x2), x1.max(x2))),
+            _ => return None,
+        };
+        let other = 1 - axis;
+        let side = |p: [f64; 2]| p[axis] < at;
+        if side(from) == side(to) {
+            return None;
+        }
+        let part = (at - from[axis]) / (to[axis] - from[axis]);
+        let along = from[other] + (to[other] - from[other]) * part;
+        if along < span.0 || along > span.1 {
+            return None;
+        }
+        let mut point = [0.0; 2];
+        (point[axis], point[other]) = (at, along);
+        Some(point)
+    }
+
+    /// Lies on an outer edge of one of the monitors, `[x, y, w, h]`, as the
+    /// portal asks: flat or upright, on the edge, no longer than it.
+    pub fn fits(&self, zones: &[[i32; 4]]) -> bool {
+        let [x1, y1, x2, y2] = self.line;
+        zones.iter().any(|&[x, y, w, h]| {
+            let within =
+                |a: i32, b: i32, from: i32, len: i32| a.min(b) >= from && a.max(b) <= from + len;
+            let upright = x1 == x2 && (x1 == x || x1 == x + w) && within(y1, y2, y, h);
+            let flat = y1 == y2 && (y1 == y || y1 == y + h) && within(x1, x2, x, w);
+            upright || flat
+        })
+    }
 }
 
 /// What a screen share shows.
@@ -227,6 +284,16 @@ pub enum Event {
     OutputsKept(bool),
     /// Something Jelly itself has to say, for the island: a title and a body.
     Notice(String, String),
+    /// Input capture began (`Some`) or ended.
+    Capture(Option<Captured>),
+}
+
+/// Input capture began: at this barrier, the pointer here, counted so.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Captured {
+    pub barrier: u32,
+    pub at: [f64; 2],
+    pub activation: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +352,13 @@ pub struct WindowName {
 pub fn socket_path(display: &std::ffi::OsStr) -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
     Some(PathBuf::from(dir).join(format!("jelly-{}.sock", display.to_string_lossy())))
+}
+
+/// Where apps that may take input (`capture`) or send it through the portal
+/// connect, by libei. Only the shell is let in; it hands the connection on.
+pub fn eis_path(display: &std::ffi::OsStr, capture: bool) -> Option<PathBuf> {
+    let kind = if capture { "capture.eis" } else { "control.eis" };
+    socket_path(display).map(|path| path.with_extension(kind))
 }
 
 /// Where the pictures for the screen sharing chooser go.
@@ -357,6 +431,36 @@ pub struct PerfInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn barriers_catch_the_pointer_leaving_an_edge() {
+        // The right edge of a 1920 by 1080 monitor.
+        let right = Barrier { id: 1, line: [1920, 0, 1920, 1079] };
+        assert_eq!(right.crossed([1919.0, 500.0], [1924.0, 510.0]), Some([1920.0, 502.0]));
+        assert_eq!(right.crossed([1900.0, 500.0], [1919.5, 500.0]), None, "not there yet");
+        assert_eq!(right.crossed([1919.0, 1079.0], [1925.0, 1200.0]), None, "past its end");
+        // The left edge: the pointer sits at 0 and pushes out.
+        let left = Barrier { id: 2, line: [0, 0, 0, 1079] };
+        assert_eq!(left.crossed([0.0, 40.0], [-3.0, 40.0]), Some([0.0, 40.0]));
+        assert_eq!(left.crossed([0.0, 40.0], [3.0, 40.0]), None, "moving in");
+        // The top edge, either way round.
+        let top = Barrier { id: 3, line: [1919, 0, 0, 0] };
+        assert_eq!(top.crossed([100.0, 0.0], [100.0, -1.0]), Some([100.0, 0.0]));
+        // Slanted lines are no barriers.
+        assert_eq!(Barrier { id: 4, line: [0, 0, 5, 5] }.crossed([0.0, 3.0], [9.0, 3.0]), None);
+    }
+
+    #[test]
+    fn barriers_must_lie_on_an_edge() {
+        let zones = [[0, 0, 1920, 1080], [1920, 0, 2560, 1440]];
+        let fits = |line| Barrier { id: 0, line }.fits(&zones);
+        assert!(fits([0, 0, 0, 1079]));
+        assert!(fits([4480, 0, 4480, 1440]));
+        assert!(fits([1920, 1440, 4480, 1440]), "bottom of the second");
+        assert!(!fits([100, 0, 100, 1079]), "inside a monitor");
+        assert!(!fits([0, 0, 0, 1300]), "longer than the edge");
+        assert!(!fits([0, 0, 10, 10]), "slanted");
+    }
 
     #[test]
     fn bar_pieces_name_their_monitor() {

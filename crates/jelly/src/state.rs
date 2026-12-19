@@ -286,6 +286,8 @@ pub struct Jelly {
     /// Connections that want to hear about changes.
     /// Who wants to hear of changes, and whether it is our shell.
     pub listeners: Vec<(UnixStream, bool)>,
+    /// Input through libei, for the portals.
+    pub eis: crate::eis::Eis,
     pub shell_pid: Option<u32>,
     /// The shell's own connection, cut when the shell ends.
     pub shell_client: Option<smithay::reexports::wayland_server::Client>,
@@ -529,6 +531,7 @@ impl Jelly {
             opening: None,
             shell_starts: Vec::new(),
             listeners: Vec::new(),
+            eis: Default::default(),
             shell_pid: None,
             shell_client: None,
             old_shell: None,

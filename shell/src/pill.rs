@@ -341,6 +341,30 @@ impl Render for PillView {
                         .on_click(move |_, _, _| sharing.stop_all()),
                 )
             });
+            // The same while an app takes or sends keys and pointer.
+            let row = row.when(model.inputs_on, |row| {
+                let inputs = model.inputs.clone();
+                row.child(
+                    div()
+                        .id("inputs")
+                        .h(px(S6))
+                        .pl(px(S2))
+                        .pr(px(S1))
+                        .flex()
+                        .items_center()
+                        .gap(px(S1))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(chosen(alarm()))
+                        .hover(|b| b.bg(alarm().opacity(0.38)))
+                        .text_size(px(CAPTION))
+                        .child(div().size(px(S2)).rounded_full().bg(alarm()))
+                        .child("Keyboard")
+                        .child(icon(icons::CLOSE, 12.0, ink()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, _| inputs.stop_all()),
+                )
+            });
             let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
             let row = row.children(low.map(|now| battery(now, accent)));
             let requests = model.requests.clone();
