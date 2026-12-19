@@ -1616,7 +1616,8 @@ fn main() {
     // The dialogs to look at, from this many seconds on, six apart: the
     // password (told it was wrong), the screen chooser, and a question.
     // Nothing answers them; a test's pictures want them.
-    if testing && let Some(wait) = std::env::var("JELLY_TEST_ASK").ok().and_then(|s| s.parse().ok()) {
+    if testing && let Some(wait) = std::env::var("JELLY_TEST_ASK").ok().and_then(|s| s.parse().ok())
+    {
         let tell = tell.clone();
         std::thread::spawn(move || {
             let sleep = |s| std::thread::sleep(std::time::Duration::from_secs(s));

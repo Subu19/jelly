@@ -74,7 +74,7 @@ impl Update {
     /// Under "Update Jelly" in the settings.
     pub fn words(&self) -> String {
         match self {
-            Update::Idle => "Get the newest version".into(),
+            Update::Idle => "Looks for a new version and installs it".into(),
             Update::Checking => "Looking for something new…".into(),
             Update::Building(Some((done, all))) => format!("Building, {done} of {all} parts"),
             Update::Building(None) => "Building…".into(),
