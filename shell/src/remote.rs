@@ -159,7 +159,7 @@ impl Inputs {
     /// Asks the user, unless they allowed this app already.
     async fn ask(&self, app: &str, capture: bool) -> bool {
         let key = (app.to_string(), capture);
-        if self.inner.lock().unwrap().allowed.contains(&key) {
+        if self.inner.lock().unwrap().allowed.contains(&key) || kept_allowed(app, capture) {
             return true;
         }
         let (answer, heard) = oneshot::channel();
@@ -169,6 +169,7 @@ impl Inputs {
         // Apps without an id are told apart by nothing: they ask every time.
         if allowed && !app.is_empty() {
             self.inner.lock().unwrap().allowed.insert(key);
+            keep_allowed(app, capture);
         }
         allowed
     }
@@ -280,6 +281,31 @@ async fn zones() -> Vec<[i32; 4]> {
 }
 
 /// The session object the portal talks to while one lasts.
+/// Apps allowed once stay allowed, across restarts: one line each, the app
+/// id and "capture" or "control". Deleting the line takes it back.
+const ALLOWED: &str = "allowed-input";
+
+fn allowed_line(app: &str, capture: bool) -> String {
+    format!("{app} {}", if capture { "capture" } else { "control" })
+}
+
+fn kept_allowed(app: &str, capture: bool) -> bool {
+    let Some(path) = crate::state_path(ALLOWED) else { return false };
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    !app.is_empty() && text.lines().any(|line| line.trim() == allowed_line(app, capture))
+}
+
+fn keep_allowed(app: &str, capture: bool) {
+    let Some(path) = crate::state_path(ALLOWED) else { return };
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(&allowed_line(app, capture));
+    text.push('\n');
+    let _ = path.parent().map(std::fs::create_dir_all);
+    if let Err(error) = std::fs::write(&path, text) {
+        log::warn!("cannot remember that {app} is allowed: {error}");
+    }
+}
+
 struct InputSession {
     key: String,
     inputs: Inputs,
