@@ -1386,6 +1386,44 @@ pub fn state_path(name: &str) -> Option<PathBuf> {
     Some(state.or_else(home)?.join("jelly").join(name))
 }
 
+/// For the pictures of the island: what plays, a shared screen, remote keys,
+/// the microphone and a flash, which a test cannot make happen for real.
+/// `what` names them, split by commas.
+fn fake_island(what: &str, tell: link::Teller) {
+    let says = |part: &str| what.split(',').any(|it| it == part);
+    if says("media") {
+        let track = media::Track {
+            player: "test".into(),
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            playing: true,
+        };
+        let _ = tell.unbounded_send(News::Track(Some(track)));
+    }
+    if says("sharing") {
+        let shown = vec![jelly_core::ipc::CastTarget::Monitor("test".into())];
+        let _ = tell.unbounded_send(News::Sharing(shown));
+    }
+    let _ = tell.unbounded_send(News::Inputs(says("inputs")));
+    let _ = tell.unbounded_send(News::Listening(says("mic")));
+    let flash = says("flash");
+    // Music that moves, and a flash that never runs out.
+    std::thread::spawn(move || {
+        for step in 0u32.. {
+            let level = |band: usize| ((step as f32 / 3.0 + band as f32).sin() + 1.0) / 2.0;
+            if tell.unbounded_send(News::Audio(std::array::from_fn(level))).is_err() {
+                return;
+            }
+            if flash && step % 30 == 0 {
+                let icon = theme::icons::SPEAKER;
+                let flash = device::Flash { icon, level: Some(0.6), text: "60%".into() };
+                let _ = tell.unbounded_send(News::Flash(flash));
+            }
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+}
+
 fn main() {
     // `jelly-shell --open PATH...`: asks the running shell to show them.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1428,6 +1466,9 @@ fn main() {
     let testing = std::env::var_os("JELLY_TEST").is_some();
     if testing {
         log::warn!("a test: not the password dialog, and no Wi-Fi or Bluetooth");
+    }
+    if testing && let Ok(fake) = std::env::var("JELLY_TEST_ISLAND") {
+        fake_island(&fake, tell.clone());
     }
     let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();
     if !testing {
