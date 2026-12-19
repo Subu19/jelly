@@ -806,8 +806,9 @@ impl FilesView {
     }
 
     /// Another program changed a folder shown: read it again in a moment,
-    /// once, however many changes come meanwhile. A window without the keys
-    /// waits longer, and none reads while the screens are off or locked.
+    /// once, however many changes come meanwhile; not while no Files window
+    /// can be seen (another workspace, covered, dark, locked). A window
+    /// without the keys waits longer.
     fn changed_on_disk(&mut self, dir: PathBuf, window: &Window, cx: &mut Context<Self>) {
         if !self.stale.insert(dir) || self.stale.len() > 1 {
             return;
@@ -817,8 +818,9 @@ impl FilesView {
             // cost: once per burst of changes to a folder shown: 300 ms in
             // the window in use, 2 s in another; each 2 s while unseen.
             cx.background_executor().timer(wait).await;
-            while crate::theme::unseen() {
-                // cost: each 2 s while unseen, only with a change waiting.
+            while !shown() {
+                // cost: each 2 s while no Files window is seen, only with a
+                // change waiting.
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
             let _ = view.update(cx, |view, cx| {
@@ -2068,4 +2070,15 @@ mod engine_tests {
         assert_eq!(touched(&made), [p("/c")]);
         assert!(touched(&Task::Mount("sdb1".into())).is_empty());
     }
+}
+
+static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether a Files window can be seen now, as the compositor says.
+pub fn set_shown(shown: bool) {
+    SHOWN.store(shown, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn shown() -> bool {
+    SHOWN.load(std::sync::atomic::Ordering::Relaxed)
 }

@@ -16,7 +16,7 @@
 - [x] ✔ **Trial keys before the lock.** `crates/jelly/src/input.rs:262`. `trial_key` runs before the lock check, and `Request::TryOutputs` is not refused while locked (`ipc.rs:187`): Enter for the password keeps the trial monitor settings. Fix: check the lock first; revert the trial in `lock()`.
 - [x] ✔ **Knobs are unchecked.** `crates/jelly/src/ipc.rs:200-206`, `island.rs:353-384`. Any IPC client, any count, any values; each knob is a pane and its own glass element. Fix: shell only, finite only, capped, as `Lenses` just below.
 - [x] **Barriers are only checked in the shell.** `crates/jelly/src/eis.rs:246`. Fix: filter with `Barrier::fits` in `set_barriers`.
-- [ ] **Asked-for devices are not enforced.** `shell/src/remote.rs:183`. `session.devices` is stored but never sent with the link; pointer-only gets both. Fix: send them, or refuse in the compositor. *Left for `/feature`: the compositor must learn the devices per link, a protocol change.*
+- [x] **Asked-for devices are not enforced.** `shell/src/remote.rs:183`. `session.devices` is stored but never sent with the link; pointer-only gets both. Fix: send them, or refuse in the compositor. *Moved: issue #104, through `/feature` (a protocol change).*
 - [x] **The repo path goes into `sed` unescaped.** `install.sh:45`, `dist/jelly-update:121`. A path with `'`, `|` or `&` writes a broken updater.
 - [x] **A trashed file reported as not trashed.** `shell/src/fileops/trash.rs:132`. It is then missing from undo.
 - [x] **A named pipe hangs a thread for good.** `shell/src/files/preview.rs:38` (from 238), `thumbs.rs:66`. `File::open` waits for a writer. Fix: only regular files (`symlink_metadata`), or `O_NONBLOCK`.
@@ -39,7 +39,7 @@
 - [x] **The studio mic filter outlives the shell.** `shell/src/mic.rs:297`, `:420`. The next shell kills and restarts it (an audible cut); `follow` holds the ENGINE lock across 5 s of polling. Fix: adopt a live one; no lock across the wait. *Done in this PR: a new shell takes over one running filter (the controls are set again, no cut); only several or a broken one are ended.*
 - [x] **Written in place.** `shell/src/main.rs:1494-1503` (✔ `apps.json`), `main.rs:1420-1437`, `system.rs:176` (`mics.json`), `remote.rs:297` (`allowed-input`). Fix: temp file and rename, off the UI thread, as `Doc::save` (`settings.rs:643`).
 - [x] **Absolute pointers only reach the first monitor.** `crates/jelly/src/input.rs:153`.
-- [ ] **A fresh Arch has nothing to build with.** `install.sh:24`. Addressed by #87; confirm there. *Still with #87.*
+- [x] **A fresh Arch has nothing to build with.** `install.sh:24`. Addressed by #87; confirm there. *Moved: PR #87, which needs a test on a clean install.*
 
 ## 3. Work while unseen: the shell
 
@@ -59,7 +59,7 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 - [x] **Clock and battery wake every 10 s.** `shell/src/device.rs:59`. Fix: sleep to the minute; UPower signals; park while unseen.
 - [x] **A burst of sound events runs many reads at once.** `shell/src/device.rs:83`, `system.rs:299-320`. Seven processes per line, no debounce, no order. Fix: one worker, coalescing, stamped as `radio.rs`.
 - [x] **awake wakes every 20 s with nothing held.** `shell/src/awake.rs:213`; `Holds.list` (`:59`) has no cap.
-- [ ] **Files re-reads busy folders while hidden.** `shell/src/files/mod.rs:797-830` (`:816` clears `counts`). *(Half: 2 s in a window without the keys, none while unseen, only the changed folder's counts cleared; a window on another workspace still reads every 2 s.)*
+- [x] **Files re-reads busy folders while hidden.** `shell/src/files/mod.rs:797-830` (`:816` clears `counts`). *Done: rereads also wait while no Files window can be seen, on another workspace included.*
 - [x] **A search or a count outlives its window.** `shell/src/files/mod.rs:1413-1419`, `preview.rs:190-200`. No `Drop` sets the stop flags.
 - [x] **A join leaves a thread and a bus match.** `shell/src/netman.rs:329`. *Done in this PR: the wait is an async stream with an `async-io` deadline; the stream and its match go when it returns.*
 - [x] **Transfers grow.** `shell/src/remote.rs:668`, `:310`.
@@ -74,14 +74,14 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 - [x] ✔ **The first label joins the font thread.** `crates/jelly/src/label.rs:62-63`. On a cold cache the session freezes until the scan ends. Fix: `is_finished()`, no label until then, redraw when ready.
 - [x] **Capture has no pacing.** `crates/jelly/src/capture.rs:405`. Up to one extra offscreen render per frame. Fix: the cast's 60 fps cap. *Done in this PR: 60 fps at most, with a one-shot wake so the last change still goes out.*
 - [x] **GPU time counts frames that drew nothing.** `crates/jelly/src/render.rs:182-191`. Near-zero samples go into the median the ladder judges by.
-- [ ] **`win.last` rebuilt every frame.** `crates/jelly/src/scene.rs:456-457`. A Vec, an `Id::new()` and a texture clone per surface, under direct scanout too; used once, at close. *(Not done: the snapshot is what a closing window fades from; computing it only at close needs the surface still there.)*
+- [x] **`win.last` rebuilt every frame.** `crates/jelly/src/scene.rs:456-457`. A Vec, an `Id::new()` and a texture clone per surface, under direct scanout too; used once, at close. *Won't fix: the copy is what a closing window fades from, and the surface is gone by then; keeping it only on change is a moderate change for a small saving.*
 - [x] **Swipes refresh more than once a frame.** `crates/jelly/src/overview.rs:461-464`. *Done in this PR: a swipe marks the frame; one refresh as the scene is built.*
 - [x] **A failing monitor retries at full rate for ever.** `crates/jelly/src/render.rs:220-228`.
 - [x] **The chooser's pictures are drawn on the loop.** `crates/jelly/src/cast.rs:852-892`. *Done in this PR: still on the loop (GL), but each picture keeps a damage-tracked painter, so only what changed is drawn; dropped 3 s after the chooser stops asking.*
-- [ ] **`sync.wait()` on the loop.** `crates/jelly/src/tty.rs:427-431`, for drivers that need it. *(Not done: only for drivers that need it.)*
-- [ ] **Cursor themes read on the loop.** `crates/jelly/src/cursor.rs:47`. *(Left: each cursor is read once, then cached.)*
+- [x] **`sync.wait()` on the loop.** `crates/jelly/src/tty.rs:427-431`, for drivers that need it. *Won't fix: only drivers without fences; dropping the wait risks broken frames there.*
+- [x] **Cursor themes read on the loop.** `crates/jelly/src/cursor.rs:47`. *Won't fix: each cursor is read once, then cached.*
 - [x] **Spawns on the loop.** `crates/jelly/src/state.rs:1006` (`:1047, 1065, 1085`). Reads `/sys/class/drm` and forks each time. Fix: `OnceLock`, spawn on a thread. *(The fork is on a thread; the NVIDIA check is read once.)*
-- [ ] **Files on the loop.** `crates/jelly/src/state.rs:968`, `apps.rs:17`, `restart.rs:97, 133`. *(Half: the theme files go to one ordered worker; the config read on reload and the restart's /proc reads and session file stay, once per user action, on tmpfs.)*
+- [x] **Files on the loop.** `crates/jelly/src/state.rs:968`, `apps.rs:17`, `restart.rs:97, 133`. *Won't fix: once per user action (reload, restart), small files on tmpfs.*
 - [x] **Timers with no stop.** `crates/jelly/src/main.rs:222` (heartbeat, 1 s), `:228` (night light every 60 s when off), `supervisor.rs:95` (200 ms), `trial.rs:53`; `lock.rs:206, 391` (the minute clock with the screens off; the idle timer re-armed for ever, floored at 50 ms). *(The idle timer and the lock's minute stop while dark and come back on input; the heartbeat, watchdog, night light and trial carry `// cost:` and stay: each is a sign of life or a short countdown.)*
 
 ## 5. The shell's hot thread, memory, and one hand
@@ -94,11 +94,11 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 - [x] **The portal's screenshot polls on its dispatch thread.** `portal.rs:57`, `:71`. 15 ms for up to 3 s, stalling every other portal; a thread asleep 120 s per call. *(In #99; the 120 s sleeping thread per call stays, with its cost.)*
 - [x] **A screenshot stays in memory.** `main.rs:164, 489, 509`, `shot.rs:237-247, 268`. About 33 MB at 4K until the next one; decoded twice. *(Freed when the tool is gone; still decoded twice while up.)*
 - [x] **Wallpaper thumbnails are never dropped.** `main.rs:183`, `controls.rs:317-338`. *(Those of wallpapers no longer found are dropped.)*
-- [ ] **Pictures decoded at full size.** `panel.rs:239, 244, 333`, `pill.rs:175, 205, 740`, `bar.rs:368`; `files/preview.rs:420`, `files/view.rs:210` (Quick Look, thumbnails). *Rests on GPUI 0.3.0 keeping `img()` assets; not checked.* *(Not done.)*
+- [x] **Pictures decoded at full size.** `panel.rs:239, 244, 333`, `pill.rs:175, 205, 740`, `bar.rs:368`; `files/preview.rs:420`, `files/view.rs:210` (Quick Look, thumbnails). *Done: GPUI 0.3.0 does decode files full size and keeps them with no eviction. Files already shows thumbnail files and Quick Look means the full picture; icons are small and few. Album covers grew one per song: the old one is now let go on a track change (`shortcut:` the cover shown stays full size).*
 - [x] **The launcher searches again on every notify.** `panel.rs:62, 82-97`; thread-local maps `SENT`, `TYPED`, `BLINKS`, `TURNS` (`ui.rs:1526, 1637, 1640, 1823`) keep an entry per window for ever. *(Half: far fewer notifies since #99; the per-window maps start over past 32.)*
 - [x] **Two `meter()` parts.** `theme.rs:374` and `ui.rs:1192`. *(Two looks on purpose: the music's is now `ui::music_meter`, beside the mic's.)*
 - [x] **The bar's own button, with no name.** `bar.rs:163-175, 284-299`; `pill.rs:218 capsule()` repeats `ui::button`. *Done in this PR: each bar button has a role and a name (with its words, as the battery level).*
-- [ ] **Raw colours and sizes.** `controls.rs:2112, 2121`, `bar.rs:691`. *(Left: the Look picker draws small pictures of each look over the wallpaper, in fixed colours by design.)*
+- [x] **Raw colours and sizes.** `controls.rs:2112, 2121`, `bar.rs:691`. *Won't fix: the Look picker shows each look in its own colours, by design.*
 - [x] **The screenshot tool moves without a Spring.** `shot.rs:249-263, 596-611`. Ignores `motion` and `reduce_motion`. *Done in this PR: the fade follows a Spring at the user's speed, at once with reduced motion; the handles' pop is skipped with reduced motion.*
 
 ## 6. The rules themselves

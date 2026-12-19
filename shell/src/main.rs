@@ -318,6 +318,7 @@ impl Model {
                 }
                 crate::system::set_windows(&state.windows);
                 self.state = state;
+                files::set_shown(self.seen(files::APP_ID));
                 self.listen();
                 self.keep_video();
                 self.keep_pills(cx);
@@ -380,6 +381,15 @@ impl Model {
                 self.keep_drop(cx);
             }
             News::Track(track) => {
+                // GPUI keeps every picture it decoded, at full size: a cover
+                // that is no longer shown is let go, or each song adds one.
+                // shortcut: the cover shown is kept at full size (up to some
+                // 36 MB for 3000 px); decode it small if that ever shows.
+                let art = |t: &Option<media::Track>| t.as_ref().and_then(|t| t.art.clone());
+                if let Some(old) = art(&self.track).filter(|old| art(&track).as_ref() != Some(old))
+                {
+                    gpui::ImageSource::from(old).remove_asset(cx);
+                }
                 self.track = track;
                 self.listen();
                 self.keep_video();
