@@ -456,7 +456,10 @@ impl ControlView {
             let mic = system.mic_key.clone().unwrap_or_else(|| "@DEFAULT_SOURCE@".into());
             (mic, system.tier != Tier::Off)
         });
-        if want == self.listening {
+        // Also again when one stopped: the filter was not there yet, or
+        // restarted under it.
+        let alive = self.ears.iter_mut().all(|ears| matches!(ears.0.try_wait(), Ok(None)));
+        if want == self.listening && alive {
             return;
         }
         self.ears.clear();

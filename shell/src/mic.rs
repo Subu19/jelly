@@ -127,7 +127,7 @@ fn control_block(node: &str, values: &[(&str, f32)]) -> String {
 }
 
 /// The whole config of the filter process, starting at `tier`; with echo
-/// cancelling before it, against what plays.
+/// cancelling between it and the microphone, against what plays.
 pub fn conf(tier: Tier, echo: bool) -> String {
     let values = controls(tier);
     let block = |node: &str| control_block(node, &values);
@@ -198,6 +198,11 @@ context.modules = [
             nodes = [
                 {nodes}
             ]
+            links = [
+                {links}
+            ]
+            inputs = [ \"hpf:In\" ]
+            outputs = [ \"limit:out\" ]
         }}
         capture.props = {{
             node.name = \"{INPUT}\"
@@ -218,8 +223,34 @@ context.modules = [
   {echo}
 ]
 ",
-        nodes = nodes.join("\n                ")
+        nodes = nodes.join("\n                "),
+        links = links().join("\n                "),
     )
+}
+
+/// Each node's audio ports, in the order of the chain: builtins say
+/// `In`/`Out`, DeepFilterNet `Audio In`/`Audio Out`, LSP `in`/`out`.
+const CHAIN: [(&str, &str, &str); 9] = [
+    ("hpf", "In", "Out"),
+    ("dfn", "Audio In", "Audio Out"),
+    ("gate", "in", "out"),
+    ("mud", "In", "Out"),
+    ("presence", "In", "Out"),
+    ("air", "In", "Out"),
+    ("comp", "in", "out"),
+    ("deess", "in", "out"),
+    ("limit", "in", "out"),
+];
+
+/// Every node to the next: filter-chain links only what it is told to.
+fn links() -> Vec<String> {
+    CHAIN
+        .windows(2)
+        .map(|pair| {
+            let ((from, _, out), (to, input, _)) = (pair[0], pair[1]);
+            format!("{{ output = \"{from}:{out}\" input = \"{to}:{input}\" }}")
+        })
+        .collect()
 }
 
 /// The props `pw-cli set-param … Props` takes for a tier.
@@ -354,7 +385,8 @@ fn apply(tier: Tier, nodes: &[u32]) {
 /// for echo cancelling, or its controls set. Blocks a moment when it
 /// starts, so not for the main thread. Does nothing without the plugins.
 pub fn follow(tier: Tier, echo: bool) {
-    if !ready() {
+    // A test's shell leaves the real sound alone.
+    if !ready() || std::env::var_os("JELLY_TEST").is_some() {
         return;
     }
     let Ok(mut engine) = ENGINE.lock() else { return };
@@ -437,6 +469,15 @@ mod tests {
             assert!(text.contains("node.latency = 512/48000"));
             assert!(text.contains("audio.position = [ MONO ]"));
             assert!(!text.contains("echo-cancel"));
+            for pair in CHAIN.windows(2) {
+                let link = format!(
+                    "output = \"{}:{}\" input = \"{}:{}\"",
+                    pair[0].0, pair[0].2, pair[1].0, pair[1].1
+                );
+                assert!(text.contains(&link), "{link}");
+            }
+            assert!(text.contains("inputs = [ \"hpf:In\" ]"));
+            assert!(text.contains("outputs = [ \"limit:out\" ]"));
             // Every brace closed.
             assert_eq!(text.matches('{').count(), text.matches('}').count());
             assert_eq!(text.matches('[').count(), text.matches(']').count());
