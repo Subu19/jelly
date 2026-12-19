@@ -53,7 +53,7 @@ use smithay::{
         allocator::{
             Allocator, Buffer, Fourcc, Modifier,
             dmabuf::{AsDmabuf, Dmabuf},
-            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            gbm::{GbmAllocator, GbmBufferFlags},
         },
         renderer::{
             element::{AsRenderElements, utils::RescaleRenderElement},
@@ -149,7 +149,7 @@ struct Shared {
     size: (i32, i32),
     fps: u32,
     dma: Vec<(Fourcc, Vec<Modifier>)>,
-    gbm: Option<GbmAllocator<File>>,
+    gbm: Option<GbmAllocator<smithay::backend::drm::DrmDeviceFd>>,
     agreed: Option<Agreed>,
     /// The buffers we made for PipeWire, by the file of their first part.
     slots: HashMap<RawFd, Slot>,
