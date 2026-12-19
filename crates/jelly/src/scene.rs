@@ -35,7 +35,7 @@ use crate::{
     blur,
     label::{Label, Labels},
     paint::{Fitted, FrameLook, Scene, Shaders, Still},
-    pane::{Material, glass, on_output, style},
+    pane::{Material, Skin, glass, on_output, style},
     state::{Jelly, KeyList, area},
 };
 
@@ -207,8 +207,9 @@ fn paint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
 
 impl Jelly {
     /// The look and tone the glass is drawn in.
-    fn skin(&self) -> (Look, Tone) {
-        (self.config.look, self.config.tone)
+    fn skin(&self) -> Skin {
+        let c = &self.config;
+        Skin { look: c.look, tone: c.tone, glass: c.glass, accent: c.accent }
     }
 
     /// Words on glass that follows the tone: the main ones, and the quiet.
@@ -391,7 +392,7 @@ impl Jelly {
         let clip = p.rect(s.rect);
         let radius = s.radius * p.scale as f32;
         let frosted = self.config.look == Look::Liquid;
-        let tone = self.config.tone;
+        let skin = self.skin().liquid();
         // A card behind shows only above the one in front, and a little
         // under it so its round corners stay hidden.
         let shows = s.above.map_or(s.rect, |line| Rect {
@@ -468,7 +469,7 @@ impl Jelly {
                 // drew: they bend the track and what shows through it.
                 if frosted && s.above.is_none() {
                     let (sx, sy) = (by.x as f32, by.y as f32);
-                    let lens = style((Look::Liquid, tone), Material::Control, p.scale as f32);
+                    let lens = style(skin, Material::Control, p.scale as f32);
                     for (id, [x, y, w, h], shown) in lenses.into_iter().flatten() {
                         let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
                         let rect = Rect {
@@ -504,7 +505,7 @@ impl Jelly {
                     let real = frosted && (s.at_rest || sprout);
                     let thick = if card { 0.9 } else { 0.55 };
                     let ids = (&win.backdrop, &win.haze);
-                    body_glass(p, tone, ids, shows, s.radius, body, real, thick);
+                    body_glass(p, skin, ids, shows, s.radius, body, real, thick);
                 }
             } else if let Some(ghost) = ghost.map(|at| &self.ghosts[at]) {
                 for part in &ghost.parts {
@@ -515,7 +516,7 @@ impl Jelly {
                 // Going back into the island, its glass goes all the way.
                 if s.sprout.is_some() {
                     let ids = (&ghost.backdrop, &ghost.haze);
-                    body_glass(p, tone, ids, shows, s.radius, body, frosted, 0.55);
+                    body_glass(p, skin, ids, shows, s.radius, body, frosted, 0.55);
                 }
             }
         }
@@ -667,7 +668,7 @@ impl Jelly {
     fn add_lock(&mut self, p: &mut Painter, output: &Output, id: OutputId) {
         self.visible.retain(|(on, _)| *on != id);
         // Dark whatever the tone: its words sit on the darkened wallpaper.
-        let (look, rung) = ((self.config.look, Tone::Dark), self.rung(id));
+        let (look, rung) = (Skin { tone: Tone::Dark, ..self.skin() }, self.rung(id));
         if self.desktop.current_output() == Some(id)
             && let Some(lock) = &self.lock
         {
@@ -738,7 +739,7 @@ impl Jelly {
 
     /// Opens, moves and closes the panes to match what is going on.
     pub fn place_panes(&mut self) {
-        let jelly = self.config.jelly;
+        let jelly = self.config.wobble();
         let (password, still) = (self.lock_place(), !self.animates());
         if let Some(lock) = &mut self.lock {
             lock.pane.set(password, 28.0, jelly);
@@ -878,7 +879,7 @@ fn alone(
 #[allow(clippy::too_many_arguments)]
 fn body_glass(
     p: &mut Painter,
-    tone: Tone,
+    skin: Skin,
     (backdrop, haze): (&Id, &Id),
     shows: Rect,
     radius: f32,
@@ -887,7 +888,7 @@ fn body_glass(
     thick: f32,
 ) {
     if !real {
-        let fill = match tone {
+        let fill = match skin.tone {
             Tone::Dark => [0.06, 0.065, 0.075, 1.0],
             Tone::Light => [0.93, 0.94, 0.955, 1.0],
         };
@@ -895,7 +896,7 @@ fn body_glass(
         return p.frame(haze, shows, radius, haze_look);
     }
     let shape = on_output(backdrop_shape(shows, radius), p.corner, p.scale as f32);
-    let style = style((Look::Liquid, tone), Material::Window, p.scale as f32);
+    let style = style(skin, Material::Window, p.scale as f32);
     let style = GlassStyle { opacity: alpha, ..style };
     let glass = glass(p.shaders, backdrop.clone(), vec![shape], 0.0, style, Rung::SingleSample);
     p.scene.push(glass.into());

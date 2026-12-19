@@ -35,7 +35,7 @@ use crate::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_LARGE, ICON_SMALL, LABEL,
         PANEL_INSET, S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, pane,
-        quiet, smoke, well,
+        quiet, smoke, sp, tx, well,
     },
     ui, walls,
 };
@@ -743,6 +743,8 @@ impl ControlView {
                 model.tell_apps(told, cx);
             }),
             Act::Flip(label) => self.save(|doc| doc.flip(label), cx),
+            Act::Font(font) => self.save(|doc| doc.set_font(&font), cx),
+            Act::ResetCustomise => self.save(Doc::reset_customise, cx),
             Act::Notice(id) => {
                 self.model.update(cx, |model, cx| {
                     // Still open: the app hears its `default` action.
@@ -804,7 +806,7 @@ impl ControlView {
             }
             Act::Type(kind) => {
                 let now = match (&self.doc, kind) {
-                    (Some(Ok(doc)), Typing::Command(key)) => doc.command(key).to_string(),
+                    (Some(Ok(doc)), Typing::Command(key)) => doc.command(key),
                     _ => String::new(),
                 };
                 self.typing = Some((kind, now));
@@ -1571,7 +1573,7 @@ impl ControlView {
                         let end = div()
                             .flex()
                             .items_center()
-                            .gap(px(S2))
+                            .gap(sp(S2))
                             .w(px(if self.window { 340.0 } else { 150.0 }))
                             .when(!ends[0].is_empty(), |e| e.child(words(ends[0])))
                             .child(slider)
@@ -1581,10 +1583,10 @@ impl ControlView {
                     // The icon mutes what has a mute.
                     None => div()
                         .h(px(52.0))
-                        .px(px(S4))
+                        .px(sp(S4))
                         .flex()
                         .items_center()
-                        .gap(px(S3))
+                        .gap(sp(S3))
                         .child(
                             div()
                                 .id(("mute", at))
@@ -1618,7 +1620,7 @@ impl ControlView {
                     Some(name) => titled(name).end(choice).into_any_element(),
                     None => div()
                         .h(px(52.0))
-                        .px(px(S4))
+                        .px(sp(S4))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1627,7 +1629,7 @@ impl ControlView {
                 }
             }
             Line::Swatches { colors, chosen } => {
-                let mut dots = div().flex().items_center().gap(px(S1));
+                let mut dots = div().flex().items_center().gap(sp(S1));
                 for (i, rgb) in colors.iter().enumerate() {
                     let here = Some(i) == *chosen;
                     dots = dots.child(swatch(("swatch", i), *rgb, here, 28.0).on_click(
@@ -1641,10 +1643,10 @@ impl ControlView {
             }
             Line::Big { text, about } => match text.strip_suffix('%') {
                 Some(number) => ui::card()
-                    .p(px(S5))
-                    .gap(px(S1))
+                    .p(sp(S5))
+                    .gap(sp(S1))
                     .child(ui::big_value(number.to_string(), "%", DISPLAY))
-                    .child(div().text_size(px(LABEL)).text_color(quiet()).child(about.clone()))
+                    .child(div().text_size(tx(LABEL)).text_color(quiet()).child(about.clone()))
                     .into_any_element(),
                 None => ui::hero_row(
                     icons::INFO,
@@ -1657,11 +1659,11 @@ impl ControlView {
             },
             Line::Note(text) => div()
                 .min_h(px(52.0))
-                .px(px(S4))
-                .py(px(S3))
+                .px(sp(S4))
+                .py(sp(S3))
                 .flex()
                 .items_center()
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .text_color(quiet())
                 .child(text.clone())
                 .into_any_element(),
@@ -1672,13 +1674,14 @@ impl ControlView {
             Line::Field(kind, typed) => {
                 let (hint, keys) = match kind {
                     Typing::Layout => ("German, fr, Japanese…", "Enter adds the first · Esc"),
+                    Typing::Command("accent") => ("A colour, like #5aa9f2", "Enter keeps it · Esc"),
                     Typing::Command(_) => ("A command", "Enter keeps it · Esc"),
                     Typing::Zone => ("A city or region", "Enter takes the first · Esc"),
                 };
 
                 div()
                     .h(px(56.0))
-                    .px(px(S4))
+                    .px(sp(S4))
                     .flex()
                     .items_center()
                     .child(typed_field(typed, hint).child(words(keys)))
@@ -1697,17 +1700,17 @@ impl ControlView {
                     .relative()
                     .flex_none()
                     .h(px(36.0))
-                    .px(px(S4))
+                    .px(sp(S4))
                     .flex()
                     .items_center()
-                    .gap(px(S2))
+                    .gap(sp(S2))
                     .rounded_full()
                     .role(Role::Button)
                     .aria_label(update.clone())
                     .child(div().size(px(8.0)).rounded_full().bg(dot))
                     .child(
                         div()
-                            .text_size(px(LABEL))
+                            .text_size(tx(LABEL))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink())
                             .child(update.clone()),
@@ -1722,14 +1725,14 @@ impl ControlView {
                     .flex()
                     .items_end()
                     .justify_between()
-                    .gap(px(S4))
+                    .gap(sp(S4))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
                             .child(
-                                div().text_size(px(LABEL)).text_color(quiet()).child(date.clone()),
+                                div().text_size(tx(LABEL)).text_color(quiet()).child(date.clone()),
                             )
                             .child(ui::page_title(greeting.clone())),
                     )
@@ -1746,7 +1749,7 @@ impl ControlView {
             Tail::Check => icon(icons::CHECK, ICON, theme::accent()).into_any_element(),
             Tail::Text(text) => div()
                 .flex_none()
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .text_color(quiet())
                 .child(text.clone())
                 .into_any_element(),
@@ -1789,7 +1792,7 @@ impl ControlView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(S2))
+                    .gap(sp(S2))
                     .child(self.tail(at, inner, title, cx))
                     .child(button)
                     .into_any_element()
@@ -1808,7 +1811,7 @@ impl ControlView {
     ) -> AnyElement {
         if buttons.iter().all(|(_, _, act)| matches!(act, Act::Screen(_))) {
             let mut row =
-                div().h(px(60.0)).px(px(S4)).flex().items_center().justify_end().gap(px(S2));
+                div().h(px(60.0)).px(sp(S4)).flex().items_center().justify_end().gap(sp(S2));
             // The main one on the right.
             for (part, (_, words, _)) in buttons.iter().enumerate().rev() {
                 let id = ("button", at * 8 + part);
@@ -1822,7 +1825,7 @@ impl ControlView {
             }
             return row.into_any_element();
         }
-        let mut row = div().flex().items_start().justify_between().p(px(S4));
+        let mut row = div().flex().items_start().justify_between().p(sp(S4));
         for (part, (glyph, words, _)) in buttons.iter().enumerate() {
             row = row.child(
                 div()
@@ -1835,7 +1838,7 @@ impl ControlView {
                             .when(focus == Some(part), |b| b.child(ui::ring(20.0)))
                             .on_click(pressing(at, part, cx)),
                     )
-                    .child(div().text_size(px(CAPTION)).text_color(quiet()).child(*words)),
+                    .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(*words)),
             );
         }
         row.into_any_element()
@@ -1850,7 +1853,7 @@ impl ControlView {
         focus: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut grid = div().flex().flex_wrap().gap(px(S3)).p(px(S4));
+        let mut grid = div().flex().flex_wrap().gap(sp(S3)).p(sp(S4));
         let thumbs = self.model.read(cx).thumbs.clone();
         for (i, picture) in pictures.iter().enumerate() {
             let here = Some(i) == chosen;
@@ -1904,14 +1907,14 @@ impl ControlView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(S1))
+                .gap(sp(S1))
                 .cursor_pointer()
                 .role(Role::Button)
                 .aria_label("Add picture")
                 .hover(|b| b.bg(theme::lit()))
                 .active(|b| b.bg(theme::pressed()))
                 .child(icon(icons::PLUS, ICON, ink()))
-                .child(div().text_size(px(LABEL)).text_color(ink()).child("Add picture"))
+                .child(div().text_size(tx(LABEL)).text_color(ink()).child("Add picture"))
                 .when(focus == Some(1), |b| b.child(ui::ring(CARD_RADIUS)))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.stop_at(at, 1, cx);
@@ -1919,9 +1922,9 @@ impl ControlView {
                 })),
         );
         let from = div()
-            .px(px(S4))
-            .pb(px(S3))
-            .text_size(px(CAPTION))
+            .px(sp(S4))
+            .pb(sp(S3))
+            .text_size(tx(CAPTION))
             .text_color(quiet())
             .child("Pictures in ~/Pictures/Wallpapers show here; Add picture takes any other");
         ui::card()
@@ -1982,9 +1985,9 @@ impl ControlView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .child(div().truncate().text_size(px(LABEL)).child(tile.label.clone()))
+                    .child(div().truncate().text_size(tx(LABEL)).child(tile.label.clone()))
                     .child(
-                        div().text_size(px(CAPTION)).text_color(quiet()).child(marks.join(" · ")),
+                        div().text_size(tx(CAPTION)).text_color(quiet()).child(marks.join(" · ")),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1996,7 +1999,7 @@ impl ControlView {
         }
         ui::card()
             .relative()
-            .p(px(S3))
+            .p(sp(S3))
             .child(area)
             .when(focused, |c| c.child(ui::ring(CARD_RADIUS)))
             .into_any_element()
@@ -2005,7 +2008,7 @@ impl ControlView {
     /// The radios' question: what it asks, the field, and its buttons.
     fn question(&self, prompt: &str, field: Field, cx: &mut Context<Self>) -> AnyElement {
         let mut entry = None;
-        let mut buttons = div().flex().items_center().gap(px(S2));
+        let mut buttons = div().flex().items_center().gap(sp(S2));
         let mut main = None;
         match field {
             Field::Text { secret } => {
@@ -2049,16 +2052,16 @@ impl ControlView {
             })))
             .children(main);
         div()
-            .p(px(S4))
+            .p(sp(S4))
             .flex()
             .flex_col()
-            .gap(px(S3))
-            .child(div().text_size(px(BODY)).text_color(ink()).child(prompt.to_string()))
+            .gap(sp(S3))
+            .child(div().text_size(tx(BODY)).text_color(ink()).child(prompt.to_string()))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(S2))
+                    .gap(sp(S2))
                     .children(entry)
                     .when(
                         field != Field::Text { secret: true }
@@ -2082,7 +2085,7 @@ impl ControlView {
             _ => None,
         };
         let thumb = now.and_then(|now| self.model.read(cx).thumbs.get(&now).cloned());
-        let mut row = div().flex().gap(px(S3)).p(px(S3));
+        let mut row = div().flex().gap(sp(S3)).p(sp(S3));
         for (i, (name, about)) in LOOKS.into_iter().enumerate() {
             let here = i == chosen;
             let pill = div().w(px(46.0)).h(px(11.0)).rounded_full();
@@ -2118,8 +2121,8 @@ impl ControlView {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .pt(px(S2))
-                        .gap(px(S3))
+                        .pt(sp(S2))
+                        .gap(sp(S3))
                         .child(pill)
                         .child(window),
                 );
@@ -2139,7 +2142,7 @@ impl ControlView {
                     .child(
                         div()
                             .w_full()
-                            .mb(px(S2))
+                            .mb(sp(S2))
                             .p(px(3.0))
                             .rounded(px(13.0))
                             .border_2()
@@ -2153,12 +2156,12 @@ impl ControlView {
                     )
                     .child(
                         div()
-                            .text_size(px(BODY))
+                            .text_size(tx(BODY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink())
                             .child(name),
                     )
-                    .child(div().text_size(px(CAPTION)).text_color(quiet()).child(about))
+                    .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(about))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.stop_at(at, 0, cx);
                         if i != chosen {
@@ -2183,7 +2186,7 @@ impl ControlView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let accent = theme::accent();
-        let mut row = div().relative().flex().gap(px(S3));
+        let mut row = div().relative().flex().gap(sp(S3));
         for (i, output) in outputs.iter().enumerate() {
             let act = output.act.clone();
             let mark = div()
@@ -2200,7 +2203,7 @@ impl ControlView {
                     .flex_1()
                     .min_w_0()
                     .h(px(108.0))
-                    .p(px(S4))
+                    .p(sp(S4))
                     .justify_between()
                     .cursor_pointer()
                     .role(Role::RadioButton)
@@ -2226,14 +2229,14 @@ impl ControlView {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(BODY))
+                                    .text_size(tx(BODY))
                                     .text_color(ink())
                                     .truncate()
                                     .child(output.name.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(CAPTION))
+                                    .text_size(tx(CAPTION))
                                     .text_color(quiet())
                                     .truncate()
                                     // Kept when empty, so the names line up.
@@ -2322,16 +2325,16 @@ impl ControlView {
                         }
                         view.slide(at, &Slide::Volume, *level, cx);
                     }));
-                let mut playing = div().flex_1().min_w_0().flex().flex_col().gap(px(S3));
+                let mut playing = div().flex_1().min_w_0().flex().flex_col().gap(sp(S3));
                 for (name, loud) in apps {
                     playing = playing.child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(S1))
+                            .gap(sp(S1))
                             .child(
                                 div()
-                                    .text_size(px(LABEL))
+                                    .text_size(tx(LABEL))
                                     .text_color(ink())
                                     .truncate()
                                     .child(name.clone()),
@@ -2364,7 +2367,7 @@ impl ControlView {
                 playing = playing.child(
                     div()
                         .flex()
-                        .gap(px(S2))
+                        .gap(sp(S2))
                         .child(change(
                             "mute",
                             icons::MUTED,
@@ -2386,13 +2389,13 @@ impl ControlView {
                     .size_full()
                     .p(px(18.0))
                     .rounded(px(TILE_RADIUS))
-                    .gap(px(S3))
+                    .gap(sp(S3))
                     .role(Role::Group)
                     .aria_label("Sound")
                     .child(link("Sound", opening(at, page, cx)))
                     .children(tabs)
                     .child(
-                        div().flex_1().flex().items_center().gap(px(S5)).child(dial).child(playing),
+                        div().flex_1().flex().items_center().gap(sp(S5)).child(dial).child(playing),
                     )
                     .when(focused, |c| c.child(ui::ring(TILE_RADIUS)))
                     .into_any_element()
@@ -2412,7 +2415,7 @@ impl ControlView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(S3))
+                            .gap(sp(S3))
                             .child(icon(icons::SUN, ICON_SMALL, quiet()))
                             .child(slider)
                             .child(icon(icons::SUN, ICON_LARGE, ink()))
@@ -2502,27 +2505,27 @@ impl ControlView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(HERO))
+                                    .text_size(tx(HERO))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Appearance"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(LABEL))
+                                    .text_size(tx(LABEL))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::accent_text(theme::accent()))
                                     .child("Change"),
                             ),
                     )
                     .child(
-                        div().flex().items_center().gap(px(S4)).child(preview).child(
+                        div().flex().items_center().gap(sp(S4)).child(preview).child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(S2))
+                                .gap(sp(S2))
                                 .child(
                                     div()
-                                        .text_size(px(BODY))
+                                        .text_size(tx(BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(name.clone()),
                                 )
@@ -2600,7 +2603,7 @@ impl ControlView {
         // Letters typed while the list has the keys search: the caret says so.
         let at = (searching || self.side).then(|| self.query.chars().count());
         let mut side =
-            ui::sidebar().flex_none().child(div().mb(px(S2)).child(ui::search_field_at(
+            ui::sidebar().flex_none().child(div().mb(sp(S2)).child(ui::search_field_at(
                 "find",
                 self.query.clone(),
                 "Search",
@@ -2699,7 +2702,7 @@ impl Sections {
 /// The Overview's tiles as a bento: Wi-Fi, Bluetooth, the battery and Do
 /// not disturb in pairs beside Sound, then Display and Appearance.
 fn bento(tiles: Vec<AnyElement>) -> AnyElement {
-    let gap = px(S4);
+    let gap = sp(S4);
     let Ok([wifi, bluetooth, sound, battery, quiet, display, look]) =
         <[AnyElement; 7]>::try_from(tiles)
     else {
@@ -2745,10 +2748,10 @@ fn heading(title: &str, value: Option<&str>) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_between()
-        .px(px(S1))
+        .px(sp(S1))
         .child(
             div()
-                .text_size(px(HERO))
+                .text_size(tx(HERO))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink())
                 .child(title.to_string()),
@@ -2758,7 +2761,7 @@ fn heading(title: &str, value: Option<&str>) -> impl IntoElement {
 
 /// Quiet words beside something.
 fn words(text: &str) -> gpui::Div {
-    div().flex_none().text_size(px(CAPTION)).text_color(quiet()).child(text.to_string())
+    div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(text.to_string())
 }
 
 /// A tile's name that opens its page: "Sound ›".
@@ -2777,7 +2780,7 @@ fn link(
         .hover(|s| s.opacity(0.75))
         .child(
             div()
-                .text_size(px(HERO))
+                .text_size(tx(HERO))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink())
                 .child(name),
@@ -2821,11 +2824,11 @@ fn typed_field(typed: &str, hint: &str) -> gpui::Div {
         .bg(well())
         .flex()
         .items_center()
-        .gap(px(S2))
+        .gap(sp(S2))
         .child(
             ui::field_words(typed, hint, Some(typed.chars().count()), 18.0)
                 .flex_1()
-                .text_size(px(BODY)),
+                .text_size(tx(BODY)),
         )
         .child(ui::ring(18.0))
 }
@@ -2900,7 +2903,7 @@ fn bars(n: u8, lock: bool) -> impl IntoElement {
     div()
         .flex()
         .items_center()
-        .gap(px(S2))
+        .gap(sp(S2))
         .when(lock, |d| d.child(icon(crate::theme::icons::LOCK, ICON_SMALL, quiet())))
         .child(row)
 }
@@ -2949,7 +2952,7 @@ impl Render for ControlView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::let_go))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::let_go))
             .size_full()
-            .text_size(px(BODY))
+            .text_size(tx(BODY))
             .text_color(ink());
         if self.panel != Panel::Settings {
             // The inner column keeps every part its height; the outer one
@@ -2979,7 +2982,7 @@ impl Render for ControlView {
                         .flex_none()
                         .flex()
                         .flex_col()
-                        .gap(px(S3))
+                        .gap(sp(S3))
                         .child(measure)
                         .children(body),
                 );
@@ -2995,7 +2998,7 @@ impl Render for ControlView {
         };
         // What went wrong last, or what runs, under the title.
         let note = self.note.clone().map(|note| {
-            div().px(px(S1)).text_size(px(LABEL)).text_color(theme::alarm()).child(note)
+            div().px(sp(S1)).text_size(tx(LABEL)).text_color(theme::alarm()).child(note)
         });
         let page = div()
             .id("page")
@@ -3007,9 +3010,9 @@ impl Render for ControlView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(S6))
-                    .px(px(S6))
-                    .pt(px(S5))
+                    .gap(sp(S6))
+                    .px(sp(S6))
+                    .pt(sp(S5))
                     .pb(px(S6 + S4))
                     .children(title.map(ui::page_title))
                     .children(note)
@@ -3017,7 +3020,7 @@ impl Render for ControlView {
             );
         root.relative()
             .flex()
-            .gap(px(S2))
+            .gap(sp(S2))
             .p(px(10.0))
             // Smoke over the glass, as in Files, so words read on any wallpaper.
             .bg(smoke())

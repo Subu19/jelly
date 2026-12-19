@@ -16,7 +16,7 @@ use super::{
     chrome::{Act, Item},
     model::{Line, Mode},
 };
-use crate::theme::{LABEL, S2, S3, lit, pressed, quiet, well};
+use crate::theme::{LABEL, S2, S3, lit, pressed, quiet, sp, tx, well};
 
 /// Its own app id, so the compositor floats it at its size.
 pub const APP_ID: &str = "jelly-files-picker";
@@ -538,19 +538,19 @@ impl FilesView {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(S2))
+                .gap(sp(S2))
                 .px(px(16.0))
                 .rounded_full()
                 .cursor_pointer()
-                .text_size(px(LABEL))
+                .text_size(tx(LABEL))
                 .hover(|b| b.bg(lit()))
                 .active(|b| b.bg(pressed()))
         };
-        let mut bar = div().h(px(52.0)).flex_none().flex().items_center().gap(px(S2)).pb(px(S2));
+        let mut bar = div().h(px(52.0)).flex_none().flex().items_center().gap(sp(S2)).pb(sp(S2));
         if ask.save.is_some() {
             let typing = matches!(self.field, Some(Field::Name));
             bar =
-                bar.child(div().flex_none().text_size(px(LABEL)).text_color(quiet()).child("Name"));
+                bar.child(div().flex_none().text_size(tx(LABEL)).text_color(quiet()).child("Name"));
             bar = bar.child(
                 div()
                     .id("pick-name")

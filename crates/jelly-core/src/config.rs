@@ -250,6 +250,133 @@ fn matches(pattern: &str, text: &str) -> bool {
     rest.len() >= last.len() && rest.ends_with(last)
 }
 
+/// The user's own take on the glass: multiples of Jelly's materials, which
+/// all change together so a lens stays clearer than a panel. 1 is as
+/// designed.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Glass {
+    /// Above 1 clearer, below 1 more frosted.
+    pub clarity: f32,
+    /// How much the edge bends what is behind it.
+    pub bend: f32,
+    /// The bright rim and its colour fringes.
+    pub shine: f32,
+    pub tint: GlassTint,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Glass { clarity: 1.0, bend: 1.0, shine: 1.0, tint: GlassTint::Neutral }
+    }
+}
+
+/// The colour the glass leans to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GlassTint {
+    #[default]
+    Neutral,
+    Accent,
+    Warm,
+}
+
+impl Glass {
+    /// The least and most of each knob: past these words stop reading on the
+    /// glass, or it stops looking like glass.
+    pub const CLARITY: (f32, f32) = (0.5, 2.0);
+    pub const BEND: (f32, f32) = (0.25, 1.5);
+    pub const SHINE: (f32, f32) = (0.0, 1.5);
+
+    pub fn clamped(self) -> Self {
+        let within =
+            |v: f32, (least, most): (f32, f32)| if v.is_nan() { 1.0 } else { v.clamp(least, most) };
+        Glass {
+            clarity: within(self.clarity, Self::CLARITY),
+            bend: within(self.bend, Self::BEND),
+            shine: within(self.shine, Self::SHINE),
+            tint: self.tint,
+        }
+    }
+}
+
+/// How big the words are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    Smaller,
+    #[default]
+    Default,
+    Larger,
+}
+
+impl TextSize {
+    /// As a multiple of the type scale. Narrow, so rows of fixed height
+    /// still hold their words.
+    pub fn scale(self) -> f32 {
+        match self {
+            TextSize::Smaller => 0.92,
+            TextSize::Default => 1.0,
+            TextSize::Larger => 1.1,
+        }
+    }
+}
+
+/// How much room there is between things.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Comfortable,
+}
+
+impl Density {
+    /// As a multiple of the spacing scale.
+    pub fn scale(self) -> f32 {
+        match self {
+            Density::Compact => 0.75,
+            Density::Comfortable => 1.0,
+        }
+    }
+}
+
+/// The user's own take on the shell's design tokens: type, space, font and
+/// motion. The defaults are Jelly as designed.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ui {
+    pub text: TextSize,
+    pub density: Density,
+    /// A font family; empty is Jelly's own (Inter where it is installed).
+    pub font: String,
+    /// How quick everything that moves is: above 1 snappier.
+    pub motion: f32,
+    /// Things fade where they would grow, slide or wobble.
+    pub reduce_motion: bool,
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Ui {
+            text: TextSize::Default,
+            density: Density::Comfortable,
+            font: String::new(),
+            motion: 1.0,
+            reduce_motion: false,
+        }
+    }
+}
+
+impl Ui {
+    pub const MOTION: (f32, f32) = (0.5, 2.0);
+
+    pub fn clamped(self) -> Self {
+        let motion = if self.motion.is_nan() { 1.0 } else { self.motion };
+        Ui { motion: motion.clamp(Self::MOTION.0, Self::MOTION.1), ..self }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub look: Look,
@@ -297,6 +424,8 @@ pub struct Config {
     pub lid: Lid,
     /// The feel of the drops that come out of the island.
     pub goo: crate::goo::GooTuning,
+    pub glass: Glass,
+    pub ui: Ui,
     scale: BTreeMap<String, f64>,
     output: BTreeMap<String, OutputConfig>,
     keys: BTreeMap<Chord, Binding>,
@@ -341,6 +470,8 @@ struct File {
     idle: Idle,
     lid: Lid,
     goo: crate::goo::GooTuning,
+    glass: Glass,
+    ui: Ui,
     /// By the name of the monitor.
     scale: BTreeMap<String, f64>,
     /// By make, model and serial, or make and model, or the name.
@@ -378,6 +509,8 @@ impl Default for File {
             idle: Idle::default(),
             lid: Lid::default(),
             goo: Default::default(),
+            glass: Glass::default(),
+            ui: Ui::default(),
             scale: BTreeMap::new(),
             output: BTreeMap::new(),
             keys: BTreeMap::new(),
@@ -616,10 +749,17 @@ impl Config {
             idle: file.idle,
             lid: file.lid,
             goo: file.goo.clamped(),
+            glass: file.glass.clamped(),
+            ui: file.ui.clamped(),
             scale: file.scale,
             output: file.output,
             keys,
         })
+    }
+
+    /// How much things wobble: `jelly`, and none with reduced motion.
+    pub fn wobble(&self) -> f32 {
+        if self.ui.reduce_motion { 0.0 } else { self.jelly }
     }
 
     /// How much larger everything is on a monitor, by `[scale]` alone.
@@ -966,6 +1106,26 @@ mod tests {
         assert_eq!(config.visualizer, Visualizer::Lively);
         assert_eq!(parse("visualizer = 'calm'").unwrap().visualizer, Visualizer::Calm);
         assert!(parse("visualizer = 'wild'").is_err());
+    }
+
+    #[test]
+    fn glass_and_ui_knobs_default_to_as_designed_and_are_kept_within_reach() {
+        let config = parse("").unwrap();
+        assert_eq!((config.glass, config.ui.clone()), (Glass::default(), Ui::default()));
+        assert_eq!((config.glass.clarity, config.glass.bend, config.ui.motion), (1.0, 1.0, 1.0));
+        let text = "[glass]\nclarity = 9.0\nbend = 0.0\nshine = nan\ntint = 'accent'\n\
+                    [ui]\ntext = 'larger'\ndensity = 'compact'\nmotion = 0.1\nfont = 'Cantarell'\n\
+                    reduce_motion = true\n";
+        let config = parse(text).unwrap();
+        let glass = config.glass;
+        assert_eq!((glass.clarity, glass.bend, glass.shine), (2.0, 0.25, 1.0));
+        assert_eq!(glass.tint, GlassTint::Accent);
+        assert_eq!((config.ui.text, config.ui.density), (TextSize::Larger, Density::Compact));
+        assert_eq!((config.ui.motion, config.ui.font.as_str()), (0.5, "Cantarell"));
+        assert!(config.ui.reduce_motion);
+        assert!(parse("[glass]\ntint = 'pink'\n").is_err());
+        assert!(parse("[ui]\nsparkle = true\n").is_err());
+        assert_eq!((TextSize::Default.scale(), Density::Comfortable.scale()), (1.0, 1.0));
     }
 
     #[test]

@@ -449,7 +449,7 @@ impl Island {
         let here = |(_, kind): &&(Pane, u8)| (*kind < 2 || *kind >= 5) == front;
         // A live lens only where glass bends: elsewhere its tint is solid
         // and would hide the control.
-        let liquid = look.0 == jelly_core::config::Look::Liquid;
+        let liquid = look.look == jelly_core::config::Look::Liquid;
         // ponytail: one element per knob, each copies what is behind it.
         // Fine for the handful a panel has; share one pass if it shows up.
         let tint = |kind: u8| match kind {
@@ -668,7 +668,8 @@ impl Jelly {
     /// master while it is down in the middle of the window's monitor, else
     /// the pill, which stretches after it.
     pub fn sprout(&mut self, id: WindowId) -> Option<(Rect, f32)> {
-        if !self.animates() {
+        // Reduced motion: it fades in where it opens instead.
+        if !self.animates() || self.config.ui.reduce_motion {
             return None;
         }
         let here = self.desktop.placements().into_iter().find(|p| p.window == id);
@@ -711,7 +712,7 @@ impl Jelly {
 
     /// Lets the glass follow the surfaces of the shell.
     pub fn place_islands(&mut self) {
-        let (jelly, still) = (self.config.jelly, !self.animates());
+        let (jelly, still) = (self.config.wobble(), !self.animates());
         let mut islands = std::mem::take(&mut self.islands);
         islands.retain(|id, _| self.screens.iter().any(|screen| screen.id == *id));
         for screen in &self.screens {
@@ -1192,6 +1193,7 @@ impl Jelly {
             lenses: self.config.look == jelly_core::config::Look::Liquid,
             still: self.config.visualizer == jelly_core::config::Visualizer::Off,
             unseen: self.dark || self.lock.is_some(),
+            ui: self.config.ui.clone(),
         };
         if self.told.as_ref() != Some(&state) {
             self.tell(&Event::State(state.clone()));

@@ -1,7 +1,10 @@
 //! The settings app: a list of what is worth changing often, written into
 //! `config.toml` with its comments and everything else kept.
 
-use jelly_core::{config::Config, outputs::OutputConfig};
+use jelly_core::{
+    config::{Config, Glass, Ui},
+    outputs::OutputConfig,
+};
 use toml_edit::{DocumentMut, Item, Value};
 
 /// How a setting changes.
@@ -44,6 +47,12 @@ const CAPS: &[&str] = &["caps", "ctrl-esc", "ctrl", "esc"];
 const ACCELERATIONS: &[&str] = &["adaptive", "flat"];
 /// What closing the lid does, as `lid` takes it.
 pub const LIDS: &[&str] = &["suspend", "lock", "off", "nothing"];
+const GLASS_TINTS: &[&str] = &["neutral", "accent", "warm"];
+const TEXT_SIZES: &[&str] = &["smaller", "default", "larger"];
+const DENSITIES: &[&str] = &["compact", "comfortable"];
+/// The tables the Customise settings write, taken away whole to reset.
+const CUSTOMISE: &[&str] = &["glass", "ui"];
+
 /// Jelly's palette, `theme::PALETTE`, amber first.
 const ACCENTS: &[&str] =
     &["#f2a65a", "#ef6f8a", "#a98bf0", "#5aa9f2", "#52c7b0", "#7cc46a", "#e3bd4e", "#8b96a3"];
@@ -123,6 +132,59 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Gap between windows",
                 kind: number(0.0, 32.0, 2.0, true, " px"),
                 get: |c| Current::Number(f64::from(c.gap)),
+            },
+        ],
+    ),
+    (
+        "Customise",
+        &[
+            Setting {
+                path: &["glass", "clarity"],
+                label: "Clarity",
+                kind: number(Glass::CLARITY.0 as f64, Glass::CLARITY.1 as f64, 0.1, false, ""),
+                get: |c| Current::Number(f64::from(c.glass.clarity)),
+            },
+            Setting {
+                path: &["glass", "bend"],
+                label: "Bend",
+                kind: number(Glass::BEND.0 as f64, Glass::BEND.1 as f64, 0.05, false, ""),
+                get: |c| Current::Number(f64::from(c.glass.bend)),
+            },
+            Setting {
+                path: &["glass", "shine"],
+                label: "Shine",
+                kind: number(Glass::SHINE.0 as f64, Glass::SHINE.1 as f64, 0.1, false, ""),
+                get: |c| Current::Number(f64::from(c.glass.shine)),
+            },
+            Setting {
+                path: &["glass", "tint"],
+                label: "Glass tint",
+                kind: Kind::Choice(GLASS_TINTS),
+                get: |c| Current::Text(format!("{:?}", c.glass.tint).to_lowercase()),
+            },
+            Setting {
+                path: &["ui", "text"],
+                label: "Text size",
+                kind: Kind::Choice(TEXT_SIZES),
+                get: |c| Current::Text(format!("{:?}", c.ui.text).to_lowercase()),
+            },
+            Setting {
+                path: &["ui", "density"],
+                label: "Density",
+                kind: Kind::Choice(DENSITIES),
+                get: |c| Current::Text(format!("{:?}", c.ui.density).to_lowercase()),
+            },
+            Setting {
+                path: &["ui", "motion"],
+                label: "Motion",
+                kind: number(Ui::MOTION.0 as f64, Ui::MOTION.1 as f64, 0.1, false, ""),
+                get: |c| Current::Number(f64::from(c.ui.motion)),
+            },
+            Setting {
+                path: &["ui", "reduce_motion"],
+                label: "Reduce motion",
+                kind: Kind::Toggle,
+                get: |c| Current::Bool(c.ui.reduce_motion),
             },
         ],
     ),
@@ -265,6 +327,13 @@ fn set(doc: &mut DocumentMut, path: &[&str], value: Value) {
         None => {
             table.insert(last, Item::Value(value));
         }
+    }
+}
+
+/// Takes a table away once nothing is left in it.
+fn drop_empty(doc: &mut DocumentMut, table: &str) {
+    if doc.get(table).and_then(Item::as_table_like).is_some_and(|t| t.is_empty()) {
+        doc.remove(table);
     }
 }
 
@@ -513,19 +582,53 @@ impl Doc {
         self.put(&["keyboard", "options"], Value::from(options.join(",")))
     }
 
-    /// The command of the terminal or the launcher.
-    pub fn command(&self, key: &str) -> &str {
+    /// The command of the terminal or the launcher, or the accent as a
+    /// colour like `#f2a65a`.
+    pub fn command(&self, key: &str) -> String {
         match key {
-            "terminal" => &self.config.terminal,
-            _ => &self.config.launcher,
+            "terminal" => self.config.terminal.clone(),
+            "accent" => {
+                let [r, g, b] = self.config.accent;
+                format!("#{r:02x}{g:02x}{b:02x}")
+            }
+            _ => self.config.launcher.clone(),
         }
     }
 
     pub fn set_command(&mut self, key: &str, command: &str) -> Result<(), String> {
         match command.trim() {
             "" => Err(format!("the {key} needs a command")),
+            hex if key == "accent" && !hex.starts_with('#') => {
+                self.put(&[key], Value::from(format!("#{hex}")))
+            }
             command => self.put(&[key], Value::from(command)),
         }
+    }
+
+    /// The user's font; empty is Jelly's own.
+    pub fn font(&self) -> &str {
+        &self.config.ui.font
+    }
+
+    pub fn set_font(&mut self, font: &str) -> Result<(), String> {
+        match font {
+            "" => self.edit(|doc| {
+                unset(doc, &["ui", "font"]);
+                drop_empty(doc, "ui");
+            }),
+            font => self.put(&["ui", "font"], Value::from(font)),
+        }
+    }
+
+    /// Back to Jelly's own glass, type, space, font and motion: their
+    /// tables go whole, so an older Jelly reads the file again.
+    pub fn reset_customise(&mut self) -> Result<(), String> {
+        self.edit(|doc| CUSTOMISE.iter().for_each(|table| drop(doc.remove(table))))
+    }
+
+    /// The accent is one of Jelly's palette.
+    pub fn accent_is_own(&self) -> bool {
+        ACCENTS.contains(&self.command("accent").as_str())
     }
 
     /// Every key and what it does, as the config says it: `spawn foot`.
@@ -670,6 +773,45 @@ mod tests {
         assert_eq!(doc.choice("When the lid closes"), 0);
         doc.set_choice("When the lid closes", 2).unwrap();
         assert!(doc.text().contains("lid = \"off\""), "{}", doc.text());
+    }
+
+    #[test]
+    fn customise_writes_only_what_changed_and_resets_whole() {
+        let mut doc = Doc::parse("# mine\ngap = 4\n").unwrap();
+        assert_eq!(doc.shown_by("Clarity"), "1");
+        assert_eq!(doc.choice("Glass tint"), 0);
+        assert_eq!(doc.choice("Text size"), 1, "default");
+        assert_eq!(doc.choice("Density"), 1, "comfortable");
+        assert!(!doc.on("Reduce motion"));
+        assert_eq!(doc.text(), "# mine\ngap = 4\n", "nothing written until changed");
+        doc.set_level("Clarity", 1.0).unwrap();
+        doc.set_choice("Glass tint", 1).unwrap();
+        doc.set_choice("Text size", 2).unwrap();
+        doc.flip("Reduce motion").unwrap();
+        doc.set_font("Cantarell").unwrap();
+        let text = doc.text();
+        assert!(text.contains("[glass]\nclarity = 2.0\ntint = \"accent\""), "{text}");
+        assert!(text.contains("text = \"larger\""), "{text}");
+        assert!(text.contains("reduce_motion = true"), "{text}");
+        assert_eq!(doc.font(), "Cantarell");
+        let again = Doc::parse(&text).unwrap();
+        assert_eq!((again.shown_by("Clarity"), again.choice("Text size")), ("2".into(), 2));
+        doc.reset_customise().unwrap();
+        assert_eq!(doc.text(), "# mine\ngap = 4\n");
+        doc.set_font("Cantarell").unwrap();
+        doc.set_font("").unwrap();
+        assert_eq!(doc.text(), "# mine\ngap = 4\n", "no empty [ui] left for an older Jelly");
+    }
+
+    #[test]
+    fn a_custom_accent_is_typed_as_a_colour() {
+        let mut doc = Doc::parse("").unwrap();
+        assert!(doc.accent_is_own());
+        doc.set_command("accent", "12ab9f").unwrap();
+        assert_eq!(doc.command("accent"), "#12ab9f");
+        assert!(!doc.accent_is_own());
+        assert!(doc.set_command("accent", "#nothex").is_err());
+        assert_eq!(doc.command("accent"), "#12ab9f", "a wrong colour keeps the one there");
     }
 
     #[test]

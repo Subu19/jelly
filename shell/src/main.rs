@@ -296,7 +296,10 @@ impl Model {
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::State(state) => {
-                if theme::set_tone(state.tone, state.accent) | crate::ui::set_lenses(state.lenses) {
+                if theme::set_tone(state.tone, state.accent)
+                    | crate::ui::set_lenses(state.lenses)
+                    | theme::set_ui(&state.ui)
+                {
                     cx.refresh_windows();
                 }
                 self.state = state;

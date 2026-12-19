@@ -25,6 +25,15 @@ The bevel fits each piece: a small drop gets a smaller curve than the launcher i
 Controls are drawn by the shell at rest; while one is touched or moves (bead dragged, knob sliding, pill moving) it becomes a real Control lens for those frames (`ui::lenses`, `Request::Lenses` for windows, knob kind 6 for panels), then hands back to the drawn look. Only when the compositor says it draws them (`State::lenses`, Liquid only).
 Inside a shell window, sidebars and toolbars imitate the Panel rim (lit on top, faint on the sides) in the shell's own drawing.
 
+The user can tune the glass in Settings › Appearance › Customise (Liquid only; `[glass]` in the config). The knobs never change one material alone: each is a multiple applied to every material in `pane::style`, so a Lens stays clearer than a Panel and a Panel than a Window, whatever the setting. At their defaults (1.0, neutral) every material is exactly as in the table.
+
+| Knob | Range | What it scales |
+|---|---|---|
+| `clarity` | 0.5 (frosted) – 2.0 (clear) | blur: ÷ clarity on the frosted side; on the clear side down to 60% of a material's frost in dark, 75% in light, at the end of the slider, so words keep their contrast. Tint strength a little with it |
+| `bend` | 0.25 (flat, still glass) – 1.5 (strong) | refraction and bevel width |
+| `shine` | 0 – 1.5 | rim light, dispersion and the prism rim |
+| `tint` | neutral, accent, warm | moves the tint's colour 25% toward the accent or a warm white; its strength stays |
+
 Rules:
 - No glass on glass. What sits on glass uses a fill (`rgba(255,255,255,.07)`), not more glass.
 - Group with layout and cards, not borders. A card has a fill and no border; rows inside it are split by a 1 px rule at 6% white.
@@ -51,6 +60,7 @@ Rules:
 
 - Every motion can be interrupted and reversed from where it is.
 - Reduce motion: shapes snap into place, content still fades.
+- The user's motion (Settings › Appearance › Customise, `[ui] motion` 0.5 calm – 2 snappy) divides every spring's response, in the compositor and the shell alike (`spring::set_motion`). `reduce_motion = true` makes every `SpringRect` jump while fades still play, takes the wobble away, and opens and closes windows in place instead of out of the island.
 - No bounce on content, no elastic easing on anything but the glass.
 
 ## 4. Layout
@@ -82,6 +92,7 @@ Inter (the system sans) throughout.
 | Explanation, caption | 12 | regular | quiet `#9aa6a8` |
 
 - Numbers that change (time, percent, timers) are tabular.
+- Sizes go through `theme::tx(BODY)`, never `px(BODY)`: the user's text size (`[ui] text`: smaller 0.92, default 1, larger 1.1) scales the whole scale together, rounded to whole pixels. The font is Inter, or the user's `[ui] font` when it is installed.
 - An explanation is one line; if it needs two, the row is doing too much.
 - Sentence case everywhere. No ALL CAPS labels.
 
@@ -114,6 +125,8 @@ Inter (the system sans) throughout.
 - The lock screen stays dark in both: its clock sits on the darkened wallpaper.
 - In the shell, colours are functions in `theme.rs` (`ink()`, `quiet()`, `well()`, `card_fill()`…) that read the tone when called. Call them while drawing; never keep what they return.
 - Words on the accent or on a white knob or pill are always dark (`theme::on_accent()`).
+
+**The tokens are user-scalable, never per screen.** Settings › Appearance › Customise holds the glass knobs (§1), text size, font, density, motion and reduce motion, and one "Reset appearance" row. Each scales a token family (type, `S1`–`S6` through `theme::sp`, springs, materials) so every screen changes the same way. Defaults are Jelly as designed; `[glass]` and `[ui]` are written only once changed, and Reset takes them away whole. The island's pill and bar keep their size: the compositor shares their geometry.
 
 ## 11. Components
 

@@ -25,7 +25,7 @@ use jelly_core::spring::{Spring, Tuning};
 use crate::theme::{
     self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_SMALL, LABEL, ROW_HIGHLIGHT_RADIUS,
     S1, S2, S3, S4, SIDEBAR_RADIUS, TILE_RADIUS, TITLE, Tone, icon, icons, ink, lit, pressed,
-    quiet, rule, tabular, well,
+    quiet, rule, sp, tabular, tx, well,
 };
 
 type Handler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
@@ -105,7 +105,7 @@ pub fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
     let mut card = card();
     for (at, row) in rows.into_iter().enumerate() {
         if at > 0 {
-            card = card.child(div().mx(px(S4)).h(px(1.0)).bg(rule()));
+            card = card.child(div().mx(sp(S4)).h(px(1.0)).bg(rule()));
         }
         card = card.child(row);
     }
@@ -115,10 +115,10 @@ pub fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
 /// Use for: a part of a page: a small heading, then (as its child) one
 /// card. `section("Output").child(list([...]))`.
 pub fn section(title: impl Into<SharedString>) -> Div {
-    div().flex().flex_col().gap(px(S2)).child(
+    div().flex().flex_col().gap(sp(S2)).child(
         div()
-            .px(px(S1))
-            .text_size(px(LABEL))
+            .px(sp(S1))
+            .text_size(tx(LABEL))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink().opacity(0.8))
             .child(title.into()),
@@ -127,7 +127,7 @@ pub fn section(title: impl Into<SharedString>) -> Div {
 
 /// Use for: a page's title, at the top left of a Settings-style window.
 pub fn page_title(title: impl Into<SharedString>) -> Div {
-    div().text_size(px(TITLE)).font_weight(FontWeight::BOLD).text_color(ink()).child(title.into())
+    div().text_size(tx(TITLE)).font_weight(FontWeight::BOLD).text_color(ink()).child(title.into())
 }
 
 /// Use for: the left column of a Settings-style window, holding a
@@ -182,6 +182,7 @@ pub fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
 /// [`DISPLAY`] (38) in tiles, [`theme::HUGE`] (64) in a dial. Tabular, so
 /// it does not shake as it counts.
 pub fn big_value(text: impl Into<SharedString>, unit: impl Into<SharedString>, size: f32) -> Div {
+    let size = theme::text_size(size);
     div()
         .flex()
         .items_baseline()
@@ -277,18 +278,18 @@ impl RenderOnce for Row {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(div().text_size(px(BODY)).text_color(ink()).truncate().child(self.title.clone()))
+            .child(div().text_size(tx(BODY)).text_color(ink()).truncate().child(self.title.clone()))
             .children(self.explain.map(|text| {
-                div().text_size(px(CAPTION)).text_color(quiet()).truncate().child(text)
+                div().text_size(tx(CAPTION)).text_color(quiet()).truncate().child(text)
             }));
         div()
             .id(self.id)
             .relative()
             .flex()
             .items_center()
-            .gap(px(S3))
+            .gap(sp(S3))
             .h(px(if self.tall { 64.0 } else { 52.0 }))
-            .px(px(S4))
+            .px(sp(S4))
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .role(if self.click.is_some() { Role::Button } else { Role::ListItem })
             .aria_label(self.title)
@@ -320,7 +321,7 @@ pub fn hero_row(
             .flex()
             .items_center()
             .gap(px(S3 + 2.0))
-            .p(px(S4))
+            .p(sp(S4))
             .child(icon_tile(glyph, colour, 44.0))
             .child(
                 div()
@@ -331,7 +332,7 @@ pub fn hero_row(
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(HERO))
+                            .text_size(tx(HERO))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink())
                             .truncate()
@@ -339,7 +340,7 @@ pub fn hero_row(
                     )
                     .child(
                         div()
-                            .text_size(px(LABEL))
+                            .text_size(tx(LABEL))
                             .text_color(quiet())
                             .truncate()
                             .child(state.into()),
@@ -423,14 +424,14 @@ impl RenderOnce for Tile {
                 .children(self.value.map(|(text, unit)| big_value(text, unit, DISPLAY)))
                 .children(self.title.map(|text| {
                     div()
-                        .text_size(px(HERO + 1.0))
+                        .text_size(px(theme::text_size(HERO) + 1.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ink())
                         .truncate()
                         .child(text)
                 }))
                 .children(self.caption.map(|text| {
-                    div().text_size(px(LABEL)).text_color(quiet()).truncate().child(text)
+                    div().text_size(tx(LABEL)).text_color(quiet()).truncate().child(text)
                 }));
         solid(div().id(self.id))
             .relative()
@@ -449,7 +450,7 @@ impl RenderOnce for Tile {
                     .justify_between()
                     .child(icon_tile(self.glyph, self.colour, 36.0))
                     .children(self.corner.map(|corner| {
-                        div().text_size(px(LABEL)).text_color(quiet()).child(corner)
+                        div().text_size(tx(LABEL)).text_color(quiet()).child(corner)
                     })),
             )
             .child(bottom)
@@ -479,6 +480,10 @@ fn follow(
     let now = Instant::now();
     // A long pause between frames is not motion.
     let dt = now.duration_since(last).as_secs_f32() / slow();
+    // Reduced motion: it is there at once.
+    if jelly_core::spring::reduced() {
+        spring = Spring::new(target);
+    }
     if spring.step(target, tuning, dt.min(1.0 / 30.0)) {
         window.request_animation_frame();
     }
@@ -946,7 +951,7 @@ impl RenderOnce for Choice {
             let words = if here { mix(on_white(), ink(), g) } else { ink().opacity(0.6) };
             let (content, name) = match item {
                 Item::Words(text) => (
-                    div().text_size(px(LABEL)).font_weight(FontWeight::MEDIUM).child(text.clone()),
+                    div().text_size(tx(LABEL)).font_weight(FontWeight::MEDIUM).child(text.clone()),
                     text,
                 ),
                 Item::Icon(glyph, name) => (div().child(icon(glyph, ICON_LARGE_TAB, words)), name),
@@ -1031,7 +1036,7 @@ fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_size(px(BODY))
+        .text_size(tx(BODY))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .role(Role::Button)
@@ -1177,7 +1182,7 @@ impl RenderOnce for Dial {
                 .items_center()
                 .justify_center()
                 .child(big_value(percent, "%", (size * 0.29).round()))
-                .child(div().text_size(px(LABEL)).text_color(quiet()).child(self.caption)),
+                .child(div().text_size(tx(LABEL)).text_color(quiet()).child(self.caption)),
         )
     }
 }
@@ -1227,7 +1232,7 @@ pub fn search_field_at(
         .relative()
         .flex()
         .items_center()
-        .gap(px(S2))
+        .gap(sp(S2))
         .h(px(36.0))
         .px(px(S3 + 2.0))
         .rounded_full()
@@ -1241,7 +1246,7 @@ pub fn search_field_at(
         .aria_label(placeholder.clone())
         .cursor_text()
         .child(icon(icons::FIND, ICON_SMALL, quiet()))
-        .child(field_words(&text, &placeholder, at, 18.0).flex_1().text_size(px(BODY)))
+        .child(field_words(&text, &placeholder, at, 18.0).flex_1().text_size(tx(BODY)))
         .when(ring, |el| el.child(self::ring(18.0)))
 }
 
@@ -1271,7 +1276,7 @@ pub fn sidebar_item(
         .child(icon_tile(glyph, colour, 26.0))
         .child(
             div()
-                .text_size(px(BODY))
+                .text_size(tx(BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
                 .truncate()
@@ -1303,9 +1308,9 @@ pub fn pick_row(
         .min_w_0()
         .flex()
         .flex_col()
-        .child(div().truncate().text_size(px(BODY)).text_color(ink()).child(title.clone()))
+        .child(div().truncate().text_size(tx(BODY)).text_color(ink()).child(title.clone()))
         .when(!explain.is_empty(), |words| {
-            words.child(div().truncate().text_size(px(CAPTION)).text_color(quiet()).child(explain))
+            words.child(div().truncate().text_size(tx(CAPTION)).text_color(quiet()).child(explain))
         });
     let el = div()
         .id(id.into())
@@ -1314,7 +1319,7 @@ pub fn pick_row(
         .h(px(PICK_ROW))
         .flex()
         .items_center()
-        .gap(px(S3))
+        .gap(sp(S3))
         .px(px(10.0))
         .rounded(px(ROW_HIGHLIGHT_RADIUS))
         .cursor_pointer()
@@ -1349,12 +1354,12 @@ pub fn chip(text: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .h(px(22.0))
-        .px(px(S2))
+        .px(sp(S2))
         .flex()
         .items_center()
         .rounded_full()
         .bg(well())
-        .text_size(px(CAPTION))
+        .text_size(tx(CAPTION))
         .font_features(tabular())
         .text_color(quiet())
         .child(text.into())
@@ -1378,9 +1383,9 @@ pub fn typing_field(
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(S3))
+        .gap(sp(S3))
         .h(px(44.0))
-        .px(px(S4))
+        .px(sp(S4))
         .rounded_full()
         .bg(fill)
         // In the light a white field needs its edge, or it melts into the glass.
@@ -1389,7 +1394,7 @@ pub fn typing_field(
                 BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.1)).blur_radius(px(6.0)),
             ])
         })
-        .text_size(px(theme::HEADLINE))
+        .text_size(theme::tx(theme::HEADLINE))
         .aria_label(placeholder)
         .cursor_text()
         .when_some(glyph, |el, glyph| el.child(icon(glyph, ICON, quiet())))
@@ -1403,16 +1408,16 @@ pub fn dialog_head(title: impl Into<SharedString>, explain: impl Into<SharedStri
     div()
         .flex()
         .flex_col()
-        .gap(px(S1))
+        .gap(sp(S1))
         .child(
             div()
-                .text_size(px(HERO))
+                .text_size(tx(HERO))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ink())
                 .child(title.into()),
         )
         .when(!explain.is_empty(), |head| {
-            head.child(div().text_size(px(LABEL)).text_color(quiet()).child(explain))
+            head.child(div().text_size(tx(LABEL)).text_color(quiet()).child(explain))
         })
 }
 

@@ -3,6 +3,8 @@
 //!
 //! Derived from rust-glass (see NOTICE).
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
 use crate::geom::Rect;
 
 /// How a spring moves. `response` is the period of the undamped spring in
@@ -24,6 +26,31 @@ impl Tuning {
         let calm = 1.0 - jelly.clamp(0.0, 1.0);
         Tuning { damping: self.damping + (1.0 - self.damping) * calm, ..self }
     }
+}
+
+/// The user's motion: how much quicker every spring is than designed, as
+/// `f32` bits, and whether places jump while only fades play. One for the
+/// whole program, so the compositor and the shell each set it from the
+/// config and every spring follows.
+static SPEED: AtomicU32 = AtomicU32::new(0x3f80_0000);
+static REDUCED: AtomicBool = AtomicBool::new(false);
+
+/// Sets the user's motion: `speed` 1 is as designed, `reduce` makes shapes
+/// jump to where they go (see [`SpringRect::step`]).
+pub fn set_motion(speed: f32, reduce: bool) {
+    let speed = if speed.is_finite() { speed.clamp(0.25, 4.0) } else { 1.0 };
+    SPEED.store(speed.to_bits(), Ordering::Relaxed);
+    REDUCED.store(reduce, Ordering::Relaxed);
+}
+
+/// Places and sizes jump instead of moving; fades still play.
+pub fn reduced() -> bool {
+    REDUCED.load(Ordering::Relaxed)
+}
+
+/// The period of a spring tuned to `response` at the user's `speed`.
+fn quicker(response: f32, speed: f32) -> f32 {
+    response / speed
 }
 
 /// A value that follows its target like a damped spring.
@@ -57,7 +84,8 @@ impl Spring {
             *self = Self::new(target);
             return false;
         }
-        let w = std::f32::consts::TAU / tuning.response.max(0.01);
+        let speed = f32::from_bits(SPEED.load(Ordering::Relaxed));
+        let w = std::f32::consts::TAU / quicker(tuning.response, speed).max(0.01);
         let z = if tuning.damping.is_nan() { 1.0 } else { tuning.damping.clamp(0.05, 1.0) };
         let x0 = self.value - target;
         let v0 = self.velocity;
@@ -99,6 +127,10 @@ impl SpringRect {
     }
 
     pub fn step(&mut self, target: Rect, center: Tuning, size: Tuning, dt: f32) -> bool {
+        if reduced() {
+            *self = Self::new(target);
+            return false;
+        }
         let [cx, cy] = target.center();
         // `|`, not `||`: every spring has to take its step.
         self.center[0].step(cx, center, dt)
@@ -138,6 +170,13 @@ impl SpringRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_users_motion_scales_the_period_and_one_is_as_designed() {
+        assert_eq!(quicker(0.38, 1.0), 0.38);
+        assert_eq!(quicker(0.4, 2.0), 0.2, "snappy is twice as quick");
+        assert_eq!(quicker(0.4, 0.5), 0.8, "calm takes twice as long");
+    }
 
     const ALL: [Tuning; 4] = [Tuning::SNAP, Tuning::SMOOTH, Tuning::PRESS, Tuning::BOUNCY];
 

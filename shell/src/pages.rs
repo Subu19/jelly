@@ -70,6 +70,10 @@ pub enum Act {
     CopyInfo,
     /// Something about the monitor chosen on the Displays page.
     Screen(Do),
+    /// The font of the shell, by family; empty is Jelly's own.
+    Font(String),
+    /// Jelly's own glass, type, space, font and motion again.
+    ResetCustomise,
 }
 
 /// What a press does to the monitors.
@@ -871,6 +875,41 @@ fn label_line(label: &str) -> Line {
     Line::Label(label.into())
 }
 
+/// The user's own glass, type, space, font and motion: Jelly's design
+/// tokens scaled, never one screen changed alone.
+fn customise(doc: &Doc) -> Vec<Line> {
+    let mut lines = vec![label_line("Customise")];
+    // Only Liquid glass bends and frosts; Solid and Minimal have none.
+    if doc.choice("Look") == 0 {
+        let words = "Glass clarity · Every glass, from frosted to clear";
+        lines.extend(slider(doc, "Clarity", words, ["Frosted", "Clear"]));
+        let words = "Glass bend · How much its edge bends what is behind";
+        lines.extend(slider(doc, "Bend", words, ["Flat", "Strong"]));
+        lines.extend(slider(doc, "Shine", "Glass shine · Its bright rim", ["None", "Bright"]));
+        let words = "Glass tint · Leans a little to a colour";
+        lines.extend(choose(doc, "Glass tint", words, &["Neutral", "Accent", "Warm"]));
+    }
+    let words = "Text size · Every word, in the same steps";
+    lines.extend(choose(doc, "Text size", words, &["Smaller", "Default", "Larger"]));
+    let words = "Density · The room between things";
+    lines.extend(choose(doc, "Density", words, &["Compact", "Comfortable"]));
+    lines.push(label_line("Font"));
+    let own = doc.font();
+    let fonts = std::iter::once(("Jelly's own", ""))
+        .chain(crate::theme::fonts().iter().map(|font| (font.as_str(), font.as_str())));
+    for (name, font) in fonts {
+        let tail = if font == own { Tail::Check } else { Tail::None };
+        lines.push(row(name, "", tail, Some(Act::Font(font.to_string()))));
+    }
+    lines.extend(slider(doc, "Motion", "Motion · How quick things move", ["Calm", "Snappy"]));
+    let about = "Things fade where they would grow, slide or wobble";
+    lines.push(switch(doc, "Reduce motion", "Reduce motion", about));
+    lines.push(Line::Sep);
+    let about = "Jelly's own glass, text, room, font and motion";
+    lines.push(row("Reset appearance", about, Tail::None, Some(Act::ResetCustomise)));
+    lines
+}
+
 /// What Caps Lock does, as people say it.
 const CAPS_CHOICES: &[&str] = &["Caps Lock", "Ctrl & Esc", "Ctrl", "Esc"];
 
@@ -910,8 +949,11 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(label_line("Accent colour · Buttons, switches and the chosen row"));
             lines.push(Line::Swatches {
                 colors: doc.colors("Accent"),
-                chosen: Some(doc.choice("Accent")),
+                // A colour of the user's own is none of these.
+                chosen: doc.accent_is_own().then(|| doc.choice("Accent")),
             });
+            let (hex, act) = (doc.command("accent"), Some(Act::Type(Typing::Command("accent"))));
+            lines.push(row("Own colour…", "Any colour, like #5aa9f2", Tail::Text(hex), act));
             lines.extend(slider(
                 doc,
                 "Jelly",
@@ -931,6 +973,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(switch(doc, "The master in the middle", "Island in the middle", about));
             let about = "Pointing at the top left corner opens the overview";
             lines.push(switch(doc, "Hot corner", "Hot corner", about));
+            lines.extend(customise(doc));
         }
         "Wi-Fi" => lines = own(wifi(world.radios)),
         "Bluetooth" => lines = own(bluetooth(world.radios)),

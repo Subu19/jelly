@@ -735,6 +735,8 @@ impl Stage {
         actor.sprout = into.filter(|_| actor.home != Home::Deck && actor.role != Role::Fullscreen);
         actor.target = match actor.sprout {
             Some((into, _)) => into,
+            // With reduced motion it fades where it is.
+            None if crate::spring::reduced() => actor.rect.rect(),
             None => scaled(actor.rect.rect(), SMALL),
         };
         true
