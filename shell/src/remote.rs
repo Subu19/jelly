@@ -4,12 +4,17 @@
 //! control this computer. Either way the user is asked first, once per app
 //! while the shell runs, and the input goes by libei straight between the
 //! app and the compositor. The pill shows a chip meanwhile, which stops it.
+//!
+//! Sessions that ask for it share the clipboard too, through the clipboard
+//! portal, so copying on one computer pastes on the other.
 
 use std::{
     collections::{HashMap, HashSet},
+    io::{Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use futures::channel::oneshot;
@@ -20,10 +25,16 @@ use zbus::{
     zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value},
 };
 
-use crate::link::{News, Requests, Teller};
+use crate::{
+    copies::{self, Copy, Keeper},
+    link::{News, Requests, Teller},
+};
 
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAPTURE: &str = "org.freedesktop.impl.portal.InputCapture";
+const CLIPBOARD: &str = "org.freedesktop.impl.portal.Clipboard";
+/// A clipboard transfer that takes longer has hung.
+const TRANSFER: Duration = Duration::from_secs(5);
 const DONE: u32 = 0;
 const CANCELLED: u32 = 1;
 const FAILED: u32 = 2;
@@ -52,6 +63,8 @@ struct Session {
     zone_set: u32,
     barriers: Vec<Barrier>,
     enabled: bool,
+    /// Asked to share the clipboard; it does once started.
+    clipboard: bool,
 }
 
 #[derive(Default)]
@@ -63,6 +76,9 @@ struct Inner {
     /// The capture that is on now, and the number of its last activation.
     capturing: Option<String>,
     activation: u32,
+    /// Clipboard transfers asked of apps: by serial, the session and kind.
+    serial: u32,
+    transfers: HashMap<u32, (String, String)>,
 }
 
 /// Every session of both portals. Shared with the pill, whose chip stops
@@ -73,6 +89,7 @@ pub struct Inputs {
     requests: Requests,
     tell: Teller,
     bus: Option<Connection>,
+    keeper: Keeper,
 }
 
 impl Inputs {
@@ -82,6 +99,7 @@ impl Inputs {
         for session in inner.sessions.values_mut() {
             session.links.drain(..).for_each(|link| drop(link.shutdown(Shutdown::Both)));
             session.enabled = false;
+            session.clipboard = false;
         }
         inner.capturing = None;
         drop(inner);
@@ -107,6 +125,30 @@ impl Inputs {
         options.insert("activation_id", inner.activation.into());
         drop(inner);
         let _ = bus.emit_signal(None::<&str>, PATH, CAPTURE, signal, &(path, options));
+    }
+
+    /// Something new is on the clipboard: sessions that share it hear what
+    /// kinds it has.
+    pub fn copied(&self, copy: &Copy) {
+        let Some(bus) = &self.bus else { return };
+        let keys: Vec<String> = {
+            let inner = self.inner.lock().unwrap();
+            inner.sessions.keys().filter(|key| inner.shares(key)).cloned().collect()
+        };
+        for key in keys {
+            owner_changed(bus, &key, Some(copy));
+        }
+    }
+
+    /// Tells a session that just started what the clipboard holds.
+    fn announce(&self, key: String) {
+        let (Some(bus), keeper) = (self.bus.clone(), self.keeper.clone()) else { return };
+        // shortcut: waits for the portal to hear our answer to Start, which
+        // turns its clipboard on; a slower portal misses it until the next copy.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            owner_changed(&bus, &key, keeper.now().as_ref());
+        });
     }
 
     fn told(&self) {
@@ -167,6 +209,23 @@ impl Inputs {
         let barriers = session.filter(|s| s.enabled).map(|s| s.barriers.clone());
         self.requests.send(Request::Capture(barriers.unwrap_or_default()));
     }
+}
+
+impl Inner {
+    /// Whether the session may use the clipboard now.
+    fn shares(&self, key: &str) -> bool {
+        self.sessions.get(key).is_some_and(|s| s.clipboard && s.started)
+    }
+}
+
+/// Tells a session what kinds the clipboard has, which are not its own.
+fn owner_changed(bus: &Connection, key: &str, copy: Option<&Copy>) {
+    let Ok(path) = ObjectPath::try_from(key) else { return };
+    let mut options: HashMap<&str, Value> = HashMap::new();
+    options.insert("mime_types", copy.map(Copy::offers).unwrap_or_default().into());
+    options.insert("session_is_owner", false.into());
+    let signal = "SelectionOwnerChanged";
+    let _ = bus.emit_signal(None::<&str>, PATH, CLIPBOARD, signal, &(path, options));
 }
 
 fn put(results: &mut HashMap<String, OwnedValue>, key: &str, value: Value) {
@@ -276,6 +335,58 @@ impl InputCapture {
         let mut results = HashMap::new();
         put(&mut results, "session_id", Value::from(key));
         put(&mut results, "capabilities", Value::from(devices));
+        (DONE, results)
+    }
+
+    /// As CreateSession, but started later, so the clipboard can be asked
+    /// for in between.
+    #[zbus(name = "CreateSession2")]
+    async fn create_session2(
+        &self,
+        session_handle: OwnedObjectPath,
+        app_id: String,
+        _options: HashMap<String, OwnedValue>,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> fdo::Result<HashMap<String, OwnedValue>> {
+        let session = Session { capture: true, app: app_id, ..Default::default() };
+        if !self.0.open(session_handle.as_str(), session, server).await {
+            return Err(fdo::Error::Failed("no input session".into()));
+        }
+        Ok(HashMap::new())
+    }
+
+    async fn start(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        app_id: String,
+        _parent_window: String,
+        options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let devices = number(&options, "capabilities").unwrap_or(0) & (KEYBOARD | POINTER);
+        if devices == 0 {
+            return (FAILED, HashMap::new());
+        }
+        if !self.0.ask(&app_id, true).await {
+            return (CANCELLED, HashMap::new());
+        }
+        let key = session_handle.to_string();
+        let clipboard = {
+            let mut inner = self.0.inner.lock().unwrap();
+            // The app gave up while the user chose.
+            let Some(session) = inner.sessions.get_mut(&key).filter(|s| s.capture) else {
+                return (CANCELLED, HashMap::new());
+            };
+            session.devices = devices;
+            session.started = true;
+            session.clipboard
+        };
+        if clipboard {
+            self.0.announce(key);
+        }
+        let mut results = HashMap::new();
+        put(&mut results, "capabilities", Value::from(devices));
+        put(&mut results, "clipboard_enabled", Value::from(clipboard));
         (DONE, results)
     }
 
@@ -399,7 +510,7 @@ impl InputCapture {
 
     #[zbus(property)]
     fn version(&self) -> u32 {
-        1
+        2
     }
 }
 
@@ -462,8 +573,14 @@ impl RemoteDesktop {
             return (CANCELLED, HashMap::new());
         };
         session.started = true;
+        let clipboard = session.clipboard;
+        drop(inner);
+        if clipboard {
+            self.0.announce(key);
+        }
         let mut results = HashMap::new();
         put(&mut results, "devices", Value::from(devices));
+        put(&mut results, "clipboard_enabled", Value::from(clipboard));
         (DONE, results)
     }
 
@@ -488,15 +605,128 @@ impl RemoteDesktop {
     }
 }
 
-pub fn serve(bus: Option<&Connection>, requests: Requests, tell: Teller) -> Inputs {
-    let inputs = Inputs { inner: Arc::default(), requests, tell, bus: bus.cloned() };
+struct Clipboard(Inputs);
+
+#[interface(name = "org.freedesktop.impl.portal.Clipboard")]
+impl Clipboard {
+    /// Asked before the session starts; it shares once the user allows it.
+    async fn request_clipboard(
+        &self,
+        session_handle: OwnedObjectPath,
+        _options: HashMap<String, OwnedValue>,
+    ) {
+        let mut inner = self.0.inner.lock().unwrap();
+        if let Some(session) = inner.sessions.get_mut(session_handle.as_str()) {
+            session.clipboard = !session.started;
+        }
+    }
+
+    /// The app copied something: it is fetched at once, in the kind we
+    /// like best, and put on this computer's clipboard.
+    async fn set_selection(
+        &self,
+        session_handle: OwnedObjectPath,
+        options: HashMap<String, OwnedValue>,
+        #[zbus(connection)] bus: &zbus::Connection,
+    ) -> fdo::Result<()> {
+        let kinds = options.get("mime_types").and_then(tuple::<Vec<String>>).unwrap_or_default();
+        // shortcut: only text and pictures cross; files from another
+        // computer name paths that are not here.
+        let Some(kind) = copies::pick(&kinds) else { return Ok(()) };
+        let key = session_handle.to_string();
+        let serial = {
+            let mut inner = self.0.inner.lock().unwrap();
+            if !inner.shares(&key) {
+                return Err(fdo::Error::AccessDenied("the clipboard is not shared".into()));
+            }
+            inner.serial = inner.serial.wrapping_add(1);
+            let serial = inner.serial;
+            inner.transfers.insert(serial, (key, kind.to_string()));
+            serial
+        };
+        let body = (session_handle, kind, serial);
+        bus.emit_signal(None::<&str>, PATH, CLIPBOARD, "SelectionTransfer", &body).await?;
+        Ok(())
+    }
+
+    /// The app answers a transfer: what it writes goes on the clipboard.
+    async fn selection_write(
+        &self,
+        session_handle: OwnedObjectPath,
+        serial: u32,
+    ) -> fdo::Result<OwnedFd> {
+        let asked = self.0.inner.lock().unwrap().transfers.remove(&serial);
+        let Some((_, kind)) = asked.filter(|(key, _)| key == session_handle.as_str()) else {
+            return Err(fdo::Error::InvalidArgs("no such transfer".into()));
+        };
+        let (ours, theirs) = UnixStream::pair().map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        let keeper = self.0.keeper.clone();
+        std::thread::spawn(move || {
+            let _ = ours.set_read_timeout(Some(TRANSFER));
+            let mut bytes = Vec::new();
+            let most = copies::MOST_PICTURE;
+            let read = (&ours).take(most + 1).read_to_end(&mut bytes);
+            if read.is_ok()
+                && bytes.len() as u64 <= most
+                && let Some(copy) = copies::from_bytes(&kind, bytes)
+            {
+                keeper.keep(copy);
+            }
+        });
+        Ok(std::os::fd::OwnedFd::from(theirs).into())
+    }
+
+    /// The end of what the app wrote says as much.
+    async fn selection_write_done(
+        &self,
+        _session_handle: OwnedObjectPath,
+        _serial: u32,
+        _success: bool,
+    ) {
+    }
+
+    /// The app pastes what this computer copied.
+    async fn selection_read(
+        &self,
+        session_handle: OwnedObjectPath,
+        mime_type: String,
+    ) -> fdo::Result<OwnedFd> {
+        if !self.0.inner.lock().unwrap().shares(session_handle.as_str()) {
+            return Err(fdo::Error::AccessDenied("the clipboard is not shared".into()));
+        }
+        let copy = self.0.keeper.now().filter(|copy| copy.offers().contains(&&*mime_type));
+        let Some(copy) = copy else {
+            return Err(fdo::Error::Failed("nothing of that kind is copied".into()));
+        };
+        let (ours, theirs) = UnixStream::pair().map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        std::thread::spawn(move || {
+            let _ = ours.set_write_timeout(Some(TRANSFER));
+            let _ = (&ours).write_all(&copy.bytes(&mime_type));
+        });
+        Ok(std::os::fd::OwnedFd::from(theirs).into())
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        1
+    }
+}
+
+pub fn serve(
+    bus: Option<&Connection>,
+    requests: Requests,
+    tell: Teller,
+    keeper: Keeper,
+) -> Inputs {
+    let inputs = Inputs { inner: Arc::default(), requests, tell, bus: bus.cloned(), keeper };
     if let Some(bus) = bus {
         let server = bus.object_server();
         let served = server
             .at(PATH, InputCapture(inputs.clone()))
-            .and_then(|_| server.at(PATH, RemoteDesktop(inputs.clone())));
+            .and_then(|_| server.at(PATH, RemoteDesktop(inputs.clone())))
+            .and_then(|_| server.at(PATH, Clipboard(inputs.clone())));
         if let Err(error) = served {
-            log::warn!("no input capture or remote desktop portal: {error}");
+            log::warn!("no input capture, remote desktop or clipboard portal: {error}");
         }
     }
     inputs
@@ -527,5 +757,17 @@ mod tests {
         assert_eq!(failed, [2]);
         // Without zones asked for first, nothing fits.
         assert_eq!(check_barriers(&asked, &[]).1, [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_clipboard_is_shared_only_once_started() {
+        let mut inner = Inner::default();
+        inner.sessions.insert("a".into(), Session { clipboard: true, ..Default::default() });
+        assert!(!inner.shares("a"), "not before the user allowed it");
+        inner.sessions.get_mut("a").unwrap().started = true;
+        assert!(inner.shares("a"));
+        inner.sessions.get_mut("a").unwrap().clipboard = false;
+        assert!(!inner.shares("a"), "not unless asked for");
+        assert!(!inner.shares("b"));
     }
 }

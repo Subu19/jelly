@@ -338,7 +338,10 @@ impl Model {
                 let told = self.shelf.close(id, Closed::Asked);
                 self.tell_apps(told, cx);
             }
-            News::Copied(copy) => copies::remember(&mut self.copies, copy, SystemTime::now()),
+            News::Copied(copy) => {
+                self.inputs.copied(&copy);
+                copies::remember(&mut self.copies, copy, SystemTime::now());
+            }
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
             News::Choose(choosing) => return self.choose_share(choosing, cx),
@@ -603,6 +606,7 @@ impl Model {
     /// Puts it on the clipboard again, and first in the list.
     pub fn copy(&mut self, copy: copies::Copy) {
         self.keeper.keep(copy.clone());
+        self.inputs.copied(&copy);
         copies::remember(&mut self.copies, copy, SystemTime::now());
     }
 
@@ -1296,7 +1300,7 @@ fn main() {
     let (_portal, sharing) = portal::serve(requests.clone(), tell.clone());
     let _screen_saver = awake::serve(requests.clone());
     chooser::serve(_portal.as_ref(), tell.clone());
-    let inputs = remote::serve(_portal.as_ref(), requests.clone(), tell.clone());
+    let inputs = remote::serve(_portal.as_ref(), requests.clone(), tell.clone(), keeper.clone());
     // A shell started by tests stays off the real system: its password asks,
     // unanswered, would count as wrong passwords and lock the owner out.
     let testing = std::env::var_os("JELLY_TEST").is_some();
