@@ -3,7 +3,7 @@
 use jelly_core::blob::GlassShape;
 use jelly_core::{
     config::{Look, Tone},
-    desktop::{Action, EDGE, OutputId, Role},
+    desktop::{EDGE, OutputId, Role},
     dwindle::WindowId,
     geom::Rect,
     ipc::{PANEL, SHOT},
