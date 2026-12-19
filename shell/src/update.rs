@@ -40,6 +40,8 @@ pub enum Update {
     Restart,
     /// Nothing new.
     Current,
+    /// This many newer changes are waiting.
+    Ready(u32),
     Failed(String),
 }
 
@@ -80,6 +82,8 @@ impl Update {
             Update::Done => "Installed, and in use".into(),
             Update::Restart => "Restart Jelly to finish updating".into(),
             Update::Current => "Jelly is up to date".into(),
+            Update::Ready(1) => "1 new change: click to update".into(),
+            Update::Ready(n) => format!("{n} new changes: click to update"),
             Update::Failed(why) => format!("Did not update: {why}"),
         }
     }
@@ -221,9 +225,41 @@ pub fn start(tell: Teller) {
     });
 }
 
+/// Asks whether something newer is waiting, and says so only if it is.
+/// `loud`: also says when there is nothing new (the button, not opening).
+pub fn check(tell: Teller, loud: bool) {
+    std::thread::spawn(move || {
+        let said = Command::new("jelly-update")
+            .arg("check")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(said) = said else { return };
+        let said = String::from_utf8_lossy(&said.stdout);
+        let now = match ready(&said) {
+            Some(count) => Update::Ready(count),
+            None if loud && said.starts_with("Jelly is up to date") => Update::Current,
+            // Offline or broken: what it said before stays.
+            None => return,
+        };
+        let _ = tell.unbounded_send(News::Update(now));
+    });
+}
+
+/// How many changes `jelly-update check` says are waiting.
+fn ready(said: &str) -> Option<u32> {
+    said.trim().strip_prefix("A Jelly update is ready: ")?.split(' ').next()?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_update_is_counted() {
+        assert_eq!(ready("A Jelly update is ready: 4 new changes\n"), Some(4));
+        assert_eq!(ready("Jelly is up to date\n"), None);
+    }
 
     #[test]
     fn the_line_says_where_it_is() {

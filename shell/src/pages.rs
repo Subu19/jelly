@@ -37,6 +37,8 @@ pub enum Act {
     LogOut,
     /// Updates Jelly; the panel stays to show how it goes.
     Update,
+    /// Looks for a newer Jelly without installing it.
+    CheckUpdate,
     /// Restarts Jelly, to finish an update.
     Restart,
     /// Opens Settings on this page.
@@ -807,6 +809,8 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 _ => (!update.running()).then_some(Act::Update),
             };
             lines.push(row("Update Jelly", update.words(), Tail::None, act));
+            let check = (!update.running()).then_some(Act::CheckUpdate);
+            lines.push(row("Check for updates", "Looks without installing", Tail::None, check));
             let log = crate::update::log_path().filter(|_| matches!(update, Update::Failed(_)));
             if let Some(log) = log {
                 let open = Act::Run(format!("xdg-open '{}'", log.display()));

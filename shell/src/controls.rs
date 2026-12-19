@@ -736,6 +736,7 @@ impl ControlView {
                 }
             }
             Act::Update => self.model.update(cx, |model, cx| model.start_update(cx)),
+            Act::CheckUpdate => self.model.update(cx, |model, _| model.check_update(true)),
             Act::Restart => self.model.update(cx, |model, _| model.requests.act(Action::Restart)),
             Act::Lock => {
                 self.model.update(cx, |model, _| model.requests.act(Action::Lock));
