@@ -437,6 +437,7 @@ impl Shot {
         cx.notify();
         cx.spawn(async move |shot, cx| {
             // A frame or two for the toolbar and handles to be gone.
+            // cost: one wake per screenshot.
             cx.background_executor().timer(Duration::from_millis(90)).await;
             let sent = shot.update(cx, |shot, _| {
                 // Esc in the meantime: nothing is taken.
@@ -452,6 +453,7 @@ impl Shot {
             }
             // Should Jelly never answer, the frozen screen must not stay up
             // holding the keys.
+            // cost: one wake per screenshot: a deadline.
             cx.background_executor().timer(Duration::from_secs(3)).await;
             let _ = shot.update(cx, |shot, cx| shot.taken(false, cx));
         })
@@ -472,6 +474,7 @@ impl Shot {
         self.phase = Phase::Closing { since: Instant::now(), taken };
         cx.notify();
         cx.spawn(async move |shot, cx| {
+            // cost: one wake, as the tool closes.
             cx.background_executor().timer(CLOSES).await;
             let _ = shot.update(cx, |shot, cx| {
                 shot.phase = Phase::Gone;

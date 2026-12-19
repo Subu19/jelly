@@ -228,6 +228,7 @@ pub fn serve(requests: Requests) -> Option<Connection> {
             // way to ask; one wake each 20 s while something is held, none
             // while nothing is.
             let (held, _) =
+                // cost: said above: every 20 s while held.
                 CHANGED.wait_timeout(held, REPEAT).unwrap_or_else(|poisoned| poisoned.into_inner());
             let still = !held.who().is_empty();
             drop(held);

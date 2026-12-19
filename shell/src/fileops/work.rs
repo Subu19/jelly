@@ -377,6 +377,7 @@ impl<'a> Work<'a> {
         let mut ctl = lock(&self.job.ctl);
         while !lock(&self.job.info).counted && Instant::now() < until {
             let left = until.saturating_duration_since(Instant::now());
+            // cost: woken by the count; the timeout is only its deadline.
             ctl = self.job.wake.wait_timeout(ctl, left).unwrap_or_else(|p| p.into_inner()).0;
         }
     }

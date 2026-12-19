@@ -52,6 +52,7 @@ impl Jelly {
     /// Windows that open soon go to these places.
     pub fn expect(&mut self, places: Vec<Place>) {
         self.restoring.extend(places);
+        // cost: one wake, once per restart: a deadline.
         let forget = Timer::from_duration(FORGET);
         let added = self.handle.insert_source(forget, |_, _, jelly| {
             jelly.restoring.clear();
@@ -142,6 +143,7 @@ impl Jelly {
         let asked = Instant::now();
         self.restarting = Some((asked, saved));
         let added =
+            // cost: one wake, once per restart: a deadline.
             self.handle.insert_source(Timer::from_duration(PATIENCE), move |_, _, jelly| {
                 if jelly.restarting.as_ref().is_some_and(|(when, _)| *when == asked) {
                     jelly.call_off_restart();

@@ -613,6 +613,7 @@ impl Jelly {
         self.dismissed = layer.wl_surface().client().map(|app| (app, Instant::now()));
         self.refresh();
         let layer = layer.clone();
+        // cost: one wake, once, after a panel is dismissed.
         let added = self.handle.insert_source(Timer::from_duration(GRACE), move |_, _, jelly| {
             if let Some(app) = layer.wl_surface().client()
                 && layer.alive()

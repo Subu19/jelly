@@ -1764,6 +1764,7 @@ pub fn caret(typed: &str, tall: f32, colour: Hsla) -> impl IntoElement {
             if wake.is_some() {
                 window
                     .spawn(cx, async move |cx| {
+                        // cost: see `progress_ring`: 8 a second while a ring turns and is seen.
                         cx.background_executor().timer(turns).await;
                         cx.update(|window, _| window.refresh()).ok();
                     })

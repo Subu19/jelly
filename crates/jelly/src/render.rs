@@ -338,6 +338,7 @@ impl Jelly {
     fn wait_for(&mut self, at: usize, time: Duration) {
         let screen = &mut self.screens[at];
         let id = screen.id;
+        // cost: said above `wait_for`.
         let timer = self.handle.insert_source(Timer::from_duration(time), move |_, _, jelly| {
             if let Some(screen) = jelly.screens.iter_mut().find(|screen| screen.id == id) {
                 screen.timer = None;

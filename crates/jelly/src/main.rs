@@ -221,6 +221,7 @@ fn start_heartbeat(jelly: &mut Jelly) -> Res<()> {
             let mut out = std::io::stdout();
             let _ = out.write_all(b".").and_then(|()| out.flush());
         }
+        // cost: the heartbeat, said where the source is added.
         TimeoutAction::ToDuration(Duration::from_secs(1))
     });
     added.map_err(|error| error.error)?;
@@ -229,6 +230,7 @@ fn start_heartbeat(jelly: &mut Jelly) -> Res<()> {
     // nothing sent unless the warmth changes.
     let added = jelly.handle.insert_source(Timer::immediate(), |_, _, jelly| {
         jelly.update_night(false);
+        // cost: night light, said where the source is added.
         TimeoutAction::ToDuration(Duration::from_secs(60))
     });
     added.map_err(|error| error.error)?;

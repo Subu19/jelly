@@ -1235,6 +1235,7 @@ impl ControlView {
     /// If the system never reports back, what the user set is let go anyway.
     fn release_later(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
+            // cost: one wake per change the system may never confirm.
             cx.background_executor().timer(HOLD).await;
             let _ = view.update(cx, |view, cx| {
                 if view.dragging.is_none() {

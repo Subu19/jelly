@@ -49,6 +49,7 @@ impl Jelly {
                 match &mut jelly.trial {
                     Some(trial) => {
                         trial.timer = token;
+                        // cost: the countdown, said where the source is added.
                         TimeoutAction::ToDuration(SECOND)
                     }
                     None => TimeoutAction::Drop,

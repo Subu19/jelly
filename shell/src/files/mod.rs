@@ -818,6 +818,7 @@ impl FilesView {
             // the window in use, 2 s in another; each 2 s while unseen.
             cx.background_executor().timer(wait).await;
             while crate::theme::unseen() {
+                // cost: each 2 s while unseen, only with a change waiting.
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
             let _ = view.update(cx, |view, cx| {
@@ -1714,6 +1715,7 @@ impl FilesView {
         }
         // The echo in the status bar goes once the time is up.
         cx.spawn(async move |view, cx| {
+            // cost: one wake per message shown.
             cx.background_executor().timer(AHEAD).await;
             let _ = view.update(cx, |_, cx| cx.notify());
         })

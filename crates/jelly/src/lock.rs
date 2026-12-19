@@ -326,6 +326,7 @@ impl Jelly {
             (lock.checking, lock.says) = (false, format!("could not check it: {error}"));
         }
         let answer = if self.options.test { Duration::from_secs(1) } else { ANSWER };
+        // cost: one wake per password check: its deadline.
         let added = self.handle.insert_source(Timer::from_duration(answer), move |_, _, jelly| {
             let lock = jelly.lock.as_mut().filter(|lock| lock.checks == check && lock.checking);
             if let Some(lock) = lock {
