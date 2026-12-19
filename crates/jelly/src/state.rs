@@ -336,6 +336,11 @@ pub struct Jelly {
     /// Screens shared through PipeWire, and the connection to it once there
     /// was one.
     pub casts: Vec<crate::cast::Cast>,
+    /// What draws each picture of the share chooser, kept while it asks:
+    /// one that did not change is not drawn again. Gone once a share starts.
+    pub thumb_painters: HashMap<String, crate::capture::Painter>,
+    /// When the chooser last asked; a timer drops the painters once it stops.
+    pub thumbs_asked: Option<(Instant, RegistrationToken)>,
     pub pipewire: Option<crate::cast::PipeWire>,
     pub render_node: Option<DrmNode>,
     /// The drawing GPU's one gbm device. A second one in this process
@@ -344,6 +349,8 @@ pub struct Jelly {
         Option<smithay::backend::allocator::gbm::GbmDevice<smithay::backend::drm::DrmDeviceFd>>,
     /// A menu has the keyboard and the pointer.
     pub menu_open: bool,
+    /// A swipe moved since the last frame: refreshed once, before it draws.
+    pub swiped: bool,
     /// The virtual keyboard whose keymap is in use.
     pub typed_by: Option<VirtualKeyboardDevice>,
     /// What virtual keyboards hold down.
@@ -595,10 +602,13 @@ impl Jelly {
             picking: None,
             captures: Vec::new(),
             casts: Vec::new(),
+            thumb_painters: HashMap::new(),
+            thumbs_asked: None,
             pipewire: None,
             render_node: None,
             gbm: None,
             menu_open: false,
+            swiped: false,
             typed_by: None,
             typed_keys: Vec::new(),
             dark: false,

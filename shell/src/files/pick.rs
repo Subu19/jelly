@@ -415,19 +415,32 @@ impl FilesView {
             true => Vec::new(),
             false => pane.chosen_entries(),
         };
-        // A stat or two of what is chosen: quick enough for a click.
-        let stat = |p: &Path| std::fs::metadata(p).ok().map(|m| m.is_dir());
-        match accept(ask, &pane.folder.dir, &chosen, &self.name.line.text, button, stat) {
-            Accept::Into(dir) => self.go(dir, None, window, cx),
-            Accept::Done(paths) => self.finish(paths, window, cx),
-            Accept::Replace(paths) => {
-                let there = paths.iter().filter(|p| stat(p).is_some()).count();
-                self.close_overlay();
-                self.overlay = Some(Overlay::Replace(replace_words(&paths, there), paths));
-                cx.notify();
-            }
-            Accept::Nothing => {}
-        }
+        // A stat or two of what is chosen, off the UI thread: a folder on
+        // the network can take its time.
+        let (ask, here, name) = (ask.clone(), pane.folder.dir.clone(), self.name.line.text.clone());
+        let decided = cx.background_executor().spawn(async move {
+            let stat = |p: &Path| std::fs::metadata(p).ok().map(|m| m.is_dir());
+            let decided = accept(&ask, &here, &chosen, &name, button, stat);
+            let there = match &decided {
+                Accept::Replace(paths) => paths.iter().filter(|p| stat(p).is_some()).count(),
+                _ => 0,
+            };
+            (decided, there)
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let (decided, there) = decided.await;
+            let _ = view.update_in(cx, |view, window, cx| match decided {
+                Accept::Into(dir) => view.go(dir, None, window, cx),
+                Accept::Done(paths) => view.finish(paths, window, cx),
+                Accept::Replace(paths) => {
+                    view.close_overlay();
+                    view.overlay = Some(Overlay::Replace(replace_words(&paths, there), paths));
+                    cx.notify();
+                }
+                Accept::Nothing => {}
+            });
+        })
+        .detach();
     }
 
     /// Answers the app, remembers the folder for its next time, and goes.

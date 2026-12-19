@@ -36,7 +36,7 @@
 - [x] **A shell reload kills running copies.** `dist/jelly-update:185`, `install.sh:91`, `shell/src/main.rs:1681`. Originals are safe, but `.jelly-<pid>-N.part` (`work.rs:69-73`) stays for good. Fix: no reload while jobs run; remove stale `.part` of dead pids when a folder is read. *Half copies of a dead shell are taken away when their folder is read; a reload is still not held off while copies run.*
 - [x] **A question nobody sees blocks the lane.** `shell/src/fileops/work.rs:514-524`, `files/mod.rs:373`. A job asking with no window waits for ever and later jobs to that disk queue behind it. Fix: `FilesView::new` opens the clash overlay for jobs already Asking.
 - [x] **A dead share blocks the drives thread.** `shell/src/fileops/drives.rs:126-128`, `:203`. Fix: async query with a timeout.
-- [ ] **The studio mic filter outlives the shell.** `shell/src/mic.rs:297`, `:420`. The next shell kills and restarts it (an audible cut); `follow` holds the ENGINE lock across 5 s of polling. Fix: adopt a live one; no lock across the wait. *Not done: adopting a live filter needs a pid-based handle in `mic.rs`; #94 made a stuck one end. The lock across the wait only holds other `follow` calls, all off the UI thread.*
+- [x] **The studio mic filter outlives the shell.** `shell/src/mic.rs:297`, `:420`. The next shell kills and restarts it (an audible cut); `follow` holds the ENGINE lock across 5 s of polling. Fix: adopt a live one; no lock across the wait. *Done in this PR: a new shell takes over one running filter (the controls are set again, no cut); only several or a broken one are ended.*
 - [x] **Written in place.** `shell/src/main.rs:1494-1503` (✔ `apps.json`), `main.rs:1420-1437`, `system.rs:176` (`mics.json`), `remote.rs:297` (`allowed-input`). Fix: temp file and rename, off the UI thread, as `Doc::save` (`settings.rs:643`).
 - [x] **Absolute pointers only reach the first monitor.** `crates/jelly/src/input.rs:153`.
 - [ ] **A fresh Arch has nothing to build with.** `install.sh:24`. Addressed by #87; confirm there. *Still with #87.*
@@ -53,15 +53,15 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 - [x] ✔ **Each Files window wakes once a second.** `shell/src/files/watch.rs:50`. A 1 s poll only to see the window closed; also `names.lock().unwrap()` (`:66`) and a late `inotify_add_watch` on a closed fd (`mod.rs:790`). Fix: an eventfd written from `Drop`.
 - [x] **Audio reaches covered pills.** `shell/src/main.rs:373-379`, `pill.rs:44-45, 592-626`. 30 a second to every monitor's pill, covered or showing no meter; `Request::Beat` is sent with no bare monitor.
 - [x] **The progress ring refreshes 8 times a second.** `shell/src/bar.rs:234-242`, `ui.rs:1865-1873, 1892-1908`. For minutes during an update, covered and locked too.
-- [ ] **Radios re-read on every signal.** `shell/src/radio.rs:490`, `netman.rs:229-253`. Up to 10 a second, each a `GetManagedObjects` plus one `GetSettings` per saved network, with nobody looking. *(Half: one read per 500 ms burst and none while unseen; still a full `GetManagedObjects` and every saved network's settings each time.)*
-- [ ] **The tray re-reads every item on any signal.** `shell/src/tray.rs:377`, `:331`, `notices.rs:332`. Up to 12 a second for an animated icon. Fix: only the sender's item; not while unseen. *(Half: none while unseen; still every item, not only the sender's.)*
+- [x] **Radios re-read on every signal.** `shell/src/radio.rs:490`, `netman.rs:229-253`. Up to 10 a second, each a `GetManagedObjects` plus one `GetSettings` per saved network, with nobody looking. *Done in this PR: saved networks are read once, then again only on NetworkManager's Settings signals; one `GetManagedObjects` per 500 ms burst remains, none while unseen.*
+- [x] **The tray re-reads every item on any signal.** `shell/src/tray.rs:377`, `:331`, `notices.rs:332`. Up to 12 a second for an animated icon. Fix: only the sender's item; not while unseen. *Done in this PR: an item's own signal reads only that item, by its sender; the list is read when it changes.*
 - [x] **The share chooser redraws thumbnails for ever.** `shell/src/share.rs:146`, `:155`. Every 650 ms, blind notify, textures never dropped.
 - [x] **Clock and battery wake every 10 s.** `shell/src/device.rs:59`. Fix: sleep to the minute; UPower signals; park while unseen.
 - [x] **A burst of sound events runs many reads at once.** `shell/src/device.rs:83`, `system.rs:299-320`. Seven processes per line, no debounce, no order. Fix: one worker, coalescing, stamped as `radio.rs`.
 - [x] **awake wakes every 20 s with nothing held.** `shell/src/awake.rs:213`; `Holds.list` (`:59`) has no cap.
 - [ ] **Files re-reads busy folders while hidden.** `shell/src/files/mod.rs:797-830` (`:816` clears `counts`). *(Half: 2 s in a window without the keys, none while unseen, only the changed folder's counts cleared; a window on another workspace still reads every 2 s.)*
 - [x] **A search or a count outlives its window.** `shell/src/files/mod.rs:1413-1419`, `preview.rs:190-200`. No `Drop` sets the stop flags.
-- [ ] **A join leaves a thread and a bus match.** `shell/src/netman.rs:329`. *(Not done: the thread ends at the next state change of the device; needs an async timer.)*
+- [x] **A join leaves a thread and a bus match.** `shell/src/netman.rs:329`. *Done in this PR: the wait is an async stream with an `async-io` deadline; the stream and its match go when it returns.*
 - [x] **Transfers grow.** `shell/src/remote.rs:668`, `:310`.
 - [x] **Sleeps without `// cost:`.** `media.rs:124`, `radio.rs:503`, `tray.rs:387`, `bluez.rs:192, 361`, `mic.rs:337`, `remote.rs:141`, `portal.rs:72, 109`, `polkit.rs:371`, `device.rs:59`, `awake.rs:214`, `share.rs:149, 163`. One sweep.
 
@@ -70,14 +70,14 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 - [x] ✔ **Covered layers still get frame callbacks.** `crates/jelly/src/render.rs:381`. Only "not locked" filters them, though `scene.rs:300, 355` skip those layers under a fullscreen window. Fix: send only for layers the scene drew.
 - [x] ✔ **`queue_redraw` marks every screen.** `crates/jelly/src/render.rs:136`; callers `handlers.rs:179-181`, `input.rs:772` (every pointer motion), `ipc.rs:235` (Beat, 30 a second), `input.rs:129`. A game on one monitor, or a moving mouse, rebuilds the scene of the other each refresh. `frames` does not show it. Fix: queue the outputs concerned. *Per-frame cost not confirmed.* *(Half: commits, pointer motion and the Beat queue only their screens; the other 30 callers still mark all.)*
 - [x] ✔ **Glass at rest never steps down.** `crates/jelly/src/scene.rs:228`, `render.rs:298-301`. `rung()` returns `Full` before `is_slow()` is asked, and `perf.rest()` runs whenever ours does not move. Fix: let `is_slow()` lower resting glass; reset only on Idle.
-- [ ] ✔ **A new tracker per shared frame.** `crates/jelly/src/capture.rs:105, 126` (from `cast.rs:837, 839`). Every shared frame is a full redraw with a fresh backdrop texture per glass element (`jelly-glass element.rs:297-308`), a readback and a copy; the dmabuf path waits on the loop (`:130`). Fix: one tracker and texture per cast, age 1; a fence source. *(Not done: needs a per-cast tracker and fence source; its own change.)*
+- [x] ✔ **A new tracker per shared frame.** `crates/jelly/src/capture.rs:105, 126` (from `cast.rs:837, 839`). Every shared frame is a full redraw with a fresh backdrop texture per glass element (`jelly-glass element.rs:297-308`), a readback and a copy; the dmabuf path waits on the loop (`:130`). Fix: one tracker and texture per cast, age 1; a fence source. *Done in this PR: one `Painter` (tracker and texture) per cast and per capture; each buffer's age from the frame it last held. The dmabuf `sync.wait` stays (`shortcut:`).*
 - [x] ✔ **The first label joins the font thread.** `crates/jelly/src/label.rs:62-63`. On a cold cache the session freezes until the scan ends. Fix: `is_finished()`, no label until then, redraw when ready.
-- [ ] **Capture has no pacing.** `crates/jelly/src/capture.rs:405`. Up to one extra offscreen render per frame. Fix: the cast's 60 fps cap. *(Not done.)*
+- [x] **Capture has no pacing.** `crates/jelly/src/capture.rs:405`. Up to one extra offscreen render per frame. Fix: the cast's 60 fps cap. *Done in this PR: 60 fps at most, with a one-shot wake so the last change still goes out.*
 - [x] **GPU time counts frames that drew nothing.** `crates/jelly/src/render.rs:182-191`. Near-zero samples go into the median the ladder judges by.
 - [ ] **`win.last` rebuilt every frame.** `crates/jelly/src/scene.rs:456-457`. A Vec, an `Id::new()` and a texture clone per surface, under direct scanout too; used once, at close. *(Not done: the snapshot is what a closing window fades from; computing it only at close needs the surface still there.)*
-- [ ] **Swipes refresh more than once a frame.** `crates/jelly/src/overview.rs:461-464`. *(Not done.)*
+- [x] **Swipes refresh more than once a frame.** `crates/jelly/src/overview.rs:461-464`. *Done in this PR: a swipe marks the frame; one refresh as the scene is built.*
 - [x] **A failing monitor retries at full rate for ever.** `crates/jelly/src/render.rs:220-228`.
-- [ ] **The chooser's pictures are drawn on the loop.** `crates/jelly/src/cast.rs:852-892`. *(Not done.)*
+- [x] **The chooser's pictures are drawn on the loop.** `crates/jelly/src/cast.rs:852-892`. *Done in this PR: still on the loop (GL), but each picture keeps a damage-tracked painter, so only what changed is drawn; dropped 3 s after the chooser stops asking.*
 - [ ] **`sync.wait()` on the loop.** `crates/jelly/src/tty.rs:427-431`, for drivers that need it. *(Not done: only for drivers that need it.)*
 - [ ] **Cursor themes read on the loop.** `crates/jelly/src/cursor.rs:47`. *(Left: each cursor is read once, then cached.)*
 - [x] **Spawns on the loop.** `crates/jelly/src/state.rs:1006` (`:1047, 1065, 1085`). Reads `/sys/class/drm` and forks each time. Fix: `OnceLock`, spawn on a thread. *(The fork is on a thread; the NVIDIA check is read once.)*
@@ -87,19 +87,19 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 ## 5. The shell's hot thread, memory, and one hand
 
 - [x] ✔ **A slider writes the config per step.** `shell/src/controls.rs:672-683, 994-998`. Read, parse, write, rename in the pointer-move handler. Fix: on release, as Night and Warmth. *(Every config slider writes once let go, also when the mouse-up is missed.)*
-- [ ] **Opening Settings reads on the UI thread.** `controls.rs:236, 257, 283, 550-555, 2855-2863`, `pages.rs:1734-1757`, `main.rs:474-475`. Fix: as the xkb list at `controls.rs:287`. *(Not done.)*
+- [x] **Opening Settings reads on the UI thread.** `controls.rs:236, 257, 283, 550-555, 2855-2863`, `pages.rs:1734-1757`, `main.rs:474-475`. Fix: as the xkb list at `controls.rs:287`. *Done in this PR: the greeting and About are read on a thread.*
 - [x] **`fc-match` waited for in render.** `pages.rs:902`, `theme.rs:319-325`.
-- [ ] **`parec` spawned and reaped on the UI thread.** `controls.rs:478-487, 112-116`; `main.rs:288` with `audio.rs:129-130, 148`. *(Half: the pill's recorder now starts and ends on its own thread; Settings' meters in `controls.rs` still spawn there.)*
-- [ ] **A chooser stats on the UI thread.** `files/pick.rs:419`. *(Not done: one or two stats per click.)*
+- [x] **`parec` spawned and reaped on the UI thread.** `controls.rs:478-487, 112-116`; `main.rs:288` with `audio.rs:129-130, 148`. *Done in this PR: Settings' meters spawn and reap `parec` on their own threads.*
+- [x] **A chooser stats on the UI thread.** `files/pick.rs:419`. *Done in this PR: the decision and its stats run on the background executor.*
 - [x] **The portal's screenshot polls on its dispatch thread.** `portal.rs:57`, `:71`. 15 ms for up to 3 s, stalling every other portal; a thread asleep 120 s per call. *(In #99; the 120 s sleeping thread per call stays, with its cost.)*
 - [x] **A screenshot stays in memory.** `main.rs:164, 489, 509`, `shot.rs:237-247, 268`. About 33 MB at 4K until the next one; decoded twice. *(Freed when the tool is gone; still decoded twice while up.)*
 - [x] **Wallpaper thumbnails are never dropped.** `main.rs:183`, `controls.rs:317-338`. *(Those of wallpapers no longer found are dropped.)*
 - [ ] **Pictures decoded at full size.** `panel.rs:239, 244, 333`, `pill.rs:175, 205, 740`, `bar.rs:368`; `files/preview.rs:420`, `files/view.rs:210` (Quick Look, thumbnails). *Rests on GPUI 0.3.0 keeping `img()` assets; not checked.* *(Not done.)*
 - [x] **The launcher searches again on every notify.** `panel.rs:62, 82-97`; thread-local maps `SENT`, `TYPED`, `BLINKS`, `TURNS` (`ui.rs:1526, 1637, 1640, 1823`) keep an entry per window for ever. *(Half: far fewer notifies since #99; the per-window maps start over past 32.)*
 - [x] **Two `meter()` parts.** `theme.rs:374` and `ui.rs:1192`. *(Two looks on purpose: the music's is now `ui::music_meter`, beside the mic's.)*
-- [ ] **The bar's own button, with no name.** `bar.rs:163-175, 284-299`; `pill.rs:218 capsule()` repeats `ui::button`. *(Not done.)*
+- [x] **The bar's own button, with no name.** `bar.rs:163-175, 284-299`; `pill.rs:218 capsule()` repeats `ui::button`. *Done in this PR: each bar button has a role and a name (with its words, as the battery level).*
 - [ ] **Raw colours and sizes.** `controls.rs:2112, 2121`, `bar.rs:691`. *(Left: the Look picker draws small pictures of each look over the wallpaper, in fixed colours by design.)*
-- [ ] **The screenshot tool moves without a Spring.** `shot.rs:249-263, 596-611`. Ignores `motion` and `reduce_motion`. *(Not done.)*
+- [x] **The screenshot tool moves without a Spring.** `shot.rs:249-263, 596-611`. Ignores `motion` and `reduce_motion`. *Done in this PR: the fade follows a Spring at the user's speed, at once with reduced motion; the handles' pop is skipped with reduced motion.*
 
 ## 6. The rules themselves
 

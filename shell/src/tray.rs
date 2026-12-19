@@ -340,14 +340,28 @@ fn listen(tell: &Teller) -> zbus::Result<()> {
     let lists = MatchRule::builder().msg_type(Type::Signal).interface(WATCHER)?.build();
     let items = MatchRule::builder().msg_type(Type::Signal).interface(ITEM)?.build();
     let (wake, woken) = std::sync::mpsc::channel();
-    for (moved, rule) in [(true, watcher_moved), (false, lists), (false, items)] {
+    let kinds = [(Wake::Watcher, watcher_moved), (Wake::List, lists), (Wake::Item(None), items)];
+    for (kind, rule) in kinds {
         let (signals, wake) = (MessageIterator::for_match_rule(rule, &bus, None)?, wake.clone());
         std::thread::spawn(move || {
-            signals.into_iter().all(|_| wake.send(moved).is_ok());
+            signals.into_iter().flatten().all(|message| {
+                let kind = match &kind {
+                    // Which app changed: only its item is read again.
+                    Wake::Item(_) => {
+                        Wake::Item(message.header().sender().map(|name| name.to_string()))
+                    }
+                    other => other.clone(),
+                };
+                wake.send(kind).is_ok()
+            });
         });
     }
     let icons = crate::apps::tray_icons();
     let (mut last, mut host_told) = (None, false);
+    // Each entry's item as last read, with the app's unique name.
+    let mut known: HashMap<String, (Option<String>, Option<Item>)> = HashMap::new();
+    let mut wakes = vec![Wake::List];
+    let mut last_list: Vec<String> = Vec::new();
     loop {
         if !host_told {
             let told = bus.call_method(
@@ -359,38 +373,86 @@ fn listen(tell: &Teller) -> zbus::Result<()> {
             );
             host_told = told.is_ok();
         }
-        // shortcut: everything is read again on any change; fine for the
-        // handful of items a tray has. Read only the sender's if apps that
-        // animate their icon make this busy.
-        let list = bus
-            .call_method(
-                Some(WATCHER),
-                WATCHER_PATH,
-                Some(PROPERTIES),
-                "Get",
-                &(WATCHER, "RegisteredStatusNotifierItems"),
-            )
-            .ok()
-            .and_then(|reply| reply.body().deserialize::<OwnedValue>().ok())
-            .and_then(|list| Vec::<String>::try_from(list).ok())
-            .unwrap_or_default();
-        let now: Vec<Item> = list.iter().filter_map(|entry| item(&bus, entry, &icons)).collect();
+        if wakes.iter().any(|w| matches!(w, Wake::Watcher)) {
+            known.clear();
+        }
+        // An app's own signal reads its item again; a sender that is no
+        // item known, or a change of the list, reads the list.
+        let senders: Vec<&String> = wakes
+            .iter()
+            .filter_map(|w| if let Wake::Item(Some(s)) = w { Some(s) } else { None })
+            .collect();
+        let whole = wakes.iter().any(|w| !matches!(w, Wake::Item(Some(_))))
+            || senders.iter().any(|s| !known.values().any(|(owner, _)| owner.as_ref() == Some(*s)));
+        let list: Vec<String> = match whole {
+            true => bus
+                .call_method(
+                    Some(WATCHER),
+                    WATCHER_PATH,
+                    Some(PROPERTIES),
+                    "Get",
+                    &(WATCHER, "RegisteredStatusNotifierItems"),
+                )
+                .ok()
+                .and_then(|reply| reply.body().deserialize::<OwnedValue>().ok())
+                .and_then(|list| Vec::<String>::try_from(list).ok())
+                .unwrap_or_default(),
+            false => last_list.clone(),
+        };
+        known.retain(|entry, _| list.contains(entry));
+        for entry in &list {
+            let stale = match known.get(entry) {
+                None => true,
+                Some((owner, _)) => senders.iter().any(|s| owner.as_ref() == Some(*s)),
+            };
+            if stale {
+                let owner = owner_of(&bus, split(entry).0);
+                known.insert(entry.clone(), (owner, item(&bus, entry, &icons)));
+            }
+        }
+        last_list = list;
+        let now: Vec<Item> =
+            last_list.iter().filter_map(|entry| known.get(entry)?.1.clone()).collect();
         if last.as_ref() != Some(&now) {
             last = Some(now.clone());
             if tell.unbounded_send(News::Tray(now)).is_err() {
                 return Ok(());
             }
         }
-        let Ok(moved) = woken.recv() else { return Ok(()) };
-        host_told &= !moved;
+        let Ok(first) = woken.recv() else { return Ok(()) };
         // Apps send several changes at once; none read while unseen.
         crate::theme::wait_seen();
         // cost: 80 ms once per burst of tray signals, to read them as one.
         std::thread::sleep(Duration::from_millis(80));
-        while let Ok(moved) = woken.try_recv() {
-            host_told &= !moved;
-        }
+        wakes = std::iter::once(first).chain(woken.try_iter()).collect();
+        host_told &= !wakes.iter().any(|w| matches!(w, Wake::Watcher));
     }
+}
+
+/// What woke the tray: the watcher came or went, its list changed, or an
+/// app (by its unique name) changed its item.
+#[derive(Clone)]
+enum Wake {
+    Watcher,
+    List,
+    Item(Option<String>),
+}
+
+/// The unique name that owns `name` now: an item's signals come from it.
+fn owner_of(bus: &Connection, name: &str) -> Option<String> {
+    if name.starts_with(':') {
+        return Some(name.to_string());
+    }
+    let reply = bus
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &name,
+        )
+        .ok()?;
+    reply.body().deserialize::<String>().ok()
 }
 
 // Asked of an item. These block, so not for the main thread.

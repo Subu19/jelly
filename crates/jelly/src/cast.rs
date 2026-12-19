@@ -70,12 +70,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-use crate::{
-    backend::Backend,
-    capture::{draw_into, pixels},
-    paint::Scene,
-    state::Jelly,
-};
+use crate::{backend::Backend, paint::Scene, state::Jelly};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -134,6 +129,8 @@ pub struct Cast {
     last: Option<Instant>,
     /// Wakes the loop for a frame held back to keep the pace.
     wake: Option<RegistrationToken>,
+    /// Kept from frame to frame: only what changed is drawn again.
+    painter: crate::capture::Painter,
 }
 
 /// What PipeWire's callbacks and the compositor both see.
@@ -165,8 +162,16 @@ struct Agreed {
 }
 
 enum Slot {
-    Gpu(Dmabuf),
-    Memory { _fd: OwnedFd, map: *mut u8, len: usize },
+    /// `drawn`: the painter's frame count when last drawn into, 0 never.
+    Gpu {
+        dmabuf: Dmabuf,
+        drawn: u64,
+    },
+    Memory {
+        _fd: OwnedFd,
+        map: *mut u8,
+        len: usize,
+    },
 }
 
 impl Drop for Slot {
@@ -413,7 +418,7 @@ unsafe fn add_buffer(shared: &Rc<RefCell<Shared>>, buffer: *mut pw::sys::pw_buff
             if let Some(chunk) = unsafe { data.chunk.as_mut() } {
                 (chunk.offset, chunk.stride, chunk.size) = (offset, stride as i32, stride * h);
             }
-            (fd, Slot::Gpu(dmabuf))
+            (fd, Slot::Gpu { dmabuf, drawn: 0 })
         }
         None if wants(SPA_DATA_MemFd) => {
             let len = (w * 4 * h) as usize;
@@ -540,6 +545,7 @@ impl Cast {
             fresh: true,
             last: None,
             wake: None,
+            painter: Default::default(),
         })
     }
 
@@ -589,6 +595,8 @@ impl Jelly {
         cast.connect(dma)?;
         info!("sharing {:?}", cast.target);
         self.casts.push(cast);
+        // The chooser is done.
+        self.thumb_painters.clear();
         Ok(())
     }
 
@@ -788,19 +796,23 @@ impl Jelly {
         let cursor = cast.cursor;
         let stream = cast.stream.clone();
         let shared = cast.shared.clone();
+        let mut painter = std::mem::take(&mut self.casts[at].painter);
         // SAFETY: handed back with `queue_raw_buffer` below.
         let buffer = unsafe { stream.dequeue_raw_buffer() };
         if buffer.is_null() {
+            self.casts[at].painter = painter;
             return Ok(false);
         }
         let mut backend = std::mem::replace(&mut self.backend, Backend::None);
         let drawn = match backend.renderer() {
             Some(renderer) => {
-                self.fill_cast(renderer, target, &shared, buffer, agreed, scale, cursor)
+                let to = (target, &shared, buffer);
+                self.fill_cast(renderer, &mut painter, to, agreed, scale, cursor)
             }
             None => Err("nothing draws".into()),
         };
         self.backend = backend;
+        self.casts[at].painter = painter;
         // SAFETY: dequeued above. An empty one tells the app nothing new.
         unsafe {
             if drawn.is_err()
@@ -819,13 +831,11 @@ impl Jelly {
         drawn.map(|_| true)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn fill_cast(
         &mut self,
         renderer: &mut GlesRenderer,
-        target: &CastTarget,
-        shared: &Rc<RefCell<Shared>>,
-        buffer: *mut pw::sys::pw_buffer,
+        painter: &mut crate::capture::Painter,
+        (target, shared, buffer): (&CastTarget, &Rc<RefCell<Shared>>, *mut pw::sys::pw_buffer),
         agreed: Agreed,
         scale: f64,
         cursor: bool,
@@ -835,9 +845,14 @@ impl Jelly {
         let scene = self.cast_scene(renderer, target, scale, cursor).ok_or("nothing to share")?;
         let mut s = shared.borrow_mut();
         match s.slots.get_mut(&fd).ok_or("a buffer that is not ours")? {
-            Slot::Gpu(dmabuf) => draw_into(renderer, dmabuf, agreed.size, scale, &scene),
+            Slot::Gpu { dmabuf, drawn } => {
+                let age = if *drawn == 0 { 0 } else { (painter.frames + 1 - *drawn) as usize };
+                painter.draw_into(renderer, dmabuf, age, agreed.size, scale, &scene)?;
+                *drawn = painter.frames;
+                Ok(())
+            }
             Slot::Memory { map, len, .. } => {
-                let read = pixels(renderer, agreed.size, scale, &scene, agreed.fourcc)?;
+                let read = painter.pixels(renderer, agreed.size, scale, &scene, agreed.fourcc)?;
                 let count = read.len().min(*len);
                 // SAFETY: our mapping, `len` long.
                 unsafe { map.copy_from_nonoverlapping(read.as_ptr(), count) };
@@ -855,6 +870,8 @@ impl Jelly {
         let width = f64::from(width.clamp(16, 1024));
         let mut backend = std::mem::replace(&mut self.backend, Backend::None);
         let mut made = Vec::new();
+        let mut painters = std::mem::take(&mut self.thumb_painters);
+        let mut kept = HashMap::new();
         if let Some(renderer) = backend.renderer() {
             for at in 0..self.screens.len() {
                 let output = self.screens[at].output.clone();
@@ -869,10 +886,14 @@ impl Jelly {
                     .into_iter()
                     .map(|e| RescaleRenderElement::from_element(e, origin, k))
                     .collect();
-                match pixels(renderer, size, scale.fractional_scale(), &scene, Fourcc::Abgr8888) {
-                    Ok(read) => made.push((format!("m-{}", output.name()), read, size)),
+                let name = format!("m-{}", output.name());
+                let mut painter = painters.remove(&name).unwrap_or_default();
+                let fractional = scale.fractional_scale();
+                match painter.pixels(renderer, size, fractional, &scene, Fourcc::Abgr8888) {
+                    Ok(read) => made.push((name.clone(), read, size)),
                     Err(error) => warn!("no picture of {}: {error}", output.name()),
                 }
+                kept.insert(name, painter);
             }
             for win in &self.windows {
                 let geometry = win.window.geometry();
@@ -885,13 +906,19 @@ impl Jelly {
                 let at = Point::<i32, Physical>::from((-corner.x, -corner.y));
                 let scene: Vec<Scene> =
                     win.window.render_elements(renderer, at, Scale::from(k), 1.0);
-                match pixels(renderer, size, k, &scene, Fourcc::Abgr8888) {
-                    Ok(read) => made.push((format!("w-{}", win.id.0), read, size)),
+                let name = format!("w-{}", win.id.0);
+                let mut painter = painters.remove(&name).unwrap_or_default();
+                match painter.pixels(renderer, size, k, &scene, Fourcc::Abgr8888) {
+                    Ok(read) => made.push((name.clone(), read, size)),
                     Err(error) => warn!("no picture of a window: {error}"),
                 }
+                kept.insert(name, painter);
             }
         }
         self.backend = backend;
+        // Those of windows gone are dropped with the rest of `painters`.
+        self.thumb_painters = kept;
+        self.forget_thumbs_later();
         // Packing them takes too long for the main loop.
         std::thread::spawn(move || {
             let _ = std::fs::create_dir_all(&dir);
@@ -914,6 +941,38 @@ impl Jelly {
                 }
             }
         });
+    }
+}
+
+impl Jelly {
+    /// The chooser asks every 650 ms while open; once it stops (a share
+    /// chosen, or none), what drew its pictures goes.
+    fn forget_thumbs_later(&mut self) {
+        const STOPPED: Duration = Duration::from_secs(3);
+        let now = Instant::now();
+        if let Some((asked, _)) = &mut self.thumbs_asked {
+            *asked = now;
+            return;
+        }
+        // cost: one wake each 3 s while the chooser is open, and one after.
+        let timer = Timer::from_duration(STOPPED);
+        let added = self.handle.insert_source(timer, |_, _, jelly| {
+            let asked = jelly.thumbs_asked.as_ref().map(|(asked, _)| asked.elapsed());
+            match asked {
+                Some(since) if since < STOPPED => {
+                    // cost: as above.
+                    TimeoutAction::ToDuration(STOPPED - since)
+                }
+                _ => {
+                    jelly.thumbs_asked = None;
+                    jelly.thumb_painters.clear();
+                    TimeoutAction::Drop
+                }
+            }
+        });
+        if let Ok(token) = added {
+            self.thumbs_asked = Some((now, token));
+        }
     }
 }
 

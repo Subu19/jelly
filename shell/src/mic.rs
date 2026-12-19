@@ -285,8 +285,25 @@ pub fn plan(running: Option<bool>, tier: Tier, echo: bool) -> Plan {
     }
 }
 
+/// The filter process: started by this shell, or left by the one before
+/// and taken over, so a shell reload does not cut the microphone.
+enum Running {
+    Ours(Child),
+    Adopted(i32),
+}
+
+impl Running {
+    fn alive(&mut self) -> bool {
+        match self {
+            Running::Ours(child) => matches!(child.try_wait(), Ok(None)),
+            // SAFETY: signal 0 only asks whether the process is there.
+            Running::Adopted(pid) => unsafe { libc::kill(*pid, 0) == 0 },
+        }
+    }
+}
+
 struct Engine {
-    child: Option<Child>,
+    child: Option<Running>,
     echo: bool,
     /// The tier last set on the running filter.
     applied: Option<Tier>,
@@ -301,22 +318,40 @@ fn runtime(name: &str) -> PathBuf {
     PathBuf::from(dir).join(name)
 }
 
-/// Ends every filter left by a shell before this one, however stuck: two
-/// smart filters of one name confuse WirePlumber, and a filter waiting on
-/// a hung PipeWire does not answer a polite stop.
-fn end_leftover() {
-    let conf = runtime("jelly-mic.conf");
-    let conf = conf.to_string_lossy();
-    let Ok(all) = std::fs::read_dir("/proc") else { return };
-    for entry in all.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
-            continue;
-        };
-        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        if leftover(&line, &conf) {
-            // SAFETY: a plain signal to a process of ours, found just now.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+/// Takes over the filter a shell before this one left, so reloading the
+/// shell does not cut the sound, and says whether it cancels echo. Two or
+/// more are all ended, however stuck: two smart filters of one name
+/// confuse WirePlumber, and one waiting on a hung PipeWire does not answer
+/// a polite stop.
+fn adopt_leftover() -> Option<(i32, bool)> {
+    let path = runtime("jelly-mic.conf");
+    let conf = path.to_string_lossy();
+    let Ok(all) = std::fs::read_dir("/proc") else { return None };
+    let found: Vec<i32> = all
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()))
+        .filter(|pid| {
+            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            leftover(&line, &conf)
+        })
+        .collect();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let (kept, ended) = adopt(&found, &text);
+    for pid in ended {
+        // SAFETY: a plain signal to a process of ours, found just now.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    kept
+}
+
+/// Of the filters found, the one to keep with whether it cancels echo (by
+/// the config it was started with), and those to end.
+fn adopt(found: &[i32], conf: &str) -> (Option<(i32, bool)>, Vec<i32>) {
+    match found {
+        [one] if !conf.is_empty() => {
+            (Some((*one, conf.contains("libpipewire-module-echo-cancel"))), Vec::new())
         }
+        _ => (None, found.to_vec()),
     }
 }
 
@@ -368,9 +403,18 @@ fn start(tier: Tier, echo: bool) -> Option<Child> {
     Some(child)
 }
 
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+fn stop(running: &mut Running) {
+    match running {
+        Running::Ours(child) => {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // Not our child: whoever took it over reaps it.
+        // SAFETY: a plain signal to the filter we took over.
+        Running::Adopted(pid) => unsafe {
+            libc::kill(*pid, libc::SIGKILL);
+        },
+    }
 }
 
 /// Sets a tier on the running filter: its controls, then whether apps go
@@ -405,12 +449,15 @@ pub fn follow(tier: Tier, echo: bool) {
     }
     let Ok(mut engine) = ENGINE.lock() else { return };
     let engine = engine.get_or_insert_with(|| {
-        end_leftover();
-        Engine { child: None, echo: false, applied: None, failed: None }
+        let adopted = adopt_leftover();
+        let echo = adopted.is_some_and(|(_, echo)| echo);
+        let child = adopted.map(|(pid, _)| Running::Adopted(pid));
+        // `applied` unknown: its controls are set again, which does not cut.
+        Engine { child, echo, applied: None, failed: None }
     });
     // Gone on its own: a plugin failed, or PipeWire restarted.
     if let Some(child) = &mut engine.child
-        && !matches!(child.try_wait(), Ok(None))
+        && !child.alive()
     {
         log::warn!("the studio mic stopped");
         engine.child = None;
@@ -426,7 +473,7 @@ pub fn follow(tier: Tier, echo: bool) {
             if let Some(child) = &mut engine.child {
                 stop(child);
             }
-            engine.child = start(tier, echo);
+            engine.child = start(tier, echo).map(Running::Ours);
             engine.echo = echo;
             engine.applied = None;
         }
@@ -466,6 +513,16 @@ pub fn test_command(mic: &str, filtered: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_leftover_is_taken_over_and_more_are_ended() {
+        let plain = conf(Tier::Clear, false);
+        assert_eq!(adopt(&[42], &plain), (Some((42, false)), vec![]));
+        assert_eq!(adopt(&[42], &conf(Tier::Clear, true)), (Some((42, true)), vec![]));
+        assert_eq!(adopt(&[4, 5], &plain), (None, vec![4, 5]), "two confuse WirePlumber");
+        assert_eq!(adopt(&[42], ""), (None, vec![42]), "its config is gone: not known");
+        assert_eq!(adopt(&[], &plain), (None, vec![]));
+    }
 
     #[test]
     fn only_a_studio_mic_filter_is_a_leftover() {

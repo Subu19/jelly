@@ -7,7 +7,6 @@
 
 use std::{
     collections::HashMap,
-    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 
@@ -246,15 +245,50 @@ fn saved(bus: &Connection) -> Vec<Saved> {
 }
 
 /// What there is now; `None` without NetworkManager or Wi-Fi.
-// shortcut: every saved connection's settings are read on every change;
-// keep them until a Settings signal if that ever shows on a profile.
 pub fn read(bus: &Connection) -> Option<Wifi> {
     wifi(&objects(bus, NM, ROOT)?, &saved(bus))
 }
 
-/// Says what there is whenever NetworkManager says something changed.
+/// Says what there is whenever NetworkManager says something changed. The
+/// saved networks, one call each to read, are read again only when one is
+/// added, removed or changed, not on every signal strength that moves.
 pub fn watch(bus: Connection, tell: Teller) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let say = move |now, at| tell.unbounded_send(News::Radio(Heard::Wifi(now, at))).is_ok();
+    let changed = std::sync::Arc::new(AtomicBool::new(true));
+    let rules = [SETTINGS, CONNECTION].map(|interface| {
+        MatchRule::builder()
+            .msg_type(Type::Signal)
+            .sender(NM)?
+            .interface(interface)
+            .map(|r| r.build())
+    });
+    let mut deaf = false;
+    for rule in rules {
+        let changed = changed.clone();
+        let signals = rule.and_then(|rule| MessageIterator::for_match_rule(rule, &bus, None));
+        deaf |= signals.is_err();
+        match signals {
+            // Parked on the bus while no saved network changes.
+            Ok(signals) => drop(std::thread::spawn(move || {
+                signals.into_iter().for_each(|_| changed.store(true, Ordering::Relaxed));
+            })),
+            // Without it they are read every time, as before.
+            Err(error) => log::warn!("cannot hear saved networks change: {error}"),
+        }
+    }
+    let mut kept: Vec<Saved> = Vec::new();
+    let read = move |bus: &Connection| {
+        if changed.swap(false, Ordering::Relaxed) || deaf {
+            kept = saved(bus);
+        }
+        let Some(tree) = objects(bus, NM, ROOT) else {
+            // Gone: when it comes back, its saved networks are read anew.
+            changed.store(true, Ordering::Relaxed);
+            return None;
+        };
+        wifi(&tree, &kept)
+    };
     radio::follow(bus, NM, read, say);
 }
 
@@ -310,8 +344,9 @@ pub fn scan(bus: &Connection) -> Result<(), String> {
     call.map(drop).map_err(plain)
 }
 
-/// The states a device goes through, from now on.
-fn states(bus: &Connection, device: &OwnedObjectPath) -> Result<Receiver<(u32, u32, u32)>, String> {
+/// The states a device goes through, from now on: heard from the moment
+/// this returns, so none is missed while the join is asked for.
+fn states(bus: &Connection, device: &OwnedObjectPath) -> Result<zbus::MessageStream, String> {
     let rule = || -> zbus::Result<MatchRule<'static>> {
         Ok(MatchRule::builder()
             .msg_type(Type::Signal)
@@ -321,36 +356,31 @@ fn states(bus: &Connection, device: &OwnedObjectPath) -> Result<Receiver<(u32, u
             .member("StateChanged")?
             .build())
     };
-    let signals =
-        MessageIterator::for_match_rule(rule().map_err(plain)?, bus, None).map_err(plain)?;
-    let (tell, states) = std::sync::mpsc::channel();
-    // shortcut: this thread ends at the next state change after the join;
-    // a quieter way needs an async timer.
-    std::thread::spawn(move || {
-        for message in signals.flatten() {
-            if let Ok(state) = message.body().deserialize::<(u32, u32, u32)>()
-                && tell.send(state).is_err()
-            {
-                return;
-            }
-        }
-    });
-    Ok(states)
+    let rule = rule().map_err(plain)?;
+    zbus::block_on(zbus::MessageStream::for_match_rule(rule, bus.inner(), None)).map_err(plain)
 }
 
-/// Waits until the device is connected, or says why it is not.
-fn wait(states: Receiver<(u32, u32, u32)>) -> Result<(), String> {
+/// Waits until the device is connected, or says why it is not. The stream,
+/// and its match on the bus, go when it returns.
+fn wait(mut states: zbus::MessageStream) -> Result<(), String> {
+    use futures::{StreamExt, future::Either};
     let deadline = Instant::now() + JOIN_FOR;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        // cost: woken by NetworkManager; the timeout is only the join's deadline.
-        match states.recv_timeout(left) {
-            Ok((100, ..)) => return Ok(()),
-            Ok((120, _, reason)) => return Err(why(reason)),
-            Ok(_) => {}
-            Err(_) => return Err("it did not answer in time".into()),
+    zbus::block_on(async {
+        loop {
+            // cost: woken by NetworkManager; the timer is only the deadline.
+            let late = async_io::Timer::at(deadline);
+            let message = match futures::future::select(states.next(), late).await {
+                Either::Left((Some(Ok(message)), _)) => message,
+                Either::Left(_) => return Err("NetworkManager went away".into()),
+                Either::Right(_) => return Err("it did not answer in time".into()),
+            };
+            match message.body().deserialize::<(u32, u32, u32)>() {
+                Ok((100, ..)) => return Ok(()),
+                Ok((120, _, reason)) => return Err(why(reason)),
+                _ => {}
+            }
         }
-    }
+    })
 }
 
 fn owned<'a>(value: impl Into<Value<'a>>) -> OwnedValue {
@@ -647,12 +677,15 @@ mod tests {
                 }
                 "Update" => {
                     let (settings,): (Settings,) = call.body().deserialize().unwrap();
-                    saved.lock().unwrap().insert(at_path, settings);
+                    saved.lock().unwrap().insert(at_path.clone(), settings);
+                    fake.signal(&at_path, CONNECTION, "Updated", &());
                     fake.ok(call, &());
                 }
                 "Delete" => {
                     saved.lock().unwrap().remove(&at_path);
                     fake.remove(&at_path);
+                    let gone = ObjectPath::try_from(at_path.as_str()).unwrap();
+                    fake.signal(SETTINGS_PATH, SETTINGS, "ConnectionRemoved", &(gone,));
                     fake.ok(call, &());
                 }
                 "AddAndActivateConnection" => {
@@ -662,6 +695,8 @@ mod tests {
                     let conn = format!("{SETTINGS_PATH}/{n}");
                     saved.lock().unwrap().insert(conn.clone(), settings);
                     fake.put(&conn, CONNECTION, vec![("Unsaved", v(false))]);
+                    let added = ObjectPath::try_from(conn.as_str()).unwrap();
+                    fake.signal(SETTINGS_PATH, SETTINGS, "NewConnection", &(added,));
                     activate(fake, &saved, call, &conn, ap_path.as_str(), true);
                 }
                 "ActivateConnection" => {

@@ -238,6 +238,11 @@ impl Jelly {
     /// order.
     pub fn scene(&mut self, renderer: &mut GlesRenderer, at: usize, cursor: bool) -> Vec<Scene> {
         let Some(shaders) = self.shaders.clone() else { return Vec::new() };
+        // A swipe that moved since: refreshed once, for whatever draws first
+        // (a frame, a screenshot, a share), however often the touchpad said.
+        if std::mem::take(&mut self.swiped) {
+            self.refresh();
+        }
         let mut labels = std::mem::take(&mut self.labels);
         let screen = &self.screens[at];
         let (id, output) = (screen.id, screen.output.clone());

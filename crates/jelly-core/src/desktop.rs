@@ -599,6 +599,9 @@ impl Desktop {
     pub fn picks_own_size(&self, id: WindowId) -> bool {
         let Some(window) = self.windows.get(&id) else { return false };
         let usable = match self.workspace_of(id) {
+            // Full screen is the screen's size, whatever it floated at: told,
+            // or a game stays its window's size in a corner of black.
+            Some(at) if self.workspaces[at].fullscreen == Some(id) => return false,
             Some(at) if self.workspaces[at].floats.contains(&id) => self.usable(at),
             None if !self.deck.contains(id) => {
                 let output = self.current.and_then(|o| self.output(o));
@@ -1734,6 +1737,19 @@ mod tests {
         d.set_size_hint(w(2), (100, 100));
         assert_eq!(place(&d, 2).unwrap().rect.w, 540);
         assert!(!d.picks_own_size(w(1)), "tiles never pick");
+    }
+
+    #[test]
+    fn a_floating_game_made_full_screen_is_told_the_screens_size() {
+        let mut d = desktop(1);
+        // As a float rule opens a game.
+        d.open(NewWindow { size_hint: Some((854, 480)), float: true, ..new(2) });
+        d.focus_window(w(2));
+        assert!(d.picks_own_size(w(2)), "floating, it picks its size");
+        d.apply(&Action::Fullscreen);
+        assert!(!d.picks_own_size(w(2)), "full screen, it is told the screen's");
+        d.apply(&Action::Fullscreen);
+        assert!(d.picks_own_size(w(2)), "back to floating, its own again");
     }
 
     #[test]

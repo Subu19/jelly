@@ -6,7 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use jelly_core::{geom::IRect, ipc::Event as Told};
@@ -24,7 +24,11 @@ use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
     output::{Output, WeakOutput},
     reexports::{
-        calloop::channel::{self, Event},
+        calloop::{
+            RegistrationToken,
+            channel::{self, Event},
+            timer::{TimeoutAction, Timer},
+        },
         rustix::fs::{OFlags, fcntl_setfl},
         wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
     },
@@ -65,7 +69,17 @@ pub struct Capture {
     wanted: Option<Frame>,
     /// The monitor changed since their last one.
     fresh: bool,
+    /// Kept between frames: their buffers' ages are not known, but every
+    /// glass backdrop is made once, not per frame.
+    painter: Painter,
+    /// When the last one went, for the pace; and the wake for one held back.
+    last: Option<Instant>,
+    wake: Option<RegistrationToken>,
 }
+
+/// Pictures for screen capture at most this often: a 144 Hz monitor need not
+/// draw everything twice per refresh for a recorder.
+const CAPTURE_PACE: Duration = Duration::from_micros(16_667);
 
 impl Capture {
     pub fn shows(&self, output: &Output) -> bool {
@@ -100,52 +114,101 @@ pub fn pixels<E: RenderElement<GlesRenderer>>(
     elements: &[E],
     format: Fourcc,
 ) -> Res<Vec<u8>> {
-    let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, (w, h).into())?;
-    let mut target = renderer.bind(&mut texture)?;
-    OutputDamageTracker::new((w, h), scale, Transform::Normal).render_output(
-        renderer,
-        &mut target,
-        0,
-        elements,
-        BACKGROUND,
-    )?;
-    let whole = Rectangle::from_size((w, h).into());
-    let map = renderer.copy_framebuffer(&target, whole, format)?;
-    Ok(renderer.map_texture(&map)?.to_vec())
+    let mut painter = Painter::default();
+    painter.pixels(renderer, (w, h), scale, elements, format)
 }
 
-/// Draws `elements` into GPU memory another program reads.
-pub fn draw_into<E: RenderElement<GlesRenderer>>(
-    renderer: &mut GlesRenderer,
-    dmabuf: &mut Dmabuf,
-    (w, h): (i32, i32),
-    scale: f64,
-    elements: &[E],
-) -> Res<()> {
-    let mut target = renderer.bind(dmabuf)?;
-    let mut tracker = OutputDamageTracker::new((w, h), scale, Transform::Normal);
-    let drawn = tracker.render_output(renderer, &mut target, 0, elements, BACKGROUND)?;
-    // ponytail: waits for the GPU, a millisecond or two. Only while
-    // someone watches. A fence in the main loop would save it.
-    drawn.sync.wait()?;
-    Ok(())
+/// What draws the frames of one share or capture, kept between them: the
+/// damage tracker, which also holds each glass element's backdrop, and the
+/// texture shared memory is read back from. Fresh ones for every frame
+/// would draw everything and make every backdrop again.
+#[derive(Default)]
+pub struct Painter {
+    tracker: Option<(OutputDamageTracker, (i32, i32), f64)>,
+    texture: Option<(GlesTexture, (i32, i32))>,
+    /// Frames drawn, to tell a buffer's age from when it was last drawn.
+    pub frames: u64,
+}
+
+impl Painter {
+    fn tracker(&mut self, size: (i32, i32), scale: f64) -> &mut OutputDamageTracker {
+        if self.tracker.as_ref().is_none_or(|(_, s, f)| *s != size || *f != scale) {
+            let tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+            self.tracker = Some((tracker, size, scale));
+            self.texture = None;
+        }
+        let (tracker, ..) = self.tracker.as_mut().expect("just made");
+        tracker
+    }
+
+    /// Into `dmabuf`, last drawn by this painter `age` frames ago (0: never,
+    /// or not known), so only what changed since is drawn again.
+    pub fn draw_into<E: RenderElement<GlesRenderer>>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        dmabuf: &mut Dmabuf,
+        age: usize,
+        size: (i32, i32),
+        scale: f64,
+        elements: &[E],
+    ) -> Res<()> {
+        let fresh = self.tracker.as_ref().is_none_or(|(_, s, f)| *s != size || *f != scale);
+        let age = if fresh { 0 } else { age };
+        self.frames += 1;
+        let mut target = renderer.bind(dmabuf)?;
+        let tracker = self.tracker(size, scale);
+        let drawn = tracker.render_output(renderer, &mut target, age, elements, BACKGROUND)?;
+        // shortcut: waits for the GPU, a millisecond or two, only while
+        // someone watches; a fence source in the loop would save it.
+        drawn.sync.wait()?;
+        Ok(())
+    }
+
+    /// Into one texture kept for this painter, read back row by row.
+    pub fn pixels<E: RenderElement<GlesRenderer>>(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        size: (i32, i32),
+        scale: f64,
+        elements: &[E],
+        format: Fourcc,
+    ) -> Res<Vec<u8>> {
+        self.tracker(size, scale);
+        let age = if self.texture.is_some() { 1 } else { 0 };
+        if self.texture.is_none() {
+            let texture = renderer.create_buffer(Fourcc::Abgr8888, size.into())?;
+            self.texture = Some((texture, size));
+        }
+        self.frames += 1;
+        let (Some((tracker, ..)), Some((texture, _))) = (&mut self.tracker, &mut self.texture)
+        else {
+            return Err("nothing to draw into".into());
+        };
+        let mut target = renderer.bind(texture)?;
+        tracker.render_output(renderer, &mut target, age, elements, BACKGROUND)?;
+        let whole = Rectangle::from_size(size.into());
+        let map = renderer.copy_framebuffer(&target, whole, format)?;
+        Ok(renderer.map_texture(&map)?.to_vec())
+    }
 }
 
 /// Draws into a buffer of another program.
 fn fill(
     renderer: &mut GlesRenderer,
+    painter: &mut Painter,
     screen: &Screen,
     scene: &[Scene],
     buffer: &WlBuffer,
 ) -> Res<()> {
+    let mode = screen.output.current_mode().ok_or("the monitor has no mode")?;
+    let scale = screen.output.current_scale().fractional_scale();
+    let (w, h) = (mode.size.w, mode.size.h);
     if let Ok(dmabuf) = get_dmabuf(buffer) {
         let mut dmabuf = dmabuf.clone();
-        let mode = screen.output.current_mode().ok_or("the monitor has no mode")?;
-        let scale = screen.output.current_scale().fractional_scale();
-        return draw_into(renderer, &mut dmabuf, (mode.size.w, mode.size.h), scale, scene);
+        return painter.draw_into(renderer, &mut dmabuf, 0, (w, h), scale, scene);
     }
     let format = with_buffer_contents(buffer, |_, _, data| shm_format_to_fourcc(data.format))?;
-    let (pixels, (w, h)) = capture(renderer, screen, scene, format.ok_or("unknown format")?)?;
+    let pixels = painter.pixels(renderer, (w, h), scale, scene, format.ok_or("unknown format")?)?;
     with_buffer_contents_mut(buffer, |to, length, data| {
         let (stride, offset) = (data.stride as usize, data.offset as usize);
         let (row, rows) = (w as usize * 4, h as usize);
@@ -408,7 +471,29 @@ impl Jelly {
             if !one.fresh || one.wanted.is_none() {
                 continue;
             }
+            // Too soon after the last: held until the pace allows.
+            if let Some(wait) = one.last.map(|last| CAPTURE_PACE.saturating_sub(last.elapsed()))
+                && !wait.is_zero()
+            {
+                if one.wake.is_none() {
+                    let session = one.session.as_ref();
+                    // cost: one wake per held-back picture, at most 60 a second,
+                    // only while a recorder asks.
+                    let timer = Timer::from_duration(wait);
+                    let woken = self.handle.insert_source(timer, move |_, _, jelly| {
+                        // The turn ends and the picture goes.
+                        for one in jelly.captures.iter_mut().filter(|c| c.session == session) {
+                            one.wake = None;
+                        }
+                        TimeoutAction::Drop
+                    });
+                    self.captures[at].wake = woken.ok();
+                }
+                continue;
+            }
+            let one = &mut self.captures[at];
             let Some(frame) = one.wanted.take() else { continue };
+            one.last = Some(Instant::now());
             one.fresh = false;
             let (session, output) = (one.session.as_ref(), one.output.clone());
             let screen = self.screens.iter().position(|screen| output == screen.output);
@@ -424,12 +509,14 @@ impl Jelly {
                 self.captures[at].fresh = true;
                 continue;
             }
+            let mut painter = std::mem::take(&mut self.captures[at].painter);
             let mut backend = std::mem::replace(&mut self.backend, Backend::None);
             let filled = backend.renderer().map(|renderer| {
                 let scene = self.scene(renderer, screen, session.draw_cursor());
-                fill(renderer, &self.screens[screen], &scene, &frame.buffer())
+                fill(renderer, &mut painter, &self.screens[screen], &scene, &frame.buffer())
             });
             self.backend = backend;
+            self.captures[at].painter = painter;
             match filled {
                 Some(Ok(())) => frame.success(Transform::Normal, None, self.clock.now()),
                 failed => {
@@ -541,7 +628,17 @@ impl ImageCopyCaptureHandler for Jelly {
         let Some(output) = session.source().user_data().get::<WeakOutput>().cloned() else {
             return session.stop();
         };
-        self.captures.push(Capture { session, output, wanted: None, fresh: true });
+        let painter = Painter::default();
+        let (last, wake) = (None, None);
+        self.captures.push(Capture {
+            session,
+            output,
+            wanted: None,
+            fresh: true,
+            painter,
+            last,
+            wake,
+        });
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
