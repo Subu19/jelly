@@ -1,5 +1,5 @@
-//! Listens to what plays, only while music plays, and turns it into a few
-//! bands for the pill and the master in the middle.
+//! Listens to what plays, only while its bars can be seen, and turns it
+//! into a few bands for the pill and the master in the middle.
 
 use std::{
     io::Read,
@@ -16,6 +16,10 @@ pub const BANDS: usize = 8;
 const RATE: f32 = 11025.0;
 /// About 30 times a second.
 const CHUNK: usize = 368;
+/// Below this every band is silence.
+const QUIET: f32 = 0.02;
+/// About 2 s of chunks: an open stream that plays nothing shows no bars.
+const HUSH: usize = 60;
 
 /// The loudness of each band, 0 to 1, low to high.
 pub type Levels = [f32; BANDS];
@@ -53,6 +57,60 @@ pub fn bands(samples: &[i16]) -> Levels {
 /// Fast up, slow down, as eyes like it.
 pub fn smooth(old: &Levels, new: &Levels) -> Levels {
     std::array::from_fn(|i| if new[i] > old[i] { new[i] } else { old[i] * 0.82 + new[i] * 0.18 })
+}
+
+/// Whether to listen: something plays, and bars that show it can be seen.
+/// Music shows in the pill; an app's sound only while the visualizer is on.
+/// On a bare monitor only the master in the middle shows it, when it moves.
+pub fn wanted(music: bool, apps: bool, state: &jelly_core::ipc::State) -> bool {
+    let pill = music || apps && !state.still;
+    let middle = (music || apps) && !state.still;
+    !state.unseen
+        && (state.monitors.iter())
+            .filter(|monitor| !monitor.covered)
+            .any(|monitor| if monitor.bare { middle } else { pill })
+}
+
+/// Counts quiet chunks; true once it has been quiet long enough to stop.
+fn hushed(quiet: &mut usize, raw: &Levels) -> bool {
+    *quiet = if raw.iter().all(|level| *level < QUIET) { *quiet + 1 } else { 0 };
+    *quiet >= HUSH
+}
+
+/// Watches which apps play sound, asking again only when the sound server
+/// says a stream came, went or changed: the loudest by its volume.
+pub fn watch_streams(tell: Teller) {
+    std::thread::spawn(move || {
+        let ask = || {
+            let out = Command::new("pactl").args(["-f", "json", "list", "sink-inputs"]).output();
+            let json = out.ok().filter(|out| out.status.success()).map(|out| out.stdout);
+            crate::system::loudest(&crate::system::streams(&String::from_utf8_lossy(
+                &json.unwrap_or_default(),
+            )))
+        };
+        let mut heard = ask();
+        let _ = tell.unbounded_send(News::Sounding(heard.clone()));
+        let Ok(mut events) = Command::new("pactl").arg("subscribe").stdout(Stdio::piped()).spawn()
+        else {
+            return;
+        };
+        let Some(lines) = events.stdout.take() else { return };
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(lines).lines() {
+            let Ok(line) = line else { break };
+            if !line.contains("sink-input") {
+                continue;
+            }
+            let now = ask();
+            if now != heard {
+                heard = now;
+                if tell.unbounded_send(News::Sounding(heard.clone())).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = events.kill();
+    });
 }
 
 /// Starts or stops listening. Stopping ends the recorder.
@@ -106,11 +164,22 @@ fn start(tell: Teller) -> Option<(Child, Arc<AtomicBool>)> {
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     std::thread::spawn(move || {
-        let (mut bytes, mut levels) = (vec![0u8; CHUNK * 2], [0.0; BANDS]);
+        let (mut bytes, mut levels, mut quiet) = (vec![0u8; CHUNK * 2], [0.0; BANDS], 0);
         while !stopped.load(Ordering::Relaxed) && out.read_exact(&mut bytes).is_ok() {
             let samples: Vec<i16> =
                 bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-            let new = smooth(&levels, &bands(&samples));
+            let raw = bands(&samples);
+            // Silence a while: still once, then nothing is sent at all.
+            if hushed(&mut quiet, &raw) {
+                if levels != [0.0; BANDS] {
+                    levels = [0.0; BANDS];
+                    if tell.unbounded_send(News::Audio(levels)).is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
+            let new = smooth(&levels, &raw);
             // Only when it changes enough to see.
             if new.iter().zip(&levels).any(|(a, b)| (a - b).abs() > 0.01) {
                 levels = new;
@@ -143,6 +212,54 @@ mod tests {
         assert!(high[BANDS - 1] > high[0] * 2.0, "{high:?}");
         assert_eq!(bands(&[0; CHUNK]), [0.0; BANDS], "silence is still");
         assert!(low.iter().chain(&high).all(|l| (0.0..=1.0).contains(l)));
+    }
+
+    #[test]
+    fn it_listens_only_while_its_bars_can_be_seen() {
+        use jelly_core::ipc::State;
+        let monitor = |covered: bool, bare: bool| {
+            serde_json::from_value(serde_json::json!({"name": "a", "focused": true,
+                "workspace": 1, "covered": covered, "workspaces": [], "bare": bare}))
+            .unwrap()
+        };
+        let on = |monitors: Vec<_>| State { monitors, ..State::default() };
+        let pill = on(vec![monitor(false, false)]);
+        let sink = |json: &str| crate::system::loudest(&crate::system::streams(json)).is_some();
+        let stream = |props: &str, extra: &str| {
+            format!(
+                r#"[{{"index":7,"mute":false,"volume":{{"front-left":{{"value_percent":"80%"}}}},"properties":{{{props}}}{extra}}}]"#
+            )
+        };
+        let game = sink(&stream(r#""application.name":"Minecraft""#, ""));
+        let ours = sink(&stream(r#""application.name":"jelly""#, ""));
+        let paused = sink(&stream(r#""application.name":"Minecraft""#, r#","corked":true"#));
+        assert!(wanted(false, game, &pill), "no music, a game plays");
+        assert!(!wanted(false, ours, &pill), "only our own listener");
+        assert!(!wanted(false, paused, &pill), "a stream on pause");
+        assert!(!wanted(false, false, &pill), "nothing plays");
+        assert!(wanted(true, false, &pill), "music");
+        let still = State { still: true, ..pill.clone() };
+        assert!(!wanted(false, game, &still), "the visualizer is off: no view for a game");
+        assert!(wanted(true, false, &still), "music keeps its bars in the pill");
+        let hidden = State { unseen: true, ..pill.clone() };
+        assert!(!wanted(true, game, &hidden), "screens off or locked");
+        assert!(!wanted(true, game, &on(vec![monitor(true, false)])), "under a fullscreen game");
+        assert!(!wanted(true, game, &on(vec![])), "no monitor");
+        let bare = on(vec![monitor(false, true)]);
+        assert!(wanted(false, game, &bare), "the master in the middle moves");
+        assert!(!wanted(true, false, &State { still: true, ..bare }), "unless it is still");
+        let two = on(vec![monitor(true, false), monitor(false, false)]);
+        assert!(wanted(true, false, &two), "one monitor still shows it");
+    }
+
+    #[test]
+    fn a_while_of_silence_stops_the_bars() {
+        let mut quiet = 0;
+        let loud = bands(&tone(440.0));
+        assert!(!hushed(&mut quiet, &loud));
+        assert!((1..HUSH).all(|_| !hushed(&mut quiet, &[0.0; BANDS])), "a pause is not silence");
+        assert!(hushed(&mut quiet, &[0.0; BANDS]));
+        assert!(!hushed(&mut quiet, &loud), "sound again: at once");
     }
 
     #[test]

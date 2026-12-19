@@ -1190,6 +1190,8 @@ impl Jelly {
             tone: self.config.tone,
             terminal: self.terminal(),
             lenses: self.config.look == jelly_core::config::Look::Liquid,
+            still: self.config.visualizer == jelly_core::config::Visualizer::Off,
+            unseen: self.dark || self.lock.is_some(),
         };
         if self.told.as_ref() != Some(&state) {
             self.tell(&Event::State(state.clone()));

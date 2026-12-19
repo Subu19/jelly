@@ -346,6 +346,12 @@ pub struct State {
     /// bends light. Missing from an older compositor, which means no.
     #[serde(default)]
     pub lenses: bool,
+    /// The visualizer is off: the master in the middle does not move to sound.
+    #[serde(default)]
+    pub still: bool,
+    /// Nothing can be seen: the screens are off, or locked.
+    #[serde(default)]
+    pub unseen: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -103,6 +103,13 @@ pub fn streams(json: &str) -> Vec<Stream> {
     apps
 }
 
+/// The app that plays loudest by its own volume, unmuted, by its name.
+// shortcut: by volume, not by what is heard; the mix cannot tell apps apart.
+pub fn loudest(streams: &[Stream]) -> Option<String> {
+    let playing = streams.iter().filter(|stream| !stream.muted && stream.level > 0.0);
+    playing.max_by(|a, b| a.level.total_cmp(&b.level)).map(|stream| stream.name.clone())
+}
+
 /// What is kept of one microphone: boosted or not and its level then, how
 /// much the studio mic does to it, and echo cancelling.
 #[derive(Clone, Copy, Debug, PartialEq)]

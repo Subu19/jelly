@@ -176,6 +176,35 @@ fn art(
     picture.with_fallback(instead).into_any_element()
 }
 
+/// An app that plays sound while no music does: a game, a call. Shown
+/// only while it is heard and the visualizer is on; named and pictured as
+/// installed when it can be found.
+fn app_sound(
+    model: &Model,
+    levels: &crate::audio::Levels,
+) -> Option<(String, Option<std::path::PathBuf>)> {
+    let music = model.track.as_ref().is_some_and(|track| track.playing);
+    if music || model.state.still || levels.iter().all(|level| *level <= 0.0) {
+        return None;
+    }
+    let name = model.sounding.as_ref()?;
+    let ranked = model.apps.iter().filter_map(|app| Some((crate::apps::owns(app, name)?, app)));
+    Some(match ranked.min_by_key(|(rank, _)| *rank) {
+        Some((_, app)) => (app.name.clone(), app.icon.clone()),
+        None => (name.clone(), None),
+    })
+}
+
+/// The app's icon, or `instead`.
+fn app_icon(
+    icon: Option<std::path::PathBuf>,
+    size: f32,
+    instead: impl Fn() -> AnyElement + 'static,
+) -> AnyElement {
+    let Some(path) = icon else { return instead() };
+    gpui::img(path).size(px(size)).flex_none().with_fallback(instead).into_any_element()
+}
+
 /// A bare glyph that answers the pointer by fading, as Apple's do.
 fn glyph(id: &'static str, picture: &'static [u8], size: f32) -> Stateful<Div> {
     div().id(id).cursor_pointer().hover(|b| b.opacity(0.6)).active(|b| b.opacity(0.4)).child(icon(
@@ -407,6 +436,32 @@ fn opened(
             stop,
         ));
     }
+    // An app's sound has no buttons: what it is, and that it plays.
+    if let Some((name, picture)) = app_sound(model, &levels) {
+        let still = move || {
+            let well = div().size(px(52.0)).rounded(px(CARD_RADIUS)).bg(well());
+            well.flex()
+                .items_center()
+                .justify_center()
+                .child(meter(levels, accent, 20.0))
+                .into_any_element()
+        };
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&name, 40)))
+            .child(div().text_color(quiet()).child("Playing"));
+        let about = div()
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .child(app_icon(picture, 52.0, still))
+            .child(words)
+            .child(meter(levels, accent, 20.0));
+        return card.child(about);
+    }
     let Some(track) = &model.track else { return card };
     let button = |id: &'static str, picture: &'static [u8], what: Adjust, size: f32| {
         let model = entity.clone();
@@ -466,12 +521,16 @@ impl PillView {
         accent: gpui::Hsla,
     ) -> (Div, String) {
         let track = model.track.as_ref().filter(|track| track.playing);
+        let app = app_sound(model, &levels);
         let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
         let now = Going {
             sharing: !model.shared.is_empty(),
             remote: model.inputs_on,
-            playing: track.is_some(),
-            art: track.is_some_and(|track| track.art.is_some()),
+            playing: track.is_some() || app.is_some(),
+            art: match track {
+                Some(track) => track.art.is_some(),
+                None => app.as_ref().is_some_and(|(_, icon)| icon.is_some()),
+            },
             critical: model.shelf.shown.iter().any(|n| n.urgency == Urgency::Critical),
             deck: model.state.deck > 0,
             low: low.is_some(),
@@ -489,7 +548,7 @@ impl PillView {
                     let still = move || meter(levels, accent, 16.0).into_any_element();
                     match track {
                         Some(track) => art(track, 20.0, still),
-                        None => still(),
+                        None => app_icon(app.as_ref().and_then(|app| app.1.clone()), 20.0, still),
                     }
                 }
                 End::Meter => meter(levels, accent, 16.0).into_any_element(),
@@ -542,7 +601,10 @@ impl Render for PillView {
         let stack: Vec<&Notice> = (model.peek.iter())
             .filter_map(|id| model.shelf.shown.iter().find(|n| n.id == *id))
             .collect();
-        let going = model.track.is_some() || !model.shared.is_empty() || model.inputs_on;
+        let going = model.track.is_some()
+            || app_sound(model, &levels).is_some()
+            || !model.shared.is_empty()
+            || model.inputs_on;
         let (content, key) = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
             (flash(now), "flash".to_string())
         } else if let Some(top) = stack.first().filter(|_| monitor.focused) {
