@@ -4620,6 +4620,7 @@ fn typing_never_leaves_a_button_down_and_can_be_turned_off() {
     s.device(1_020, true, Button { code: LEFT, pressed: false });
     idle(&mut [&mut app], Duration::from_millis(50));
     assert_eq!(app.data.pointer_buttons, [(LEFT, true), (LEFT, false)]);
+}
 
 /// Frames of the shell's own things growing out of their blob and going
 /// back, for a person to look at: Settings out of the island, a quick panel
