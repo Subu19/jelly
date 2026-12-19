@@ -33,6 +33,9 @@ pub enum Material {
     Panel,
     /// Behind an app that asks for it: frosted, gentle bend.
     Window,
+    /// On a control the shell moves, a thumb or a chosen pill: a small,
+    /// clear lens whose bend fits it, so what it lies on shows, bent.
+    Control,
 }
 
 /// The look and the tone together: all that decides how glass looks.
@@ -67,6 +70,23 @@ pub fn style((look, tone): Skin, material: Material, scale: f32) -> GlassStyle {
             Material::Lens => GlassStyle::lens(),
             Material::Panel => GlassStyle::panel(),
             Material::Window => GlassStyle::window(),
+            Material::Control => GlassStyle {
+                refraction: 14.0,
+                depth: 9.0,
+                outer_refraction: 2.0,
+                outer_depth: 2.0,
+                blur: 0.3,
+                rim_blur: 0.0,
+                range: (0.0, 1.0),
+                saturation: 1.2,
+                inner_glow: 0.12,
+                shadow: 0.14,
+                shadow_radius: 8.0,
+                shadow_y: 3.0,
+                tint: [1.0, 1.0, 1.0, if light { 0.10 } else { 0.05 }],
+                darkness: 0.0,
+                ..GlassStyle::lens()
+            },
         },
         Look::Solid | Look::Minimal => {
             let (tint, darkness) = if light {
@@ -229,20 +249,23 @@ impl Pane {
     }
 
     /// Like [`Pane::glass`], in a color, always with one sample: it is small.
-    pub fn glass_tinted(
+    /// Its glass in `material`, in `tint` if not the material's own.
+    pub fn glass_as(
         &self,
         shaders: &Shaders,
         look: Skin,
         corner: Point<i32, Logical>,
         scale: f32,
-        tint: [f32; 4],
+        material: Material,
+        tint: Option<[f32; 4]>,
     ) -> Option<GlassElement> {
         if !self.shown() {
             return None;
         }
         let shape = on_output(self.blob.shape(), corner, scale);
+        let style = style(look, material, scale);
         let style =
-            GlassStyle { opacity: self.show.get(), tint, ..style(look, Material::Panel, scale) };
+            GlassStyle { opacity: self.show.get(), tint: tint.unwrap_or(style.tint), ..style };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, Rung::Full))
     }
 

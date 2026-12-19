@@ -8,21 +8,24 @@ use gpui::{
     prelude::*, px,
 };
 
+use jelly_core::ipc::Request;
+
 use crate::{
     theme::{
         self, CAPTION, HONEY, LEAF, LILAC, MINT, ROSE, S2, S3, S4, S6, SKY, SLATE, Tone, color,
         icons, quiet, smoke,
     },
     ui::{
-        big_value, button, card, choice, dial, hero_row, list, meter, page_title, primary_button,
-        round_button, row, search_field, section, sidebar, sidebar_item, slider, switch, tabs,
-        tile,
+        big_value, button, card, choice, dial, hero_row, lenses, list, meter, page_title,
+        primary_button, round_button, row, search_field, section, sidebar, sidebar_item, slider,
+        switch, tabs, tile,
     },
 };
 
 pub const APP_ID: &str = "jelly-gallery";
 
 struct Gallery {
+    requests: crate::link::Requests,
     on: bool,
     level: f32,
     look: usize,
@@ -31,7 +34,7 @@ struct Gallery {
     page: usize,
 }
 
-pub fn open(cx: &mut App) {
+pub fn open(requests: crate::link::Requests, cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions { title: Some("Parts".into()), ..Default::default() }),
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -44,7 +47,15 @@ pub fn open(cx: &mut App) {
         ..WindowOptions::default()
     };
     let gallery = |_: &mut Window, cx: &mut App| {
-        cx.new(|_| Gallery { on: true, level: 0.6, look: 0, tab: 0, volume: 0.62, page: 1 })
+        cx.new(|_| Gallery {
+            requests,
+            on: true,
+            level: 0.6,
+            look: 0,
+            tab: 0,
+            volume: 0.62,
+            page: 1,
+        })
     };
     cx.open_window(options, gallery).detach_and_log_err(cx);
 }
@@ -75,6 +86,7 @@ fn line(name: &str, states: Vec<(gpui::AnyElement, &'static str)>) -> impl IntoE
 
 impl Render for Gallery {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let requests = self.requests.clone();
         let tone = if theme::tone() == Tone::Light { "Light" } else { "Dark" };
         let looks = ["Liquid", "Solid", "Minimal"];
         let controls = div()
@@ -344,5 +356,8 @@ impl Render for Gallery {
             .child(controls)
             .child(side)
             .child(content)
+            .child(lenses(move |lenses| {
+                requests.send(Request::Lenses { app: APP_ID.into(), lenses })
+            }))
     }
 }

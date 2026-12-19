@@ -146,6 +146,12 @@ fn take_lines(
                 }
                 Reply::Ok
             }
+            // Glass over a window's controls is the shell's to place.
+            Ok(Request::Lenses { .. })
+                if !jelly.options.test && !jelly.is_shell_process(stream) =>
+            {
+                Reply::Error("only Jelly's shell places lenses".into())
+            }
             Ok(request) => jelly.answer(request),
             Err(error) => Reply::Error(error.to_string()),
         };
@@ -196,6 +202,21 @@ impl Jelly {
                     island.knobs = knobs.clone();
                 }
                 self.place_islands();
+                self.queue_redraw();
+                Reply::Ok
+            }
+            Request::Lenses { app, lenses } => {
+                // A few at most, each a real size: one per control in motion.
+                let fine =
+                    |l: &[f32; 4]| l.iter().all(|v| v.is_finite()) && l[2] > 0.0 && l[3] > 0.0;
+                let lenses: Vec<_> = lenses.into_iter().filter(fine).take(4).collect();
+                let ids =
+                    self.lenses.remove(&app).unwrap_or_default().into_iter().map(|(id, _)| id);
+                let ids =
+                    ids.chain(std::iter::repeat_with(smithay::backend::renderer::element::Id::new));
+                if !lenses.is_empty() {
+                    self.lenses.insert(app, ids.zip(lenses).collect());
+                }
                 self.queue_redraw();
                 Reply::Ok
             }

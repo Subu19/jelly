@@ -388,6 +388,7 @@ impl Jelly {
         let clip = p.rect(s.rect);
         let radius = s.radius * p.scale as f32;
         let frosted = self.config.look == Look::Liquid;
+        let tone = self.config.tone;
         // A card behind shows only above the one in front, and a little
         // under it so its round corners stay hidden.
         let shows = s.above.map_or(s.rect, |line| Rect {
@@ -443,8 +444,36 @@ impl Jelly {
                 let still = |part| Still::of_surface(part, origin, p.scale);
                 win.last = parts.iter().filter_map(still).collect();
                 // Alone on the screen it can go to the display directly.
-                let direct = alone(s, radius, by, size, p.size, win.window.geometry().loc);
+                let geometry = win.window.geometry().loc;
+                // Only the shell's windows have them, and seldom: no name
+                // is looked up while none move.
+                let lenses = match self.lenses.is_empty() {
+                    true => None,
+                    false => self.lenses.get(&crate::ipc::names(&win.window).0),
+                };
+                let direct = alone(s, radius, by, size, p.size, geometry) && lenses.is_none();
                 p.alone |= direct && s.at_rest && alpha >= 1.0;
+                // Live lenses on the shell's controls, in front of what it
+                // drew: they bend the track and what shows through it.
+                if frosted && s.above.is_none() {
+                    let (sx, sy) = (by.x as f32, by.y as f32);
+                    let lens = style((Look::Liquid, tone), Material::Control, p.scale as f32);
+                    for (id, [x, y, w, h]) in lenses.into_iter().flatten() {
+                        let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
+                        let rect = Rect {
+                            x: s.rect.x + x * sx,
+                            y: s.rect.y + y * sy,
+                            w: w * sx,
+                            h: h * sy,
+                        };
+                        let shape = backdrop_shape(rect, rect.w.min(rect.h) / 2.0);
+                        let shape = on_output(shape, p.corner, p.scale as f32);
+                        let style = GlassStyle { opacity: alpha, ..lens };
+                        let lens =
+                            glass(p.shaders, id.clone(), vec![shape], 0.0, style, Rung::Full);
+                        p.scene.push(lens.into());
+                    }
+                }
                 for part in parts {
                     if direct {
                         p.scene.push(Scene::Surface(part));

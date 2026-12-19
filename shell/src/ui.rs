@@ -6,8 +6,8 @@
 //! [`theme::accent`], answers the pointer (lit under it, pressed), shows
 //! the keys' place when told it has it (`.focused(true)` or [`ring`]),
 //! and names itself for screen readers. The controls' glass is drawn here,
-//! a rim and a soft inner light ([`glass`]); the compositor's real lenses
-//! are only for what floats.
+//! a rim and a soft inner light ([`glass`]); a control turns to the
+//! compositor's real glass only while it is touched or moves ([`lenses`]).
 //!
 //! Controls hand changes back through callbacks shaped like
 //! `cx.listener`'s, so a view writes
@@ -606,8 +606,11 @@ impl RenderOnce for Switch {
             .w(px(w))
             .h(px(h))
             .rounded_full();
-        // At rest a white knob; on the move it turns to glass.
-        let knob = if stretch > 0.05 {
+        // At rest a white knob; on the move it turns to glass, a real lens
+        // where the compositor lays one on it.
+        let knob = if stretch > 0.05 && lenses_drawn() {
+            live_lens(knob)
+        } else if stretch > 0.05 {
             glass(knob).bg(gpui::white().opacity(if light() { 0.55 } else { 0.38 }))
         } else {
             knob.bg(gpui::white()).shadow(vec![
@@ -742,7 +745,9 @@ impl RenderOnce for Slider {
             .w(px(w))
             .h(px(h))
             .rounded_full();
-        let bead = if held {
+        let bead = if held && lenses_drawn() {
+            live_lens(bead)
+        } else if held {
             glass(bead).bg(gpui::white().opacity(if light() { 0.4 } else { 0.18 }))
         } else {
             bead.bg(gpui::white()).shadow(vec![
@@ -862,7 +867,9 @@ impl RenderOnce for Choice {
             .w(px(part))
             .h(px(height))
             .rounded_full();
-        let pill = if moving {
+        let pill = if moving && lenses_drawn() {
+            live_lens(pill)
+        } else if moving {
             glass(pill).bg(gpui::white().opacity(if light() { 0.6 } else { 0.25 }))
         } else {
             pill.bg(gpui::white().opacity(if icons { 0.9 } else { 1.0 })).shadow(vec![
@@ -1447,9 +1454,118 @@ impl RenderOnce for ViewSwitch {
     }
 }
 
+// Live lenses
+
+/// The compositor draws live lenses: the look bends light.
+static LENSES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// The controls in motion in the frame being drawn, by window.
+    static LIVE: std::cell::RefCell<Vec<(u64, [f32; 4])>> = Default::default();
+    /// What each window told the compositor last.
+    static SENT: std::cell::RefCell<std::collections::HashMap<u64, Vec<[f32; 4]>>> =
+        Default::default();
+}
+
+/// Told by the compositor whether it draws live lenses.
+pub fn set_lenses(on: bool) -> bool {
+    LENSES.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+fn lenses_drawn() -> bool {
+    LENSES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A control in motion with a real lens on it: only a faint fill, so the
+/// lens shows, and its place goes to the compositor through [`lenses`].
+fn live_lens(el: Div) -> Div {
+    let spot = canvas(
+        |bounds, window, _| {
+            let (x, y, w, h) = (bounds.left(), bounds.top(), bounds.size.width, bounds.size.height);
+            let mask = window.content_mask().bounds;
+            let mask = [mask.left(), mask.top(), mask.size.width, mask.size.height];
+            if let Some(lens) = clip([x, y, w, h].map(f32::from), mask.map(f32::from)) {
+                let id = window.window_handle().window_id().as_u64();
+                LIVE.with_borrow_mut(|live| live.push((id, lens)));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+    // The lens casts its own shadow.
+    el.bg(gpui::white().opacity(if light() { 0.16 } else { 0.08 })).child(spot)
+}
+
+/// A lens only where it can be seen: gone once its middle is scrolled out
+/// of sight, and cut to the edge before that.
+fn clip([x, y, w, h]: [f32; 4], [sx, sy, sw, sh]: [f32; 4]) -> Option<[f32; 4]> {
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    if mx < sx || mx > sx + sw || my < sy || my > sy + sh {
+        return None;
+    }
+    let (left, top) = (x.max(sx), y.max(sy));
+    let (right, bottom) = ((x + w).min(sx + sw), (y + h).min(sy + sh));
+    Some([left, top, right - left, bottom - top])
+}
+
+/// The lenses of window `id` this frame, if they differ from what it sent
+/// last; its first frame always sends, to clear what an earlier one left.
+fn lenses_to_send(id: u64) -> Option<Vec<[f32; 4]>> {
+    let now: Vec<_> = LIVE.with_borrow_mut(|live| {
+        let mine = live.iter().filter(|(of, _)| *of == id);
+        // Half pixels: a spring's last creep is not worth a message.
+        let mine = mine.map(|(_, lens)| lens.map(|v| (v * 2.0).round() / 2.0)).collect();
+        live.clear();
+        mine
+    });
+    let last = SENT.with_borrow_mut(|sent| sent.insert(id, now.clone()));
+    (last.as_ref() != Some(&now)).then_some(now)
+}
+
+/// Use for: once, last in a window's root, where the window's controls can
+/// turn to real glass: hands `send` their lenses whenever they change,
+/// from the window's corner, and an empty list once they settle.
+pub fn lenses(send: impl Fn(Vec<[f32; 4]>) + 'static) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            // Painted after every part has said where it is.
+            let id = window.window_handle().window_id().as_u64();
+            if let Some(now) = lenses_to_send(id).filter(|_| lenses_drawn()) {
+                send(now);
+            }
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lenses_go_out_while_controls_move_and_clear_once_they_settle() {
+        let push = |id, lens| LIVE.with_borrow_mut(|live| live.push((id, lens)));
+        // A new window clears whatever an earlier one left.
+        assert_eq!(lenses_to_send(7), Some(vec![]));
+        assert_eq!(lenses_to_send(7), None, "nothing moves: nothing to say");
+        push(7, [10.0, 20.0, 40.0, 26.0]);
+        push(8, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(lenses_to_send(7), Some(vec![[10.0, 20.0, 40.0, 26.0]]), "only its own");
+        push(7, [10.2, 20.0, 40.0, 26.0]);
+        assert_eq!(lenses_to_send(7), None, "a creep under half a pixel");
+        assert_eq!(lenses_to_send(7), Some(vec![]), "settled: cleared");
+    }
+
+    #[test]
+    fn a_lens_scrolled_out_of_sight_goes() {
+        let seen = [0.0, 100.0, 300.0, 200.0];
+        assert_eq!(clip([10.0, 120.0, 40.0, 26.0], seen), Some([10.0, 120.0, 40.0, 26.0]));
+        assert_eq!(clip([10.0, 90.0, 40.0, 26.0], seen), Some([10.0, 100.0, 40.0, 16.0]));
+        assert_eq!(clip([10.0, 60.0, 40.0, 26.0], seen), None);
+    }
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(100.0), px(0.0)), gpui::size(px(222.0), px(222.0)))
