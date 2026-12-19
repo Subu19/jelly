@@ -1992,6 +1992,7 @@ fn pictures_of_the_island() {
         "sharing",
         "inputs",
         "flash",
+        "notice",
         "media,art,sharing,inputs,mic",
     ];
     for centre in [false, true] {
@@ -2037,7 +2038,7 @@ fn pictures_of_the_island() {
             };
             std::thread::sleep(Duration::from_millis(3000));
             shoot(&mut s, "");
-            if !centre && state != "rest" {
+            if !centre && state != "rest" && state != "notice" {
                 // Two moves: the shell counts only a real one.
                 s.pointer(800, 30);
                 std::thread::sleep(Duration::from_millis(100));

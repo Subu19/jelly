@@ -1441,8 +1441,9 @@ fn fake_island(what: &str, tell: link::Teller) {
     }
     let _ = tell.unbounded_send(News::Inputs(says("inputs")));
     let _ = tell.unbounded_send(News::Listening(says("mic")));
-    let flash = says("flash");
-    // Music that moves, and a flash that never runs out.
+    let (flash, notice) = (says("flash"), says("notice"));
+    // Music that moves, a flash that never runs out, and a notice once the
+    // island has settled.
     std::thread::spawn(move || {
         for step in 0u32.. {
             let level = |band: usize| ((step as f32 / 3.0 + band as f32).sin() + 1.0) / 2.0;
@@ -1453,6 +1454,19 @@ fn fake_island(what: &str, tell: link::Teller) {
                 let icon = theme::icons::SPEAKER;
                 let flash = device::Flash { icon, level: Some(0.6), text: "60%".into() };
                 let _ = tell.unbounded_send(News::Flash(flash));
+            }
+            if notice && step == 45 {
+                let notice = notices::Notice {
+                    app: "Messages".into(),
+                    title: "Ana".into(),
+                    body: "Are we still on for tonight? I can bring the cake.".into(),
+                    actions: vec![
+                        ("reply".into(), "Reply".into()),
+                        ("later".into(), "Later".into()),
+                    ],
+                    ..notices::Notice::default()
+                };
+                let _ = tell.unbounded_send(News::Notice(notice));
             }
             std::thread::sleep(Duration::from_millis(33));
         }

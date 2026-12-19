@@ -523,7 +523,13 @@ impl Render for PillView {
         // What is new comes in softly once the glass holds it; the controls
         // go before the glass shrinks.
         let leaving = key == "closing";
-        let ease = Animation::new(if leaving { CLOSE } else { FADE }).with_easing(ease_out_quint());
+        let ease = if key.starts_with("notice") {
+            // A drop flies up and grows into it: the words wait for the glass.
+            let late = |t: f32| ease_out_quint()(((t - 0.45) / 0.55).clamp(0.0, 1.0));
+            Animation::new(FADE * 2).with_easing(late)
+        } else {
+            Animation::new(if leaving { CLOSE } else { FADE }).with_easing(ease_out_quint())
+        };
         let content = content.with_animation(ElementId::Name(key.into()), ease, move |el, t| {
             el.opacity(if leaving { 1.0 - t } else { t })
         });
