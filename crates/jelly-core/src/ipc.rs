@@ -125,6 +125,14 @@ pub enum Request {
     /// Gives keys and pointer back to the desktop, the pointer put here if
     /// the app says where.
     CaptureRelease(Option<[f64; 2]>),
+    /// Input as if from a device, `ms` into the test, through the same
+    /// "off while typing" as libinput's: a key from any keyboard, or from a
+    /// touchpad (`touchpad`) or a mouse. Only works in test runs.
+    Device {
+        ms: u64,
+        touchpad: bool,
+        input: DeviceInput,
+    },
 }
 
 /// A line on the edge of a monitor, in layout pixels, that starts input
@@ -443,6 +451,15 @@ pub struct PerfInfo {
     /// All workspaces are shown.
     pub overview: bool,
     pub locked: bool,
+}
+
+/// What [`Request::Device`] sends.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DeviceInput {
+    Key { code: u32, pressed: bool },
+    Motion { dx: f64, dy: f64 },
+    Button { code: u32, pressed: bool },
+    Scroll(f64),
 }
 
 #[cfg(test)]

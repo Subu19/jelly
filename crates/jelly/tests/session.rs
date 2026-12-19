@@ -4282,3 +4282,77 @@ fn pictures_of_files() {
         }
     }
 }
+
+// Off while typing
+
+/// Typing on any keyboard, a virtual one like keyd's included, quiets the
+/// touchpad: no moves, clicks or scrolls reach the app until a moment after
+/// the last key, while a mouse goes on working. Keys come with no device
+/// to pair with, as from keyd: nothing here asks which keyboard it was.
+#[test]
+fn typing_quiets_the_touchpad_but_not_the_mouse() {
+    use jelly_core::ipc::DeviceInput::{Button, Key, Motion, Scroll};
+    const LEFT: u32 = 0x110;
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "typed");
+    app.watch_pointer();
+    s.pointer(800, 450);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let seen = |app: &App| {
+        let d = &app.data;
+        (d.pointer_moves, d.pointer_buttons.len(), d.pointer_scrolls)
+    };
+    let before = seen(&app);
+    // The palm moves, taps and scrolls while a key is typed.
+    s.device(10_000, false, Key { code: code("a"), pressed: true });
+    s.device(10_050, false, Key { code: code("a"), pressed: false });
+    s.device(10_100, true, Motion { dx: 5.0, dy: 0.0 });
+    s.device(10_110, true, Button { code: LEFT, pressed: true });
+    s.device(10_120, true, Button { code: LEFT, pressed: false });
+    s.device(10_130, true, Scroll(10.0));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(seen(&app), before, "the touchpad was quiet while typing");
+    assert!(app.data.keys.contains(&(code("a"), true)), "the key went through");
+    // A mouse is not a touchpad.
+    s.device(10_140, false, Button { code: LEFT, pressed: true });
+    s.device(10_150, false, Button { code: LEFT, pressed: false });
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.pointer_buttons, [(LEFT, true), (LEFT, false)]);
+    // After the quiet, the touchpad works again.
+    s.device(10_700, true, Motion { dx: 5.0, dy: 0.0 });
+    s.device(10_710, true, Button { code: LEFT, pressed: true });
+    s.device(10_720, true, Button { code: LEFT, pressed: false });
+    s.device(10_730, true, Scroll(10.0));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let (moves, buttons, scrolls) = seen(&app);
+    assert!(moves > before.0 && scrolls > before.2, "it moves and scrolls again");
+    assert_eq!(buttons, 4, "and clicks: {:?}", app.data.pointer_buttons);
+}
+
+/// A click held from before typing still lets go, and turned off in
+/// Settings, typing quiets nothing.
+#[test]
+fn typing_never_leaves_a_button_down_and_can_be_turned_off() {
+    use jelly_core::ipc::DeviceInput::{Button, Key};
+    const LEFT: u32 = 0x110;
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "typed");
+    app.watch_pointer();
+    s.pointer(800, 450);
+    s.device(1_000, true, Button { code: LEFT, pressed: true });
+    s.device(1_010, false, Key { code: code("a"), pressed: true });
+    s.device(1_020, true, Button { code: LEFT, pressed: false });
+    s.device(1_030, false, Key { code: code("a"), pressed: false });
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.pointer_buttons, [(LEFT, true), (LEFT, false)]);
+
+    let mut s = session!("[touchpad]\ndisable_while_typing = false");
+    let mut app = App::open(&mut s, "typed");
+    app.watch_pointer();
+    s.pointer(800, 450);
+    s.device(1_000, false, Key { code: code("a"), pressed: true });
+    s.device(1_010, true, Button { code: LEFT, pressed: true });
+    s.device(1_020, true, Button { code: LEFT, pressed: false });
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert_eq!(app.data.pointer_buttons, [(LEFT, true), (LEFT, false)]);
+}

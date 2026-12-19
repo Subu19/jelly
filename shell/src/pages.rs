@@ -936,8 +936,9 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(switch(doc, "Tap to click", "Tap to click", "A light tap is a click"));
             let about = "Content follows the fingers";
             lines.push(switch(doc, "Natural scrolling", "Natural scrolling", about));
-            let about = "The touchpad rests while keys are typed";
-            lines.push(switch(doc, "Off while typing", "Off while typing", about));
+            let (typing, about) =
+                ("Ignore the touchpad while typing", "Stops your palm from clicking");
+            lines.push(switch(doc, typing, typing, about));
             lines.push(switch(doc, "Middle click", "Middle click", "Both buttons together"));
             for (speed, acceleration, heading) in [
                 ("Touchpad speed", "Touchpad acceleration", None),

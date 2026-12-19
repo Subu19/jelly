@@ -237,9 +237,10 @@ impl PanelView {
                 icon(data, ICON_LARGE, if here { ink() } else { quiet() }).into_any_element()
             }
             Picture::File(path) => img(path.clone()).size(px(32.0)).into_any_element(),
-            Picture::Text(text) => {
-                div().text_size(px(letters)).child(SharedString::from(text.clone())).into_any_element()
-            }
+            Picture::Text(text) => div()
+                .text_size(px(letters))
+                .child(SharedString::from(text.clone()))
+                .into_any_element(),
             Picture::Image(image) => img(image.clone())
                 .size(px(32.0))
                 .rounded(px(S1))
@@ -441,14 +442,8 @@ impl Render for PanelView {
             .text_size(px(BODY))
             .text_color(ink())
             .child(field)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .gap(px(S3))
-                    .child(list)
-                    .children((self.panel == Panel::Clipboard && !self.items.is_empty()).then(|| self.preview())),
-            )
+            .child(div().flex_1().min_h_0().flex().gap(px(S3)).child(list).children(
+                (self.panel == Panel::Clipboard && !self.items.is_empty()).then(|| self.preview()),
+            ))
     }
 }

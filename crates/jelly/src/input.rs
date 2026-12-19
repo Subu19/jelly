@@ -6,7 +6,8 @@ use jelly_core::{
     config::Chord,
     desktop::Action,
     dwindle::Direction,
-    ipc::{self, Event as Told, Panel},
+    ipc::{self, DeviceInput, Event as Told, Panel},
+    typing::Pad,
 };
 use smithay::{
     backend::{
@@ -820,6 +821,48 @@ impl Jelly {
         let pointer = self.pointer.clone();
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+
+    /// A test's input as if from a device, `now` in microseconds, through
+    /// the same "off while typing" as [`crate::tty`] puts libinput's.
+    pub fn device_input(&mut self, now: u64, touchpad: bool, input: DeviceInput) {
+        let on = self.config.touchpad.disable_while_typing;
+        let pad = match input {
+            DeviceInput::Key { code, pressed } => {
+                self.typing.key(code, pressed, now, on);
+                let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+                // xkb counts from 8.
+                let code = (code + 8).into();
+                if !self.wakes_by_key(state) && !self.capture_key(code, state, InputTime::now()) {
+                    self.on_key(code, state, InputTime::now());
+                }
+                return;
+            }
+            DeviceInput::Motion { dx, dy } => Pad::Motion(dx.hypot(dy)),
+            DeviceInput::Button { code, pressed } => Pad::Button { code, pressed },
+            DeviceInput::Scroll(_) => Pad::Scroll,
+        };
+        if touchpad && !self.typing.pad(pad, now) {
+            return;
+        }
+        let time = InputTime::now();
+        match input {
+            DeviceInput::Motion { dx, dy } => {
+                let to = self.pointer.current_location() + Point::from((dx, dy));
+                self.move_pointer(to, time);
+            }
+            DeviceInput::Button { code, pressed } => {
+                let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
+                self.on_button(code, state, time);
+            }
+            DeviceInput::Scroll(dy) => {
+                let frame = AxisFrame::new(time).source(AxisSource::Finger);
+                let pointer = self.pointer.clone();
+                pointer.axis(self, frame.value(Axis::Vertical, dy));
+                pointer.frame(self);
+            }
+            DeviceInput::Key { .. } => {}
+        }
     }
 }
 

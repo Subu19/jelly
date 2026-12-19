@@ -373,6 +373,8 @@ pub struct Jelly {
     pub fingers: Option<Fingers>,
     /// The swipe on the touchpad is ours, not an app's.
     pub swiping: bool,
+    /// Typing on any keyboard quiets the touchpads for a moment.
+    pub typing: jelly_core::typing::Typing,
     pub key_list: KeyList,
     /// Runs while Super is held alone, before the list of keys shows.
     pub cursor: CursorImageStatus,
@@ -600,6 +602,7 @@ impl Jelly {
             drag: None,
             fingers: None,
             swiping: false,
+            typing: Default::default(),
             key_list: KeyList::Hidden,
             cursor: CursorImageStatus::default_named(),
             cursors: Cursors::new(),

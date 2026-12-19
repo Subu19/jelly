@@ -365,6 +365,10 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
+            Request::Device { ms, touchpad, input } if testing => {
+                self.device_input(ms * 1000, touchpad, input);
+                Reply::Ok
+            }
             _ => Reply::Error("only works in test runs".into()),
         }
     }
