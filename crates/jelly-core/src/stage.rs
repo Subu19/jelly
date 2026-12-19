@@ -518,6 +518,8 @@ impl Stage {
         if let Some(Swipe::Zoom(rate)) = self.fling.take() {
             self.over.fling(rate);
         }
+        // One that never came is no reason for a later one to grow.
+        self.sprouts.clear();
         // Anything may move until the next step says where.
         self.moving = true;
         self.moving_everywhere = true;

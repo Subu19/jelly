@@ -14,6 +14,7 @@ use jelly_core::{
     blob::GlassShape,
     centre::Centre,
     desktop::OutputId,
+    dwindle::WindowId,
     geom::Rect,
     goo::Goo,
     ipc::{
@@ -663,14 +664,16 @@ impl Jelly {
         shell || self.options.test && names(window).0.starts_with("jelly-")
     }
 
-    /// Where the shell's windows grow out of and go back into: the master
-    /// while it is down in the middle of the monitor in use, else the pill,
-    /// which stretches after it.
-    pub fn sprout(&mut self) -> Option<(Rect, f32)> {
+    /// Where the shell's window `id` grows out of and goes back into: the
+    /// master while it is down in the middle of the window's monitor, else
+    /// the pill, which stretches after it.
+    pub fn sprout(&mut self, id: WindowId) -> Option<(Rect, f32)> {
         if !self.animates() {
             return None;
         }
-        let island = self.islands.get_mut(&self.desktop.current_output()?)?;
+        let here = self.desktop.placements().into_iter().find(|p| p.window == id);
+        let output = here.map(|p| p.output).or_else(|| self.desktop.current_output())?;
+        let island = self.islands.get_mut(&output)?;
         let shape = match island.centre.master().filter(|_| island.centre.place().is_some()) {
             Some(master) => master,
             None if island.pane.shown() => {

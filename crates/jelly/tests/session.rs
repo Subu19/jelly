@@ -4623,7 +4623,7 @@ fn typing_never_leaves_a_button_down_and_can_be_turned_off() {
 
 /// Frames of the shell's own things growing out of their blob and going
 /// back, for a person to look at: Settings out of the island, a quick panel
-/// out of the status icons, at 0, 30, 60 and 100% of opening and closing,
+/// out of the status icons, at 0, 10, 30, 60 and 100% of opening and closing,
 /// and each quick panel at rest, in both tones. Saved to `JELLY_GROW_OUT`
 /// (else `/tmp/jelly-grow`):
 /// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_growing -- --ignored`
@@ -4677,7 +4677,7 @@ fn pictures_of_growing() {
         // Steps to each share of `whole` ms and takes a picture there.
         let film = |s: &mut Session, what: &str, whole: u64| {
             let mut was = 0;
-            for share in [0, 30, 60, 100] {
+            for share in [0, 10, 30, 60, 100] {
                 let at = whole * share / 100;
                 s.step(at - was);
                 was = at;
@@ -4723,6 +4723,33 @@ fn pictures_of_growing() {
             }
             s.step(2000);
         }
+        // The tray's own blob, the second piece of glass from the right on
+        // the bar: its drop pours out of it and goes back in.
+        let bar = s.screenshot();
+        let glass = |x: u32| {
+            let wall = paint(x, 22).0;
+            let seen = bar.at(x as i32, 22);
+            (0..3).any(|c| (i32::from(seen[c]) - i32::from(wall[c])).abs() > 20)
+        };
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for x in (900..1596).rev().filter(|x| glass(*x)) {
+            match runs.last_mut() {
+                Some((from, _)) if *from == x + 1 => *from = x,
+                _ => runs.push((x, x)),
+            }
+        }
+        runs.retain(|(from, to)| to - from > 16);
+        let (from, to) = *runs.get(1).expect("a tray beside the status icons");
+        s.pointer(((from + to) / 2) as i32, 22);
+        s.button(LEFT, true);
+        s.button(LEFT, false);
+        std::thread::sleep(Duration::from_millis(700));
+        film(&mut s, "tray-open", 450);
+        s.step(16);
+        save(&mut s, "tray");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(300));
+        film(&mut s, "tray-close", 300);
         assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
         drop(s);
         if let Some(mut bus) = bus {

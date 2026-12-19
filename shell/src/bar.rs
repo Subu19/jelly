@@ -5,8 +5,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, ScrollEvent, SharedString, Size, Subscription, Window, div, img, prelude::*,
-    px,
+    MouseDownEvent, Role, ScrollEvent, SharedString, Size, Subscription, Window, div, img,
+    prelude::*, px,
 };
 use jelly_core::ipc::Panel;
 use jelly_core::{
@@ -20,9 +20,9 @@ use crate::{
     link::Requests,
     notices::Icon,
     theme::{
-        BODY, CAPTION, ICON_LARGE, ICON_SMALL, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, PILL_HEIGHT,
-        S1, S2, S3, color, disabled, icon, icons, ink, lit, pressed, quiet, recording, remote,
-        rule, tabular,
+        BODY, CAPTION, CARD_RADIUS, ICON_SMALL, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, PILL_HEIGHT,
+        S1, S2, S3, card_fill, color, disabled, icon, icons, ink, lit, pressed, quiet, recording,
+        remote, rule, tabular,
     },
     tray::{self, Entry, Item},
 };
@@ -299,6 +299,10 @@ const TRAY_CHIP: usize = 3;
 /// The tray's drop as it opens; it fits what it shows once drawn.
 pub const TRAY_SIZE: (f32, f32) = (300.0, 2.0 * PANEL_INSET + TRAY_ROW);
 const TRAY_ROW: f32 = 40.0;
+/// An app in the drop: a tile with its icon and name, three to a line.
+const TRAY_TILE: f32 = 76.0;
+const TRAY_ICON: f32 = 28.0;
+const TRAY_ACROSS: usize = 3;
 const TRAY_LINE: f32 = 9.0;
 const TRAY_TALLEST: f32 = 560.0;
 
@@ -405,13 +409,17 @@ impl TrayView {
                 .child("Apps in the background show up here");
             return vec![(row.into_any_element(), TRAY_ROW)];
         }
-        let mut rows = Vec::new();
+        // The apps as tiles, three to a line: their icons, not a list of names.
+        let mut tiles = Vec::new();
         for (at, item) in items.iter().enumerate() {
             let more = item.menu.is_some().then(|| {
                 let item = item.clone();
                 div()
                     .id(("menu", at))
-                    .size(px(28.0))
+                    .absolute()
+                    .top(px(S1))
+                    .right(px(S1))
+                    .size(px(24.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -419,9 +427,11 @@ impl TrayView {
                     .cursor_pointer()
                     .hover(|b| b.bg(lit()))
                     .active(|b| b.bg(pressed()))
+                    .role(Role::Button)
+                    .aria_label(format!("{} menu", item.title))
                     .child(icon(icons::MORE, ICON_SMALL, quiet()))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        // Not the row's own click as well.
+                        // Not the tile's own click as well.
                         cx.stop_propagation();
                         view.open_menu(item.clone(), None, window, cx);
                     }))
@@ -429,12 +439,34 @@ impl TrayView {
             let (click, menu, middle, scroll) =
                 (item.clone(), item.clone(), item.clone(), item.clone());
             let scrolled = self.scrolled.clone();
-            let row = Self::row(("item", at))
+            let tile = div()
+                .id(("item", at))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(TRAY_TILE))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(S2))
+                .px(px(S2))
+                .rounded(px(CARD_RADIUS))
+                .bg(card_fill())
                 .cursor_pointer()
-                .hover(|row| row.bg(lit()))
-                .active(|row| row.bg(pressed()))
-                .child(picture(item, ICON_LARGE))
-                .child(div().flex_1().min_w_0().truncate().child(item.title.clone()))
+                .hover(|tile| tile.bg(lit()))
+                .active(|tile| tile.bg(pressed()))
+                .role(Role::Button)
+                .aria_label(item.title.clone())
+                .child(picture(item, TRAY_ICON))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(px(CAPTION))
+                        .text_center()
+                        .truncate()
+                        .child(item.title.clone()),
+                )
                 .children(more)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.activate(click.clone(), window, cx);
@@ -466,7 +498,18 @@ impl TrayView {
                             .detach();
                     }
                 }));
-            rows.push((row.into_any_element(), TRAY_ROW));
+            tiles.push(tile.into_any_element());
+        }
+        let mut rows = Vec::new();
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
+            let line: Vec<_> = tiles.by_ref().take(TRAY_ACROSS).collect();
+            // A short last line keeps the tiles' width.
+            let gaps = (0..TRAY_ACROSS - line.len()).map(|_| div().flex_1().into_any_element());
+            // The gap goes under every line but the last.
+            let under = if tiles.peek().is_some() { S2 } else { 0.0 };
+            let line = div().flex().gap(px(S2)).pb(px(under)).children(line).children(gaps);
+            rows.push((line.into_any_element(), TRAY_TILE + under));
         }
         rows
     }

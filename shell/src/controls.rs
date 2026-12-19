@@ -2158,7 +2158,11 @@ impl ControlView {
                                     .text_size(px(CAPTION))
                                     .text_color(quiet())
                                     .truncate()
-                                    .child(output.about.clone()),
+                                    // Kept when empty, so the names line up.
+                                    .child(match output.about.is_empty() {
+                                        true => "\u{a0}".to_string(),
+                                        false => output.about.clone(),
+                                    }),
                             ),
                     )
                     .on_click(cx.listener(move |view, _, window, cx| {

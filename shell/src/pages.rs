@@ -666,10 +666,18 @@ pub fn sound(system: &System) -> Vec<Line> {
         let icon = if muted { icons::MUTED } else { icons::SPEAKER };
         lines.push(level(icon, volume, Slide::Volume));
     }
-    // Pictures of where it plays, not a list of names.
+    // Pictures of where it plays, not a list of names, while three fit.
     if !system.sinks.is_empty() {
         lines.push(label("Play sound on"));
+    }
+    if (1..=3).contains(&system.sinks.len()) {
         lines.push(Line::Outputs(outputs(system)));
+    } else {
+        for sink in &system.sinks {
+            let tail = if sink.default { Tail::Check } else { Tail::None };
+            let act = Act::Change(format!("wpctl set-default {}", sink.id));
+            lines.push(row(&sink.name, "", tail, Some(act)));
+        }
     }
     if system.volume.is_none() && system.sinks.is_empty() {
         lines.push(Line::Note(NO_SPEAKERS.into()));
