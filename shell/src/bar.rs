@@ -4,8 +4,9 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Context, Div, Entity, FontWeight, MouseButton, ScrollEvent, SharedString, Size, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, ScrollEvent, SharedString, Size, Subscription, Window, div, img, prelude::*,
+    px,
 };
 use jelly_core::ipc::Panel;
 use jelly_core::{
@@ -17,9 +18,12 @@ use crate::{
     Model,
     device::Battery,
     link::Requests,
+    notices::Icon,
     theme::{
-        BODY, CAPTION, LABEL, PILL_HEIGHT, S1, S2, color, icon, icons, ink, lit, pressed, quiet,
+        BODY, CAPTION, ICON_LARGE, ICON_SMALL, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, PILL_HEIGHT,
+        S1, S2, S3, color, disabled, icon, icons, ink, lit, pressed, quiet, rule,
     },
+    tray::{self, Entry, Item},
 };
 
 /// Scrolling this far, in pixels, is one step.
@@ -218,10 +222,33 @@ impl Render for StatusView {
                 .on_hover(hover(Panel::Power, Action::Power))
                 .on_scroll(scroll(Adjust::Brighter, Adjust::Darker))
         });
+        // Apps in the background: a few of their icons, and the rest in the drop.
+        let tray = (!model.tray.is_empty()).then(|| {
+            let more = model.tray.len().saturating_sub(TRAY_CHIP);
+            let more = (more > 0).then(|| {
+                div().text_size(px(CAPTION)).text_color(quiet()).child(format!("+{more}"))
+            });
+            let opens = self.model.clone();
+            div()
+                .id("tray")
+                .h(px(28.0))
+                .px(px(6.0))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .cursor_pointer()
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
+                .children(model.tray.iter().take(TRAY_CHIP).map(|item| picture(item, ICON_SMALL)))
+                .children(more)
+                .on_click(move |_, _, cx| opens.update(cx, |model, cx| model.open_tray(cx)))
+        });
         // Asleep while notices wait quietly.
         let bell = if model.quiet { icons::SLEEP } else { icons::BELL };
         let row = div().h_full().flex().items_center().gap(px(2.0)).px(px(5.0)).text_color(ink());
         let row = row
+            .children(tray)
             .child(
                 button("wifi", icons::WIFI, None)
                     .on_click(act(Action::Wifi))
@@ -240,6 +267,283 @@ impl Render for StatusView {
                     .on_hover(hover(Panel::Notices, Action::Notices)),
             );
         fit(row)
+    }
+}
+
+/// How many of the tray's icons show in the bar.
+const TRAY_CHIP: usize = 3;
+/// The tray's drop as it opens; it fits what it shows once drawn.
+pub const TRAY_SIZE: (f32, f32) = (300.0, 2.0 * PANEL_INSET + TRAY_ROW);
+const TRAY_ROW: f32 = 40.0;
+const TRAY_LINE: f32 = 9.0;
+const TRAY_TALLEST: f32 = 560.0;
+
+/// An app's icon, or a plain glyph if it has none that can be read.
+fn picture(item: &Item, size: f32) -> AnyElement {
+    let glyph = move || icon(icons::WINDOW, size, quiet()).into_any_element();
+    let source: gpui::ImageSource = match &item.icon {
+        Some(Icon::File(path)) => path.clone().into(),
+        Some(Icon::Pixels(image)) => image.clone().into(),
+        _ => return glyph(),
+    };
+    img(source).size(px(size)).flex_none().with_fallback(glyph).into_any_element()
+}
+
+/// An app's menu, open in the tray's drop.
+struct Menu {
+    item: Item,
+    entries: Vec<Entry>,
+    /// The menu above, while one of its submenus shows: one level deep.
+    up: Option<Vec<Entry>>,
+}
+
+/// The tray's drop: every app in the tray, and the menu of one.
+pub struct TrayView {
+    model: Entity<Model>,
+    menu: Option<Menu>,
+    focus: FocusHandle,
+    scrolled: Rc<Cell<f32>>,
+    _seen: Subscription,
+}
+
+impl TrayView {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let seen = cx.observe(&model, |_, _, cx| cx.notify());
+        TrayView { model, menu: None, focus, scrolled: Rc::default(), _seen: seen }
+    }
+
+    /// Asks the app for its menu, or for a submenu `under` an entry, whose
+    /// children as known so far stand in if the app does not answer.
+    fn open_menu(
+        &mut self,
+        item: Item,
+        under: Option<Entry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parent = under.as_ref().map_or(0, |entry| entry.id);
+        cx.spawn_in(window, async move |view, cx| {
+            let asked = item.clone();
+            let read = cx.background_executor().spawn(async move { tray::menu(&asked, parent) });
+            let read = read.await.or(under.map(|entry| entry.children));
+            let _ = view.update(cx, |view, cx| {
+                let Some(entries) = read.filter(|entries| !entries.is_empty()) else { return };
+                let up = match view.menu.take() {
+                    Some(menu) if parent != 0 => Some(menu.entries),
+                    _ => None,
+                };
+                view.menu = Some(Menu { item, entries, up });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A click: the app shows its window, or its menu if that is all it has.
+    fn activate(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        if item.only_menu && item.menu.is_some() {
+            return self.open_menu(item, None, window, cx);
+        }
+        cx.spawn_in(window, async move |view, cx| {
+            let asked = item.clone();
+            let done =
+                cx.background_executor().spawn(async move { tray::activate(&asked, "Activate") });
+            let done = done.await;
+            let _ = view.update_in(cx, |view, window, cx| match done {
+                true => window.remove_window(),
+                // Many apps only have a menu, and say so by refusing.
+                false => view.open_menu(item, None, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn back(&mut self, window: &mut Window) {
+        match self.menu.as_mut() {
+            Some(menu) if menu.up.is_some() => menu.entries = menu.up.take().unwrap_or_default(),
+            Some(_) => self.menu = None,
+            None => window.remove_window(),
+        }
+    }
+
+    fn row(id: (&'static str, usize)) -> gpui::Stateful<Div> {
+        let row = div().id(id).h(px(TRAY_ROW)).flex_none().flex().items_center();
+        row.gap(px(S3)).px(px(S3)).rounded(px(PANEL_ROW_RADIUS))
+    }
+
+    fn items(&self, cx: &mut Context<Self>) -> Vec<(AnyElement, f32)> {
+        let items = self.model.read(cx).tray.clone();
+        if items.is_empty() {
+            let row = Self::row(("none", 0)).text_color(quiet()).child("nothing in the tray");
+            return vec![(row.into_any_element(), TRAY_ROW)];
+        }
+        let mut rows = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            let more = item.menu.is_some().then(|| {
+                let item = item.clone();
+                div()
+                    .id(("menu", at))
+                    .size(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .hover(|b| b.bg(lit()))
+                    .active(|b| b.bg(pressed()))
+                    .child(icon(icons::MORE, ICON_SMALL, quiet()))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        // Not the row's own click as well.
+                        cx.stop_propagation();
+                        view.open_menu(item.clone(), None, window, cx);
+                    }))
+            });
+            let (click, menu, middle, scroll) =
+                (item.clone(), item.clone(), item.clone(), item.clone());
+            let scrolled = self.scrolled.clone();
+            let row = Self::row(("item", at))
+                .cursor_pointer()
+                .hover(|row| row.bg(lit()))
+                .active(|row| row.bg(pressed()))
+                .child(picture(item, ICON_LARGE))
+                .child(div().flex_1().min_w_0().truncate().child(item.title.clone()))
+                .children(more)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.activate(click.clone(), window, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |view, _: &MouseDownEvent, window, cx| {
+                        view.open_menu(menu.clone(), None, window, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |_, _: &MouseDownEvent, window, cx| {
+                        let item = middle.clone();
+                        let asked = cx
+                            .background_executor()
+                            .spawn(async move { tray::activate(&item, "SecondaryActivate") });
+                        asked.detach();
+                        window.remove_window();
+                    }),
+                )
+                .on_scroll(cx.listener(move |_, event: &ScrollEvent, _, cx| {
+                    // The wheel's way: up is more, 120 a notch.
+                    let by = steps(&scrolled, event);
+                    if by != 0 {
+                        let item = scroll.clone();
+                        cx.background_executor()
+                            .spawn(async move { tray::scroll(&item, -by * 120) })
+                            .detach();
+                    }
+                }));
+            rows.push((row.into_any_element(), TRAY_ROW));
+        }
+        rows
+    }
+
+    fn menu(
+        &self,
+        menu: &Menu,
+        accent: gpui::Hsla,
+        cx: &mut Context<Self>,
+    ) -> Vec<(AnyElement, f32)> {
+        let head = Self::row(("back", 0))
+            .cursor_pointer()
+            .hover(|row| row.bg(lit()))
+            .active(|row| row.bg(pressed()))
+            .text_color(quiet())
+            .child(icon(icons::BACK, ICON_SMALL, quiet()))
+            .child(div().flex_1().min_w_0().truncate().child(menu.item.title.clone()))
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.back(window);
+                cx.notify();
+            }));
+        let mut rows = vec![(head.into_any_element(), TRAY_ROW)];
+        let checks = menu.entries.iter().any(|entry| entry.check.is_some());
+        let deeper = menu.up.is_none();
+        for (at, entry) in menu.entries.iter().enumerate() {
+            if entry.separator {
+                let line = div().h(px(TRAY_LINE)).flex_none().flex().items_center().px(px(S3));
+                let line = line.child(div().h(px(1.0)).w_full().bg(rule()));
+                rows.push((line.into_any_element(), TRAY_LINE));
+                continue;
+            }
+            let tick = checks.then(|| match entry.check {
+                Some(true) => icon(icons::CHECK, ICON_SMALL, accent).into_any_element(),
+                _ => div().size(px(ICON_SMALL)).flex_none().into_any_element(),
+            });
+            let opens = entry.submenu && deeper;
+            let row = Self::row(("entry", at))
+                .children(tick)
+                .child(div().flex_1().min_w_0().truncate().child(entry.label.clone()))
+                .children(opens.then(|| icon(icons::MORE, ICON_SMALL, quiet())));
+            let row = if !entry.enabled {
+                row.text_color(disabled())
+            } else {
+                let (item, entry) = (menu.item.clone(), entry.clone());
+                row.cursor_pointer()
+                    .hover(|row| row.bg(lit()))
+                    .active(|row| row.bg(pressed()))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if opens {
+                            return view.open_menu(item.clone(), Some(entry.clone()), window, cx);
+                        }
+                        let (item, id) = (item.clone(), entry.id);
+                        cx.background_executor()
+                            .spawn(async move { tray::click(&item, id) })
+                            .detach();
+                        window.remove_window();
+                    }))
+            };
+            rows.push((row.into_any_element(), TRAY_ROW));
+        }
+        rows
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" {
+            self.back(window);
+            cx.notify();
+        }
+    }
+}
+
+impl Render for TrayView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = color(self.model.read(cx).state.accent);
+        let rows = match self.menu.take() {
+            Some(menu) => {
+                let rows = self.menu(&menu, accent, cx);
+                self.menu = Some(menu);
+                rows
+            }
+            None => self.items(cx),
+        };
+        let tall: f32 = rows.iter().map(|(_, tall)| tall).sum();
+        let to = Size::new(px(TRAY_SIZE.0), px((tall + 2.0 * PANEL_INSET).min(TRAY_TALLEST)));
+        if window.viewport_size() != to {
+            window.defer(cx, move |window, _| window.resize(to));
+        }
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .p(px(PANEL_INSET))
+            .text_size(px(BODY))
+            .text_color(ink())
+            .child(
+                div()
+                    .id("tray-rows")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children(rows.into_iter().map(|(row, _)| row)),
+            )
     }
 }
 

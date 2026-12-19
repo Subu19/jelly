@@ -127,8 +127,13 @@ fn parse(id: &str, text: &str, find_icon: impl Fn(&str) -> Option<PathBuf>) -> O
     })
 }
 
-/// Every app icon by name. Larger ones win, drawings win over all.
-fn icons(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
+/// Icons by name for the tray: apps' own, and the status icons tray apps use.
+pub fn tray_icons() -> HashMap<String, PathBuf> {
+    icons(&data_dirs(), &["apps", "status"])
+}
+
+/// Every icon of these kinds by name. Larger ones win, drawings win over all.
+fn icons(dirs: &[PathBuf], kinds: &[&str]) -> HashMap<String, PathBuf> {
     let mut found: HashMap<String, (u32, PathBuf)> = HashMap::new();
     let mut add = |folder: &Path, worth: u32| {
         for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -143,14 +148,17 @@ fn icons(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
     for dir in dirs {
         add(&dir.join("pixmaps"), 1);
         for (theme, plus) in [("hicolor", 10), ("breeze", 0), ("Adwaita", 0)] {
-            for size in [32, 48, 64, 96, 128, 256] {
-                let folder = dir.join(format!("icons/{theme}/{size}x{size}/apps"));
-                // Huge pictures only cost time to shrink.
-                let worth = if size == 256 { 40 } else { size };
-                add(&folder, worth + plus);
-                add(&dir.join(format!("icons/{theme}/apps/{size}")), worth + plus);
+            for kind in kinds {
+                // Tray icons are often only small.
+                for size in [16, 22, 24, 32, 48, 64, 96, 128, 256] {
+                    let folder = dir.join(format!("icons/{theme}/{size}x{size}/{kind}"));
+                    // Huge pictures only cost time to shrink.
+                    let worth = if size == 256 { 40 } else { size };
+                    add(&folder, worth + plus);
+                    add(&dir.join(format!("icons/{theme}/{kind}/{size}")), worth + plus);
+                }
+                add(&dir.join(format!("icons/{theme}/scalable/{kind}")), 1000 + plus);
             }
-            add(&dir.join(format!("icons/{theme}/scalable/apps")), 1000 + plus);
         }
     }
     found.into_iter().map(|(name, (_, path))| (name, path)).collect()
@@ -204,7 +212,7 @@ fn scan(dirs: &[PathBuf], find_icon: impl Fn(&str) -> Option<PathBuf>) -> Vec<Ap
 /// launcher opens, so an app installed meanwhile shows up.
 pub fn load() -> Vec<AppEntry> {
     let dirs = data_dirs();
-    let icons = icons(&dirs);
+    let icons = icons(&dirs, &["apps"]);
     scan(&dirs, |name| {
         let path = Path::new(name);
         if path.is_absolute() { Some(path.into()) } else { icons.get(name).cloned() }

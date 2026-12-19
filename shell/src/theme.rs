@@ -238,5 +238,8 @@ pub mod icons {
         REDO = r#"<path d="M13 5l3.500 3.500L13 12"/><path d="M16.500 8.500h-9a4 4 0 0 0 0 8H11"/>"#;
         SAVE = r#"<path d="M10 3v9M6 8.500l4 4 4-4"/><path d="M3.500 13.500v1A2.500 2.500 0 0 0 6 17h8a2.500 2.500 0 0 0 2.500-2.500v-1"/>"#;
         CLOSE = r#"<path d="M5 5l10 10M15 5L5 15"/>"#;
+        // The tray's menus: into one, and back out.
+        MORE = r#"<path d="M8 5l5 5-5 5"/>"#;
+        BACK = r#"<path d="M12 5l-5 5 5 5"/>"#;
     }
 }

@@ -34,6 +34,7 @@ mod shot;
 mod sum;
 mod system;
 mod theme;
+mod tray;
 mod update;
 mod walls;
 
@@ -60,7 +61,7 @@ use jelly_core::{
 
 use crate::{
     apps::AppEntry,
-    bar::{CentreView, StatusView, WorkspacesView},
+    bar::{CentreView, StatusView, TrayView, WorkspacesView},
     controls::ControlView,
     device::{Battery, Flash},
     link::{News, Requests},
@@ -88,6 +89,8 @@ pub struct Model {
     /// Counts them, so an old timer does not end a new one.
     flashes: u64,
     pub track: Option<Track>,
+    /// The apps in the tray.
+    pub tray: Vec<tray::Item>,
     /// Notices on screen and in the list.
     pub shelf: notices::Shelf,
     pub copies: Vec<(copies::Copy, std::time::SystemTime)>,
@@ -166,11 +169,12 @@ pub struct Model {
     pub engine: fileops::Engine,
 }
 
-/// The open panel: a list to search, or switches and sliders.
+/// The open panel: a list to search, switches and sliders, or the tray.
 #[derive(Clone, Copy)]
 enum Open {
     List(WindowHandle<PanelView>),
     Controls(WindowHandle<ControlView>),
+    Tray(WindowHandle<TrayView>),
 }
 
 impl Open {
@@ -178,7 +182,16 @@ impl Open {
         match self {
             Open::List(open) => open.update(cx, |_, _, _| ()).is_ok(),
             Open::Controls(open) => open.update(cx, |_, _, _| ()).is_ok(),
+            Open::Tray(open) => open.update(cx, |_, _, _| ()).is_ok(),
         }
+    }
+
+    fn close(self, cx: &mut App) {
+        let _ = match self {
+            Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
+            Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
+            Open::Tray(open) => open.update(cx, |_, window, _| window.remove_window()),
+        };
     }
 }
 
@@ -355,6 +368,7 @@ impl Model {
             }
             News::Inputs(on) => self.inputs_on = on,
             News::Captured(captured) => return self.inputs.captured(captured),
+            News::Tray(items) => self.tray = items,
             News::Radio(heard) => {
                 let asks = matches!(heard, radio::Heard::Ask(_));
                 if let Some(job) = self.radio_watch.heard(heard) {
@@ -747,10 +761,7 @@ impl Model {
             return;
         }
         if let Some(open) = self.panel.take() {
-            let _ = match open {
-                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
-                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
-            };
+            open.close(cx);
         }
         self.ask_opens = true;
         let model = cx.entity();
@@ -805,10 +816,7 @@ impl Model {
             return;
         }
         if let Some(open) = self.panel.take() {
-            let _ = match open {
-                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
-                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
-            };
+            open.close(cx);
         }
         self.share_opens = true;
         let model = cx.entity();
@@ -873,10 +881,7 @@ impl Model {
                 self.panel = Some(open);
                 return;
             }
-            let _ = match open {
-                Open::List(open) => open.update(cx, |_, window, _| window.remove_window()),
-                Open::Controls(open) => open.update(cx, |_, window, _| window.remove_window()),
-            };
+            open.close(cx);
         }
         if std::mem::replace(&mut self.panel_opens, true) {
             return;
@@ -918,6 +923,46 @@ impl Model {
         open(surface, cx, view, move |window, cx| {
             model.update(cx, |model, _| {
                 (model.panel, model.panel_opens) = (Some(Open::List(window)), false);
+            });
+        });
+    }
+
+    /// The tray's drop, below the status icons, like their panels. The
+    /// shell opens it itself: the compositor knows no key for it. Asked
+    /// again while open, it closes.
+    pub fn open_tray(&mut self, cx: &mut Context<Self>) {
+        if let Some(window) = self.ask.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        if let Some(open) = self.panel.take() {
+            let tray = matches!(open, Open::Tray(_)) && open.alive(cx);
+            open.close(cx);
+            if tray {
+                return;
+            }
+        }
+        if std::mem::replace(&mut self.panel_opens, true) {
+            return;
+        }
+        (self.showing, self.panel_anchor) = (None, Anchor::TOP | Anchor::RIGHT);
+        let model = cx.entity();
+        let surface = Surface {
+            name: jelly_core::ipc::PANEL,
+            size: bar::TRAY_SIZE,
+            below: TOP + PILL_HEIGHT + 14.0,
+            layer: Layer::Overlay,
+            keys: true,
+            room: None,
+            anchor: self.panel_anchor,
+            side: 12.0,
+        };
+        let view = {
+            let model = model.clone();
+            move |window: &mut Window, cx: &mut Context<TrayView>| TrayView::new(model, window, cx)
+        };
+        open(surface, cx, view, move |window, cx| {
+            model.update(cx, |model, _| {
+                (model.panel, model.panel_opens) = (Some(Open::Tray(window)), false);
             });
         });
     }
@@ -1302,6 +1347,7 @@ fn main() {
     device::watch(tell.clone());
     device::watch_microphone(tell.clone());
     media::watch(tell.clone());
+    tray::watch(tell.clone());
     let keeper = copies::watch(tell.clone());
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.
@@ -1342,6 +1388,7 @@ fn main() {
             peeks: 0,
             flashes: 0,
             track: None,
+            tray: Vec::new(),
             shelf: notices::Shelf::default(),
             copies: Vec::new(),
             keeper: keeper.clone(),
