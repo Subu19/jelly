@@ -331,7 +331,7 @@ fn serve_on(bus: Builder, tell: Teller, helper: PathBuf) -> zbus::Result<Connect
 /// ends: so a refused registration is tried again until the old one lets
 /// go, or the session would be left with no password dialog at all.
 pub fn serve(tell: Teller, requests: Requests) {
-    let start = || {
+    let start = move || {
         // Older polkit checks passwords only with a setuid program.
         if !Path::new(HELPER).exists() {
             return Err((false, zbus::Error::Failure(format!("{HELPER} is missing"))));
