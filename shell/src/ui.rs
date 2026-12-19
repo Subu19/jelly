@@ -1009,7 +1009,6 @@ impl RenderOnce for Choice {
                 // Its own width, so nothing beside it squeezes it; narrower
                 // (the words cut short) only where the row has less room.
                 .w(px(n as f32 * part + 2.0 * (pad - inset)))
-                .flex_shrink()
                 .min_w_0()
                 .max_w_full()
                 .py(px(pad))
