@@ -247,6 +247,8 @@ pub fn watch(tell: Teller, mut last: Update) {
             if unsafe { libc::poll(&mut poll, 1, -1) } < 0 {
                 continue;
             }
+            // Only while an updater writes; while none runs it sleeps in poll.
+            // cost: one look per burst of writes, at most about 3 a second.
             std::thread::sleep(SETTLE);
             let mut ours = false;
             loop {

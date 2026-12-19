@@ -1899,6 +1899,8 @@ fn turn_again(window: &mut Window, cx: &mut App, due: Instant) {
     if new.is_some() {
         window
             .spawn(cx, async move |cx| {
+                // Only while a ring of unknown progress is drawn: seconds.
+                // cost: 8 wake-ups a second, for looking or the password.
                 cx.background_executor().timer(due - now).await;
                 cx.update(|window, _| window.refresh()).ok();
             })
