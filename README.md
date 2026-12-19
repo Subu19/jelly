@@ -298,11 +298,12 @@ mistake that is there when Jelly starts means the defaults below:
 
 ```toml
 look = "liquid"        # glass. "solid": no glass. "minimal": no glass, nothing moves
+tone = "dark"          # "light": light glass with dark words
 gap = 8
 jelly = 1.0            # how much things wobble, 0 is calm
 corners = 14.0
 # wallpaper = "/home/you/Pictures/sea.jpg"
-accent = "#ffb570"
+accent = "#f2a65a"
 terminal = "alacritty"
 shell = true           # our bar, launcher and notices. Else `launcher` is used
 launcher = "rofi -show drun"

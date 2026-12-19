@@ -2,7 +2,7 @@
 
 use jelly_core::{
     blob::{Blob, GlassShape},
-    config::Look,
+    config::{Look, Tone},
     geom::Rect,
     stage::Fade,
 };
@@ -35,17 +35,47 @@ pub enum Material {
     Window,
 }
 
-/// The glass for `material` in `look`. Only Liquid bends the light.
-pub fn style(look: Look, material: Material, scale: f32) -> GlassStyle {
+/// The look and the tone together: all that decides how glass looks.
+pub type Skin = (Look, Tone);
+
+/// The glass for `material` in `look` and `tone`. Only Liquid bends the
+/// light. Light glass is bright enough behind it for dark words.
+pub fn style((look, tone): Skin, material: Material, scale: f32) -> GlassStyle {
+    let light = tone == Tone::Light;
     let style = match look {
         Look::Liquid => match material {
+            Material::Lens if light => GlassStyle {
+                tint: [0.95, 0.96, 0.98, 0.30],
+                range: (0.62, 1.0),
+                darkness: 0.0,
+                shadow: 0.16,
+                ..GlassStyle::lens()
+            },
+            Material::Panel if light => GlassStyle {
+                tint: [0.96, 0.965, 0.98, 0.45],
+                range: (0.55, 1.0),
+                darkness: 0.0,
+                shadow: 0.16,
+                ..GlassStyle::panel()
+            },
+            Material::Window if light => GlassStyle {
+                tint: [0.95, 0.96, 0.98, 0.30],
+                range: (0.5, 1.0),
+                darkness: 0.0,
+                ..GlassStyle::window()
+            },
             Material::Lens => GlassStyle::lens(),
             Material::Panel => GlassStyle::panel(),
             Material::Window => GlassStyle::window(),
         },
-        Look::Solid => GlassStyle { tint: [0.055, 0.085, 0.105, 1.0], ..GlassStyle::solid() },
-        Look::Minimal => {
-            GlassStyle { tint: [0.055, 0.085, 0.105, 1.0], shadow: 0.0, ..GlassStyle::solid() }
+        Look::Solid | Look::Minimal => {
+            let (tint, darkness) = if light {
+                ([0.93, 0.94, 0.955, 1.0], 0.0)
+            } else {
+                ([0.055, 0.085, 0.105, 1.0], 1.0)
+            };
+            let shadow = if look == Look::Minimal { 0.0 } else { GlassStyle::solid().shadow };
+            GlassStyle { tint, darkness, shadow, ..GlassStyle::solid() }
         }
     };
     style.scaled(scale)
@@ -202,7 +232,7 @@ impl Pane {
     pub fn glass_tinted(
         &self,
         shaders: &Shaders,
-        look: Look,
+        look: Skin,
         corner: Point<i32, Logical>,
         scale: f32,
         tint: [f32; 4],
@@ -219,7 +249,7 @@ impl Pane {
     pub fn glass(
         &self,
         shaders: &Shaders,
-        look: Look,
+        look: Skin,
         rung: Rung,
         corner: Point<i32, Logical>,
         scale: f32,
@@ -249,7 +279,8 @@ pub fn glass(
     let tint = style.tint;
     let values = shapes.iter().flat_map(numbers).chain(tint);
     // The look eases between materials, so the glass changes in place.
-    let look = [style.blur, style.rim_blur, style.refraction, style.iris];
+    let look = [style.blur, style.rim_blur, style.refraction, style.iris, style.darkness];
+    let look = look.into_iter().chain([style.range.0, style.range.1]);
     let commit = fingerprint(values.chain([fuse, style.opacity, style.shadow]).chain(look));
     GlassElement::new(shaders.glass.clone(), id, commit, shapes, fuse, style, rung)
 }
@@ -266,6 +297,19 @@ mod tests {
         pane.set(Some(at), 22.0, 1.0);
         pane.settle();
         pane
+    }
+
+    #[test]
+    fn light_glass_is_bright_behind_dark_words_and_dark_glass_is_unchanged() {
+        for material in [Material::Lens, Material::Panel, Material::Window] {
+            let light = style((Look::Liquid, Tone::Light), material, 1.0);
+            assert_eq!(light.darkness, 0.0);
+            assert!(light.range.0 >= 0.5, "{material:?}");
+        }
+        assert_eq!(style((Look::Liquid, Tone::Dark), Material::Panel, 1.0), GlassStyle::panel());
+        assert_eq!(style((Look::Liquid, Tone::Dark), Material::Lens, 1.0), GlassStyle::lens());
+        let solid = style((Look::Solid, Tone::Light), Material::Panel, 1.0);
+        assert!(solid.tint[0] > 0.9 && solid.darkness == 0.0);
     }
 
     #[test]

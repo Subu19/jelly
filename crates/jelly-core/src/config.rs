@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::desktop::{Action, Adjust};
@@ -19,6 +19,16 @@ pub enum Look {
     Liquid,
     Solid,
     Minimal,
+}
+
+/// Light words on dark glass, or dark words on light glass. Both the
+/// compositor's glass and the shell's colours follow it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Dark,
+    Light,
 }
 
 /// How much the master in the middle moves to the music.
@@ -228,6 +238,7 @@ fn matches(pattern: &str, text: &str) -> bool {
 #[derive(Clone, Debug)]
 pub struct Config {
     pub look: Look,
+    pub tone: Tone,
     pub gap: i32,
     /// 0 is calm, 1 is full jelly.
     pub jelly: f32,
@@ -288,6 +299,7 @@ struct Binding {
 #[serde(default, deny_unknown_fields)]
 struct File {
     look: Look,
+    tone: Tone,
     gap: i32,
     jelly: f32,
     corners: f32,
@@ -325,11 +337,12 @@ impl Default for File {
     fn default() -> Self {
         File {
             look: Look::Liquid,
+            tone: Tone::Dark,
             gap: 8,
             jelly: 1.0,
             corners: crate::theme::WINDOW_RADIUS,
             wallpaper: None,
-            accent: "#ffb570".into(),
+            accent: "#f2a65a".into(),
             terminal: "alacritty".into(),
             launcher: "rofi -show drun".into(),
             power_menu: POWER_MENU.into(),
@@ -551,6 +564,7 @@ impl Config {
         let Keyboard { repeat_rate, repeat_delay, .. } = file.keyboard;
         Ok(Config {
             look: file.look,
+            tone: file.tone,
             gap: file.gap.clamp(0, 64),
             jelly: if file.jelly.is_nan() { 1.0 } else { file.jelly.clamp(0.0, 1.0) },
             corners: if file.corners.is_nan() {
@@ -926,6 +940,8 @@ mod tests {
     fn empty_config_is_default() {
         let config = parse("").unwrap();
         assert_eq!((config.look, config.gap, config.jelly), (Look::Liquid, 8, 1.0));
+        assert_eq!(config.tone, Tone::Dark);
+        assert_eq!(config.accent, [0xf2, 0xa6, 0x5a]);
         assert_eq!(config.terminal, "alacritty");
         assert_eq!(action(&config, "Super+H"), Some(Action::Focus(Direction::Left)));
         assert_eq!(action(&config, "Super+Shift+3"), Some(Action::SendToWorkspace(3)));
@@ -1016,6 +1032,7 @@ mod tests {
             ("[keys]\n\"Super+A\" = \"workspace 0\"", 2, "workspace 0"),
             ("\ngapp = 3", 2, "gapp"),
             ("look = \"shiny\"", 1, "shiny"),
+            ("tone = \"grey\"", 1, "grey"),
             ("gap = ", 1, ""),
         ] {
             let error = parse(text).unwrap_err().to_string();

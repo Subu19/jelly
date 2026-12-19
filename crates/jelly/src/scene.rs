@@ -2,7 +2,7 @@
 
 use jelly_core::blob::GlassShape;
 use jelly_core::{
-    config::Look,
+    config::{Look, Tone},
     desktop::{Action, EDGE, OutputId, Role},
     dwindle::WindowId,
     geom::Rect,
@@ -43,6 +43,9 @@ const STRIP: [f32; 4] = [0.075, 0.120, 0.145, 1.0];
 const URGENT: [f32; 4] = [0.98, 0.32, 0.40, 1.0];
 const TEXT: [u8; 3] = [236, 240, 238];
 const QUIET: [u8; 3] = [160, 178, 180];
+/// The same on light glass: dark words, at least 4.5 : 1.
+const LIGHT_TEXT: [u8; 3] = [27, 30, 36];
+const LIGHT_QUIET: [u8; 3] = [79, 85, 96];
 /// The list of keys: size of the text and height of a row.
 const KEY_TEXT: f32 = 15.0;
 const KEY_ROW: i32 = 28;
@@ -200,6 +203,19 @@ fn paint([r, g, b]: [u8; 3], alpha: f32) -> [f32; 4] {
 }
 
 impl Jelly {
+    /// The look and tone the glass is drawn in.
+    fn skin(&self) -> (Look, Tone) {
+        (self.config.look, self.config.tone)
+    }
+
+    /// Words on glass that follows the tone: the main ones, and the quiet.
+    fn ink(&self) -> ([u8; 3], [u8; 3]) {
+        match self.config.tone {
+            Tone::Dark => (TEXT, QUIET),
+            Tone::Light => (LIGHT_TEXT, LIGHT_QUIET),
+        }
+    }
+
     /// How much work glass on a monitor may take right now.
     pub fn rung(&self, id: OutputId) -> Rung {
         let moving = self.screens.iter().any(|screen| screen.id == id && screen.shifting);
@@ -272,7 +288,7 @@ impl Jelly {
         let hides = self.hides_panels(id) || shooting;
         // The knobs of a panel lie on it, in front of what it draws.
         if let Some(island) = self.islands.get(&id).filter(|_| !hides) {
-            let (look, scale) = (self.config.look, p.scale as f32);
+            let (look, scale) = (self.skin(), p.scale as f32);
             let knobs = island.knobs(p.shaders, look, p.corner, scale, true);
             p.scene.extend(knobs.into_iter().map(Scene::from));
         }
@@ -280,7 +296,7 @@ impl Jelly {
         if !hides {
             p.layers(&output, Layer::Top, |layer| self.island_text(id, layer));
         }
-        let (look, rung, scale) = (self.config.look, self.rung(id), p.scale as f32);
+        let (look, rung, scale) = (self.skin(), self.rung(id), p.scale as f32);
         if let Some(island) = self.islands.get_mut(&id) {
             // A closed panel's content fades on its shrinking glass.
             if p.kept.is_some() {
@@ -444,14 +460,18 @@ impl Jelly {
                 if wants && (!s.at_rest || !frosted) {
                     // Glass under something moving would capture all behind
                     // it every frame; plain smoke is near free.
-                    let fill = [0.06, 0.065, 0.075, 1.0];
+                    let fill = match self.config.tone {
+                        Tone::Dark => [0.06, 0.065, 0.075, 1.0],
+                        Tone::Light => [0.93, 0.94, 0.955, 1.0],
+                    };
                     let thick = if card { 0.9 } else { 0.55 };
                     let haze = FrameLook { fill, alpha: thick * alpha, ..FrameLook::default() };
                     p.frame(&win.haze, shows, s.radius, haze);
                 } else if wants {
                     let shape = backdrop_shape(shows, s.radius);
                     let shape = on_output(shape, p.corner, p.scale as f32);
-                    let style = style(Look::Liquid, Material::Window, p.scale as f32);
+                    let skin = (Look::Liquid, self.config.tone);
+                    let style = style(skin, Material::Window, p.scale as f32);
                     let style = GlassStyle { opacity: alpha, ..style };
                     let id = win.backdrop.clone();
                     p.scene.push(
@@ -613,7 +633,8 @@ impl Jelly {
     /// All there is to see while it is locked.
     fn add_lock(&mut self, p: &mut Painter, output: &Output, id: OutputId) {
         self.visible.retain(|(on, _)| *on != id);
-        let (look, rung) = (self.config.look, self.rung(id));
+        // Dark whatever the tone: its words sit on the darkened wallpaper.
+        let (look, rung) = ((self.config.look, Tone::Dark), self.rung(id));
         if self.desktop.current_output() == Some(id)
             && let Some(lock) = &self.lock
         {
@@ -648,14 +669,15 @@ impl Jelly {
     /// The list of keys and the line of hints. They say where they want to be
     /// in [`Jelly::place_panes`].
     fn add_panes(&mut self, p: &mut Painter, id: OutputId) {
-        let (look, rung) = (self.config.look, self.rung(id));
+        let (look, rung) = (self.skin(), self.rung(id));
+        let (text, quiet) = self.ink();
         if self.keys_pane.shown() {
             let (list, place) = self.key_list_place();
             let alpha = self.keys_pane.text();
             for (row, (keys, what)) in list.iter().enumerate() {
                 let y = place.y + 20.0 + (row as f32 + 0.5) * KEY_ROW as f32;
-                p.text(keys, KEY_TEXT, TEXT, (place.x + 32.0, y), 220, alpha);
-                p.text(what, KEY_TEXT, QUIET, (place.x + 256.0, y), 380, alpha);
+                p.text(keys, KEY_TEXT, text, (place.x + 32.0, y), 220, alpha);
+                p.text(what, KEY_TEXT, quiet, (place.x + 256.0, y), 380, alpha);
             }
             let glass = self.keys_pane.glass(p.shaders, look, rung, p.corner, p.scale as f32);
             p.scene.extend(glass.map(Scene::from));
@@ -664,7 +686,7 @@ impl Jelly {
             let place = self.hint_pane.place();
             let at = (place.x + 24.0, place.y + place.h / 2.0);
             let alpha = self.hint_pane.text();
-            p.text(&self.hint, KEY_TEXT, TEXT, at, place.w as i32, alpha);
+            p.text(&self.hint, KEY_TEXT, text, at, place.w as i32, alpha);
             let glass = self.hint_pane.glass(p.shaders, look, rung, p.corner, p.scale as f32);
             p.scene.extend(glass.map(Scene::from));
         }
