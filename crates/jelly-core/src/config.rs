@@ -1258,13 +1258,14 @@ mod tests {
 
     #[test]
     fn mistakes_name_the_line() {
+        // A key it does not know is named, not refused: it may be a newer Jelly's.
+        assert_eq!(parse("\ngapp = 3").unwrap().unknown, ["gapp"]);
         for (text, line, word) in [
             ("[keys]\n\n\"Super+Nope\" = \"close\"", 3, "Nope"),
             ("[keys]\n\"Super+A\" = \"focus sideways\"", 2, "focus sideways"),
             ("[keys]\n\"Hyper+A\" = \"close\"", 2, "Hyper"),
             ("[keys]\n\"A\" = \"close\"", 2, "modifier"),
             ("[keys]\n\"Super+A\" = \"workspace 0\"", 2, "workspace 0"),
-            ("\ngapp = 3", 2, "gapp"),
             ("look = \"shiny\"", 1, "shiny"),
             ("tone = \"grey\"", 1, "grey"),
             ("gap = ", 1, ""),
