@@ -129,6 +129,9 @@ pub struct Model {
     /// its way.
     share: Option<gpui::AnyWindowHandle>,
     share_opens: bool,
+    /// A panel that opened by itself while a dialog was up: it waits for
+    /// the dialog to be answered, rather than refuse what an app asked.
+    waiting: Option<Panel>,
     used: HashMap<String, u32>,
     pub requests: Requests,
     bus: Option<zbus::blocking::Connection>,
@@ -413,7 +416,10 @@ impl Model {
                 // A device asks while nothing shows: the Bluetooth panel
                 // opens, or the question would wait unseen and time out.
                 if asks && !self.panel.is_some_and(|open| open.alive(cx)) {
-                    return self.open_panel(Panel::Bluetooth, cx);
+                    if !self.dialog_up(cx) {
+                        return self.open_panel(Panel::Bluetooth, cx);
+                    }
+                    self.waiting = Some(Panel::Bluetooth);
                 }
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
@@ -901,6 +907,7 @@ impl Model {
                 if model.refused.as_ref() == Some(&cookie) {
                     let _ = window.update(cx, |_, window, _| window.remove_window());
                 } else {
+                    model.after(window, cx);
                     model.ask = Some(window);
                 }
             });
@@ -915,6 +922,31 @@ impl Model {
             share::ShareView::new(model, choosing, window, cx)
         };
         self.open_dialog(share::SIZE, view, cx);
+    }
+
+    /// Whether a dialog an app or polkit waits on is up, or on its way.
+    fn dialog_up(&self, cx: &mut Context<Self>) -> bool {
+        let share = self.share.is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
+        let ask = self.ask.is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
+        self.share_opens || self.ask_opens || share || ask
+    }
+
+    /// Once `dialog` is gone, a panel that waited for it opens.
+    fn after<V: Render + 'static>(&mut self, dialog: WindowHandle<V>, cx: &mut Context<Self>) {
+        let Ok(view) = dialog.update(cx, |_, _, cx| cx.entity()) else { return };
+        cx.observe_release(&view, |_, _, cx| {
+            cx.spawn(async move |model, cx| {
+                let _ = model.update(cx, |model, cx| {
+                    if !model.dialog_up(cx)
+                        && let Some(panel) = model.waiting.take()
+                    {
+                        model.open_panel(panel, cx);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
     }
 
     /// Where a dialog hangs: just under the pill, which it grows out of, or
@@ -953,13 +985,17 @@ impl Model {
             side: 0.0,
         };
         open(surface, cx, view, move |window, cx| {
-            let window = Some(window.into());
-            model.update(cx, |model, _| (model.share, model.share_opens) = (window, false));
+            model.update(cx, |model, cx| {
+                model.after(window, cx);
+                (model.share, model.share_opens) = (Some(window.into()), false);
+            });
         });
     }
 
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         // A panel asked for puts the dialogs away: they hang where it would.
+        // Only the user asks here; one that opens by itself waits (`waiting`).
+        self.waiting = None;
         if let Some(window) = self.ask.take() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
@@ -1659,6 +1695,7 @@ fn main() {
             inputs,
             share: None,
             share_opens: false,
+            waiting: None,
             used,
             requests,
             bus,

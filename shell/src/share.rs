@@ -20,7 +20,10 @@ use crate::{
     ui,
 };
 
-pub const SIZE: (f32, f32) = (720.0, 540.0);
+/// It opens this size, then fits its pictures.
+pub const SIZE: (f32, f32) = (720.0, 340.0);
+/// The pictures scroll past three rows.
+const GRID_TALLEST: f32 = 480.0;
 /// Three in a row, sixteen by nine.
 const CARD: (f32, f32) = (208.0, 117.0);
 const COLUMNS: usize = 3;
@@ -360,7 +363,7 @@ impl Render for ShareView {
                 Kind::Windows => "No window to share. Open the window you want to show first",
             };
             div()
-                .size_full()
+                .h(px(CARD.1 + 40.0))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -375,17 +378,11 @@ impl Render for ShareView {
             .on_click(cx.listener(|view, _, window, cx| view.finish(true, window, cx)));
         let cancel = ui::button("cancel", "Cancel")
             .on_click(cx.listener(|view, _, window, cx| view.finish(false, window, cx)));
-        div()
-            .font_family(crate::theme::font())
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .size_full()
+        let content = div()
             .flex()
             .flex_col()
             .gap(px(S4))
             .p(px(S6))
-            .text_size(px(BODY))
-            .text_color(ink())
             .child(
                 div()
                     .flex()
@@ -398,13 +395,19 @@ impl Render for ShareView {
             .child(
                 div()
                     .id("choices")
-                    .flex_1()
-                    .min_h_0()
+                    .max_h(px(GRID_TALLEST))
                     .overflow_y_scroll()
                     .children(empty)
                     .when(ready, |b| b.child(grid)),
             )
-            .child(buttons(cancel, ready.then_some(share)))
+            .child(buttons(cancel, ready.then_some(share)));
+        // As tall as its pictures: one screen is one row, not an empty sheet.
+        ui::fit_height(content)
+            .font_family(crate::theme::font())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .text_size(px(BODY))
+            .text_color(ink())
     }
 }
 
