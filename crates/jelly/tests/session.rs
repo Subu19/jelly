@@ -2243,6 +2243,14 @@ fn pictures_of_the_shell() {
         for page in 1..13 {
             s.press("down");
             shoot(&mut s, &format!("settings-{page}"));
+            if page == 5 {
+                // Displays with the resolutions open, the scaled ones too.
+                for key in ["tab", "down", "return"] {
+                    s.press(key);
+                }
+                shoot(&mut s, "settings-5-sizes");
+                s.press("escape");
+            }
         }
         s.act("close");
         for panel in ["wifi", "bluetooth", "power", "sound", "notices", "launcher"] {

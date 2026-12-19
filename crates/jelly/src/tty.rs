@@ -39,7 +39,8 @@ use smithay::{
     reexports::{
         calloop::{EventLoop, RegistrationToken},
         drm::control::{
-            ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc, property,
+            Device as ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc,
+            property,
         },
         input::{AccelProfile, Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
@@ -852,13 +853,13 @@ impl Jelly {
         } else {
             Vec::new()
         };
-        let all = progressive.clone().chain(&fitted);
+        let ways = progressive.clone().chain(&fitted);
         // The config's mode first, if the monitor has it.
         let infos: Vec<_> =
             output.modes().into_iter().map(|mode| mode_info(&output, mode)).collect();
         if let Some(wanted) = wanted.mode.and_then(|mode| mode.pick(&infos)) {
             let same = |mode: &&_| mode_info(&output, Mode::from(**mode)) == wanted;
-            choices.splice(0..0, all.clone().find(same).copied());
+            choices.splice(0..0, ways.clone().find(same).copied());
         }
         let mut attempt = Err("no mode was tried".to_string());
         for drm_mode in choices {
@@ -907,7 +908,7 @@ impl Jelly {
             screen.vrr_supported = vrr;
         }
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
-            let modes = all.copied().collect();
+            let modes = ways.copied().collect();
             let own = first.size();
             let monitor = Monitor { id, drm, vrr, reset: false, modes, own, stretch: None, auto };
             card.monitors.insert(crtc, monitor);
