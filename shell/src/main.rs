@@ -129,6 +129,9 @@ pub struct Model {
     /// its way.
     share: Option<gpui::AnyWindowHandle>,
     share_opens: bool,
+    /// A panel that opened by itself while a dialog was up: it waits for
+    /// the dialog to be answered, rather than refuse what an app asked.
+    waiting: Option<Panel>,
     used: HashMap<String, u32>,
     pub requests: Requests,
     bus: Option<zbus::blocking::Connection>,
@@ -413,7 +416,10 @@ impl Model {
                 // A device asks while nothing shows: the Bluetooth panel
                 // opens, or the question would wait unseen and time out.
                 if asks && !self.panel.is_some_and(|open| open.alive(cx)) {
-                    return self.open_panel(Panel::Bluetooth, cx);
+                    if !self.dialog_up(cx) {
+                        return self.open_panel(Panel::Bluetooth, cx);
+                    }
+                    self.waiting = Some(Panel::Bluetooth);
                 }
                 if let Some(flash) = news {
                     return self.hear(News::Flash(flash), cx);
@@ -887,8 +893,8 @@ impl Model {
             layer: Layer::Overlay,
             keys: true,
             room: None,
-            anchor: Anchor::empty(),
-            side: 12.0,
+            anchor: self.dialog_anchor(),
+            side: 0.0,
         };
         let asked = (message, heading, answers);
         let mine = cookie.clone();
@@ -901,6 +907,7 @@ impl Model {
                 if model.refused.as_ref() == Some(&cookie) {
                     let _ = window.update(cx, |_, window, _| window.remove_window());
                 } else {
+                    model.after(window, cx);
                     model.ask = Some(window);
                 }
             });
@@ -908,7 +915,7 @@ impl Model {
     }
 
     /// An app wants to share the screen: the chooser, on the panel's glass
-    /// in the middle, holding the keys.
+    /// under the island, holding the keys.
     fn choose_share(&mut self, choosing: share::Choosing, cx: &mut Context<Self>) {
         let model = cx.entity();
         let view = move |window: &mut Window, cx: &mut Context<share::ShareView>| {
@@ -917,7 +924,39 @@ impl Model {
         self.open_dialog(share::SIZE, view, cx);
     }
 
-    /// A portal dialog: on the panel's glass in the middle, holding the keys.
+    /// Whether a dialog an app or polkit waits on is up, or on its way.
+    fn dialog_up(&self, cx: &mut Context<Self>) -> bool {
+        let share = self.share.is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
+        let ask = self.ask.is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
+        self.share_opens || self.ask_opens || share || ask
+    }
+
+    /// Once `dialog` is gone, a panel that waited for it opens.
+    fn after<V: Render + 'static>(&mut self, dialog: WindowHandle<V>, cx: &mut Context<Self>) {
+        let Ok(view) = dialog.update(cx, |_, _, cx| cx.entity()) else { return };
+        cx.observe_release(&view, |_, _, cx| {
+            cx.spawn(async move |model, cx| {
+                let _ = model.update(cx, |model, cx| {
+                    if !model.dialog_up(cx)
+                        && let Some(panel) = model.waiting.take()
+                    {
+                        model.open_panel(panel, cx);
+                    }
+                });
+            })
+            .detach();
+        })
+        .detach();
+    }
+
+    /// Where a dialog hangs: just under the pill, which it grows out of, or
+    /// over the master in the middle of an empty workspace.
+    fn dialog_anchor(&self) -> Anchor {
+        let bare = self.state.monitors.iter().any(|m| m.focused && m.bare);
+        if bare { Anchor::empty() } else { Anchor::TOP }
+    }
+
+    /// A portal dialog: on the panel's glass under the island, holding the keys.
     fn open_dialog<V: Render + 'static>(
         &mut self,
         size: (f32, f32),
@@ -938,22 +977,29 @@ impl Model {
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
             size,
-            below: 0.0,
+            below: TOP + PILL_HEIGHT + 14.0,
             layer: Layer::Overlay,
             keys: true,
             room: None,
-            anchor: Anchor::empty(),
+            anchor: self.dialog_anchor(),
             side: 0.0,
         };
         open(surface, cx, view, move |window, cx| {
-            let window = Some(window.into());
-            model.update(cx, |model, _| (model.share, model.share_opens) = (window, false));
+            model.update(cx, |model, cx| {
+                model.after(window, cx);
+                (model.share, model.share_opens) = (Some(window.into()), false);
+            });
         });
     }
 
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        // A panel asked for puts the password dialog away.
+        // A panel asked for puts the dialogs away: they hang where it would.
+        // Only the user asks here; one that opens by itself waits (`waiting`).
+        self.waiting = None;
         if let Some(window) = self.ask.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        if let Some(window) = self.share.take() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         self.showing = Some(panel);
@@ -1567,6 +1613,38 @@ fn main() {
     if testing && let Ok(fake) = std::env::var("JELLY_TEST_ISLAND") {
         fake_island(&fake, tell.clone());
     }
+    // The dialogs to look at, from this many seconds on, six apart: the
+    // password (told it was wrong), the screen chooser, and a question.
+    // Nothing answers them; a test's pictures want them.
+    if testing && let Some(wait) = std::env::var("JELLY_TEST_ASK").ok().and_then(|s| s.parse().ok()) {
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            let sleep = |s| std::thread::sleep(std::time::Duration::from_secs(s));
+            sleep(wait);
+            let (answers, _heard) = std::sync::mpsc::channel();
+            let (message, heading) = (
+                "An application is attempting to perform an action that requires privileges. \
+                 Authentication is required to perform this action."
+                    .to_string(),
+                "Authentication is needed to change the system's settings".to_string(),
+            );
+            let ask = |asking| tell.unbounded_send(News::Ask("test".into(), asking));
+            let _ = ask(polkit::Asking::Open { message, heading, answers });
+            sleep(1);
+            let _ = ask(polkit::Asking::Note("That password was not right. Try again.".into()));
+            sleep(5);
+            let (answer, _shared) = futures::channel::oneshot::channel();
+            let (app, monitors, windows) = ("org.example.Meet".into(), true, true);
+            let choosing = share::Choosing { app, monitors, windows, answer };
+            let _ = tell.unbounded_send(News::Choose(choosing));
+            sleep(6);
+            let (answer, _allowed) = futures::channel::oneshot::channel();
+            let (app, asked) = ("org.example.Deskflow".into(), share::Asked::Capture);
+            let _ = tell.unbounded_send(News::Consent(share::Consenting { app, asked, answer }));
+            // Held, or the dialogs would close as unanswerable.
+            sleep(600);
+        });
+    }
     let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();
     if !testing {
         keyring::serve(tell.clone());
@@ -1617,6 +1695,7 @@ fn main() {
             inputs,
             share: None,
             share_opens: false,
+            waiting: None,
             used,
             requests,
             bus,

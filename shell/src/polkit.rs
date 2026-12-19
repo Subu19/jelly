@@ -25,7 +25,8 @@ use zbus::{
 
 use crate::{
     link::{News, Requests, Teller},
-    theme::{CAPTION, HEADLINE, ICON_LARGE, LABEL, S3, S4, S6, icon, icons, ink, quiet, well},
+    theme::{CAPTION, S2, S3, S4, S6, ink, quiet},
+    ui,
 };
 
 const POLKIT: &str = "org.freedesktop.PolicyKit1";
@@ -41,7 +42,8 @@ const OTHERS: [&str; 4] = [
 ];
 /// Longer passwords are cut: the buffer never grows, so never leaves a copy.
 const ROOM: usize = 512;
-pub const SIZE: (f32, f32) = (400.0, 236.0);
+/// It opens this size, then fits what it says.
+pub const SIZE: (f32, f32) = (440.0, 252.0);
 
 /// A password, wiped from memory when dropped.
 pub struct Secret(Vec<u8>);
@@ -396,18 +398,25 @@ impl AskView {
         cx.notify();
     }
 
+    /// What was typed goes to be checked: Return, or the main button.
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.checking || self.typed.is_empty() {
+            return;
+        }
+        let typed = std::mem::replace(&mut self.typed, Secret::new());
+        if self.answers.send(typed).is_err() {
+            return window.remove_window();
+        }
+        (self.checking, self.count) = (true, 0);
+        cx.notify();
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Esc, Super+W and a click away all close it: the request is cancelled.
         match event.keystroke.key.as_str() {
             "escape" => return window.remove_window(),
             _ if self.checking => return,
-            "enter" | "return" if !self.typed.is_empty() => {
-                let typed = std::mem::replace(&mut self.typed, Secret::new());
-                if self.answers.send(typed).is_err() {
-                    return window.remove_window();
-                }
-                (self.checking, self.count) = (true, 0);
-            }
+            "enter" | "return" => return self.send(window, cx),
             "backspace" => {
                 self.typed.pop();
                 self.count = self.count.saturating_sub(1);
@@ -427,50 +436,37 @@ impl AskView {
 
 impl Render for AskView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let field: SharedString = match () {
-            _ if self.checking => "Checking…".into(),
-            _ if self.count == 0 => "Password".into(),
-            _ => "•".repeat(self.count).into(),
-        };
-        let note = self.note.clone().unwrap_or_else(|| "Enter to go on, Esc to cancel".into());
-        div()
+        let dots: SharedString = "•".repeat(self.count).into();
+        let ask = if self.checking { "Checking…" } else { "Password" };
+        // Only what is worth reading: a wrong password, or what PAM says.
+        let note = self.note.clone().map(|note| {
+            div().text_size(px(CAPTION)).text_color(quiet()).child(SharedString::from(note))
+        });
+        let cancel = ui::button("cancel", "Cancel")
+            .on_click(cx.listener(|_, _, window, _| window.remove_window()));
+        let go = ui::primary_button("go", "Continue")
+            .on_click(cx.listener(|view, _, window, cx| view.send(window, cx)));
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(S4))
+            .p(px(S6))
+            .child(ui::dialog_head(self.heading.clone(), self.message.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(S2))
+                    .child(ui::typing_field("password", None, dots, ask))
+                    .children(note),
+            )
+            .child(div().flex().justify_end().gap(px(S3)).child(cancel).child(go));
+        // As tall as the message needs: polkit's and the keyring's run long.
+        ui::fit_height(content)
             .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(S3))
-            .p(px(S6))
             .text_color(ink())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .text_size(px(HEADLINE))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(icon(icons::LOCK, ICON_LARGE, ink()))
-                    .child(SharedString::from(self.heading.clone())),
-            )
-            .child(
-                div()
-                    .text_size(px(LABEL))
-                    .text_color(quiet())
-                    .child(SharedString::from(self.message.clone())),
-            )
-            .child(
-                div()
-                    .h(px(42.0))
-                    .flex()
-                    .items_center()
-                    .px(px(S4))
-                    .rounded_full()
-                    .bg(well())
-                    .text_color(if self.count == 0 { quiet() } else { ink() })
-                    .child(field),
-            )
-            .child(div().text_size(px(CAPTION)).text_color(quiet()).child(SharedString::from(note)))
     }
 }
 

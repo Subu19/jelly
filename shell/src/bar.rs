@@ -22,7 +22,7 @@ use crate::{
     theme::{
         BODY, CAPTION, ICON_LARGE, ICON_SMALL, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, PILL_HEIGHT,
         S1, S2, S3, color, disabled, icon, icons, ink, lit, pressed, quiet, recording, remote,
-        rule,
+        rule, tabular,
     },
     tray::{self, Entry, Item},
 };
@@ -135,7 +135,8 @@ impl Render for WorkspacesView {
                 requests.act(Action::Workspace(neighbour(&used, now, by)));
             }
         });
-        fit(div().h_full().flex().items_center().text_size(px(BODY)).child(numbers))
+        let numbers = div().h_full().flex().items_center().font_features(tabular()).child(numbers);
+        fit(numbers.text_size(px(BODY)))
     }
 }
 
@@ -168,7 +169,7 @@ fn button(
     let button = button.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed()));
     button
         .child(icon(glyph, 17.0, ink()))
-        .children(words.map(|w| div().text_size(px(LABEL)).child(w)))
+        .children(words.map(|w| div().text_size(px(LABEL)).font_features(tabular()).child(w)))
 }
 
 fn level(battery: Battery) -> SharedString {
@@ -399,7 +400,9 @@ impl TrayView {
     fn items(&self, cx: &mut Context<Self>) -> Vec<(AnyElement, f32)> {
         let items = self.model.read(cx).tray.clone();
         if items.is_empty() {
-            let row = Self::row(("none", 0)).text_color(quiet()).child("nothing in the tray");
+            let row = Self::row(("none", 0))
+                .text_color(quiet())
+                .child("Apps in the background show up here");
             return vec![(row.into_any_element(), TRAY_ROW)];
         }
         let mut rows = Vec::new();
@@ -622,7 +625,7 @@ impl Render for CentreView {
                 div().max_w(px(150.0)).truncate().text_color(quiet()).child(title)
             })
         };
-        let hint = div().text_size(px(CAPTION)).text_color(quiet()).child("type to search");
+        let hint = div().text_size(px(CAPTION)).text_color(quiet()).child("Type to search");
         div()
             .font_family(crate::theme::font())
             .id("centre")
