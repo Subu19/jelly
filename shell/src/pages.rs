@@ -1000,9 +1000,13 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 Update::Restart => Some(Act::Restart),
                 _ => (!update.running()).then_some(Act::Update),
             };
-            lines.push(row("Update Jelly", update.words(), Tail::None, act));
-            let check = (!update.running()).then_some(Act::CheckUpdate);
-            lines.push(row("Check for updates", "Looks without installing", Tail::None, check));
+            // One row: the updater looks first and installs only what is new.
+            let button = match (update, act.is_some()) {
+                (Update::Restart, _) => "Restart",
+                (_, true) => "Update",
+                _ => "",
+            };
+            lines.push(row("Update Jelly", update.words(), Tail::Text(button.into()), act));
             let log = crate::update::log_path().filter(|_| matches!(update, Update::Failed(_)));
             if let Some(log) = log {
                 let open = Act::Run(format!("xdg-open '{}'", log.display()));
