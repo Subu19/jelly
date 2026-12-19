@@ -88,8 +88,8 @@ fn pixmap(pictures: &[(i32, i32, Vec<u8>)]) -> Option<(u32, u32, Vec<u8>)> {
         *w > 0 && *h > 0 && data.len() >= *w as usize * *h as usize * 4
     };
     let (w, h, data) = pictures.iter().filter(whole).max_by_key(|(w, _, _)| *w)?;
-    let pixels = data.chunks_exact(4).take(*w as usize * *h as usize);
-    let rgba = pixels.flat_map(|argb| [argb[1], argb[2], argb[3], argb[0]]).collect();
+    let pixels = data.as_chunks::<4>().0.iter().take(*w as usize * *h as usize);
+    let rgba = pixels.flat_map(|[a, r, g, b]| [*r, *g, *b, *a]).collect();
     Some((*w as u32, *h as u32, rgba))
 }
 
@@ -401,7 +401,11 @@ pub fn scroll(item: &Item, delta: i32) {
 
 /// What is under `parent` in the item's menu, made up to date first.
 pub fn menu(item: &Item, parent: i32) -> Option<Vec<Entry>> {
-    let (bus, path) = (Connection::session().ok()?, item.menu.as_deref()?);
+    read_menu(&Connection::session().ok()?, item, parent)
+}
+
+fn read_menu(bus: &Connection, item: &Item, parent: i32) -> Option<Vec<Entry>> {
+    let path = item.menu.as_deref()?;
     let name = Some(item.name.as_str());
     let _ = bus.call_method(name, path, Some(MENU), "AboutToShow", &parent);
     let none: &[&str] = &[];
@@ -491,6 +495,64 @@ mod tests {
         assert!(!status.enabled && status.submenu);
         assert_eq!(status.children[0].label, "Away");
         assert_eq!(layout(&Value::from(3i32)), None, "not a layout");
+    }
+
+    struct FakeItem;
+
+    #[interface(name = "org.kde.StatusNotifierItem")]
+    impl FakeItem {
+        #[zbus(property)]
+        fn status(&self) -> &str {
+            "NeedsAttention"
+        }
+        #[zbus(property)]
+        fn id(&self) -> &str {
+            "discord"
+        }
+        #[zbus(property)]
+        fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+            vec![(1, 1, vec![0xff, 1, 2, 3])]
+        }
+        #[zbus(property)]
+        fn menu(&self) -> OwnedObjectPath {
+            OwnedObjectPath::try_from("/MenuBar").unwrap()
+        }
+    }
+
+    struct FakeMenu;
+
+    #[interface(name = "com.canonical.dbusmenu")]
+    impl FakeMenu {
+        fn about_to_show(&self, _id: i32) -> bool {
+            false
+        }
+        fn get_layout(
+            &self,
+            parent: i32,
+            _depth: i32,
+            _names: Vec<String>,
+        ) -> (u32, Structure<'static>) {
+            let quit = node(9, vec![("label", Value::from("_Quit"))], vec![]);
+            let Value::Structure(root) = node(parent, vec![], vec![quit]) else { unreachable!() };
+            (1, root)
+        }
+    }
+
+    #[test]
+    fn an_item_and_its_menu_are_read_over_the_bus() {
+        let bus = crate::fakebus::Bus::new();
+        let app = bus.connect();
+        app.object_server().at(ITEM_PATH, FakeItem).unwrap();
+        app.object_server().at("/MenuBar", FakeMenu).unwrap();
+        let name = app.unique_name().unwrap().to_string();
+        let item = item(&bus.connect(), &entry(&name, ""), &HashMap::new()).unwrap();
+        assert_eq!((item.title.as_str(), item.menu.as_deref()), ("discord", Some("/MenuBar")));
+        assert!(matches!(item.icon, Some(Icon::Pixels(_))), "no attention icon: the usual one");
+        let entries = read_menu(&bus.connect(), &item, 0).unwrap();
+        assert_eq!(
+            entries.iter().map(|e| (e.id, e.label.as_str())).collect::<Vec<_>>(),
+            [(9, "Quit")]
+        );
     }
 
     #[test]
