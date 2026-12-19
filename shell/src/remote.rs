@@ -196,7 +196,12 @@ impl Inputs {
         let path =
             eis_path(&display, capture).ok_or(fdo::Error::Failed("no runtime dir".into()))?;
         let link = UnixStream::connect(path).map_err(|e| fdo::Error::Failed(e.to_string()))?;
-        session.links.push(link.try_clone().map_err(|e| fdo::Error::Failed(e.to_string()))?);
+        // A capturing app's link is not kept: a copy here would hold its
+        // socket open after it dies, and the compositor would keep the
+        // input for it. Cutting it off clears the barriers instead.
+        if !capture {
+            session.links.push(link.try_clone().map_err(|e| fdo::Error::Failed(e.to_string()))?);
+        }
         drop(inner);
         self.told();
         Ok(std::os::fd::OwnedFd::from(link).into())
@@ -712,12 +717,7 @@ impl Clipboard {
     }
 }
 
-pub fn serve(
-    bus: Option<&Connection>,
-    requests: Requests,
-    tell: Teller,
-    keeper: Keeper,
-) -> Inputs {
+pub fn serve(bus: Option<&Connection>, requests: Requests, tell: Teller, keeper: Keeper) -> Inputs {
     let inputs = Inputs { inner: Arc::default(), requests, tell, bus: bus.cloned(), keeper };
     if let Some(bus) = bus {
         let server = bus.object_server();
