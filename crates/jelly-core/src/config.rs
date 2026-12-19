@@ -556,7 +556,8 @@ impl Config {
             corners: if file.corners.is_nan() {
                 crate::theme::WINDOW_RADIUS
             } else {
-                file.corners.clamp(0.0, 40.0)
+                // Apps draw up to their edges; rounder than this cuts into their content.
+                file.corners.clamp(0.0, 20.0)
             },
             wallpaper: file.wallpaper.map(|path| in_home(&path)),
             accent: color(&file.accent).ok_or_else(|| {
