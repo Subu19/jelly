@@ -193,7 +193,7 @@ pub fn pane() -> Hsla {
 pub fn card_fill() -> Hsla {
     match FROSTED.load(Ordering::Relaxed) {
         false => by_tone(Hsla::from(rgb(0x202329)).opacity(0.92), gpui::white().opacity(0.82)),
-        true => by_tone(Hsla::from(rgb(0x2a2e35)).opacity(0.42), gpui::white().opacity(0.4)),
+        true => by_tone(gpui::white().opacity(0.07), gpui::white().opacity(0.45)),
     }
 }
 

@@ -18,7 +18,7 @@ Glass comes in named materials, picked by what the thing is for (`pane::style` i
 | **Panel** | launcher, quick menus, notices, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
 | **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
 | **Control** | live lenses: a switch's knob, a slider's bead, the pill of a choice or tabs, only while touched or moving | clear: blur 0.3, white tint 5–10%, full range, so the track under it shows, bent | bend fitted to a thumb (14 px over 9 px), prism rim, small shadow |
-| **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may choose **Frosted** cards (`ui.cards`): `#2a2e35` at 42% dark, white at 40% light, over the window's frost | none |
+| **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may choose **Frosted** cards (`ui.cards`): white at 7% dark, white at 45% light, over the window's frost | none |
 
 The island is one piece of glass: it is a Lens and frosts into a Panel as a panel or notice pours out of it, and back.
 The bevel fits each piece: a small drop gets a smaller curve than the launcher it is fused with.
