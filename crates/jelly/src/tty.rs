@@ -538,6 +538,8 @@ impl Jelly {
             screen.failing_since = None;
         }
         self.release_keys();
+        // Whatever it remembers held down will never be let go of.
+        self.typing = Default::default();
     }
 
     /// Night light: warm screens from evening to morning, if turned on.

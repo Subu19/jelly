@@ -47,6 +47,8 @@ pub enum Pad {
 pub struct Typing {
     /// Quiet until then.
     until: u64,
+    /// When the last key that counted came.
+    last_key: u64,
     /// Modifiers held down: a key with them is a shortcut, not typing.
     modifiers: Vec<u32>,
     /// Keys held down, since when.
@@ -76,14 +78,17 @@ impl Stream {
         self.on && now.saturating_sub(self.last) <= LIFT
     }
 
-    /// Whether this move goes through. Nothing moves while it is quiet.
-    fn feed(&mut self, now: u64, far: f64, quiet: bool) -> bool {
+    /// Whether this move goes through. Nothing moves while it is quiet, and
+    /// a finger that touched while typing stays ignored until it lifts,
+    /// unless no key came after it touched: like libinput, that one moves
+    /// once the quiet is over.
+    fn feed(&mut self, now: u64, far: f64, quiet: bool, last_key: u64) -> bool {
         if !self.active(now) {
             *self = Stream { since: now, began_quiet: quiet, on: true, ..Stream::default() };
         }
         self.last = now;
         self.far += far;
-        !quiet && !self.began_quiet
+        !quiet && !(self.began_quiet && self.since <= last_key)
     }
 }
 
@@ -135,6 +140,7 @@ impl Typing {
         } else {
             return;
         }
+        self.last_key = now;
         self.held.retain(|&(c, _)| c != code);
         self.held.push((code, now));
     }
@@ -143,8 +149,9 @@ impl Typing {
     /// or scroll going, or the pointer moved a while.
     fn busy(&self, now: u64) -> bool {
         let moving = |s: &Stream| s.active(now) && !s.began_quiet;
-        let steady =
-            moving(&self.motion) && now - self.motion.since >= STEADY && self.motion.far >= FAR;
+        let steady = moving(&self.motion)
+            && now.saturating_sub(self.motion.since) >= STEADY
+            && self.motion.far >= FAR;
         !self.buttons.is_empty()
             || self.gesture.is_some_and(|(through, hold)| through && !hold)
             || moving(&self.scroll)
@@ -155,8 +162,8 @@ impl Typing {
     pub fn pad(&mut self, input: Pad, now: u64) -> bool {
         let quiet = self.quiet(now);
         match input {
-            Pad::Motion(far) => self.motion.feed(now, far, quiet),
-            Pad::Scroll => self.scroll.feed(now, 0.0, quiet),
+            Pad::Motion(far) => self.motion.feed(now, far, quiet, self.last_key),
+            Pad::Scroll => self.scroll.feed(now, 0.0, quiet, self.last_key),
             Pad::Button { code, pressed: true } => {
                 let through = !quiet && !self.quiet(now.saturating_sub(TAP));
                 if through {
@@ -281,12 +288,38 @@ mod tests {
         let mut t = Typing::default();
         t.key(A, true, 0, true);
         t.key(A, false, 50 * MS, true);
-        // A palm drags on, well past the quiet.
-        for at in (100..=600).step_by(10) {
+        // A palm comes down, typing goes on, and the palm drags on past it.
+        for at in (100..=1000).step_by(10) {
+            if at == 150 {
+                t.key(S, true, at * MS, true);
+                t.key(S, false, at * MS + 10 * MS, true);
+            }
             assert!(!t.pad(Pad::Motion(3.0), at * MS), "palm at {at} ms");
         }
         // Lifted, and touched again.
-        assert!(t.pad(Pad::Motion(3.0), 900 * MS));
+        assert!(t.pad(Pad::Motion(3.0), 1300 * MS));
+    }
+
+    #[test]
+    fn a_finger_that_comes_after_the_last_key_moves_once_quiet_is_over() {
+        let mut t = Typing::default();
+        t.key(A, true, 0, true);
+        t.key(A, false, 50 * MS, true);
+        // Typing done, the hand reaches for the touchpad.
+        assert!(!t.pad(Pad::Motion(3.0), 150 * MS));
+        for at in (160..200).step_by(10) {
+            t.pad(Pad::Motion(3.0), at * MS);
+        }
+        assert!(t.pad(Pad::Motion(3.0), 200 * MS));
+    }
+
+    #[test]
+    fn a_key_stamped_before_the_last_move_is_fine() {
+        // Devices are read one by one, so times can come out of order.
+        let mut t = Typing::default();
+        assert!(t.pad(Pad::Motion(3.0), 10 * MS));
+        t.key(A, true, 9 * MS, true);
+        assert!(t.quiet(10 * MS));
     }
 
     #[test]

@@ -14,12 +14,10 @@ use std::{
 use jelly_core::{
     desktop::{Action, Role},
     dwindle::WindowId,
-    ipc::{
-        DeviceInput, MonitorDetails, OutputInfo, PerfInfo, Reply, Request, WindowInfo, socket_path,
-    },
+    ipc::{MonitorDetails, OutputInfo, PerfInfo, Reply, Request, WindowInfo, socket_path},
 };
 use smithay::{
-    backend::input::{ButtonState, InputTime},
+    backend::input::{ButtonState, InputTime, KeyState},
     desktop::Window,
     reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
@@ -285,8 +283,12 @@ impl Jelly {
                 Reply::Ok
             }
             Request::Key { code, pressed } if testing => {
-                let key = DeviceInput::Key { code, pressed };
-                self.device_input(InputTime::now().micros(), false, key);
+                let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+                // xkb counts from 8.
+                let code = (code + 8).into();
+                if !self.wakes_by_key(state) && !self.capture_key(code, state, InputTime::now()) {
+                    self.on_key(code, state, InputTime::now());
+                }
                 Reply::Ok
             }
             Request::Monitor { name, size } if testing => {
