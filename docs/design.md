@@ -131,6 +131,7 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `slider(id, value)` `.on_change .colour .name .focused` | an amount; the bead turns to squashed glass while dragged |
 | `choice(id, options, chosen)` `.on_change .focused` | one of a few side by side; the pill flows across |
 | `tabs(id, [(icon, name)], chosen)` | a window's few main places, as a tab bar |
+| `view_switch(id, [(icon, name)], chosen)` | a few ways of showing the same thing, in a toolbar (Files' icons, list, columns); 40 px like the buttons beside it |
 | `button(id, label)` | a plain action (Cancel) |
 | `primary_button(id, label)` | the one main action in view |
 | `round_button(id, icon, name)` | an action shown as an icon; squashes when pressed |
