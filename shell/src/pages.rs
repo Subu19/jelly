@@ -1178,15 +1178,16 @@ fn displays_page(doc: &Doc, world: &World) -> Vec<Line> {
         let modes = &info.details.modes;
         let now = d.mode(at);
         let size = now.map_or((0, 0), |m| (m.width, m.height));
-        let shown = now.map_or("unknown".to_string(), |m| format!("{} × {}", m.width, m.height));
+        let shown =
+            now.map_or("unknown".to_string(), |m| displays::size_label(m.width, m.height, modes));
         let sizes = Act::Screen(Do::Sizes);
         lines.push(row("Resolution", "", Tail::Text(shown), Some(sizes)));
         if d.sizes_open {
             for (w, h, preferred) in displays::sizes(modes) {
                 let tail = if (w, h) == size { Tail::Check } else { Tail::None };
-                let about = if preferred { "preferred" } else { "" };
+                let about = if preferred { "Recommended" } else { "" };
                 lines.push(row(
-                    format!("{w} × {h}"),
+                    displays::size_label(w, h, modes),
                     about,
                     tail,
                     Some(Act::Screen(Do::Size(w, h))),
@@ -2088,6 +2089,7 @@ mod tests {
             height: 1080,
             refresh: 59_940,
             preferred: true,
+            scaled: false,
         };
         displays.heard(vec![OutputInfo {
             name: "eDP-1".into(),

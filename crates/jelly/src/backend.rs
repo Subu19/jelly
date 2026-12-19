@@ -8,9 +8,9 @@ use smithay::{
         allocator::Fourcc,
         drm::DrmNode,
         renderer::{
-            Bind, Offscreen,
+            Bind, Offscreen, Texture,
             damage::OutputDamageTracker,
-            element::RenderElementStates,
+            element::{Id, RenderElementStates},
             gles::{GlesRenderer, GlesTexture},
         },
         winit::{self, WinitEvent, WinitGraphicsBackend},
@@ -22,14 +22,14 @@ use smithay::{
         calloop::EventLoop,
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
-    utils::{Physical, Size, Transform},
+    utils::{Physical, Rectangle, Size, Transform},
     wayland::presentation::Refresh,
 };
 
 use crate::{
-    paint::Scene,
+    paint::{Scene, Still},
     render::{BACKGROUND, refresh_time},
-    state::{Jelly, Screen},
+    state::{Jelly, Screen, add_scaled_modes, mode_info},
     tty::Tty,
 };
 
@@ -147,10 +147,53 @@ fn output(name: &str, size: Size<i32, Physical>, transform: Transform) -> Output
     output
 }
 
+/// A monitor drawn at a smaller size than its own and stretched over all of
+/// it in one pass, as gamescope does: for sizes the card cannot scale up.
+#[derive(Default)]
+pub struct Stretch(Option<(GlesTexture, OutputDamageTracker)>);
+
+impl Stretch {
+    /// The scene at the monitor's mode, as one picture covering `to`, and
+    /// what went into it. `None` when nothing changed.
+    pub fn draw(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        scene: &[Scene],
+        background: [f32; 4],
+        to: Size<i32, Physical>,
+    ) -> Res<Option<(Scene, RenderElementStates)>> {
+        let size = output.current_mode().ok_or("the monitor has no mode")?.size;
+        let fresh = self.0.as_ref().is_none_or(|(texture, _)| {
+            let had = texture.size();
+            (had.w, had.h) != (size.w, size.h)
+        });
+        if fresh {
+            let texture = renderer.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())?;
+            self.0 = Some((texture, OutputDamageTracker::from_output(output)));
+        }
+        let (texture, tracker) = self.0.as_mut().expect("just made");
+        let states = {
+            let mut target = renderer.bind(texture)?;
+            let age = usize::from(!fresh);
+            let result = tracker.render_output(renderer, &mut target, age, scene, background)?;
+            if result.damage.is_none() {
+                return Ok(None);
+            }
+            result.states
+        };
+        // shortcut: a new id each frame redraws all of the monitor, one
+        // stretched copy; pass the damage on if that ever shows in power use.
+        let place = Rectangle::from_size(to.to_f64());
+        Ok(Some((Scene::Still(Still::new(Id::new(), texture.clone(), place, true)), states)))
+    }
+}
+
 /// Draws into memory. For tests.
 pub struct Headless {
     renderer: GlesRenderer,
-    targets: HashMap<OutputId, (GlesTexture, OutputDamageTracker)>,
+    /// Smaller sizes are stretched as by a card without a panel fitter.
+    targets: HashMap<OutputId, (GlesTexture, OutputDamageTracker, Option<Stretch>)>,
 }
 
 impl Headless {
@@ -170,23 +213,44 @@ impl Headless {
         let output = output(name, size.into(), Transform::Normal);
         // A second way to drive it, for tests that change modes.
         output.add_mode(Mode { size: (size.0 / 2, size.1 / 2).into(), refresh: 30_000 });
+        add_scaled_modes(&output);
         jelly.add_screen(output);
     }
 
     fn draw(&mut self, screen: &Screen, scene: &[Scene], feedback: Feedback) -> Res<Drawn> {
-        let size = screen.output.current_mode().ok_or("the monitor has no mode")?.size;
+        let output = &screen.output;
+        let mode = output.current_mode().ok_or("the monitor has no mode")?;
+        let stretched = mode_info(output, mode).scaled;
+        let size = if stretched { output.preferred_mode().unwrap_or(mode).size } else { mode.size };
         let age = usize::from(self.targets.contains_key(&screen.id));
         if age == 0 {
             let buffer = (size.w, size.h).into();
             let texture = self.renderer.create_buffer(Fourcc::Abgr8888, buffer)?;
-            let tracker = OutputDamageTracker::from_output(&screen.output);
-            self.targets.insert(screen.id, (texture, tracker));
+            let tracker = match stretched {
+                true => OutputDamageTracker::new(size, 1.0, Transform::Normal),
+                false => OutputDamageTracker::from_output(output),
+            };
+            let stretch = stretched.then(Stretch::default);
+            self.targets.insert(screen.id, (texture, tracker, stretch));
         }
-        let (texture, tracker) = self.targets.get_mut(&screen.id).expect("just added");
+        let (texture, tracker, stretch) = self.targets.get_mut(&screen.id).expect("just added");
+        let picture;
+        let (scene, states) = match stretch {
+            Some(stretch) => {
+                match stretch.draw(&mut self.renderer, output, scene, BACKGROUND, size)? {
+                    Some((drawn, states)) => {
+                        picture = [drawn];
+                        (&picture[..], Some(states))
+                    }
+                    None => return Ok(Drawn::Same),
+                }
+            }
+            None => (scene, None),
+        };
         let mut target = self.renderer.bind(texture)?;
         let result =
             tracker.render_output(&mut self.renderer, &mut target, age, scene, BACKGROUND)?;
-        shown(&screen.output, &result.states, feedback);
+        shown(output, states.as_ref().unwrap_or(&result.states), feedback);
         Ok(if result.damage.is_some() { Drawn::Shown } else { Drawn::Same })
     }
 }

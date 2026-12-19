@@ -1444,8 +1444,18 @@ fn monitors_say_what_they_are_and_how_they_are_set() {
         ("Jelly", "desk", "")
     );
     let sizes: Vec<_> = desk.modes.iter().map(|m| (m.width, m.height, m.refresh)).collect();
-    assert_eq!(sizes, [(2560, 1440, 60_000), (1280, 720, 30_000)]);
+    assert_eq!(
+        sizes,
+        [
+            (2560, 1440, 60_000),
+            (1280, 720, 30_000),
+            (1920, 1080, 60_000),
+            (1600, 900, 60_000),
+            (1366, 768, 60_000)
+        ]
+    );
     assert!(desk.modes[0].preferred && !desk.modes[1].preferred);
+    assert!(!desk.modes[1].scaled && desk.modes[2..].iter().all(|m| m.scaled));
     assert_eq!(desk.mode, Some(desk.modes[0]));
     assert_eq!((desk.position, desk.scale, desk.transform), ([1600, 0], 1.0, Transform::Normal));
     assert!(desk.enabled && first.enabled && !desk.builtin && !desk.vrr_supported);
@@ -1489,6 +1499,30 @@ fn monitors_change_mode_and_turn_off_and_on_as_the_config_says() {
     write(&s, "");
     wait(&mut [&mut app], || s.outputs()[1].details.enabled);
     wait(&mut [&mut app], || s.window("two").rect.is_some_and(|r| r[0] >= 1600));
+}
+
+#[test]
+fn a_scaled_resolution_is_a_real_screen_of_that_size() {
+    // Saved in the config, so the desk starts at 1920 x 1080, drawn at that
+    // size and stretched over its own 2560 x 1440.
+    let mut s = session!("[output.desk]\nmode = '1920x1080@60'\n");
+    let mut app = App::open(&mut s, "one");
+    s.monitor("desk", Some((2560, 1440)));
+    let desk = &s.outputs()[1];
+    assert_eq!(desk.rect, [1600, 0, 1920, 1080]);
+    let mode = desk.details.mode.unwrap();
+    assert!(mode.scaled && (mode.width, mode.height, mode.refresh) == (1920, 1080, 60_000));
+    // A game made fullscreen there is told it has all of 1920 x 1080.
+    s.act("focus right");
+    app.window(&mut s, "game");
+    s.act("fullscreen");
+    wait(&mut [&mut app], || s.window("game").size == [1920, 1080]);
+    s.rest(&mut [&mut app]);
+    assert!(!s.log().contains("could not draw"), "{}", s.log());
+    // And back at its own size.
+    std::fs::write(s.dir.join("config.toml"), "").unwrap();
+    wait(&mut [&mut app], || s.outputs()[1].rect == [1600, 0, 2560, 1440]);
+    wait(&mut [&mut app], || s.window("game").size == [2560, 1440]);
 }
 
 #[test]
@@ -2209,6 +2243,14 @@ fn pictures_of_the_shell() {
         for page in 1..13 {
             s.press("down");
             shoot(&mut s, &format!("settings-{page}"));
+            if page == 5 {
+                // Displays with the resolutions open, the scaled ones too.
+                for key in ["tab", "down", "return"] {
+                    s.press(key);
+                }
+                shoot(&mut s, "settings-5-sizes");
+                s.press("escape");
+            }
         }
         s.act("close");
         for panel in ["wifi", "bluetooth", "power", "sound", "notices", "launcher"] {

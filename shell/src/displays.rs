@@ -70,6 +70,12 @@ pub fn sizes(modes: &[ModeInfo]) -> Vec<(i32, i32, bool)> {
     sizes
 }
 
+/// "1920 × 1080", with "(scaled)" when the monitor shows it by scaling up.
+pub fn size_label(width: i32, height: i32, modes: &[ModeInfo]) -> String {
+    let scaled = modes.iter().any(|m| m.scaled && (m.width, m.height) == (width, height));
+    format!("{width} × {height}{}", if scaled { " (scaled)" } else { "" })
+}
+
 /// The rates a size offers, fastest first, one of each as shown.
 pub fn rates(modes: &[ModeInfo], (width, height): (i32, i32)) -> Vec<i32> {
     let mut rates: Vec<i32> = modes
@@ -382,7 +388,7 @@ mod tests {
     use super::*;
 
     fn mode(width: i32, height: i32, refresh: i32, preferred: bool) -> ModeInfo {
-        ModeInfo { width, height, refresh, preferred }
+        ModeInfo { width, height, refresh, preferred, scaled: false }
     }
 
     fn screen(name: &str, model: &str, serial: &str, size: (i32, i32), x: i32) -> OutputInfo {
@@ -489,6 +495,9 @@ mod tests {
         assert_eq!(rate_label(165_003), "165 Hz");
         assert_eq!(rate_label(59_940), "59.94 Hz");
         assert_eq!(sizes(&modes), [(2560, 1440, true), (1920, 1080, false)]);
+        assert_eq!(size_label(1920, 1080, &modes), "1920 × 1080");
+        let scaled = [ModeInfo { scaled: true, ..mode(1600, 900, 165_003, false) }];
+        assert_eq!(size_label(1600, 900, &scaled), "1600 × 900 (scaled)");
         assert_eq!(scales(1.25), [1.0, 1.25, 1.5, 1.75, 2.0]);
         assert_eq!(scales(1.6), [1.0, 1.25, 1.5, 1.6, 1.75, 2.0]);
     }

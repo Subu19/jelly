@@ -439,7 +439,24 @@ pub fn from_transform(transform: Transform) -> outputs::Transform {
 
 pub fn mode_info(output: &Output, mode: smithay::output::Mode) -> ModeInfo {
     let preferred = output.preferred_mode() == Some(mode);
-    ModeInfo { width: mode.size.w, height: mode.size.h, refresh: mode.refresh, preferred }
+    let scaled = output.user_data().get::<ScaledModes>().is_some_and(|s| s.0.contains(&mode));
+    ModeInfo { width: mode.size.w, height: mode.size.h, refresh: mode.refresh, preferred, scaled }
+}
+
+/// The modes of a monitor that are smaller sizes scaled up to fill it.
+struct ScaledModes(Vec<smithay::output::Mode>);
+
+/// Offers smaller sizes for a monitor to be scaled up from, once it has its
+/// own modes, and returns them.
+pub fn add_scaled_modes(output: &Output) -> Vec<smithay::output::Mode> {
+    let infos: Vec<_> = output.modes().into_iter().map(|m| mode_info(output, m)).collect();
+    let modes: Vec<_> = outputs::scaled_modes(&infos)
+        .into_iter()
+        .map(|m| smithay::output::Mode { size: (m.width, m.height).into(), refresh: m.refresh })
+        .collect();
+    modes.iter().for_each(|mode| output.add_mode(*mode));
+    output.user_data().insert_if_missing(|| ScaledModes(modes.clone()));
+    modes
 }
 
 pub fn to_transform(transform: outputs::Transform) -> Transform {
@@ -852,7 +869,13 @@ impl Jelly {
                 // A new mode may come with plain colours.
                 self.update_night(true);
             }
-            Err(error) => warn!("{} stays as it was, {hertz} Hz refused: {error}", output.name()),
+            Err(error) => {
+                warn!("{} stays as it was, {hertz} Hz refused: {error}", output.name());
+                let (w, h) = (new.size.w, new.size.h);
+                let body =
+                    format!("{} stays as it was: {w} × {h} was refused ({error})", output.name());
+                self.tell(&jelly_core::ipc::Event::Notice("Resolution not changed".into(), body));
+            }
         }
     }
 
