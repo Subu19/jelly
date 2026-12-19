@@ -3863,7 +3863,7 @@ fn pictures_of_the_panels() {
             ("XDG_DATA_HOME", xdg.to_str().unwrap()),
             ("XDG_STATE_HOME", xdg.to_str().unwrap()),
             // The password dialog comes this many seconds in.
-            ("JELLY_TEST_ASK", "8"),
+            ("JELLY_TEST_ASK", "7"),
         ];
         let config = format!(
             "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
@@ -3877,7 +3877,9 @@ fn pictures_of_the_panels() {
             std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
         };
         let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
-        // On an empty workspace the launcher grows out of the master.
+        // On an empty workspace the launcher grows out of the master, once
+        // the shell is up.
+        std::thread::sleep(Duration::from_secs(3));
         s.act("launcher");
         shoot(&mut s, "launcher-centre");
         s.press("escape");
@@ -3886,7 +3888,7 @@ fn pictures_of_the_panels() {
             assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
             std::thread::sleep(Duration::from_millis(200));
         }
-        std::thread::sleep(Duration::from_secs(9).saturating_sub(started.elapsed()));
+        std::thread::sleep(Duration::from_secs(10).saturating_sub(started.elapsed()));
         shoot(&mut s, "password");
         s.press("escape");
         std::thread::sleep(Duration::from_millis(400));

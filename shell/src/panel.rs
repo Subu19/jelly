@@ -230,14 +230,15 @@ impl PanelView {
         window.remove_window();
     }
 
-    fn picture(item: &Item, here: bool) -> AnyElement {
+    /// Its picture; `letters` is how big an emoji is drawn.
+    fn picture(item: &Item, here: bool, letters: f32) -> AnyElement {
         match &item.picture {
             Picture::Icon(data) => {
                 icon(data, ICON_LARGE, if here { ink() } else { quiet() }).into_any_element()
             }
             Picture::File(path) => img(path.clone()).size(px(32.0)).into_any_element(),
             Picture::Text(text) => {
-                div().text_size(px(22.0)).child(SharedString::from(text.clone())).into_any_element()
+                div().text_size(px(letters)).child(SharedString::from(text.clone())).into_any_element()
             }
             Picture::Image(image) => img(image.clone())
                 .size(px(32.0))
@@ -268,7 +269,7 @@ impl PanelView {
         let key = if here { "Enter".to_string() } else { format!("Alt {}", at - self.top + 1) };
         let row = ui::pick_row(
             ("row", at),
-            Self::picture(item, here),
+            Self::picture(item, here, 22.0),
             item.title.clone(),
             item.about.clone(),
             here,
@@ -289,8 +290,7 @@ impl PanelView {
             .rounded(px(PANEL_ROW_RADIUS))
             .cursor_pointer()
             .aria_label(SharedString::from(item.title.clone()))
-            .text_size(px(28.0))
-            .child(Self::picture(item, here));
+            .child(Self::picture(item, here, 30.0));
         Self::pointed(ui::raised(cell, here), at, cx)
     }
 }
@@ -445,7 +445,7 @@ impl Render for PanelView {
                     .flex()
                     .gap(px(S3))
                     .child(list)
-                    .children((self.panel == Panel::Clipboard).then(|| self.preview())),
+                    .children((self.panel == Panel::Clipboard && !self.items.is_empty()).then(|| self.preview())),
             )
     }
 }

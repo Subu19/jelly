@@ -25,7 +25,7 @@ use zbus::{
 
 use crate::{
     link::{News, Requests, Teller},
-    theme::{CAPTION, S2, S3, S4, S6, icons, ink, quiet},
+    theme::{CAPTION, S2, S3, S4, S6, ink, quiet},
     ui,
 };
 
@@ -42,7 +42,7 @@ const OTHERS: [&str; 4] = [
 ];
 /// Longer passwords are cut: the buffer never grows, so never leaves a copy.
 const ROOM: usize = 512;
-pub const SIZE: (f32, f32) = (440.0, 268.0);
+pub const SIZE: (f32, f32) = (440.0, 252.0);
 
 /// A password, wiped from memory when dropped.
 pub struct Secret(Vec<u8>);
@@ -461,7 +461,7 @@ impl Render for AskView {
                     .flex()
                     .flex_col()
                     .gap(px(S2))
-                    .child(ui::typing_field("password", Some(icons::LOCK), dots, ask))
+                    .child(ui::typing_field("password", None, dots, ask))
                     .children(note),
             )
             .child(div().flex().justify_end().gap(px(S3)).child(cancel).child(go))

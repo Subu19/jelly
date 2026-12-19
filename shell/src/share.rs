@@ -700,8 +700,12 @@ impl Render for OpenWithView {
                 .text_size(px(BODY))
                 .text_color(quiet())
                 .child(icon(icons::WINDOW, 28.0, quiet()))
-                .child("No app here can open this.")
-                .child("Install one that can, then try again.")
+                .child(
+                    div()
+                        .text_center()
+                        .child("No app here can open this.")
+                        .child("Install one that can, then try again."),
+                )
         });
         let cancel = ui::button("cancel", "Cancel")
             .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
