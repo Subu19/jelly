@@ -160,6 +160,7 @@ impl Headless {
         let headless = Headless { renderer, targets: HashMap::new() };
         jelly.backend = Backend::Headless(Box::new(headless));
         jelly.announce_buffers(DrmNode::from_path(&node).ok());
+        jelly.gpu();
         jelly.prepare_drawing()?;
         Headless::plug(jelly, "test-1", size);
         Ok(())

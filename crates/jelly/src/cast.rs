@@ -11,7 +11,6 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fs::File,
     io::{Cursor, Write},
     net::Shutdown,
     os::{
@@ -53,7 +52,7 @@ use smithay::{
         allocator::{
             Allocator, Buffer, Fourcc, Modifier,
             dmabuf::{AsDmabuf, Dmabuf},
-            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+            gbm::{GbmAllocator, GbmBufferFlags},
         },
         renderer::{
             element::{AsRenderElements, utils::RescaleRenderElement},
@@ -149,7 +148,7 @@ struct Shared {
     size: (i32, i32),
     fps: u32,
     dma: Vec<(Fourcc, Vec<Modifier>)>,
-    gbm: Option<GbmAllocator<File>>,
+    gbm: Option<GbmAllocator<smithay::backend::drm::DrmDeviceFd>>,
     agreed: Option<Agreed>,
     /// The buffers we made for PipeWire, by the file of their first part.
     slots: HashMap<RawFd, Slot>,
@@ -473,10 +472,7 @@ impl Cast {
         let (size, _) = jelly.cast_size(&target).ok_or("nothing to share")?;
         let fps = jelly.cast_fps(&target);
         let info = jelly.cast_info(&target).ok_or("nothing to share")?;
-        let gbm = jelly.render_node.and_then(|node| {
-            let file = File::options().read(true).write(true).open(node.dev_path()?).ok()?;
-            Some(GbmAllocator::new(GbmDevice::new(file).ok()?, GbmBufferFlags::RENDERING))
-        });
+        let gbm = jelly.gbm.clone().map(|gpu| GbmAllocator::new(gpu, GbmBufferFlags::RENDERING));
         let shared = Rc::new(RefCell::new(Shared {
             asker: Some(link.try_clone()?),
             info,
