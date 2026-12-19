@@ -530,7 +530,7 @@ impl Model {
                     }
                     on
                 });
-                if on != Ok(true) {
+                if !on.unwrap_or(false) {
                     return;
                 }
             }
