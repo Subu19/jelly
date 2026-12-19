@@ -384,6 +384,10 @@ pub struct WindowName {
     pub id: u64,
     pub app_id: String,
     pub title: String,
+    /// The process that drew it: whose sound is whose. Every X11 window
+    /// has the X11 bridge's. Missing from an older compositor.
+    #[serde(default)]
+    pub pid: Option<u32>,
 }
 
 /// Where the compositor of a Wayland display listens.

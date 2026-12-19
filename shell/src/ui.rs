@@ -929,21 +929,28 @@ impl RenderOnce for Choice {
                 longest.max().unwrap_or(0) as f32 * 7.4 + 32.0
             }
         };
-        let (height, gap) = if icons { (44.0, 6.0) } else { (32.0, 0.0) };
-        let stride = part + gap;
-        let pill = div()
-            .absolute()
-            .top(px(0.0))
-            .left(px(at.clamp(0.0, (n - 1) as f32) * stride))
-            .w(px(part))
-            .h(px(height))
-            .rounded_full();
+        // Parts share what room there is: as wide as their words need when
+        // it is there, narrower (the words cut short) when it is not. The
+        // pill is a share of the row, so it lands on its part either way.
+        // Icons sit 6 px apart: each part has half of that on each side.
+        let (height, inset) = if icons { (44.0, 3.0) } else { (32.0, 0.0) };
+        let part = part + 2.0 * inset;
+        let share = 1.0 / n as f32;
+        let pill = div().size_full().rounded_full();
         let shadows = vec![
             BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
         ];
         let (rest, moving) = (if icons { 0.9 } else { 1.0 }, if light() { 0.6 } else { 0.25 });
         let pill = turning(pill, g, rest, moving, shadows, window);
-        let mut parts = div().relative().flex().gap(px(gap)).child(pill);
+        let pill = div()
+            .absolute()
+            .top(px(0.0))
+            .left(relative(at.clamp(0.0, (n - 1) as f32) * share))
+            .w(relative(share))
+            .h(px(height))
+            .px(px(inset))
+            .child(pill);
+        let mut parts = div().relative().flex_auto().min_w_0().flex().child(pill);
         for (at_item, item) in self.items.into_iter().enumerate() {
             let here = at_item == chosen;
             // The chosen one's words go from dark on white to ink on glass
@@ -951,7 +958,13 @@ impl RenderOnce for Choice {
             let words = if here { mix(on_white(), ink(), g) } else { ink().opacity(0.6) };
             let (content, name) = match item {
                 Item::Words(text) => (
-                    div().text_size(tx(LABEL)).font_weight(FontWeight::MEDIUM).child(text.clone()),
+                    div()
+                        .min_w_0()
+                        .px(px(8.0))
+                        .truncate()
+                        .text_size(tx(LABEL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(text.clone()),
                     text,
                 ),
                 Item::Icon(glyph, name) => (div().child(icon(glyph, ICON_LARGE_TAB, words)), name),
@@ -960,23 +973,30 @@ impl RenderOnce for Choice {
             parts = parts.child(
                 div()
                     .id(at_item)
-                    .w(px(part))
+                    .flex_1()
+                    .flex_basis(px(part))
+                    .min_w_0()
                     .h(px(height))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
+                    .px(px(inset))
                     .text_color(words)
                     .role(if icons { Role::Tab } else { Role::RadioButton })
                     .aria_label(name)
                     .aria_selected(here)
-                    .when(!here, |el| el.hover(|s| s.bg(lit())))
                     .when_some(change, |el, change| {
                         el.cursor_pointer().on_click(move |_, window, cx| {
                             change(&at_item, window, cx);
                         })
                     })
-                    .child(content),
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .when(!here, |el| el.hover(|s| s.bg(lit())))
+                            .child(content),
+                    ),
             );
         }
         let pad = if icons { 6.0 } else { 4.0 };
@@ -984,8 +1004,11 @@ impl RenderOnce for Choice {
             div()
                 .id(self.id)
                 .relative()
-                .flex_none()
-                .p(px(pad))
+                .flex()
+                .min_w_0()
+                .max_w_full()
+                .py(px(pad))
+                .px(px(pad - inset))
                 .rounded_full()
                 .role(if icons { Role::TabList } else { Role::RadioGroup })
                 .child(parts),

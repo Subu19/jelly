@@ -1181,7 +1181,9 @@ impl Jelly {
         };
         let name = |win: &crate::state::Win| {
             let (app_id, title) = names(&win.window);
-            WindowName { id: win.id.0, app_id, title }
+            let client = win.surface().client();
+            let pid = client.and_then(|c| c.get_credentials(&self.dh).ok()).map(|c| c.pid as u32);
+            WindowName { id: win.id.0, app_id, title, pid }
         };
         let state = State {
             monitors: self.screens.iter().map(monitor).collect(),

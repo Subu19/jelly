@@ -1487,7 +1487,7 @@ fn sound_settings(system: &System) -> Vec<Line> {
             let (volume, muted) = source.volume.unwrap_or((0.0, false));
             let words = match muted {
                 true => "Input volume · muted".into(),
-                false => format!("Input volume · {:.0}%", volume * 100.0),
+                false => format!("Input volume · {}%", mic_percent(volume, system.boost)),
             };
             lines.push(Line::Label(words));
             let icon = if muted { icons::MIC_OFF } else { icons::MIC };
@@ -1495,7 +1495,7 @@ fn sound_settings(system: &System) -> Vec<Line> {
             let boost = system.boost;
             lines.push(Line::Slider {
                 icon,
-                level: if boost { volume / 2.0 } else { volume },
+                level: (if boost { volume / 2.0 } else { volume }).min(1.0),
                 to: Slide::Mic(boost),
                 ends: ["Quiet", if boost { "200%" } else { "Loud" }],
             });
@@ -1529,6 +1529,15 @@ fn apps(system: &System) -> Vec<Line> {
     lines
 }
 
+/// The microphone's level as its slider sets it: boosted, a step is 2%,
+/// so a 1.99 read back is the 200% it was set to.
+fn mic_percent(volume: f32, boost: bool) -> u32 {
+    match boost {
+        true => (volume * 50.0).round() as u32 * 2,
+        false => (volume * 100.0).round() as u32,
+    }
+}
+
 /// The microphone in use, apart from the apps: its name and live level,
 /// its volume (the icon mutes it) and its boost.
 fn microphone(system: &System) -> Vec<Line> {
@@ -1536,12 +1545,12 @@ fn microphone(system: &System) -> Vec<Line> {
     let name = system.sources.iter().find(|s| s.default).map_or("Microphone", |s| &s.name);
     let state = match (muted, system.boost) {
         (true, _) => "Muted".to_string(),
-        (false, true) => format!("{:.0}% · boosted", volume * 100.0),
-        (false, false) => format!("{:.0}%", volume * 100.0),
+        (false, true) => format!("{}% · boosted", mic_percent(volume, true)),
+        (false, false) => format!("{}%", mic_percent(volume, false)),
     };
     let icon = if muted { icons::MIC_OFF } else { icons::MIC };
     // Boosted, the slider holds 0 to 200%.
-    let shown = if system.boost { volume / 2.0 } else { volume };
+    let shown = (if system.boost { volume / 2.0 } else { volume }).min(1.0);
     vec![
         label("Microphone"),
         row(name, &state, Tail::Meter, None),
@@ -1820,8 +1829,14 @@ pub fn sample() -> (Radios, System, Option<Battery>) {
         tier: Tier::Studio,
         studio: true,
         streams: vec![
-            Stream { ids: vec![7], name: "Firefox".into(), level: 1.0, muted: false },
-            Stream { ids: vec![8, 9], name: "Spotify".into(), level: 0.7, muted: false },
+            Stream { ids: vec![7], name: "Firefox".into(), app_id: None, level: 1.0, muted: false },
+            Stream {
+                ids: vec![8, 9],
+                name: "Spotify".into(),
+                app_id: None,
+                level: 0.7,
+                muted: false,
+            },
         ],
         profiles: vec![
             ("power-saver".into(), false),
@@ -1998,6 +2013,7 @@ mod tests {
             streams: vec![Stream {
                 ids: vec![9],
                 name: "Firefox".into(),
+                app_id: None,
                 level: 0.8,
                 muted: false,
             }],
@@ -2411,6 +2427,14 @@ mod tests {
         assert!(
             lines.iter().any(|l| matches!(l, Line::Note(n) if n.contains("deepfilternet-ladspa")))
         );
+    }
+
+    #[test]
+    fn a_boosted_mic_says_the_step_it_was_set_to() {
+        assert_eq!(mic_percent(1.99, true), 200, "200% read back as 1.99");
+        assert_eq!(mic_percent(1.6, true), 160);
+        assert_eq!(mic_percent(0.995, false), 100);
+        assert_eq!(mic_percent(0.42, false), 42);
     }
 
     #[test]

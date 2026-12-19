@@ -332,7 +332,8 @@ mod tests {
             app("Visual Studio Code", "editor"),
             app("Profiler", ""),
         ];
-        let windows = [WindowName { id: 7, app_id: "kitty".into(), title: "notes".into() }];
+        let windows =
+            [WindowName { id: 7, app_id: "kitty".into(), title: "notes".into(), pid: None }];
         let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
         let ago = |s| now - std::time::Duration::from_secs(s);
         let png =
@@ -412,6 +413,7 @@ mod tests {
                 id: id as u64,
                 app_id: (*app_id).into(),
                 title: (*title).into(),
+                pid: None,
             })
             .collect();
         let from = Sources {
@@ -469,7 +471,7 @@ mod tests {
     #[test]
     fn shift_enter_starts_a_new_one() {
         let apps = [app("Zen", "")];
-        let windows = [WindowName { id: 3, app_id: "zen".into(), title: "x".into() }];
+        let windows = [WindowName { id: 3, app_id: "zen".into(), title: "x".into(), pid: None }];
         let from = Sources {
             apps: &apps,
             used: &|_| 0,
