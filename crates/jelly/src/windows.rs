@@ -200,8 +200,19 @@ impl Jelly {
         let win = self.windows.remove(at);
         // Read while the desktop still knows on which monitor it was.
         let into = if win.ours { self.sprout(win.id) } else { None };
+        // Its glass goes back as the island's own, as the launcher does,
+        // through the goo; else it shrinks into the island as a window.
+        let poured = into.is_some()
+            && self
+                .stage
+                .drawn(win.id)
+                .is_some_and(|(at, round)| self.pour_back(win.id, at, round));
         self.desktop.close(win.id);
-        if self.stage.close(win.id, into) {
+        let kept = match poured {
+            true => self.stage.fade_away(win.id),
+            false => self.stage.close(win.id, into),
+        };
+        if kept {
             let (title, size) = (title_of(&win.window), win.window.geometry().size);
             let Win { id, strip, halo, backdrop, haze, last: parts, .. } = win;
             self.ghosts.push(Ghost { id, title, size, parts, strip, halo, backdrop, haze });
