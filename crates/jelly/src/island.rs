@@ -719,13 +719,14 @@ impl Jelly {
                 (icons, tray, _) => icons.or(tray),
             };
             // It stays down while a panel is open: one master, never two.
-            // A pill grown for a notice calls it up; it goes down after.
+            // A notice does not call it up: one of its drops flies up instead.
             let busy = pill.is_some_and(|pill| pill.h > BUSY);
             let was_down = island.centre.shown();
-            island.centre.set((bare && !busy).then_some(middle), island.home, jelly);
+            island.centre.set(bare.then_some(middle), island.home, jelly);
             // One master: it goes down as the pill's glass, which goes with it
             // at once rather than fading behind it.
-            if !was_down && island.pane.shown() && island.centre.leave_with(island.pane.blob()) {
+            let leaving = !was_down && !busy && island.pane.shown();
+            if leaving && island.centre.leave_with(island.pane.blob()) {
                 island.pane.vanish();
             }
             island.centre.liven(self.config.visualizer.amount());
@@ -859,13 +860,45 @@ impl Jelly {
             // has no pill. It comes back when the master is home again.
             let down = island.centre.shown();
             let round = (island.home.h / 2.0).min(GROWN_RADIUS);
-            // Home again: the pill goes on from the master as it is.
+            let rect = |shape: GlassShape| {
+                let ([x, y], [w, h]) = (shape.center, shape.half);
+                Rect { x: x - w, y: y - h, w: w * 2.0, h: h * 2.0 }
+            };
+            // Home again: the pill goes on from the master as it is, or
+            // takes it in where a notice already holds the bar.
             if let Some(last) = island.centre.handoff().filter(|_| !down) {
-                let ([x, y], [w, h]) = (last.center, last.half);
-                let from = Rect { x: x - w, y: y - h, w: w * 2.0, h: h * 2.0 };
-                island.pane.start_from(from, last.radius.min(h), jelly);
+                if !island.pane.shown() {
+                    island.pane.start_from(rect(last), last.radius.min(last.half[1]), jelly);
+                }
             }
-            island.pane.set(pill.filter(|_| !down), round, jelly);
+            match pill.filter(|_| down && busy) {
+                // A notice while the master is down: one of its drops flies
+                // up and grows into it, and the master stays.
+                Some(place) => {
+                    if !island.pane.shown() {
+                        if let Some(drop) = island.centre.lend() {
+                            island.pane.start_from(rect(drop), drop.radius, jelly);
+                        }
+                    }
+                    island.pane.set(Some(place), round, jelly);
+                }
+                // Read: it flies back down to where its drop would be now.
+                None if down => match island.centre.lent() {
+                    Some(drop) if island.pane.shown() => {
+                        let GlassShape { center: [x, y], .. } = island.pane.shape();
+                        let [dx, dy] = drop.center;
+                        if (x - dx).hypot(y - dy) < 4.0 {
+                            island.pane.vanish();
+                            island.centre.returned();
+                        } else {
+                            island.pane.swallow(rect(drop), drop.radius);
+                        }
+                    }
+                    Some(_) => island.centre.returned(),
+                    None => island.pane.set(None, round, jelly),
+                },
+                None => island.pane.set(pill, round, jelly),
+            }
             let home = island.home;
             for (layer, pane) in &mut island.drops {
                 if !layer.alive()

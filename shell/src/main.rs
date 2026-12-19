@@ -510,8 +510,11 @@ impl Model {
     /// at once, the second in a round drop of its own.
     fn keep_bubble(&mut self, cx: &mut Context<Self>) {
         let playing = self.track.as_ref().is_some_and(|t| t.playing);
-        let wanted = self.peek.is_some() && playing && !self.covered();
         let monitor = self.state.monitors.iter().find(|m| m.focused);
+        // The master down in the middle dances to the music itself: a
+        // second drop for it beside the notice would be one too many.
+        let bare = monitor.is_some_and(|m| m.bare);
+        let wanted = self.peek.is_some() && playing && !self.covered() && !bare;
         let width = monitor.map_or(0.0, |m| m.width);
         if !wanted || width == 0.0 {
             if let Some(window) = self.bubble.take() {
