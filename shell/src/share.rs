@@ -144,8 +144,17 @@ impl ShareView {
         let requests = model.read(cx).requests.clone();
         let refresh = cx.spawn_in(window, async move |view, cx| {
             loop {
+                // Locked or dark: nobody sees the chooser, nothing is drawn.
+                if crate::theme::unseen() {
+                    // cost: no event says the screens came back here; one
+                    // wake each 650 ms while the chooser is open and unseen.
+                    cx.background_executor().timer(REFRESH).await;
+                    continue;
+                }
                 requests.send(Request::Thumbnails(PICTURE));
                 // Drawn and written a moment later.
+                // cost: the compositor writes the pictures without saying so;
+                // once per refresh while the chooser is open.
                 cx.background_executor().timer(Duration::from_millis(150)).await;
                 let read = cx.background_executor().spawn(async { load_all() }).await;
                 let shown = view.update_in(cx, |view, window, cx| {
@@ -160,6 +169,8 @@ impl ShareView {
                 if shown.is_err() {
                     return;
                 }
+                // cost: live pictures of what may be shared, each 650 ms while
+                // the chooser is open; it ends with the chooser.
                 cx.background_executor().timer(REFRESH).await;
             }
         });

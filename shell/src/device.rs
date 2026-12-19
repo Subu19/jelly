@@ -54,9 +54,12 @@ pub fn watch(tell: Teller) {
                 power = battery;
                 let _ = battery.map(|battery| tell.unbounded_send(News::Battery(battery)));
             }
-            // Short enough to be right soon after the laptop slept.
+            // cost: no event for the minute turning, nor for the battery
+            // here; wakes at the next minute, or in 10 s, short enough to be
+            // right soon after the laptop slept. Parks while nothing is seen.
             let rest = 60 - u64::from(now.second().min(59));
             std::thread::sleep(Duration::from_secs(rest.min(10)));
+            crate::theme::wait_seen();
         }
     });
 }

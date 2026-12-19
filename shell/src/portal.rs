@@ -67,7 +67,12 @@ impl Screenshot {
         if crate::polkit::portal_calls(bus, &header).await.is_err() {
             return (FAILED, HashMap::new());
         }
-        let Some(path) = self.take() else { return (FAILED, HashMap::new()) };
+        // The wait for the file goes to a thread: this executor serves every
+        // other portal call meanwhile.
+        let (send, taken) = futures::channel::oneshot::channel();
+        let requests = self.requests.clone();
+        std::thread::spawn(move || send.send(Screenshot::take(&requests)));
+        let Some(path) = taken.await.ok().flatten() else { return (FAILED, HashMap::new()) };
         let uri = Value::from(format!("file://{}", path.display()));
         let mut results = HashMap::new();
         if let Ok(uri) = OwnedValue::try_from(uri) {
@@ -75,6 +80,7 @@ impl Screenshot {
         }
         // The app copies it at once; the file need not stay.
         std::thread::spawn(move || {
+            // cost: one sleeping thread per screenshot, gone after 2 minutes.
             std::thread::sleep(Duration::from_secs(120));
             let _ = std::fs::remove_file(path);
         });
@@ -101,17 +107,19 @@ impl Screenshot {
 
 impl Screenshot {
     /// Asks Jelly for a picture of the monitor in use, and waits for it.
-    fn take(&self) -> Option<PathBuf> {
+    fn take(requests: &Requests) -> Option<PathBuf> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
         let path = Path::new(&dir).join(format!("jelly-screenshot-{}.png", stamp.as_millis()));
-        self.requests.send(Request::Screenshot(path.clone()));
+        requests.send(Request::Screenshot(path.clone()));
         // Jelly writes it whole and then names it, so seen is finished.
         let start = Instant::now();
         while start.elapsed() < WAIT {
             if path.exists() {
                 return Some(path);
             }
+            // cost: Jelly does not say when the file is there; every 15 ms on
+            // a thread of its own, for at most WAIT, once per screenshot asked.
             std::thread::sleep(Duration::from_millis(15));
         }
         log::warn!("no screenshot for the portal");

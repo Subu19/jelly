@@ -131,9 +131,27 @@ pub fn set_tone(tone: Tone, [r, g, b]: [u8; 3]) -> bool {
 /// Nothing can be seen: screens off, or locked (`State.unseen`).
 static UNSEEN: AtomicBool = AtomicBool::new(false);
 
+/// Wakes the threads parked in [`wait_seen`].
+static SEEN: (std::sync::Mutex<()>, std::sync::Condvar) =
+    (std::sync::Mutex::new(()), std::sync::Condvar::new());
+
 /// Takes `State.unseen`; true if it changed and windows need drawing again.
 pub fn set_unseen(unseen: bool) -> bool {
-    UNSEEN.swap(unseen, Ordering::Relaxed) != unseen
+    let changed = UNSEEN.swap(unseen, Ordering::Relaxed) != unseen;
+    if changed && !unseen {
+        let _held = SEEN.0.lock();
+        SEEN.1.notify_all();
+    }
+    changed
+}
+
+/// For a background thread: returns at once while the screens are on and
+/// unlocked, else sleeps until they are.
+pub fn wait_seen() {
+    let mut held = SEEN.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    while unseen() {
+        held = SEEN.1.wait(held).unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
 }
 
 pub fn unseen() -> bool {

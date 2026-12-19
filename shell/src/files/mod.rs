@@ -339,9 +339,10 @@ impl FilesView {
         let dirs = Dirs::from_env();
         let mut listening = Vec::new();
         let watch = Watch::new().map(|(watch, mut changed)| {
-            listening.push(cx.spawn(async move |view, cx| {
+            listening.push(cx.spawn_in(window, async move |view, cx| {
                 while let Some(dir) = changed.next().await {
-                    let alive = view.update(cx, |view, cx| view.changed_on_disk(dir, cx));
+                    let alive = view
+                        .update_in(cx, |view, window, cx| view.changed_on_disk(dir, window, cx));
                     if alive.is_err() {
                         break;
                     }
@@ -805,13 +806,20 @@ impl FilesView {
     }
 
     /// Another program changed a folder shown: read it again in a moment,
-    /// once, however many changes come meanwhile.
-    fn changed_on_disk(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+    /// once, however many changes come meanwhile. A window without the keys
+    /// waits longer, and none reads while the screens are off or locked.
+    fn changed_on_disk(&mut self, dir: PathBuf, window: &Window, cx: &mut Context<Self>) {
         if !self.stale.insert(dir) || self.stale.len() > 1 {
             return;
         }
+        let wait = Duration::from_millis(if window.is_window_active() { 300 } else { 2000 });
         cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(Duration::from_millis(300)).await;
+            // cost: once per burst of changes to a folder shown: 300 ms in
+            // the window in use, 2 s in another; each 2 s while unseen.
+            cx.background_executor().timer(wait).await;
+            while crate::theme::unseen() {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
             let _ = view.update(cx, |view, cx| {
                 let stale = std::mem::take(&mut view.stale);
                 for dir in stale {
@@ -824,8 +832,8 @@ impl FilesView {
 
     /// Reads every pane showing `dir` again.
     fn reread(&mut self, dir: &Path, cx: &mut Context<Self>) {
-        // A change may have been inside a folder shown: count them again.
-        self.counts.clear();
+        // Its own count, and those of what was in it, are no longer right.
+        self.counts.retain(|path, _| path != dir && path.parent() != Some(dir));
         let mut jobs = Vec::new();
         for pane in self.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
             let id = pane.id;

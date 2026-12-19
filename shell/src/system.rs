@@ -477,8 +477,30 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
 }
 
 /// Reads it all again, away from the screen, then tells the shell.
+/// One read at a time, in order: a burst of sound events while one runs
+/// makes one more read after it, not one each.
 pub fn refresh(tell: Teller) {
-    std::thread::spawn(move || read(tell, None));
+    // (a read runs, another is wanted after it)
+    static READING: std::sync::Mutex<(bool, bool)> = std::sync::Mutex::new((false, false));
+    let reading = || READING.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut now = reading();
+        if now.0 {
+            now.1 = true;
+            return;
+        }
+        now.0 = true;
+    }
+    std::thread::spawn(move || {
+        loop {
+            read(tell.clone(), None);
+            let mut now = reading();
+            if !std::mem::take(&mut now.1) {
+                now.0 = false;
+                return;
+            }
+        }
+    });
 }
 
 fn read(tell: Teller, trouble: Option<String>) {

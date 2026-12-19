@@ -386,8 +386,13 @@ impl Model {
             }
             // Thirty times a second: it skips the rest of the shell.
             News::Audio(levels) => {
-                let pair = |i: usize| (levels[i * 2] + levels[i * 2 + 1]) / 2.0;
-                self.requests.send(jelly_core::ipc::Request::Beat(std::array::from_fn(pair)));
+                // The master in the middle moves only on a bare monitor.
+                let middle = !self.state.still
+                    && self.state.monitors.iter().any(|monitor| monitor.bare && !monitor.covered);
+                if middle {
+                    let pair = |i: usize| (levels[i * 2] + levels[i * 2 + 1]) / 2.0;
+                    self.requests.send(jelly_core::ipc::Request::Beat(std::array::from_fn(pair)));
+                }
                 return self.audio.update(cx, |heard, cx| {
                     heard.0 = levels;
                     cx.notify();

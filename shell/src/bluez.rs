@@ -189,6 +189,7 @@ pub fn power(bus: &Connection, on: bool, rfkill: bool) -> Result<(), String> {
         if tried.is_ok() {
             break;
         }
+        // cost: no event for the adapter being ready; at most 5 tries, 3 s.
         std::thread::sleep(Duration::from_millis(600));
         tried = set();
     }
@@ -358,6 +359,7 @@ impl Agent {
         let Some(answer) = answer else { return Answer::Yes };
         let answers = self.answers.clone();
         std::thread::spawn(move || {
+            // cost: one sleeping thread per pairing question, gone after ASK_FOR.
             std::thread::sleep(ASK_FOR);
             answers.answer(id, Answer::No);
         });

@@ -1918,7 +1918,8 @@ pub fn progress_ring(done: Option<f32>, size: f32, colour: Hsla) -> impl IntoEle
                     let now = Instant::now();
                     let ticks = now.duration_since(*EPOCH).as_millis() / TURN.as_millis();
                     let from = if still { 0.0 } else { (ticks % 16) as f32 / 16.0 };
-                    if !still {
+                    // Locked or dark: drawn again when seen, not turned meanwhile.
+                    if !still && !theme::unseen() {
                         turn_again(window, cx, now + TURN);
                     }
                     (from, from + 0.3)

@@ -48,7 +48,11 @@ impl Holds {
     }
 
     /// Cookies are never 0 and never in use twice.
+    /// 0, holding nothing, once [`MOST_HOLDS`] are held.
     pub fn add(&mut self, owner: &str, who: &str) -> u32 {
+        if self.list.len() >= MOST_HOLDS {
+            return 0;
+        }
         loop {
             self.last = self.last.wrapping_add(1).max(1);
             if !self.list.iter().any(|hold| hold.cookie == self.last) {
@@ -90,6 +94,10 @@ impl Holds {
 }
 
 static HOLDS: Mutex<Holds> = Mutex::new(Holds::new());
+/// Woken whenever the holds change, so the repeat sleeps while none are.
+static CHANGED: std::sync::Condvar = std::sync::Condvar::new();
+/// Holds at most at once: a looping app cannot grow the list for ever.
+const MOST_HOLDS: usize = 64;
 static COMPOSITOR: OnceLock<Requests> = OnceLock::new();
 
 fn holds() -> std::sync::MutexGuard<'static, Holds> {
@@ -103,6 +111,7 @@ pub fn reasons() -> Vec<String> {
 
 /// Tells Jelly the list as it is.
 fn tell() {
+    CHANGED.notify_all();
     if let Some(requests) = COMPOSITOR.get() {
         requests.send(Request::KeepAwake(reasons()));
     }
@@ -211,8 +220,18 @@ pub fn serve(requests: Requests) -> Option<Connection> {
     });
     std::thread::spawn(|| {
         loop {
-            std::thread::sleep(REPEAT);
-            if !reasons().is_empty() {
+            let mut held = holds();
+            while held.who().is_empty() {
+                held = CHANGED.wait(held).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            // cost: the compositor forgets a hold after a minute and has no
+            // way to ask; one wake each 20 s while something is held, none
+            // while nothing is.
+            let (held, _) =
+                CHANGED.wait_timeout(held, REPEAT).unwrap_or_else(|poisoned| poisoned.into_inner());
+            let still = !held.who().is_empty();
+            drop(held);
+            if still {
                 tell();
             }
         }
@@ -255,6 +274,15 @@ mod tests {
         assert!(holds.remove(":1.5", b));
         assert!(holds.who().is_empty());
         assert!(!holds.remove(":1.5", b), "twice is nothing");
+    }
+
+    #[test]
+    fn a_looping_app_cannot_hold_for_ever_more() {
+        let mut holds = Holds::new();
+        for _ in 0..super::MOST_HOLDS {
+            assert_ne!(holds.add(":1.5", "loop"), 0);
+        }
+        assert_eq!(holds.add(":1.5", "loop"), 0, "full: nothing held");
     }
 
     #[test]

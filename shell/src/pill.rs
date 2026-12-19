@@ -43,7 +43,15 @@ pub struct PillView {
 impl PillView {
     pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        let heard = cx.observe(&model.read(cx).audio.clone(), |_, _, cx| cx.notify());
+        // The music's 30 a second only where this pill shows it: not under
+        // a fullscreen window, nor on a bare monitor, where the master does.
+        let heard = cx.observe(&model.read(cx).audio.clone(), |view: &mut Self, _, cx| {
+            let model = view.model.read(cx);
+            let mine = model.state.monitors.iter().find(|m| m.name == view.monitor);
+            if !model.state.unseen && mine.is_some_and(|m| !m.covered && !m.bare) {
+                cx.notify();
+            }
+        });
         let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
         let (hovered, leaving) = (false, false);
         PillView { model, monitor, hovered, leaving, _seen: seen, _heard: heard, _ticks: ticks }

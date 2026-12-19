@@ -499,8 +499,12 @@ pub fn follow<T: Clone + PartialEq + Send + 'static>(
             if woken.recv().is_err() {
                 return;
             }
-            // Services send several changes at once.
-            std::thread::sleep(Duration::from_millis(100));
+            // Services send several changes at once: one read per half
+            // second at most, and none while nothing is seen; a burst while
+            // locked is read once when it is not.
+            // cost: 500 ms once per burst of signals; parked while unseen.
+            std::thread::sleep(Duration::from_millis(500));
+            crate::theme::wait_seen();
             while woken.try_recv().is_ok() {}
         }
     });

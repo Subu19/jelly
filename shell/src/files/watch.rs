@@ -167,6 +167,8 @@ mod tests {
         // The window goes: its thread wakes at once and ends, closing the line.
         drop(watch);
         let started = Instant::now();
+        // try_recv cannot tell an empty line from a closed one in this futures.
+        #[allow(deprecated)]
         while !matches!(heard.try_next(), Ok(None)) {
             assert!(started.elapsed() < Duration::from_secs(1), "the thread is still there");
             // cost: a test, for at most a second.

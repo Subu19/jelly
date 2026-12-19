@@ -69,6 +69,13 @@ pub struct Props {
     pub default_app: Option<String>,
 }
 
+/// Closed, replaced, or its window gone: the count stops.
+impl Drop for Props {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Meta {
     pub dir: bool,

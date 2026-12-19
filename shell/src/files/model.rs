@@ -956,6 +956,13 @@ pub struct Folder {
     pub searching: bool,
 }
 
+/// Its pane, tab or window gone: a search still walking the disk stops.
+impl Drop for Folder {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+    }
+}
+
 impl Folder {
     pub fn new(dir: PathBuf) -> Folder {
         Folder {
@@ -1066,7 +1073,8 @@ impl Folder {
         Some(self.rearrange())
     }
 
-    /// Stops a search, and says whether one was shown.
+    /// Stops a search, and says whether one was shown. Also when the
+    /// folder goes with its pane, tab or window: see `Drop`.
     pub fn end_search(&mut self) -> bool {
         self.stop.store(true, Relaxed);
         self.searching = false;
@@ -1500,6 +1508,15 @@ pub mod tests {
         assert!(folder.done(up.run()));
         assert_eq!(folder.path().unwrap(), dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_stops_when_its_folder_goes() {
+        let mut folder = Folder::new(std::env::temp_dir());
+        let stop = folder.search("x".into()).stop.clone();
+        assert!(!stop.load(Relaxed));
+        drop(folder);
+        assert!(stop.load(Relaxed), "the window closed: the walk stops");
     }
 
     #[test]
