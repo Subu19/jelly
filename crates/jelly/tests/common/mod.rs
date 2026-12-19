@@ -15,7 +15,7 @@ use std::{
 
 use jelly_core::{
     desktop::Action,
-    ipc::{OutputInfo, PerfInfo, Reply, Request, WindowInfo},
+    ipc::{DeviceInput, OutputInfo, PerfInfo, Reply, Request, WindowInfo},
 };
 use smithay::{
     backend::allocator::{Fourcc, Modifier},
@@ -285,6 +285,12 @@ impl Session {
         codes.iter().rev().for_each(|code| self.key(*code, false));
     }
 
+    /// Input as if from a device, `ms` into the test: from a touchpad, or
+    /// from a mouse or keyboard.
+    pub fn device(&mut self, ms: u64, touchpad: bool, input: DeviceInput) {
+        assert_eq!(self.ask(&Request::Device { ms, touchpad, input }), Reply::Ok);
+    }
+
     pub fn monitor(&mut self, name: &str, size: Option<(i32, i32)>) {
         assert_eq!(self.ask(&Request::Monitor { name: name.into(), size }), Reply::Ok);
     }
@@ -409,6 +415,10 @@ pub struct Data {
     /// Pointer enters and leaves, once [`App::watch_pointer`] asked for them.
     pub pointer_enters: u32,
     pub pointer_leaves: u32,
+    /// What else the pointer did, once watched: moves, buttons, scrolls.
+    pub pointer_moves: u32,
+    pub pointer_buttons: Vec<(u32, bool)>,
+    pub pointer_scrolls: u32,
     /// How often it was told what keys mean.
     pub keymaps: u32,
     /// Keys that it read as an input method.
@@ -465,6 +475,9 @@ impl App {
             entered: 0,
             pointer_enters: 0,
             pointer_leaves: 0,
+            pointer_moves: 0,
+            pointer_buttons: Vec::new(),
+            pointer_scrolls: 0,
             keymaps: 0,
             helped: Vec::new(),
             shot_size: (0, 0),
@@ -1032,6 +1045,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Data {
         match event {
             wl_pointer::Event::Enter { .. } => data.pointer_enters += 1,
             wl_pointer::Event::Leave { .. } => data.pointer_leaves += 1,
+            wl_pointer::Event::Motion { .. } => data.pointer_moves += 1,
+            wl_pointer::Event::Button { button, state, .. } => {
+                let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
+                data.pointer_buttons.push((button, pressed));
+            }
+            wl_pointer::Event::Axis { .. } => data.pointer_scrolls += 1,
             _ => {}
         }
     }

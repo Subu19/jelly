@@ -10,6 +10,7 @@ use std::{
 use jelly_core::{
     config::{Acceleration, Display, Touchpad},
     desktop::OutputId,
+    typing::Pad,
 };
 use smithay::{
     backend::{
@@ -472,8 +473,57 @@ impl Jelly {
                 tty.inputs.push(device);
             }
             InputEvent::DeviceRemoved { device } => tty.inputs.retain(|known| *known != device),
+            event if self.typing_drops(&event) => {}
             event => self.on_input(event),
         }
+    }
+
+    /// Jelly's own "off while typing": a key from any keyboard, built in,
+    /// USB or virtual like keyd's, quiets every touchpad for a moment. It
+    /// asks libinput only whether a device is a touchpad, never which
+    /// keyboard goes with it, so the order they came in does not matter.
+    fn typing_drops(&mut self, event: &InputEvent<LibinputInputBackend>) -> bool {
+        use smithay::backend::input::{
+            ButtonState, Event, KeyState, KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent,
+        };
+        let pad = |device: InputDevice| device.config_tap_finger_count() > 0;
+        let (input, time) = match event {
+            InputEvent::Keyboard { event } => {
+                // xkb counts from 8.
+                let code = event.key_code().raw() - 8;
+                let (pressed, on) =
+                    (event.state() == KeyState::Pressed, self.config.touchpad.disable_while_typing);
+                self.typing.key(code, pressed, Event::time(event).micros(), on);
+                return false;
+            }
+            InputEvent::PointerMotion { event } if pad(event.device()) => {
+                let far = event.delta_unaccel();
+                (Pad::Motion(far.x.hypot(far.y)), Event::time(event).micros())
+            }
+            InputEvent::PointerButton { event } if pad(event.device()) => {
+                let pressed = event.state() == ButtonState::Pressed;
+                (Pad::Button { code: event.button_code(), pressed }, Event::time(event).micros())
+            }
+            InputEvent::PointerAxis { event } if pad(event.device()) => {
+                (Pad::Scroll, Event::time(event).micros())
+            }
+            InputEvent::GestureSwipeBegin { event } => {
+                (Pad::GestureBegin { hold: false }, Event::time(event).micros())
+            }
+            InputEvent::GesturePinchBegin { event } => {
+                (Pad::GestureBegin { hold: false }, Event::time(event).micros())
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                (Pad::GestureBegin { hold: true }, Event::time(event).micros())
+            }
+            InputEvent::GestureSwipeUpdate { event } => (Pad::Gesture, Event::time(event).micros()),
+            InputEvent::GesturePinchUpdate { event } => (Pad::Gesture, Event::time(event).micros()),
+            InputEvent::GestureSwipeEnd { event } => (Pad::GestureEnd, Event::time(event).micros()),
+            InputEvent::GesturePinchEnd { event } => (Pad::GestureEnd, Event::time(event).micros()),
+            InputEvent::GestureHoldEnd { event } => (Pad::GestureEnd, Event::time(event).micros()),
+            _ => return false,
+        };
+        !self.typing.pad(input, time)
     }
 
     fn fall_asleep(&mut self) {

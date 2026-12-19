@@ -153,7 +153,7 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
             },
             Setting {
                 path: &["touchpad", "disable_while_typing"],
-                label: "Off while typing",
+                label: "Ignore the touchpad while typing",
                 kind: Kind::Toggle,
                 get: |c| Current::Bool(c.touchpad.disable_while_typing),
             },

@@ -14,10 +14,12 @@ use std::{
 use jelly_core::{
     desktop::{Action, Role},
     dwindle::WindowId,
-    ipc::{MonitorDetails, OutputInfo, PerfInfo, Reply, Request, WindowInfo, socket_path},
+    ipc::{
+        DeviceInput, MonitorDetails, OutputInfo, PerfInfo, Reply, Request, WindowInfo, socket_path,
+    },
 };
 use smithay::{
-    backend::input::{ButtonState, InputTime, KeyState},
+    backend::input::{ButtonState, InputTime},
     desktop::Window,
     reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
@@ -283,12 +285,8 @@ impl Jelly {
                 Reply::Ok
             }
             Request::Key { code, pressed } if testing => {
-                let state = if pressed { KeyState::Pressed } else { KeyState::Released };
-                // xkb counts from 8.
-                let code = (code + 8).into();
-                if !self.wakes_by_key(state) && !self.capture_key(code, state, InputTime::now()) {
-                    self.on_key(code, state, InputTime::now());
-                }
+                let key = DeviceInput::Key { code, pressed };
+                self.device_input(InputTime::now().micros(), false, key);
                 Reply::Ok
             }
             Request::Monitor { name, size } if testing => {
@@ -363,6 +361,10 @@ impl Jelly {
                 self.tick_trial(Duration::from_millis(ms));
                 self.step(Duration::from_millis(ms));
                 self.queue_redraw();
+                Reply::Ok
+            }
+            Request::Device { ms, touchpad, input } if testing => {
+                self.device_input(ms * 1000, touchpad, input);
                 Reply::Ok
             }
             _ => Reply::Error("only works in test runs".into()),
