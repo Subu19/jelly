@@ -28,11 +28,14 @@ uniform vec4 u_corner[MAX_SHAPES];  // corner radii, exponent, ripple
 uniform vec4 u_unbend[MAX_SHAPES];  // inverse stretch: m00, m01, m11
 
 uniform vec4 u_tint;
-uniform vec4 u_s[6];
-#define INNER_AMOUNT u_s[0].x
-#define INNER_HEIGHT u_s[0].y
-#define OUTER_AMOUNT u_s[0].z
-#define OUTER_HEIGHT u_s[0].w
+uniform vec4 u_s[7];
+// The curved part cannot be wider than the piece of glass it is on, and the
+// bend shrinks with it so small pieces keep the same look.
+float fit = 1.0;
+#define INNER_AMOUNT (u_s[0].x * max(fit, 0.35))
+#define INNER_HEIGHT (u_s[0].y * fit)
+#define OUTER_AMOUNT (u_s[0].z * fit)
+#define OUTER_HEIGHT (u_s[0].w * fit)
 #define DISPERSION u_s[1].x
 #define BLUR u_s[1].y
 #define OPACITY u_s[1].z
@@ -53,6 +56,7 @@ uniform vec4 u_s[6];
 #define SHADOW_Y u_s[5].y
 #define SHADOW_TINT u_s[5].z
 #define IRIS u_s[5].w
+#define RIM_BLUR u_s[6].x
 uniform vec2 u_origin;          // middle of the whole element
 
 const vec2 LIGHT = vec2(-0.5547, -0.8321);
@@ -219,6 +223,7 @@ vec3 sample_wide(vec2 p, float r) {
 
 vec4 shade(vec2 p) {
     Field f = field(p);
+    fit = min(max(f.hs, 0.25) * 0.98 / max(u_s[0].y, 0.1), 1.0);
     float d = f.d;
     vec2 n = f.n;
     float cov = smoothstep(0.72, -0.72, d);
@@ -257,8 +262,11 @@ vec4 shade(vec2 p) {
 
     // Lens. Dispersion flips on the far side, where light leaves the body.
     float shift = lens(depth);
-    // The rim of real glass stays clearer than its body.
-    float blur = BLUR * mix(0.45, 1.0, smoothstep(0.0, max(INNER_HEIGHT, 1.0), depth));
+    // The rim of real glass stays clearer than its body. A clearer rim
+    // also stays clear deeper in, over the part that bends the most.
+    float ground = smoothstep(0.0, max(INNER_HEIGHT, 1.0), depth);
+    ground = pow(ground, 1.0 + 4.0 * max(0.45 - RIM_BLUR, 0.0));
+    float blur = BLUR * mix(RIM_BLUR, 1.0, ground);
     vec3 c;
 #if RUNG == 2
     c = sample_bg(p + n * shift, blur);
@@ -268,7 +276,13 @@ vec4 shade(vec2 p) {
     // the rim this grows quickly, so those pixels are supersampled.
     float foot = abs(1.0 - lens(depth + 0.5) + lens(max(depth - 0.5, 0.0)));
     float spread = abs(shift * dispersion);
-    if (blur < 3.0 && (spread > 0.35 || foot > 1.3)) {
+    // Sharp glass is supersampled where the bend squeezes the backdrop,
+    // blurred glass is not. Near blur 3 both run and fade into each other,
+    // or a clear rim on a frosted face would show a ring where it turns.
+    bool squeezed = spread > 0.35 || foot > 1.3;
+    float frost = squeezed ? smoothstep(2.5, 3.5, blur) : 1.0;
+    vec3 sharp = vec3(0.0);
+    if (frost < 1.0) {
         const int STEPS = RUNG == 0 ? 8 : 4;
         vec3 sum = vec3(0.0);
         vec3 wsum = vec3(0.0);
@@ -282,16 +296,20 @@ vec4 shade(vec2 p) {
             sum += sample_bg(p + n * k, rr) * w;
             wsum += w;
         }
-        c = sum / wsum;
-    } else {
+        sharp = sum / wsum;
+    }
+    c = sharp;
+    if (frost > 0.0) {
         blur = max(blur, min((foot - 1.0) * 0.4, 6.0));
+        vec3 smooth_c;
         if (spread > 0.35) {
-            c.r = sample_bg(p + n * shift * (1.0 + dispersion), blur).r;
-            c.g = sample_bg(p + n * shift, blur).g;
-            c.b = sample_bg(p + n * shift * (1.0 - dispersion), blur).b;
+            smooth_c.r = sample_bg(p + n * shift * (1.0 + dispersion), blur).r;
+            smooth_c.g = sample_bg(p + n * shift, blur).g;
+            smooth_c.b = sample_bg(p + n * shift * (1.0 - dispersion), blur).b;
         } else {
-            c = sample_bg(p + n * shift, blur);
+            smooth_c = sample_bg(p + n * shift, blur);
         }
+        c = mix(sharp, smooth_c, frost);
     }
 
     // Light from the wider surroundings spills onto the edge.

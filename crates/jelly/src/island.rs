@@ -53,7 +53,7 @@ use crate::{
     handlers::has_picture,
     ipc::names,
     paint::{Shaders, Still},
-    pane::{Pane, glass, on_output, style},
+    pane::{Material, Pane, glass, on_output, style},
     state::{ClientState, Jelly},
 };
 
@@ -311,7 +311,13 @@ impl Island {
         };
         let shapes: Vec<_> =
             shapes.into_iter().take(8).map(|shape| on_output(shape, corner, scale)).collect();
-        let style = GlassStyle { opacity, ..style(look, scale) };
+        // One glass for all of it: a lens, frosting over as a panel or a
+        // notice with words on it pours out.
+        let words = self.panel.shown().then(|| self.panel.opacity());
+        let words = words.into_iter().chain(self.drops.iter().map(|(_, pane)| pane.opacity()));
+        let words = words.fold(0.0, f32::max);
+        let lens = style(look, Material::Lens, scale);
+        let style = GlassStyle { opacity, ..lens.mix(style(look, Material::Panel, scale), words) };
         (!shapes.is_empty())
             .then(|| glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
     }
@@ -395,7 +401,7 @@ impl Island {
         }
         let shapes: Vec<_> =
             self.centre.shapes().into_iter().map(|shape| on_output(shape, corner, scale)).collect();
-        let mut style = style(look, scale);
+        let mut style = style(look, Material::Lens, scale);
         // The music lights it from inside in the accent's colour.
         let glow = self.centre.glow() * 0.35;
         let accent = accent.map(|v| f32::from(v) / 255.0);

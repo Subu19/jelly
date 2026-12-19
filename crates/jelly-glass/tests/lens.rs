@@ -472,6 +472,43 @@ fn white_words_read_on_glass_over_a_white_wallpaper() {
 }
 
 #[test]
+fn a_panel_bends_a_sharp_line_at_its_rim() {
+    let Some((mut r, p)) = rig() else { return };
+    let rim = (panel().center[0] - panel().half[0]) as i32;
+    let white = backdrop(&mut r, |_, _| [255; 3]);
+    // How much darker a black line `line` pixels inside the rim makes each
+    // pixel just inside it, so the rim's own light cancels out.
+    let seen = |r: &mut GlesRenderer, style: GlassStyle, line: i32| {
+        let lined =
+            backdrop(r, |x, _| if (0..4).contains(&(x - rim - line)) { [0; 3] } else { [255; 3] });
+        let mut at = |scene: &TextureBuffer<GlesTexture>| {
+            let el = glass(&p, &[panel()], 0.0, style, Rung::Full);
+            render(r, &[el.into(), place(scene)])
+        };
+        let (with, without) = (at(&lined), at(&white));
+        (1..40)
+            .map(|d| without.at(rim + d, H / 2)[1] - with.at(rim + d, H / 2)[1])
+            .collect::<Vec<_>>()
+    };
+    // Where the bend stretches a line the widest depends on its shape: try
+    // lines across the bevel and keep the one that shows the most.
+    let lines = (8..40).step_by(2).map(|line| (line, seen(&mut r, GlassStyle::panel(), line)));
+    let (line, clear) = lines.max_by_key(|(_, shown)| *shown.iter().max().unwrap()).unwrap();
+    let frosted = seen(&mut r, GlassStyle { rim_blur: 1.0, ..GlassStyle::panel() }, line);
+    println!("line at {line}\nclear rim {clear:?}\nfrosted rim {frosted:?}");
+    let (at, darkest) =
+        clear.iter().zip(1..).map(|(v, d)| (d, *v)).max_by_key(|(_, v)| *v).unwrap();
+    assert!(at + 4 < line, "the line at {line} is not pulled towards the rim: shows at {at}");
+    let frost = *frosted.iter().max().unwrap();
+    assert!(darkest > 30 && darkest > frost * 2, "the line is smeared: {darkest} vs {frost}");
+
+    // The face stays dark enough for white words.
+    let el = glass(&p, &[panel()], 0.0, GlassStyle::panel(), Rung::Full);
+    let face = render(&mut r, &[el.into(), place(&white)]).at(400, 300);
+    assert!(face.iter().all(|v| *v <= 120), "too bright for white words: {face:?}");
+}
+
+#[test]
 fn solid_moves_like_glass_without_looking_behind() {
     let Some((mut r, p)) = rig() else { return };
     let scene = backdrop(&mut r, |x, _| if x % 16 < 8 { [255; 3] } else { [0; 3] });

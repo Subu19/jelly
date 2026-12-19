@@ -35,7 +35,7 @@ use crate::{
     blur,
     label::{Label, Labels},
     paint::{Fitted, FrameLook, Scene, Shaders, Still},
-    pane::{glass, on_output},
+    pane::{Material, glass, on_output, style},
     state::{Jelly, KeyList, area},
 };
 
@@ -451,7 +451,8 @@ impl Jelly {
                 } else if wants {
                     let shape = backdrop_shape(shows, s.radius);
                     let shape = on_output(shape, p.corner, p.scale as f32);
-                    let style = backdrop_style(p.scale as f32, alpha);
+                    let style = style(Look::Liquid, Material::Window, p.scale as f32);
+                    let style = GlassStyle { opacity: alpha, ..style };
                     let id = win.backdrop.clone();
                     p.scene.push(
                         glass(p.shaders, id, vec![shape], 0.0, style, Rung::SingleSample).into(),
@@ -826,34 +827,6 @@ fn backdrop_shape(rect: Rect, radius: f32) -> GlassShape {
         wobble: 0.0,
         fuse: 0.0,
     }
-}
-
-/// Glass behind an app: heavy frost so its text stays readable, a soft bend
-/// at the rim only, and no rim light or shadow, which the frame draws.
-fn backdrop_style(scale: f32, opacity: f32) -> GlassStyle {
-    GlassStyle {
-        refraction: 14.0,
-        depth: 18.0,
-        outer_refraction: 0.0,
-        dispersion: 0.08,
-        blur: 14.0,
-        range: (0.06, 0.85),
-        saturation: 1.5,
-        // A hairline that catches the light, like the edge of a pane.
-        rim: 0.7,
-        rim_width: 1.0,
-        rim_base: 0.6,
-        iris: 1.0,
-        dark_edge: 0.0,
-        light_spill: 0.0,
-        inner_glow: 0.04,
-        inner_shadow: 0.0,
-        shadow: 0.0,
-        tint: [0.02, 0.025, 0.04, 0.24],
-        opacity,
-        ..GlassStyle::liquid()
-    }
-    .scaled(scale)
 }
 
 #[cfg(test)]

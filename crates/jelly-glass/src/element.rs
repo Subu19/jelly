@@ -145,22 +145,14 @@ type Cache = RefCell<Option<Backdrop>>;
 
 impl GlassElement {
     /// The settings in the order of the `u_s` defines in glass.frag.
-    fn settings(&self) -> [f32; 24] {
+    fn settings(&self) -> [f32; 28] {
         let s = &self.style;
-        let min_half = self
-            .shapes
-            .iter()
-            .map(|shape| shape.half[0].min(shape.half[1]))
-            .fold(f32::MAX, f32::min)
-            .max(0.25);
-        // The curved part cannot be wider than the glass, and the bend scales
-        // with it so small pieces keep the same look.
-        let k = (min_half * 0.98 / s.depth.max(0.1)).min(1.0);
         [
-            s.refraction * k.max(0.35) * s.opacity,
-            s.depth * k,
-            s.outer_refraction * k * s.opacity,
-            s.outer_depth * k,
+            // glass.frag fits the bevel to each piece of glass.
+            s.refraction * s.opacity,
+            s.depth,
+            s.outer_refraction * s.opacity,
+            s.outer_depth,
             s.dispersion,
             s.blur * s.opacity.max(0.0).sqrt(),
             s.opacity,
@@ -181,6 +173,10 @@ impl GlassElement {
             s.shadow_y,
             s.shadow_tint,
             s.iris,
+            s.rim_blur,
+            0.0,
+            0.0,
+            0.0,
         ]
     }
 
@@ -428,7 +424,7 @@ impl RenderElement<GlesRenderer> for GlassElement {
             gl.Uniform4fv(program.corner, count, corners.as_ptr().cast());
             gl.Uniform4fv(program.unbend, count, unbend.as_ptr().cast());
             gl.Uniform4fv(program.tint, 1, self.style.tint.as_ptr());
-            gl.Uniform4fv(program.settings, 6, settings.as_ptr());
+            gl.Uniform4fv(program.settings, 7, settings.as_ptr());
             gl.Uniform2f(program.origin, origin[0], origin[1]);
             for rect in damage {
                 let (x, y) = ((dst.loc.x + rect.loc.x) as f32, (dst.loc.y + rect.loc.y) as f32);
