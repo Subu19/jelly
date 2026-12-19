@@ -17,8 +17,9 @@ pub enum Request {
     /// From the shell: the knobs of the open panel, thumbs of sliders and
     /// switches, the chosen part of a choice and buttons, as
     /// `[x, y, w, h, kind]` from the panel's corner; kind 0 is a thumb, 1 a
-    /// held thumb, 2 a clear selection or button, 3 a pressed button. The
-    /// compositor makes them glass.
+    /// held thumb, 2 a clear selection or button, 3 a pressed button, 6 a
+    /// live lens (6.4 one barely there, see [`live_shown`]). The compositor
+    /// makes them glass.
     Knobs(Vec<[f32; 5]>),
     /// From the shell: live lenses on the controls of its window `app` (an
     /// app id), while one is touched or moves, as `[x, y, w, h]` capsules
@@ -27,6 +28,10 @@ pub enum Request {
     Lenses {
         app: String,
         lenses: Vec<[f32; 4]>,
+        /// How much of each shows, 0 to 1, as it fades in and out with the
+        /// control's drawn look; missing (an older shell) is fully.
+        #[serde(default)]
+        shown: Vec<f32>,
     },
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
@@ -462,6 +467,17 @@ pub enum DeviceInput {
     Scroll(f64),
 }
 
+/// A live lens knob's kind for one that shows `shown` (0 to 1): 6 when
+/// fully, up to 6.4 as it fades, so it still rounds to 6.
+pub fn live_kind(shown: f32) -> f32 {
+    6.0 + 0.4 * (1.0 - shown.clamp(0.0, 1.0))
+}
+
+/// How much a live lens knob of `kind` shows: [`live_kind`] undone.
+pub fn live_shown(kind: f32) -> f32 {
+    (1.0 - (kind - 6.0) / 0.4).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -556,5 +572,12 @@ mod tests {
         let light = State { tone: crate::config::Tone::Light, ..state };
         let line = serde_json::to_string(&light).unwrap();
         assert!(line.contains(r#""tone":"light""#), "{line}");
+    }
+
+    #[test]
+    fn a_live_knob_says_how_much_it_shows_and_stays_a_kind_6() {
+        assert_eq!(live_shown(6.0), 1.0, "an older shell's: fully");
+        assert!((live_shown(live_kind(0.3)) - 0.3).abs() < 1e-5);
+        assert_eq!(live_kind(0.0).round(), 6.0);
     }
 }

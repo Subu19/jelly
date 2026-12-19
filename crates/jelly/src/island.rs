@@ -444,12 +444,19 @@ impl Island {
             5 => [1.0, 1.0, 1.0, 0.94],
             _ => [1.0, 1.0, 1.0, 0.12],
         };
-        let glass = |(pane, kind): &(Pane, u8)| match *kind {
+        // A live lens fades with the control's drawn look under it.
+        let shown =
+            |at: usize| self.knobs.get(at).map_or(1.0, |k| jelly_core::ipc::live_shown(k[4]));
+        let glass = |(at, (pane, kind)): (usize, &(Pane, u8))| match *kind {
             LIVE if !liquid => None,
-            LIVE => pane.glass_as(shaders, look, corner, scale, Material::Control, None),
-            kind => pane.glass_as(shaders, look, corner, scale, Material::Panel, Some(tint(kind))),
+            LIVE => pane.glass_as(shaders, look, corner, scale, Material::Control, None, shown(at)),
+            kind => {
+                let tint = Some(tint(kind));
+                pane.glass_as(shaders, look, corner, scale, Material::Panel, tint, 1.0)
+            }
         };
-        self.knob_panes.iter().filter(here).filter_map(glass).collect()
+        let panes = self.knob_panes.iter().enumerate();
+        panes.filter(|(_, knob)| here(knob)).filter_map(glass).collect()
     }
 
     /// The lens behind the active workspace, in the accent's color.
@@ -467,7 +474,7 @@ impl Island {
         }
         let [r, g, b] = accent.map(|v| f32::from(v) / 255.0);
         let tint = Some([r, g, b, 0.5]);
-        self.lens.glass_as(shaders, look, corner, scale, Material::Panel, tint)
+        self.lens.glass_as(shaders, look, corner, scale, Material::Panel, tint, 1.0)
     }
 }
 

@@ -249,7 +249,9 @@ impl Pane {
     }
 
     /// Like [`Pane::glass`], in a color, always with one sample: it is small.
-    /// Its glass in `material`, in `tint` if not the material's own.
+    /// Its glass in `material`, in `tint` if not the material's own, and
+    /// only `shown` of it (0 to 1).
+    #[allow(clippy::too_many_arguments)]
     pub fn glass_as(
         &self,
         shaders: &Shaders,
@@ -258,14 +260,18 @@ impl Pane {
         scale: f32,
         material: Material,
         tint: Option<[f32; 4]>,
+        shown: f32,
     ) -> Option<GlassElement> {
         if !self.shown() {
             return None;
         }
         let shape = on_output(self.blob.shape(), corner, scale);
         let style = style(look, material, scale);
-        let style =
-            GlassStyle { opacity: self.show.get(), tint: tint.unwrap_or(style.tint), ..style };
+        let style = GlassStyle {
+            opacity: self.show.get() * shown,
+            tint: tint.unwrap_or(style.tint),
+            ..style
+        };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, Rung::Full))
     }
 

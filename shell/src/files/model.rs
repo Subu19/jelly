@@ -664,14 +664,6 @@ impl Line {
         self.text.char_indices().nth(at).map_or(self.text.len(), |(at, _)| at)
     }
 
-    pub fn before(&self) -> &str {
-        &self.text[..self.byte(self.cursor)]
-    }
-
-    pub fn after(&self) -> &str {
-        &self.text[self.byte(self.cursor)..]
-    }
-
     pub fn insert(&mut self, typed: &str) {
         let at = self.byte(self.cursor);
         self.text.insert_str(at, typed);
@@ -1403,7 +1395,7 @@ pub mod tests {
         assert!(l.key("backspace", false));
         assert_eq!(l.text, "hello wörl");
         assert!(l.key("left", true));
-        assert_eq!(l.before(), "hello ");
+        assert_eq!(l.cursor, 6, "a word back");
         l.insert("big ");
         assert_eq!(l.text, "hello big wörl");
         assert!(l.key("backspace", true));

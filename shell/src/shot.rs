@@ -686,7 +686,6 @@ impl Render for ShotView {
         for (at, mark) in shot.marks.iter().enumerate() {
             if let Mark::Text { at: [x, y], text, color } = mark {
                 let typing = shot.typing == Some(at) && chrome;
-                let shown = if text.is_empty() && typing { "|" } else { text.as_str() };
                 let mut label = div()
                     .absolute()
                     .left(px(*x))
@@ -694,9 +693,12 @@ impl Render for ShotView {
                     .text_size(px(26.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(*color)
-                    .child(SharedString::from(shown.to_string()));
+                    .flex()
+                    .items_center()
+                    .child(SharedString::from(text.clone()));
                 if typing {
-                    label = label.border_b_2().border_color(color.opacity(0.6));
+                    let caret = crate::ui::caret(text, 30.0, *color);
+                    label = label.child(caret).border_b_2().border_color(color.opacity(0.6));
                 }
                 root = root.child(label);
             }

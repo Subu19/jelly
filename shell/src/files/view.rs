@@ -323,7 +323,7 @@ impl FilesView {
         if let Some(Field::Rename(name, line)) = &self.field
             && *name == entry.name
         {
-            return line_view(line, self.accent)
+            return line_view(line)
                 .px(px(S1))
                 .rounded(px(6.0))
                 .bg(theme::card_fill())

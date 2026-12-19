@@ -44,6 +44,13 @@ fn light() -> bool {
     theme::tone() == Tone::Light
 }
 
+/// Part way from `a` to `b`, `t` 0 to 1, channel by channel.
+fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    let at = |a: f32, b: f32| a + (b - a) * t.clamp(0.0, 1.0);
+    gpui::Rgba { r: at(a.r, b.r), g: at(a.g, b.g), b: at(a.b, b.b), a: at(a.a, b.a) }.into()
+}
+
 // Surfaces
 
 /// Use for: the shell's own imitation of glass on a control or sidebar, a
@@ -471,8 +478,8 @@ fn follow(
     let (mut spring, last) = *state.read(cx);
     let now = Instant::now();
     // A long pause between frames is not motion.
-    let dt = now.duration_since(last).as_secs_f32().min(1.0 / 30.0);
-    if spring.step(target, tuning, dt) {
+    let dt = now.duration_since(last).as_secs_f32() / slow();
+    if spring.step(target, tuning, dt.min(1.0 / 30.0)) {
         window.request_animation_frame();
     }
     state.update(cx, |state, _| *state = (spring, now));
@@ -481,6 +488,68 @@ fn follow(
 
 /// The jelly of a switch's knob: quick, a little bounce.
 const KNOB: Tuning = Tuning { response: 0.32, damping: 0.72 };
+
+/// Slow motion for pictures of controls moving, frame by frame:
+/// `JELLY_TEST_SLOW=10` plays their springs ten times slower.
+fn slow() -> f32 {
+    static SLOW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SLOW.get_or_init(|| {
+        let slow = std::env::var("JELLY_TEST_SLOW").ok().and_then(|s| s.parse().ok());
+        slow.filter(|s: &f32| s.is_finite() && *s >= 1.0).unwrap_or(1.0)
+    })
+}
+
+/// A knob's spring still on its way: how far it could still swing, from
+/// where it is and how fast, is over 2 % of a step. Dies away once, unlike
+/// its distance or its speed alone, which both pass zero as it bounces.
+fn stirring(spring: Spring, target: f32) -> bool {
+    let swing = spring.velocity * KNOB.response / std::f32::consts::TAU;
+    (spring.value - target).hypot(swing) > 0.02
+}
+
+/// How far a control has turned to glass, 0 drawn white to 1 glass, eased
+/// without bounce over about 170 ms either way, so its fill never steps.
+fn glassy(id: &ElementId, active: bool, window: &mut Window, cx: &mut App) -> f32 {
+    let g = follow(part(id, "glassy"), f32::from(u8::from(active)), Tuning::SNAP, window, cx);
+    g.value.clamp(0.0, 1.0)
+}
+
+/// A control between its drawn white (`g` 0) and its glass (1), both looks
+/// mixed so the hand-over has no step: `rest` is its white and `shadows`
+/// its shadows at rest, `moving` its fill as drawn glass. While `g` is above
+/// 0 in a window with [`lenses`], the compositor's lens lies on it, and its
+/// fill fades to a faint one under that lens: the lens comes and goes only
+/// over nearly all white, so a frame's lag between the two never shows.
+fn turning(
+    el: Div,
+    g: f32,
+    rest: f32,
+    moving: f32,
+    shadows: Vec<BoxShadow>,
+    window: &Window,
+) -> Div {
+    let live = g > 0.0 && lenses_here(window);
+    let moving = match live {
+        true => {
+            if light() {
+                0.16
+            } else {
+                0.08
+            }
+        }
+        false => moving,
+    };
+    let fade = |shadows: Vec<BoxShadow>, by: f32| {
+        shadows.into_iter().map(move |s| BoxShadow { color: s.color.opacity(s.color.a * by), ..s })
+    };
+    let mut all: Vec<_> = fade(shadows, 1.0 - g).collect();
+    // The lens casts its own shadow and has its own rim.
+    if !live {
+        all.extend(fade(glass_shadows(), g));
+    }
+    let el = el.bg(gpui::white().opacity(rest + (moving - rest) * g)).shadow(all);
+    if live { el.child(lens_spot(g)) } else { el }
+}
 
 /// Where a press or drag falls on a control, `0..=1` across (or by angle
 /// for a dial), told on every move until the button is let go.
@@ -592,10 +661,14 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let target = if self.on { 1.0 } else { 0.0 };
-        let (at, stretch) = self.pose.unwrap_or_else(|| {
-            let spring = follow(part(&self.id, "knob"), target, KNOB, window, cx);
-            (spring.value, (spring.velocity.abs() / 6.0).min(1.0))
-        });
+        let (at, stretch, g) = match self.pose {
+            Some((at, stretch)) => (at, stretch, f32::from(u8::from(stretch > 0.05))),
+            None => {
+                let spring = follow(part(&self.id, "knob"), target, KNOB, window, cx);
+                let g = glassy(&self.id, stirring(spring, target), window, cx);
+                (spring.value, (spring.velocity.abs() / 6.0).min(1.0), g)
+            }
+        };
         let (w, h) = (34.0 + 6.0 * stretch, 24.0 - 2.0 * stretch);
         let left = 2.0 + at.clamp(0.0, 1.0) * (46.0 - 4.0 - w);
         let off = if light() { Hsla::from(gpui::rgb(0x788296)).opacity(0.28) } else { well() };
@@ -608,16 +681,11 @@ impl RenderOnce for Switch {
             .rounded_full();
         // At rest a white knob; on the move it turns to glass, a real lens
         // where the compositor lays one on it.
-        let knob = if stretch > 0.05 && lenses_here(window) {
-            live_lens(knob)
-        } else if stretch > 0.05 {
-            glass(knob).bg(gpui::white().opacity(if light() { 0.55 } else { 0.38 }))
-        } else {
-            knob.bg(gpui::white()).shadow(vec![
-                BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(5.0)),
-                BoxShadow::new(px(0.0), px(1.0), gpui::white()).inset(),
-            ])
-        };
+        let shadows = vec![
+            BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(5.0)),
+            BoxShadow::new(px(0.0), px(1.0), gpui::white()).inset(),
+        ];
+        let knob = turning(knob, g, 1.0, if light() { 0.55 } else { 0.38 }, shadows, window);
         let on = self.on;
         div()
             .id(self.id)
@@ -728,10 +796,12 @@ impl RenderOnce for Slider {
             .when_some(self.name, |el, name| el.aria_label(name));
         let (el, held) = draggable(part(&self.id, "drag"), el, across, self.change, window, cx);
         let held = self.held.unwrap_or(held);
-        let squash = match self.held {
-            Some(_) => f32::from(u8::from(held)),
+        let (squash, g) = match self.held {
+            Some(_) => (f32::from(u8::from(held)), f32::from(u8::from(held))),
             None => {
-                follow(part(&self.id, "bead"), f32::from(u8::from(held)), KNOB, window, cx).value
+                let held_now = f32::from(u8::from(held));
+                let squash = follow(part(&self.id, "bead"), held_now, KNOB, window, cx).value;
+                (squash, glassy(&self.id, held, window, cx))
             }
         };
         let squash = squash.clamp(0.0, 1.2);
@@ -745,15 +815,9 @@ impl RenderOnce for Slider {
             .w(px(w))
             .h(px(h))
             .rounded_full();
-        let bead = if held && lenses_here(window) {
-            live_lens(bead)
-        } else if held {
-            glass(bead).bg(gpui::white().opacity(if light() { 0.4 } else { 0.18 }))
-        } else {
-            bead.bg(gpui::white()).shadow(vec![
-                BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(6.0)),
-            ])
-        };
+        let shadows =
+            vec![BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(6.0))];
+        let bead = turning(bead, g, 1.0, if light() { 0.4 } else { 0.18 }, shadows, window);
         el.cursor_pointer()
             .hover(|s| s.opacity(0.9))
             .child(
@@ -842,11 +906,13 @@ impl RenderOnce for Choice {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
-        let at = match self.pose {
-            Some(at) => at,
-            None => follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx).value,
+        let (at, g) = match self.pose {
+            Some(at) => (at, f32::from(u8::from((at - chosen as f32).abs() > 0.02))),
+            None => {
+                let spring = follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx);
+                (spring.value, glassy(&self.id, stirring(spring, chosen as f32), window, cx))
+            }
         };
-        let moving = (at - chosen as f32).abs() > 0.02;
         let icons = matches!(self.items.first(), Some(Item::Icon(..)));
         // Equal parts, as wide as the longest words need.
         let part = match icons {
@@ -867,23 +933,17 @@ impl RenderOnce for Choice {
             .w(px(part))
             .h(px(height))
             .rounded_full();
-        let pill = if moving && lenses_here(window) {
-            live_lens(pill)
-        } else if moving {
-            glass(pill).bg(gpui::white().opacity(if light() { 0.6 } else { 0.25 }))
-        } else {
-            pill.bg(gpui::white().opacity(if icons { 0.9 } else { 1.0 })).shadow(vec![
-                BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
-            ])
-        };
+        let shadows = vec![
+            BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
+        ];
+        let (rest, moving) = (if icons { 0.9 } else { 1.0 }, if light() { 0.6 } else { 0.25 });
+        let pill = turning(pill, g, rest, moving, shadows, window);
         let mut parts = div().relative().flex().gap(px(gap)).child(pill);
         for (at_item, item) in self.items.into_iter().enumerate() {
             let here = at_item == chosen;
-            let words = match here && !moving {
-                true => on_white(),
-                false if here => ink(),
-                false => ink().opacity(0.6),
-            };
+            // The chosen one's words go from dark on white to ink on glass
+            // as the pill turns, never in one step.
+            let words = if here { mix(on_white(), ink(), g) } else { ink().opacity(0.6) };
             let (content, name) = match item {
                 Item::Words(text) => (
                     div().text_size(px(LABEL)).font_weight(FontWeight::MEDIUM).child(text.clone()),
@@ -1145,8 +1205,22 @@ pub fn search_field(
     placeholder: impl Into<SharedString>,
     focused: bool,
 ) -> Stateful<Div> {
+    let text = text.into();
+    let at = focused.then(|| text.chars().count());
+    search_field_at(id, text, placeholder, at, focused)
+}
+
+/// A [`search_field`] with its caret at char `at` while it has the keys,
+/// and its ring when `ring`: for a field whose caret moves (Files), or that
+/// takes the keys before it shows a ring (Settings).
+pub fn search_field_at(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    placeholder: impl Into<SharedString>,
+    at: Option<usize>,
+    ring: bool,
+) -> Stateful<Div> {
     let (text, placeholder) = (text.into(), placeholder.into());
-    let empty = text.is_empty();
     let fill = if light() { gpui::white().opacity(0.75) } else { well() };
     div()
         .id(id.into())
@@ -1167,15 +1241,8 @@ pub fn search_field(
         .aria_label(placeholder.clone())
         .cursor_text()
         .child(icon(icons::FIND, ICON_SMALL, quiet()))
-        .child(
-            div()
-                .flex_1()
-                .truncate()
-                .text_size(px(BODY))
-                .text_color(if empty { quiet() } else { ink() })
-                .child(if empty { placeholder } else { text }),
-        )
-        .when(focused, |el| el.child(ring(18.0)))
+        .child(field_words(&text, &placeholder, at, 18.0).flex_1().text_size(px(BODY)))
+        .when(ring, |el| el.child(self::ring(18.0)))
 }
 
 /// Use for: a page in a Settings-style sidebar: its colour tile, its
@@ -1303,19 +1370,7 @@ pub fn typing_field(
     placeholder: impl Into<SharedString>,
 ) -> Stateful<Div> {
     let (text, placeholder) = (text.into(), placeholder.into());
-    let caret = div().flex_none().w(px(2.0)).h(px(20.0)).rounded(px(1.0)).bg(theme::accent());
-    let words = if text.is_empty() {
-        div().flex().items_center().gap(px(2.0)).child(caret).child(
-            div().flex_1().min_w_0().truncate().text_color(quiet()).child(placeholder.clone()),
-        )
-    } else {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .child(div().min_w_0().truncate().text_color(ink()).child(text))
-            .child(caret)
-    };
+    let words = field_words(&text, &placeholder, Some(text.chars().count()), 22.0);
     let fill = if light() { gpui::white().opacity(0.75) } else { well() };
     div()
         .id(id.into())
@@ -1461,9 +1516,9 @@ static LENSES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 
 thread_local! {
     /// The controls in motion in the frame being drawn, by window.
-    static LIVE: std::cell::RefCell<Vec<(u64, [f32; 4])>> = Default::default();
+    static LIVE: std::cell::RefCell<Vec<(u64, [f32; 5])>> = Default::default();
     /// What each window told the compositor last.
-    static SENT: std::cell::RefCell<std::collections::HashMap<u64, Vec<[f32; 4]>>> =
+    static SENT: std::cell::RefCell<std::collections::HashMap<u64, Vec<[f32; 5]>>> =
         Default::default();
 }
 
@@ -1483,25 +1538,24 @@ fn lenses_here(window: &Window) -> bool {
     lenses_drawn() && SENT.with_borrow(|sent| sent.contains_key(&id))
 }
 
-/// A control in motion with a real lens on it: only a faint fill, so the
-/// lens shows, and its place goes to the compositor through [`lenses`].
-fn live_lens(el: Div) -> Div {
-    let spot = canvas(
-        |bounds, window, _| {
+/// Where a control in motion lies, for its real lens, which shows so much
+/// (0 to 1): its place goes to the compositor through [`lenses`].
+fn lens_spot(shown: f32) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
             let (x, y, w, h) = (bounds.left(), bounds.top(), bounds.size.width, bounds.size.height);
             let mask = window.content_mask().bounds;
             let mask = [mask.left(), mask.top(), mask.size.width, mask.size.height];
             if let Some(lens) = clip([x, y, w, h].map(f32::from), mask.map(f32::from)) {
                 let id = window.window_handle().window_id().as_u64();
-                LIVE.with_borrow_mut(|live| live.push((id, lens)));
+                let [x, y, w, h] = lens;
+                LIVE.with_borrow_mut(|live| live.push((id, [x, y, w, h, shown])));
             }
         },
         |_, _, _, _| {},
     )
     .absolute()
-    .size_full();
-    // The lens casts its own shadow.
-    el.bg(gpui::white().opacity(if light() { 0.16 } else { 0.08 })).child(spot)
+    .size_full()
 }
 
 /// A lens only where it can be seen: gone once its middle is scrolled out
@@ -1519,11 +1573,16 @@ fn clip([x, y, w, h]: [f32; 4], [sx, sy, sw, sh]: [f32; 4]) -> Option<[f32; 4]> 
 /// The lenses of window `id` this frame, if they differ from what it sent
 /// last; its first frame always sends, to clear what an earlier one left.
 /// Also says whether this is the window's first frame.
-fn lenses_to_send(id: u64) -> (Option<Vec<[f32; 4]>>, bool) {
+fn lenses_to_send(id: u64) -> (Option<Vec<[f32; 5]>>, bool) {
     let now: Vec<_> = LIVE.with_borrow_mut(|live| {
         let mine = live.iter().filter(|(of, _)| *of == id);
-        // Half pixels: a spring's last creep is not worth a message.
-        let mine = mine.map(|(_, lens)| lens.map(|v| (v * 2.0).round() / 2.0)).collect();
+        // Half pixels, and how much it shows in 64ths: a spring's last
+        // creep is not worth a message.
+        let round = |[x, y, w, h, shown]: [f32; 5]| {
+            let [x, y, w, h] = [x, y, w, h].map(|v| (v * 2.0).round() / 2.0);
+            [x, y, w, h, (shown * 64.0).round() / 64.0]
+        };
+        let mine = mine.map(|(_, lens)| round(*lens)).collect();
         live.clear();
         mine
     });
@@ -1534,8 +1593,9 @@ fn lenses_to_send(id: u64) -> (Option<Vec<[f32; 4]>>, bool) {
 
 /// Use for: once, last in a window's root, where the window's controls can
 /// turn to real glass: hands `send` their lenses whenever they change,
-/// from the window's corner, and an empty list once they settle.
-pub fn lenses(send: impl Fn(Vec<[f32; 4]>) + 'static) -> impl IntoElement {
+/// from the window's corner, each `[x, y, w, h, shown]` with how much of
+/// it shows (0 to 1) as it fades, and an empty list once they settle.
+pub fn lenses(send: impl Fn(Vec<[f32; 5]>) + 'static) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
@@ -1555,6 +1615,101 @@ pub fn lenses(send: impl Fn(Vec<[f32; 4]>) + 'static) -> impl IntoElement {
     .size_0()
 }
 
+// Carets
+
+/// How long a caret shows, then hides, as it blinks.
+const BLINK: std::time::Duration = std::time::Duration::from_millis(530);
+
+thread_local! {
+    /// What each window's field held when last drawn, and since when: a
+    /// caret stays lit while typed into and blinks once left alone.
+    static TYPED: std::cell::RefCell<std::collections::HashMap<u64, (u64, Instant)>> =
+        Default::default();
+    /// When each window is next drawn for its caret's blink.
+    static BLINKS: std::cell::RefCell<std::collections::HashMap<u64, Instant>> =
+        Default::default();
+}
+
+/// A caret left alone this long shows: lit for the first [`BLINK`], dark
+/// for the next, and so on. Also how long until it next turns.
+fn caret_on(since: std::time::Duration) -> (bool, std::time::Duration) {
+    let (blink, since) = (BLINK.as_millis(), since.as_millis());
+    let left = blink - since % blink;
+    ((since / blink).is_multiple_of(2), std::time::Duration::from_millis(left as u64))
+}
+
+/// Use for: where typing goes, in a field that has the keys: a 2 px bar
+/// `tall` high in `colour` (the accent; a screenshot's words in their own),
+/// taking no room, that blinks and stays lit while `typed` changes. One per
+/// window: only one field has the keys.
+pub fn caret(typed: &str, tall: f32, colour: Hsla) -> impl IntoElement {
+    let stamp = {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        typed.hash(&mut hash);
+        hash.finish()
+    };
+    let bar = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let id = window.window_handle().window_id().as_u64();
+            let now = Instant::now();
+            let since = TYPED.with_borrow_mut(|typed| {
+                let (was, at) = typed.entry(id).or_insert((stamp, now));
+                if *was != stamp {
+                    (*was, *at) = (stamp, now);
+                }
+                now.duration_since(*at)
+            });
+            let (on, turns) = caret_on(since);
+            // Tests take pictures at any moment: there it never blinks.
+            let still = std::env::var_os("JELLY_TEST").is_some();
+            if on || still {
+                window.paint_quad(gpui::fill(bounds, colour).corner_radii(px(1.0)));
+            }
+            if still {
+                return;
+            }
+            // One wake-up per window for the next turn, not one per frame.
+            let due = now + turns;
+            let wake = BLINKS.with_borrow_mut(|blinks| {
+                let old = blinks.get(&id).is_some_and(|at| *at > now && *at <= due);
+                (!old).then(|| blinks.insert(id, due))
+            });
+            if wake.is_some() {
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor().timer(turns).await;
+                        cx.update(|window, _| window.refresh()).ok();
+                    })
+                    .detach();
+            }
+        },
+    );
+    div().flex_none().w(px(2.0)).h(px(tall)).mx(px(-1.0)).child(bar.size_full())
+}
+
+/// Use for: the words in a field: `text`, or `placeholder` quiet when it
+/// is empty, with the [`caret`] at char `at` while the field has the keys
+/// (at the placeholder's start when empty). `tall` is the caret's height.
+pub fn field_words(text: &str, placeholder: &str, at: Option<usize>, tall: f32) -> Div {
+    let line = div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap();
+    let split = |at: usize| {
+        let split = text.char_indices().nth(at).map_or(text.len(), |(at, _)| at);
+        (text[..split].to_string(), caret(text, tall, theme::accent()), text[split..].to_string())
+    };
+    match at {
+        _ if text.is_empty() => line
+            .children(at.map(split).map(|(_, caret, _)| caret))
+            .child(div().min_w_0().truncate().text_color(quiet()).child(placeholder.to_string())),
+        None => line.text_color(ink()).child(div().min_w_0().truncate().child(text.to_string())),
+        Some(at) => {
+            let (before, caret, after) = split(at);
+            line.text_color(ink()).child(before).child(caret).child(after)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1565,12 +1720,54 @@ mod tests {
         // A new window clears whatever an earlier one left.
         assert_eq!(lenses_to_send(7), (Some(vec![]), true));
         assert_eq!(lenses_to_send(7).0, None, "nothing moves: nothing to say");
-        push(7, [10.0, 20.0, 40.0, 26.0]);
-        push(8, [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(lenses_to_send(7).0, Some(vec![[10.0, 20.0, 40.0, 26.0]]), "only its own");
-        push(7, [10.2, 20.0, 40.0, 26.0]);
+        push(7, [10.0, 20.0, 40.0, 26.0, 1.0]);
+        push(8, [1.0, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(lenses_to_send(7).0, Some(vec![[10.0, 20.0, 40.0, 26.0, 1.0]]), "only its own");
+        push(7, [10.2, 20.0, 40.0, 26.0, 0.999]);
         assert_eq!(lenses_to_send(7).0, None, "a creep under half a pixel");
         assert_eq!(lenses_to_send(7).0, Some(vec![]), "settled: cleared");
+    }
+
+    #[test]
+    fn a_flipped_switch_turns_to_glass_once_and_back_without_a_step() {
+        // Its bouncy knob, one place over, and the glass eased after it,
+        // a frame at a time.
+        let (mut knob, mut glass, dt) = (Spring::new(0.0), Spring::new(0.0), 1.0 / 60.0);
+        let (mut flips, mut was) = (0, false);
+        let (mut old_flips, mut old_was) = (0, false);
+        let mut g = Vec::new();
+        for _ in 0..90 {
+            knob.step(1.0, KNOB, dt);
+            let moving = stirring(knob, 1.0);
+            (flips, was) = (flips + usize::from(moving != was), moving);
+            glass.step(f32::from(u8::from(moving)), Tuning::SNAP, dt);
+            g.push(glass.value.clamp(0.0, 1.0));
+            // What it went by before: the distance, which passes zero as it bounces.
+            let then = (knob.value - 1.0).abs() > 0.02;
+            (old_flips, old_was) = (old_flips + usize::from(then != old_was), then);
+        }
+        assert!(old_flips > 2, "the old way strobed white mid-bounce: {old_flips}");
+        assert_eq!(flips, 2, "moving once, then still for good");
+        let top = g.iter().copied().fold(0.0, f32::max);
+        let peak = g.iter().position(|&v| v == top).unwrap();
+        assert!(top > 0.95, "it does become glass: {top}");
+        assert!(g[..=peak].windows(2).all(|w| w[1] >= w[0]), "up, never back");
+        assert!(g[peak..].windows(2).all(|w| w[1] <= w[0]), "down, never back: {g:?}");
+        assert!(g.windows(2).all(|w| (w[1] - w[0]).abs() < 0.2), "no frame steps: {g:?}");
+        // The lens goes with the last of the glass, over a fill already white.
+        let gone = g.iter().rposition(|&v| v > 0.0).unwrap();
+        assert!(g[gone] < 0.03 && gone + 1 < g.len(), "cleared over white: {}", g[gone]);
+        let rest_at = g.iter().position(|&v| v > 0.5).unwrap();
+        assert!(rest_at <= 8, "glass within ~130 ms of the flip: frame {rest_at}");
+    }
+
+    #[test]
+    fn a_caret_blinks_every_half_second_and_says_when_it_next_turns() {
+        let ms = std::time::Duration::from_millis;
+        assert_eq!(caret_on(ms(0)), (true, ms(530)), "lit as soon as typed");
+        assert_eq!(caret_on(ms(529)), (true, ms(1)));
+        assert_eq!(caret_on(ms(530)), (false, ms(530)));
+        assert_eq!(caret_on(ms(1100)), (true, ms(490)));
     }
 
     #[test]

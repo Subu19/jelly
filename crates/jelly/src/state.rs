@@ -282,9 +282,9 @@ pub struct Jelly {
     pub ghosts: Vec<Ghost>,
     pub islands: HashMap<OutputId, Island>,
     /// Live lenses on the controls of the shell's windows, by app id, from
-    /// the window's corner. Kept by name: the shell says where they are
-    /// before its window shows.
-    pub lenses: HashMap<String, Vec<(Id, [f32; 4])>>,
+    /// the window's corner, and how much each shows. Kept by name: the
+    /// shell says where they are before its window shows.
+    pub lenses: HashMap<String, Vec<(Id, [f32; 4], f32)>>,
     pub opening: Option<Opening>,
     pub shell_starts: Vec<Instant>,
     /// Connections that want to hear about changes.
