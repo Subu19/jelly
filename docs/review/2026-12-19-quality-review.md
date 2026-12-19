@@ -67,22 +67,22 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 
 ## 4. Work while unseen and frame time: the compositor
 
-- [ ] ✔ **Covered layers still get frame callbacks.** `crates/jelly/src/render.rs:381`. Only "not locked" filters them, though `scene.rs:300, 355` skip those layers under a fullscreen window. Fix: send only for layers the scene drew.
-- [ ] ✔ **`queue_redraw` marks every screen.** `crates/jelly/src/render.rs:136`; callers `handlers.rs:179-181`, `input.rs:772` (every pointer motion), `ipc.rs:235` (Beat, 30 a second), `input.rs:129`. A game on one monitor, or a moving mouse, rebuilds the scene of the other each refresh. `frames` does not show it. Fix: queue the outputs concerned. *Per-frame cost not confirmed.*
-- [ ] ✔ **Glass at rest never steps down.** `crates/jelly/src/scene.rs:228`, `render.rs:298-301`. `rung()` returns `Full` before `is_slow()` is asked, and `perf.rest()` runs whenever ours does not move. Fix: let `is_slow()` lower resting glass; reset only on Idle.
-- [ ] ✔ **A new tracker per shared frame.** `crates/jelly/src/capture.rs:105, 126` (from `cast.rs:837, 839`). Every shared frame is a full redraw with a fresh backdrop texture per glass element (`jelly-glass element.rs:297-308`), a readback and a copy; the dmabuf path waits on the loop (`:130`). Fix: one tracker and texture per cast, age 1; a fence source.
-- [ ] ✔ **The first label joins the font thread.** `crates/jelly/src/label.rs:62-63`. On a cold cache the session freezes until the scan ends. Fix: `is_finished()`, no label until then, redraw when ready.
-- [ ] **Capture has no pacing.** `crates/jelly/src/capture.rs:405`. Up to one extra offscreen render per frame. Fix: the cast's 60 fps cap.
-- [ ] **GPU time counts frames that drew nothing.** `crates/jelly/src/render.rs:182-191`. Near-zero samples go into the median the ladder judges by.
-- [ ] **`win.last` rebuilt every frame.** `crates/jelly/src/scene.rs:456-457`. A Vec, an `Id::new()` and a texture clone per surface, under direct scanout too; used once, at close.
-- [ ] **Swipes refresh more than once a frame.** `crates/jelly/src/overview.rs:461-464`.
-- [ ] **A failing monitor retries at full rate for ever.** `crates/jelly/src/render.rs:220-228`.
-- [ ] **The chooser's pictures are drawn on the loop.** `crates/jelly/src/cast.rs:852-892`.
-- [ ] **`sync.wait()` on the loop.** `crates/jelly/src/tty.rs:427-431`, for drivers that need it.
-- [ ] **Cursor themes read on the loop.** `crates/jelly/src/cursor.rs:47`.
-- [ ] **Spawns on the loop.** `crates/jelly/src/state.rs:1006` (`:1047, 1065, 1085`). Reads `/sys/class/drm` and forks each time. Fix: `OnceLock`, spawn on a thread.
-- [ ] **Files on the loop.** `crates/jelly/src/state.rs:968`, `apps.rs:17`, `restart.rs:97, 133`.
-- [ ] **Timers with no stop.** `crates/jelly/src/main.rs:222` (heartbeat, 1 s), `:228` (night light every 60 s when off), `supervisor.rs:95` (200 ms), `trial.rs:53`; `lock.rs:206, 391` (the minute clock with the screens off; the idle timer re-armed for ever, floored at 50 ms).
+- [x] ✔ **Covered layers still get frame callbacks.** `crates/jelly/src/render.rs:381`. Only "not locked" filters them, though `scene.rs:300, 355` skip those layers under a fullscreen window. Fix: send only for layers the scene drew.
+- [x] ✔ **`queue_redraw` marks every screen.** `crates/jelly/src/render.rs:136`; callers `handlers.rs:179-181`, `input.rs:772` (every pointer motion), `ipc.rs:235` (Beat, 30 a second), `input.rs:129`. A game on one monitor, or a moving mouse, rebuilds the scene of the other each refresh. `frames` does not show it. Fix: queue the outputs concerned. *Per-frame cost not confirmed.* *(Half: commits, pointer motion and the Beat queue only their screens; the other 30 callers still mark all.)*
+- [x] ✔ **Glass at rest never steps down.** `crates/jelly/src/scene.rs:228`, `render.rs:298-301`. `rung()` returns `Full` before `is_slow()` is asked, and `perf.rest()` runs whenever ours does not move. Fix: let `is_slow()` lower resting glass; reset only on Idle.
+- [ ] ✔ **A new tracker per shared frame.** `crates/jelly/src/capture.rs:105, 126` (from `cast.rs:837, 839`). Every shared frame is a full redraw with a fresh backdrop texture per glass element (`jelly-glass element.rs:297-308`), a readback and a copy; the dmabuf path waits on the loop (`:130`). Fix: one tracker and texture per cast, age 1; a fence source. *(Not done: needs a per-cast tracker and fence source; its own change.)*
+- [x] ✔ **The first label joins the font thread.** `crates/jelly/src/label.rs:62-63`. On a cold cache the session freezes until the scan ends. Fix: `is_finished()`, no label until then, redraw when ready.
+- [ ] **Capture has no pacing.** `crates/jelly/src/capture.rs:405`. Up to one extra offscreen render per frame. Fix: the cast's 60 fps cap. *(Not done.)*
+- [x] **GPU time counts frames that drew nothing.** `crates/jelly/src/render.rs:182-191`. Near-zero samples go into the median the ladder judges by.
+- [ ] **`win.last` rebuilt every frame.** `crates/jelly/src/scene.rs:456-457`. A Vec, an `Id::new()` and a texture clone per surface, under direct scanout too; used once, at close. *(Not done: the snapshot is what a closing window fades from; computing it only at close needs the surface still there.)*
+- [ ] **Swipes refresh more than once a frame.** `crates/jelly/src/overview.rs:461-464`. *(Not done.)*
+- [x] **A failing monitor retries at full rate for ever.** `crates/jelly/src/render.rs:220-228`.
+- [ ] **The chooser's pictures are drawn on the loop.** `crates/jelly/src/cast.rs:852-892`. *(Not done.)*
+- [ ] **`sync.wait()` on the loop.** `crates/jelly/src/tty.rs:427-431`, for drivers that need it. *(Not done: only for drivers that need it.)*
+- [ ] **Cursor themes read on the loop.** `crates/jelly/src/cursor.rs:47`. *(Left: each cursor is read once, then cached.)*
+- [x] **Spawns on the loop.** `crates/jelly/src/state.rs:1006` (`:1047, 1065, 1085`). Reads `/sys/class/drm` and forks each time. Fix: `OnceLock`, spawn on a thread. *(The fork is on a thread; the NVIDIA check is read once.)*
+- [ ] **Files on the loop.** `crates/jelly/src/state.rs:968`, `apps.rs:17`, `restart.rs:97, 133`. *(Half: the theme files go to one ordered worker; the config read on reload and the restart's /proc reads and session file stay, once per user action, on tmpfs.)*
+- [x] **Timers with no stop.** `crates/jelly/src/main.rs:222` (heartbeat, 1 s), `:228` (night light every 60 s when off), `supervisor.rs:95` (200 ms), `trial.rs:53`; `lock.rs:206, 391` (the minute clock with the screens off; the idle timer re-armed for ever, floored at 50 ms). *(The idle timer and the lock's minute stop while dark and come back on input; the heartbeat, watchdog, night light and trial carry `// cost:` and stay: each is a sign of life or a short countdown.)*
 
 ## 5. The shell's hot thread, memory, and one hand
 
