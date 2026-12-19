@@ -393,7 +393,7 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
     let state = match (working(radios), active) {
         (Some(working), _) => working,
         _ if !wifi.on => "Off".into(),
-        (None, Some(n)) => format!("Connected to {} · {} signal", n.ssid, strength(n.signal)),
+        (None, Some(n)) => format!("Connected to {}", n.ssid),
         (None, None) => "On, not connected".into(),
     };
     let head = Line::Head {
@@ -897,10 +897,6 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             pictures.extend(world.walls.iter().cloned().map(Some));
             let chosen = pictures.iter().position(|p| p.as_deref() == now);
             lines.push(Line::Pictures { pictures, chosen });
-            if world.walls.is_empty() {
-                let words = "Pictures in ~/Pictures/Wallpapers show here, or add any picture";
-                lines.push(Line::Note(words.into()));
-            }
             lines.push(label_line("Colour and motion"));
             lines.push(label_line("Accent colour · Buttons, switches and the chosen row"));
             lines.push(Line::Swatches {
@@ -948,7 +944,12 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 ("Mouse speed", "Mouse acceleration", Some("Mouse")),
             ] {
                 lines.extend(heading.map(label_line));
-                lines.extend(slider(doc, speed, &format!("{speed} · {{}}"), ["Slow", "Fast"]));
+                lines.extend(slider(
+                    doc,
+                    speed,
+                    &format!("{speed} · How far the pointer goes"),
+                    ["Slow", "Fast"],
+                ));
                 let words = format!("{acceleration} · Adaptive speeds up with quick moves");
                 lines.extend(choose(doc, acceleration, &words, &["Adaptive", "Flat"]));
             }
@@ -1065,8 +1066,11 @@ pub fn overview(doc: &Doc, world: &World, notices: usize, name: &str) -> Vec<Lin
             let on: Vec<_> = b.devices.iter().filter(|d| d.connected).collect();
             match on.first() {
                 _ if !b.on => ("Bluetooth".into(), "Off".into(), switch),
-                Some(d) => (d.name.clone(), format!("Bluetooth · {} connected", on.len()), switch),
-                None => ("Bluetooth".into(), "On, nothing connected".into(), switch),
+                Some(d) if on.len() > 1 => {
+                    (d.name.clone(), format!("And {} more", on.len() - 1), switch)
+                }
+                Some(d) => (d.name.clone(), "Bluetooth · connected".into(), switch),
+                None => ("Bluetooth".into(), "Nothing connected".into(), switch),
             }
         }
     };
@@ -1132,7 +1136,7 @@ fn short(name: &str) -> String {
     match words.as_slice() {
         [] => "Output".into(),
         [one] => one.to_string(),
-        [first, second, ..] if first.len() + second.len() < 12 => format!("{first} {second}"),
+        [first, second, ..] if first.len() + second.len() < 9 => format!("{first} {second}"),
         [first, ..] => first.to_string(),
     }
 }
@@ -1358,7 +1362,11 @@ fn sound_settings(system: &System) -> Vec<Line> {
             };
             Output {
                 name: short(&sink.name),
-                about: if sink.default { "In use".into() } else { sink.name.clone() },
+                about: match () {
+                    _ if sink.default => "In use".into(),
+                    _ if short(&sink.name) != sink.name => sink.name.clone(),
+                    _ => String::new(),
+                },
                 icon,
                 chosen: sink.default,
                 act: Act::Change(format!("wpctl set-default {}", sink.id)),
@@ -1711,7 +1719,7 @@ mod tests {
             lines[0],
             Line::Head {
                 title: "Wi-Fi".into(),
-                value: Some("Connected to Home · strong signal".into()),
+                value: Some("Connected to Home".into()),
                 switch: Some((true, Act::Radio(Job::WifiPower(false))))
             }
         );
@@ -2209,7 +2217,8 @@ mod tests {
         let stops: usize = lines.iter().map(Line::stops).sum();
         assert_eq!(stops, 8, "the update and every tile");
         assert_eq!(short("Built-in Audio Analog Stereo"), "Built-in");
-        assert_eq!(short("HDMI Monitor"), "HDMI Monitor");
+        assert_eq!(short("HDMI Monitor"), "HDMI");
+        assert_eq!(short("USB Mic"), "USB Mic");
     }
 
     #[test]

@@ -1744,7 +1744,7 @@ impl ControlView {
             }
             return row.into_any_element();
         }
-        let mut row = div().flex().items_start().justify_around().py(px(S4));
+        let mut row = div().flex().items_start().justify_between().p(px(S4));
         for (part, (glyph, words, _)) in buttons.iter().enumerate() {
             row = row.child(
                 div()
@@ -1840,9 +1840,16 @@ impl ControlView {
                     view.choose_wallpaper(cx)
                 })),
         );
+        let from = div()
+            .px(px(S4))
+            .pb(px(S3))
+            .text_size(px(CAPTION))
+            .text_color(quiet())
+            .child("Pictures in ~/Pictures/Wallpapers show here; Add picture takes any other");
         ui::card()
             .relative()
             .child(grid)
+            .child(from)
             .when(focus == Some(0), |c| c.child(ui::ring(CARD_RADIUS)))
             .into_any_element()
     }
@@ -1865,16 +1872,11 @@ impl ControlView {
         let frame = carry.map_or_else(|| displays::frame(&tiles, width, ARRANGE_H), |c| c.frame);
         let bounds = self.canvas.clone();
         let accent = theme::accent();
-        let mut area = div()
-            .relative()
-            .h(px(ARRANGE_H))
-            .rounded(px(nested(CARD_RADIUS, S3)))
-            .bg(pane())
-            .child(
-                canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            );
+        let mut area = div().relative().h(px(ARRANGE_H)).child(
+            canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {})
+                .absolute()
+                .size_full(),
+        );
         for (i, tile) in tiles.iter().enumerate() {
             let [x, y, w, h] = tile.rect.map(|n| n as f32 * frame.scale);
             let here = i == chosen;
@@ -2009,7 +2011,10 @@ impl ControlView {
             let pill = div().w(px(46.0)).h(px(11.0)).rounded_full();
             let pill = match i {
                 0 => ui::glass(pill).bg(gpui::white().opacity(0.4)),
-                1 => pill.bg(gpui::rgb(0x15171b)),
+                1 => pill
+                    .bg(gpui::rgb(0x2a2d33))
+                    .border_1()
+                    .border_color(gpui::white().opacity(0.25)),
                 _ => pill.border_1().border_color(gpui::white().opacity(0.85)),
             };
             let window = div()
@@ -2303,15 +2308,8 @@ impl ControlView {
                     .gap(px(S3))
                     .role(Role::Group)
                     .aria_label("Sound")
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(S2))
-                            .child(link("Sound", opening(at, page, cx)))
-                            .children(tabs),
-                    )
+                    .child(link("Sound", opening(at, page, cx)))
+                    .children(tabs)
                     .child(
                         div().flex_1().flex().items_center().gap(px(S5)).child(dial).child(playing),
                     )
@@ -2622,10 +2620,14 @@ fn bento(tiles: Vec<AnyElement>) -> AnyElement {
     else {
         return div().into_any_element();
     };
-    // Shares of the width, two to one, edges lined up row to row.
-    let share = |el: gpui::Div, by: f32| el.flex_basis(px(0.0)).flex_grow(by).min_w_0();
+    // Even shares of the width, whatever their insides ask for, so edges line up row to row.
+    let half = |el: gpui::Div| el.flex_basis(px(0.0)).flex_grow(1.0).min_w_0();
     let pair = |a, b| {
-        div().flex().gap(gap).child(share(div(), 1.0).child(a)).child(share(div(), 1.0).child(b))
+        div()
+            .flex()
+            .gap(gap)
+            .child(half(div().flex().flex_col()).child(a))
+            .child(half(div().flex().flex_col()).child(b))
     };
     div()
         .flex()
@@ -2636,18 +2638,18 @@ fn bento(tiles: Vec<AnyElement>) -> AnyElement {
                 .flex()
                 .gap(gap)
                 .child(
-                    share(div().flex().flex_col().gap(gap), 2.0)
+                    half(div().flex().flex_col().gap(gap))
                         .child(pair(wifi, bluetooth))
                         .child(pair(battery, quiet)),
                 )
-                .child(share(div().flex(), 1.0).child(sound)),
+                .child(half(div().flex().flex_col()).child(sound)),
         )
         .child(
             div()
                 .flex()
                 .gap(gap)
-                .child(share(div().flex(), 2.0).child(display))
-                .child(share(div().flex(), 1.0).child(look)),
+                .child(half(div().flex().flex_col()).child(display))
+                .child(half(div().flex().flex_col()).child(look)),
         )
         .into_any_element()
 }
