@@ -2,6 +2,7 @@
 //! below is the compositor's work, which also decides what is where.
 
 mod apps;
+mod asking;
 mod audio;
 mod awake;
 mod bar;
@@ -372,11 +373,18 @@ impl Model {
                 self.shared = shown;
             }
             News::Consent(consenting) => {
-                let model = cx.entity();
+                let (model, size) = (cx.entity(), share::consent_size(&consenting.asked));
                 let view = move |window: &mut Window, cx: &mut Context<share::ConsentView>| {
                     share::ConsentView::new(model, consenting, window, cx)
                 };
-                return self.open_dialog(share::CONSENT_SIZE, view, cx);
+                return self.open_dialog(size, view, cx);
+            }
+            News::OpenWith(opening) => {
+                let model = cx.entity();
+                let view = move |window: &mut Window, cx: &mut Context<share::OpenWithView>| {
+                    share::OpenWithView::new(model, opening, window, cx)
+                };
+                return self.open_dialog(share::OPEN_WITH_SIZE, view, cx);
             }
             News::Inputs(on) => self.inputs_on = on,
             News::Captured(captured) => return self.inputs.captured(captured),
@@ -1512,6 +1520,7 @@ fn main() {
     let (_portal, sharing) = portal::serve(requests.clone(), tell.clone());
     let _screen_saver = awake::serve(requests.clone());
     chooser::serve(_portal.as_ref(), tell.clone());
+    asking::serve(_portal.as_ref(), tell.clone());
     let inputs = remote::serve(_portal.as_ref(), requests.clone(), tell.clone(), keeper.clone());
     // A shell started by tests stays off the real system: its password asks,
     // unanswered, would count as wrong passwords and lock the owner out.

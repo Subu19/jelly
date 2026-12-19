@@ -1852,7 +1852,7 @@ const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus C
 "#;
 
 /// Pictures of the shell for a person to look at, not a check: Settings,
-/// panels, Files, the launcher and a notice, over a light, a dark and a busy
+/// panels, Files, the launcher, the portal's dialogs and a notice, over a light, a dark and a busy
 /// wallpaper, saved to `/tmp/jelly-ui/`. Needs a built `jelly-shell` in
 /// `JELLY_TEST_SHELL`, and `dbus-daemon` and `busctl` for the notice:
 /// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_the_shell -- --ignored`
@@ -1946,6 +1946,78 @@ fn pictures_of_the_shell() {
         }
         shoot(&mut s, "files");
         s.act("close");
+        // The portal's dialogs, asked for as an app would; each call waits
+        // on its dialog until a key answers it.
+        let portal = |iface: &str, args: &[&str]| {
+            Command::new("busctl")
+                .arg(format!("--address={address}"))
+                .args(["--timeout=20", "call", "org.freedesktop.impl.portal.desktop.jelly"])
+                .args(["/org/freedesktop/portal/desktop", iface])
+                .args(args)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()
+        };
+        // A picture of the user, for the account question.
+        let face = image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([200, (x * 3) as u8, (y * 3) as u8])
+        });
+        face.save_with_format(s.dir.join(".face"), image::ImageFormat::Png).unwrap();
+        let mut ask = |what: &str, iface: &str, args: &[&str], key: &str| {
+            let asking = portal(&format!("org.freedesktop.impl.portal.{iface}"), args);
+            shoot(&mut s, what);
+            s.press(key);
+            let said = asking.and_then(|c| c.wait_with_output().ok());
+            std::thread::sleep(Duration::from_millis(400));
+            said.map(|said| String::from_utf8_lossy(&said.stdout).into_owned()).unwrap_or_default()
+        };
+        let opened = ask(
+            "open-with",
+            "AppChooser",
+            &["ChooseApplication", "ossasa{sv}", "/r/1", "org.example.Mail", ""]
+                .into_iter()
+                .chain(["3", "jelly-files", "Alacritty", "org.example.NotInstalled"])
+                .chain([
+                    "2",
+                    "last_choice",
+                    "s",
+                    "Alacritty",
+                    "filename",
+                    "s",
+                    "Quarterly report.txt",
+                ])
+                .collect::<Vec<_>>(),
+            "return",
+        );
+        assert!(opened.contains("\"choice\" s \"Alacritty\""), "{opened}");
+        let args = ["ChooseApplication", "ossasa{sv}", "/r/1", "org.example.Mail", "", "0", "0"];
+        let none = ask("open-with-none", "AppChooser", &args, "escape");
+        assert!(none.starts_with("ua{sv} 1"), "{none}");
+        let camera = [
+            "AccessDialog",
+            "osssssa{sv}",
+            "/r/1",
+            "org.example.Cheese",
+            "",
+            "Allow Cheese to Use the Camera?",
+            "Cheese wants to access the camera",
+            "Camera access can be changed at any time from the privacy settings.",
+            "2",
+            "grant_label",
+            "s",
+            "_Allow",
+            "deny_label",
+            "s",
+            "_Don't Allow",
+        ];
+        let granted = ask("access", "Access", &camera, "return");
+        assert!(granted.starts_with("ua{sv} 0"), "{granted}");
+        let reason = "Allows your name to be included with recipes you share with your friends.";
+        let args = ["GetUserInformation", "ossa{sv}", "/r/1", "org.example.Recipes", ""];
+        let args: Vec<_> = args.into_iter().chain(["1", "reason", "s", reason]).collect();
+        let account = ask("account", "Account", &args, "return");
+        assert!(account.contains("\"name\" s") && account.contains("/.face"), "{account}");
         let sent = Command::new("busctl")
             .arg(format!("--address={address}"))
             .args(["call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications"])

@@ -186,6 +186,11 @@ async fn polkit_asks(bus: &zbus::Connection, header: &Header<'_>) -> Result<(), 
 }
 
 fn name_of(uid: u32) -> Option<String> {
+    user_of(uid).map(|(name, _)| name)
+}
+
+/// A user's login name and the name they go by, which is empty if unset.
+pub fn user_of(uid: u32) -> Option<(String, String)> {
     let mut buffer = vec![0 as libc::c_char; 4096];
     // SAFETY: all zero is a valid empty record, filled in below.
     let mut record: libc::passwd = unsafe { std::mem::zeroed() };
@@ -197,8 +202,13 @@ fn name_of(uid: u32) -> Option<String> {
     if looked != 0 || found.is_null() {
         return None;
     }
-    // SAFETY: on success the name points into `buffer`, ending in a zero.
-    Some(unsafe { CStr::from_ptr(record.pw_name) }.to_string_lossy().into_owned())
+    // SAFETY: on success the fields point into `buffer`, each ending in a zero.
+    let text =
+        |field: *mut libc::c_char| unsafe { CStr::from_ptr(field) }.to_string_lossy().into_owned();
+    // The full name is the gecos field up to its first comma.
+    let gecos = if record.pw_gecos.is_null() { String::new() } else { text(record.pw_gecos) };
+    let full = gecos.split(',').next().unwrap_or_default().trim().to_string();
+    Some((text(record.pw_name), full))
 }
 
 /// Asks until the password is right or the dialog goes away. Each try is a
