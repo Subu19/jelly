@@ -1139,7 +1139,7 @@ mod tests {
         assert_eq!((config.ui.motion, config.ui.font.as_str()), (0.5, "Cantarell"));
         assert!(config.ui.reduce_motion);
         assert!(parse("[glass]\ntint = 'pink'\n").is_err());
-        assert!(parse("[ui]\nsparkle = true\n").is_err());
+        assert!(parse("[ui]\nsparkle = true\n").is_ok(), "a newer shell's key is left alone");
         assert_eq!((TextSize::Default.scale(), Density::Comfortable.scale()), (1.0, 1.0));
     }
 
