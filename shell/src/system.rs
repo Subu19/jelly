@@ -365,9 +365,41 @@ pub fn sinks(status: &str) -> Vec<Sink> {
     devices(status, "Sinks:")
 }
 
-/// The inputs in `wpctl status`.
-pub fn sources(status: &str) -> Vec<Sink> {
-    devices(status, "Sources:")
+/// The inputs in `wpctl status`. A Bluetooth headset playing music has its
+/// microphone only as a stand-in under "Filters", which switches the
+/// headset over when chosen: it is listed by the headset's name, in place
+/// of the headset's own source when that is there too. `about(id)` gives a
+/// stand-in's name and volume (`wpctl inspect`, `get-volume`).
+pub fn sources(
+    status: &str,
+    about: &dyn Fn(u32) -> (Option<String>, Option<(f32, bool)>),
+) -> Vec<Sink> {
+    let mut found = devices(status, "Sources:");
+    let audio = status.split("\nVideo").next().unwrap_or_default();
+    let filters = audio.lines().skip_while(|line| !line.contains("Filters:")).skip(1);
+    for line in filters.take_while(|line| !line.contains("└─") && !line.contains("├─")) {
+        let Some(line) =
+            line.strip_suffix("[Audio/Source]").or(line.trim_end().strip_suffix("[Audio/Source]"))
+        else {
+            continue;
+        };
+        let line = line.replace('│', " ");
+        let line = line.trim();
+        let (default, line) = match line.strip_prefix('*') {
+            Some(rest) => (true, rest.trim()),
+            None => (false, line),
+        };
+        let Some((id, node)) = line.split_once(". ") else { continue };
+        let Ok(id) = id.trim().parse() else { continue };
+        if node.trim() == crate::mic::NODE {
+            continue;
+        }
+        let (name, volume) = about(id);
+        let name = name.unwrap_or_else(|| node.trim().to_string());
+        found.retain(|own| own.name != name);
+        found.push(Sink { id, name, default, volume });
+    }
+    found
 }
 
 fn devices(status: &str, heading: &str) -> Vec<Sink> {
@@ -435,7 +467,14 @@ fn read(tell: Teller, trouble: Option<String>) {
         let mut system = System {
             loaded: true,
             sinks: sinks(&status),
-            sources: sources(&status),
+            sources: sources(&status, &|id| {
+                let id = id.to_string();
+                let name = output("wpctl", &["inspect", &id]).and_then(|t| {
+                    let line = t.lines().find(|l| l.contains("node.description = "))?;
+                    Some(line.split_once(" = ")?.1.trim().trim_matches('"').to_string())
+                });
+                (name, output("wpctl", &["get-volume", &id]).and_then(|t| volume(&t)))
+            }),
             trouble,
             volume: output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
                 .and_then(|t| volume(&t)),
@@ -524,6 +563,40 @@ Video
 ";
 
     #[test]
+    fn a_headset_playing_music_still_offers_its_microphone() {
+        let status = STATUS.replace(
+            " └─ Streams:",
+            " ├─ Filters:
+ │    - filter-chain-31078-8
+ │      46. jelly-mic                                                    [Audio/Source]
+ │     137. jelly-mic-in                                                 [Stream/Input/Audio]
+ │    - loopback-1461-18
+ │      95. bluez_capture_internal.00:89                                 [Stream/Input/Audio/Internal]
+ │     158. bluez_input.00:89                                            [Audio/Source]
+ │
+ └─ Streams:",
+        );
+        let about = |id| match id {
+            158 => (Some("Tamago".to_string()), Some((1.0, false))),
+            _ => (None, None),
+        };
+        let found = sources(&status, &about);
+        let names: Vec<_> = found.iter().map(|s| (s.id, s.name.as_str())).collect();
+        assert_eq!(names, [(68, "Built-in Audio Analog Stereo"), (158, "Tamago")]);
+        // Switched to the headset: its own source shows too, but once.
+        let status = status
+            .replace("  *   68.", "      68.")
+            .replace(
+                "[vol: 0.26]\n",
+                "[vol: 0.26]\n │     159. Tamago                              [vol: 1.00]\n",
+            )
+            .replace("     158. bluez", "  *  158. bluez");
+        let found = sources(&status, &about);
+        let names: Vec<_> = found.iter().map(|s| (s.id, s.name.as_str(), s.default)).collect();
+        assert_eq!(names, [(68, "Built-in Audio Analog Stereo", false), (158, "Tamago", true)]);
+    }
+
+    #[test]
     fn finds_the_outputs_and_the_one_in_use() {
         let found = sinks(STATUS);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -541,7 +614,7 @@ Video
             }
         );
         assert!(sinks("").is_empty());
-        let inputs = sources(&STATUS.replace("0.26]", "0.26 MUTED]"));
+        let inputs = sources(&STATUS.replace("0.26]", "0.26 MUTED]"), &|_| (None, None));
         assert_eq!((inputs.len(), inputs[0].id, inputs[0].volume), (1, 68, Some((0.26, true))));
     }
 
