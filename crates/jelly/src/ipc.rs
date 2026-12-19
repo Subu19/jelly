@@ -265,7 +265,7 @@ impl Jelly {
                 let state = if pressed { KeyState::Pressed } else { KeyState::Released };
                 // xkb counts from 8.
                 let code = (code + 8).into();
-                if !self.wakes_by_key(state) {
+                if !self.wakes_by_key(state) && !self.capture_key(code, state, InputTime::now()) {
                     self.on_key(code, state, InputTime::now());
                 }
                 Reply::Ok
