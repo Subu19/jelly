@@ -2,7 +2,7 @@
 
 use std::{os::fd::OwnedFd, sync::Arc};
 
-use jelly_core::ipc::monitor_of;
+use jelly_core::{desktop::OutputId, ipc::monitor_of};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -178,7 +178,26 @@ impl CompositorHandler for Jelly {
         self.window_committed(&root);
         self.layer_committed(&root);
         if self.is_visible(&root) {
-            self.queue_redraw();
+            // A window or a layer redraws the screens it shows on; anything
+            // else (cursor, drag icon, X11 helper) all of them.
+            let window = self.windows.iter().find(|win| win.surface() == &root).map(|win| win.id);
+            let layer = |output: &Output| {
+                let map = layer_map_for_output(output);
+                map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL).is_some()
+            };
+            let layered: Vec<OutputId> =
+                self.screens.iter().filter(|s| layer(&s.output)).map(|s| s.id).collect();
+            match window {
+                Some(id) => {
+                    let on: Vec<OutputId> =
+                        self.visible.iter().filter(|(_, w)| *w == id).map(|(o, _)| *o).collect();
+                    self.queue_redraw_where(|screen| on.contains(&screen));
+                }
+                None if !layered.is_empty() => {
+                    self.queue_redraw_where(|screen| layered.contains(&screen))
+                }
+                None => self.queue_redraw(),
+            }
         }
     }
 }

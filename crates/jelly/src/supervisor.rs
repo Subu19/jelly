@@ -121,10 +121,13 @@ fn watch(mut child: Child, limit: Duration) -> Option<ExitCode> {
     let started = Instant::now();
     let mut dog = Watchdog::new(limit);
     loop {
+        // cost: the watchdog has to notice silence, which sends no event;
+        // 5 wakes a second in a small process of its own, for the session.
         match beats.recv_timeout(Duration::from_millis(200)) {
             Ok(()) => dog.beat(started.elapsed()),
             Err(RecvTimeoutError::Timeout) => {}
             // Its end of the pipe closed, so it has just ended.
+            // cost: at most once, as it ends.
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(50)),
         }
         match child.try_wait() {
@@ -157,6 +160,7 @@ fn end(child: &mut Child) {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
+        // cost: while it ends, for at most GRACE.
         std::thread::sleep(Duration::from_millis(20));
     }
     info!("it did not listen, killing it");

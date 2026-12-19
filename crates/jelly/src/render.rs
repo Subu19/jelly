@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use jelly_core::config::Look;
+use jelly_core::{config::Look, desktop::OutputId};
 use smithay::{
     backend::renderer::element::RenderElementStates,
     desktop::{
@@ -64,6 +64,10 @@ const SLOW: f32 = 0.6;
 /// Below this share, for [`CALM_FOR`] without a break, it has caught up.
 const CALM: f32 = 0.3;
 const CALM_FOR: Duration = Duration::from_secs(2);
+/// A monitor failing this long is retried once a second.
+const FAILING_FOR: Duration = Duration::from_secs(5);
+/// GPU time under this was a frame that drew nothing.
+const DREW_NOTHING: Duration = Duration::from_micros(100);
 
 impl Perf {
     fn add(&mut self, time: Duration) {
@@ -76,6 +80,11 @@ impl Perf {
 
     /// Adds what the GPU took for a frame, with the time there was for it.
     fn add_gpu(&mut self, time: Duration, frame: Duration) {
+        // A frame where nothing changed takes next to nothing, and would
+        // pull the median down until a slow GPU looked fast.
+        if time < DREW_NOTHING {
+            return;
+        }
         self.gpu_ms.push_back(time.as_secs_f32() * 1000.0);
         if self.gpu_ms.len() > 512 {
             self.gpu_ms.pop_front();
@@ -102,7 +111,7 @@ impl Perf {
         }
     }
 
-    /// Motion has ended: the next starts with the best glass.
+    /// Nothing draws any more: the next frames start with the best glass.
     fn rest(&mut self) {
         (self.slow, self.calm) = (false, Duration::ZERO);
     }
@@ -134,7 +143,12 @@ pub fn refresh_time(output: &Output) -> Duration {
 
 impl Jelly {
     pub fn queue_redraw(&mut self) {
-        for screen in &mut self.screens {
+        self.queue_redraw_where(|_| true);
+    }
+
+    /// Only the screens `on` picks: what changed shows on them alone.
+    pub fn queue_redraw_where(&mut self, on: impl Fn(OutputId) -> bool) {
+        for screen in self.screens.iter_mut().filter(|screen| on(screen.id)) {
             screen.redraw = match screen.redraw {
                 Redraw::Waiting { .. } => Redraw::Waiting { again: true },
                 _ => Redraw::Queued,
@@ -223,8 +237,13 @@ impl Jelly {
                     warn!("could not draw on {}: {error}", output.name());
                     screen.failing_since = Some(Instant::now());
                 }
+                // Failing for a while: try once a second, not every refresh.
+                let long = screen.failing_since.is_some_and(|at| at.elapsed() > FAILING_FOR);
                 screen.redraw = Redraw::Waiting { again: true };
-                self.wait_a_frame(at);
+                match long {
+                    true => self.wait_for(at, Duration::from_secs(1)),
+                    false => self.wait_a_frame(at),
+                }
                 return;
             }
         }
@@ -297,7 +316,11 @@ impl Jelly {
         self.moving = stage || panes || !islands.is_empty();
         if !self.moving {
             self.last_step = None;
-            self.perf.rest();
+            // Best glass again once nothing draws at all; while something
+            // behind the glass still does, the GPU's time keeps judging it.
+            if self.screens.iter().all(|screen| screen.redraw == Redraw::Idle) {
+                self.perf.rest();
+            }
         }
         let stage = &self.stage;
         self.ghosts.retain(|ghost| stage.closing().any(|id| id == ghost.id));
@@ -305,8 +328,16 @@ impl Jelly {
 
     /// Paces drawing when no display tells us when the next frame is due.
     fn wait_a_frame(&mut self, at: usize) {
+        let time = refresh_time(&self.screens[at].output);
+        self.wait_for(at, time);
+    }
+
+    // cost: no display event comes for a monitor that cannot draw or a
+    // backend without vblank; one wake per refresh, or per second while
+    // a monitor keeps failing, and only while something is queued.
+    fn wait_for(&mut self, at: usize, time: Duration) {
         let screen = &mut self.screens[at];
-        let (id, time) = (screen.id, refresh_time(&screen.output));
+        let id = screen.id;
         let timer = self.handle.insert_source(Timer::from_duration(time), move |_, _, jelly| {
             if let Some(screen) = jelly.screens.iter_mut().find(|screen| screen.id == id) {
                 screen.timer = None;
@@ -378,7 +409,18 @@ impl Jelly {
             win.frames += 1;
         }
         let seen = self.lock.is_none();
-        for layer in layer_map_for_output(output).layers().filter(|_| seen) {
+        let id = self.screens.iter().find(|s| s.output == *output).map(|s| s.id);
+        let (top, below) = (self.unlit.iter())
+            .find(|(on, ..)| Some(*on) == id)
+            .map_or((false, false), |&(_, top, below)| (top, below));
+        // Only the layers the last scene drew: under a fullscreen window the
+        // bar and panels wait, as hidden windows do.
+        let drawn = |layer: &&smithay::desktop::LayerSurface| match layer.layer() {
+            smithay::wayland::shell::wlr_layer::Layer::Overlay => true,
+            smithay::wayland::shell::wlr_layer::Layer::Top => !top,
+            _ => !below,
+        };
+        for layer in layer_map_for_output(output).layers().filter(|_| seen).filter(drawn) {
             layer.send_frame(output, time, None, on);
         }
         let cursor = match &self.cursor {
@@ -401,6 +443,19 @@ mod tests {
 
     fn feed(perf: &mut Perf, usual: f32, frames: usize) {
         (0..frames).for_each(|_| perf.judge(usual, FRAME));
+    }
+
+    #[test]
+    fn frames_that_drew_nothing_do_not_hide_a_slow_gpu() {
+        let mut perf = Perf::default();
+        let frame = Duration::from_millis(16);
+        for _ in 0..3 {
+            perf.add_gpu(Duration::from_millis(12), frame);
+            perf.add_gpu(Duration::from_micros(5), frame);
+            perf.add_gpu(Duration::from_micros(5), frame);
+        }
+        assert!(perf.is_slow());
+        assert!(perf.gpu(0.5) > 10.0);
     }
 
     #[test]

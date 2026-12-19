@@ -38,6 +38,8 @@ impl Jelly {
         let timer = if self.options.manual_time {
             None
         } else {
+            // cost: the countdown shown; once a second while monitor
+            // settings are being tried, a few seconds, then gone.
             let ticks = Timer::from_duration(SECOND);
             let added = self.handle.insert_source(ticks, |_, _, jelly| {
                 // Held here while it runs, so ending the trial does not

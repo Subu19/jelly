@@ -225,6 +225,9 @@ impl Jelly {
         let moving = self.screens.iter().any(|screen| screen.id == id && screen.shifting);
         match self.config.look {
             Look::Solid | Look::Minimal => Rung::Solid,
+            // At rest over something that keeps drawing (a video, a game),
+            // a slow GPU steps the glass down too.
+            Look::Liquid if !moving && self.perf.is_slow() => Rung::Reduced,
             Look::Liquid if !moving => Rung::Full,
             Look::Liquid if self.perf.is_slow() => Rung::SingleSample,
             Look::Liquid => Rung::Reduced,
@@ -352,6 +355,8 @@ impl Jelly {
                 self.add_window(&mut p, s);
             }
         }
+        self.unlit.retain(|(on, ..)| *on != id);
+        self.unlit.push((id, hides, p.alone));
         if p.alone {
             let scene = p.scene;
             self.labels = labels;

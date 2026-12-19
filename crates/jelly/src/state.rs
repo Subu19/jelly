@@ -281,6 +281,10 @@ pub struct Jelly {
     pub last_step: Option<Instant>,
     /// Windows with a picture on screen, from the last scenes.
     pub visible: Vec<(OutputId, WindowId)>,
+    /// Layers each screen's last scene left out: (screen, top, below).
+    /// Under a fullscreen window the top ones; alone on the screen, those
+    /// below too. They hear no frame callbacks, so they draw nothing.
+    pub unlit: Vec<(OutputId, bool, bool)>,
     pub ghosts: Vec<Ghost>,
     pub islands: HashMap<OutputId, Island>,
     /// Live lenses on the controls of the shell's windows, by app id, from
@@ -494,6 +498,10 @@ impl Jelly {
         seat_name: &str,
     ) -> Result<Jelly, Box<dyn std::error::Error>> {
         let handle = event_loop.handle();
+        // The fonts for labels are found on a thread; this wakes the loop to
+        // draw the labels left out meanwhile.
+        let (fonts_found, found) = smithay::reexports::calloop::ping::make_ping()?;
+        handle.insert_source(found, |_, _, jelly: &mut Jelly| jelly.queue_redraw())?;
         let display = Display::<Jelly>::new()?;
         let dh = display.handle();
 
@@ -558,6 +566,7 @@ impl Jelly {
             moving: false,
             last_step: None,
             visible: Vec::new(),
+            unlit: Vec::new(),
             ghosts: Vec::new(),
             islands: HashMap::new(),
             lenses: HashMap::new(),
@@ -634,7 +643,7 @@ impl Jelly {
             let_go: None,
             dismissed: None,
             pointer_hint: None,
-            labels: Labels::new(),
+            labels: Labels::new(move || fonts_found.ping()),
             perf: Perf::default(),
             activation_state: XdgActivationState::new::<Jelly>(&dh),
             capture_source_state: OutputCaptureSourceState::new_with_filter::<Jelly, _>(
@@ -1010,13 +1019,13 @@ impl Jelly {
         let mut process = Command::new("sh");
         process.args(["-c", command]);
         self.give_env(&mut process);
-        match process.spawn() {
-            Ok(mut child) => {
-                // Someone has to wait for it, or it stays as a zombie.
-                std::thread::spawn(move || child.wait());
-            }
+        // Forking a compositor this size takes a moment: not on the loop.
+        let command = command.to_string();
+        std::thread::spawn(move || match process.spawn() {
+            // Someone has to wait for it, or it stays as a zombie.
+            Ok(mut child) => drop(child.wait()),
             Err(error) => error!("could not start {command}: {error}"),
-        }
+        });
     }
 
     pub fn give_env(&self, process: &mut Command) {
@@ -1089,7 +1098,13 @@ fn stage_style(config: &Config) -> Style {
 /// Where Mesa says it does OpenGL, for apps that must not ask NVIDIA.
 const MESA_EGL: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
 
+/// Read once: the cards do not change while Jelly runs.
 fn nvidia_works() -> bool {
+    static WORKS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WORKS.get_or_init(nvidia_found)
+}
+
+fn nvidia_found() -> bool {
     let cards = std::fs::read_dir("/sys/class/drm").into_iter().flatten().flatten();
     let mut vendors =
         cards.filter_map(|card| std::fs::read_to_string(card.path().join("device/vendor")).ok());
