@@ -286,7 +286,7 @@ already. Apps started some other way (a systemd unit, a terminal opened
 elsewhere) need them in their own environment.
 
 The portal's other dialogs are Jelly's too, on the same glass: "Open with"
-(which app opens a file, the last one chosen first), an app asking for the
+(which app opens a file, the last one chosen already picked), an app asking for the
 camera, the location or the like (Allow or Deny, in the portal's words), and
 an app asking for your name and picture (from your account, and `~/.face`).
 

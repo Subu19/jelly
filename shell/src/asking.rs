@@ -9,7 +9,7 @@ use std::{collections::HashMap, path::PathBuf};
 use futures::channel::oneshot;
 use zbus::{
     blocking::Connection,
-    interface,
+    fdo, interface,
     zvariant::{OwnedObjectPath, OwnedValue, Value},
 };
 
@@ -42,13 +42,16 @@ fn label(options: &Options, key: &str) -> Option<String> {
     get(options, key).map(|l| l.replace('_', "")).filter(|l| !l.trim().is_empty())
 }
 
-/// Allow or Deny, however long the user takes.
-async fn consent(tell: &Teller, app: String, asked: Asked) -> u32 {
+/// Allow or Deny, however long the user takes. Not shown (another dialog
+/// is up) or put away unanswered is an error, not a no: the portal stores a
+/// no for good, and only the user may say it.
+async fn consent(tell: &Teller, app: String, asked: Asked) -> fdo::Result<u32> {
     let (answer, heard) = oneshot::channel();
-    if tell.unbounded_send(News::Consent(Consenting { app, asked, answer })).is_err() {
-        return FAILED;
+    let _ = tell.unbounded_send(News::Consent(Consenting { app, asked, answer }));
+    match heard.await {
+        Ok(allowed) => Ok(if allowed { DONE } else { CANCELLED }),
+        Err(_) => Err(fdo::Error::Failed("not answered".into())),
     }
-    if heard.await.unwrap_or(false) { DONE } else { CANCELLED }
 }
 
 struct AppChooser(Teller);
@@ -105,7 +108,7 @@ impl Access {
         subtitle: String,
         body: String,
         options: Options,
-    ) -> (u32, Results) {
+    ) -> fdo::Result<(u32, Results)> {
         // shortcut: the `icon` and the app's own `choices` (check boxes) are
         // not shown, and no choices are answered, so the portal keeps its
         // defaults; draw them in the dialog if an app comes to need them.
@@ -116,7 +119,7 @@ impl Access {
             deny: label(&options, "deny_label"),
             grant: label(&options, "grant_label"),
         };
-        (consent(&self.0, app_id, asked).await, Results::new())
+        Ok((consent(&self.0, app_id, asked).await?, Results::new()))
     }
 }
 
@@ -128,11 +131,11 @@ impl Account {
         app_id: String,
         _window: String,
         options: Options,
-    ) -> (u32, Results) {
+    ) -> fdo::Result<(u32, Results)> {
         // SAFETY: getuid cannot fail.
         let uid = unsafe { libc::getuid() };
         let Some((login, full)) = crate::polkit::user_of(uid) else {
-            return (FAILED, Results::new());
+            return Ok((FAILED, Results::new()));
         };
         let name = if full.is_empty() { login.clone() } else { full };
         let picture = picture(&login);
@@ -141,11 +144,11 @@ impl Account {
             name: name.clone(),
             picture: picture.clone(),
         };
-        let response = consent(&self.0, app_id, asked).await;
+        let response = consent(&self.0, app_id, asked).await?;
         if response != DONE {
-            return (response, Results::new());
+            return Ok((response, Results::new()));
         }
-        (DONE, account(&login, &name, picture.as_deref()))
+        Ok((DONE, account(&login, &name, picture.as_deref())))
     }
 }
 

@@ -1959,6 +1959,11 @@ fn pictures_of_the_shell() {
                 .spawn()
                 .ok()
         };
+        // A picture of the user, for the account question.
+        let face = image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([200, (x * 3) as u8, (y * 3) as u8])
+        });
+        face.save_with_format(s.dir.join(".face"), image::ImageFormat::Png).unwrap();
         let mut ask = |what: &str, iface: &str, args: &[&str], key: &str| {
             let asking = portal(&format!("org.freedesktop.impl.portal.{iface}"), args);
             shoot(&mut s, what);
@@ -2012,7 +2017,7 @@ fn pictures_of_the_shell() {
         let args = ["GetUserInformation", "ossa{sv}", "/r/1", "org.example.Recipes", ""];
         let args: Vec<_> = args.into_iter().chain(["1", "reason", "s", reason]).collect();
         let account = ask("account", "Account", &args, "return");
-        assert!(account.contains("\"name\" s"), "{account}");
+        assert!(account.contains("\"name\" s") && account.contains("/.face"), "{account}");
         let sent = Command::new("busctl")
             .arg(format!("--address={address}"))
             .args(["call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications"])
