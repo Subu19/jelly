@@ -2767,8 +2767,12 @@ fn the_lock_takes_letters_while_it_checks() {
     let dir = std::env::temp_dir().join(format!("jelly-slow-checker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let checker = dir.join("check");
-    let text = "#!/bin/sh\nword=$(cat)\n[ \"$word\" = hang ] && exec sleep 60\n\
-        sleep 0.3\n[ \"$word\" = abc ]\n";
+    // The hung checker sleeps for a time no other process asks for.
+    let hang = format!("59.{}", std::process::id());
+    let text = format!(
+        "#!/bin/sh\nword=$(cat)\n[ \"$word\" = hang ] && exec sleep {hang}\n\
+        sleep 0.3\n[ \"$word\" = abc ]\n"
+    );
     std::fs::write(&checker, text).unwrap();
     std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
     let env = [("JELLY_TEST_CHECKER", checker.to_str().unwrap())];
@@ -2781,7 +2785,13 @@ fn the_lock_takes_letters_while_it_checks() {
     s.press("super+shift+o");
     ["h", "a", "n", "g", "return"].iter().for_each(|key| s.press(key));
     std::thread::sleep(Duration::from_millis(1500));
-    // The answer never came. Now a wrong one, and the next try during it.
+    // The answer never came, and the checker given up on is gone.
+    let running = std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        let line = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        String::from_utf8_lossy(&line).contains(&hang)
+    });
+    assert!(!running, "the hung checker was left running");
+    // Now a wrong one, and the next try during it.
     ["x", "return", "a", "b", "c"].iter().for_each(|key| s.press(key));
     std::thread::sleep(Duration::from_millis(600));
     assert!(s.perf().locked);
