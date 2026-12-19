@@ -614,6 +614,13 @@ impl Model {
         }
     }
 
+    /// Looks for a newer Jelly; says "up to date" when there is none.
+    pub fn check_update(&mut self, loud: bool) {
+        if !self.update.running() {
+            update::check(self.tell.clone(), loud);
+        }
+    }
+
     /// Updates Jelly, unless it is updating already.
     pub fn start_update(&mut self, cx: &mut Context<Self>) {
         if self.update.running() {
@@ -1025,6 +1032,7 @@ impl Model {
         }
         // Sorted afresh by strength, then kept in place while open.
         self.radio_watch.fresh();
+        self.check_update(false);
         system::refresh(self.tell.clone());
         self.requests.send(Request::Outputs);
         if let Some(window) = self.settings
