@@ -1477,6 +1477,47 @@ fn a_panel_that_changes_size_never_blinks() {
     assert_eq!(s.screenshot().at(800, 280), GREEN, "the new row shows");
 }
 
+/// A control the shell moves is real glass while it moves: a lens in front
+/// of the window it lies on, and gone once the shell clears it.
+#[test]
+fn a_live_lens_lies_on_a_window_while_its_control_moves() {
+    let mut s = session!("look = 'liquid'");
+    let mut app = App::open(&mut s, "lensed");
+    s.rest(&mut [&mut app]);
+    let plain = s.screenshot();
+    let lens = |lenses| Request::Lenses { app: "test".into(), lenses };
+    assert_eq!(s.ask(&lens(vec![[40.0, 40.0, 40.0, 26.0]])), Reply::Ok);
+    s.rest(&mut [&mut app]);
+    // The lens and its small shadow, nothing more.
+    let changed = s.screenshot().changed(&plain);
+    assert!((100..6000).contains(&changed), "{changed}");
+    assert_eq!(s.ask(&lens(vec![])), Reply::Ok);
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.screenshot().changed(&plain), 0, "cleared: gone");
+}
+
+/// On a quick panel the same lens is a knob of kind 6.
+#[test]
+fn a_live_lens_lies_on_a_panel_while_its_control_moves() {
+    let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    app.set_color(panel, [30, 200, 30]);
+    app.set_layer_size(panel, (500, 160));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.step(2000);
+    let plain = s.screenshot();
+    assert_eq!(s.ask(&Request::Knobs(vec![[20.0, 20.0, 40.0, 26.0, 6.0]])), Reply::Ok);
+    s.step(100);
+    let changed = s.screenshot().changed(&plain);
+    assert!((100..6000).contains(&changed), "{changed}");
+    assert_eq!(s.ask(&Request::Knobs(vec![])), Reply::Ok);
+    s.step(100);
+    assert_eq!(s.screenshot().changed(&plain), 0, "cleared: gone at once");
+}
+
 #[test]
 fn a_click_outside_closes_the_panel() {
     let mut s = session!("");

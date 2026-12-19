@@ -608,7 +608,7 @@ impl RenderOnce for Switch {
             .rounded_full();
         // At rest a white knob; on the move it turns to glass, a real lens
         // where the compositor lays one on it.
-        let knob = if stretch > 0.05 && lenses_drawn() {
+        let knob = if stretch > 0.05 && lenses_here(window) {
             live_lens(knob)
         } else if stretch > 0.05 {
             glass(knob).bg(gpui::white().opacity(if light() { 0.55 } else { 0.38 }))
@@ -745,7 +745,7 @@ impl RenderOnce for Slider {
             .w(px(w))
             .h(px(h))
             .rounded_full();
-        let bead = if held && lenses_drawn() {
+        let bead = if held && lenses_here(window) {
             live_lens(bead)
         } else if held {
             glass(bead).bg(gpui::white().opacity(if light() { 0.4 } else { 0.18 }))
@@ -867,7 +867,7 @@ impl RenderOnce for Choice {
             .w(px(part))
             .h(px(height))
             .rounded_full();
-        let pill = if moving && lenses_drawn() {
+        let pill = if moving && lenses_here(window) {
             live_lens(pill)
         } else if moving {
             glass(pill).bg(gpui::white().opacity(if light() { 0.6 } else { 0.25 }))
@@ -1476,6 +1476,13 @@ fn lenses_drawn() -> bool {
     LENSES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Lenses are drawn in `window`: it has a [`lenses`] at its root, which
+/// has run. Elsewhere a moving control keeps its drawn glass.
+fn lenses_here(window: &Window) -> bool {
+    let id = window.window_handle().window_id().as_u64();
+    lenses_drawn() && SENT.with_borrow(|sent| sent.contains_key(&id))
+}
+
 /// A control in motion with a real lens on it: only a faint fill, so the
 /// lens shows, and its place goes to the compositor through [`lenses`].
 fn live_lens(el: Div) -> Div {
@@ -1511,7 +1518,8 @@ fn clip([x, y, w, h]: [f32; 4], [sx, sy, sw, sh]: [f32; 4]) -> Option<[f32; 4]> 
 
 /// The lenses of window `id` this frame, if they differ from what it sent
 /// last; its first frame always sends, to clear what an earlier one left.
-fn lenses_to_send(id: u64) -> Option<Vec<[f32; 4]>> {
+/// Also says whether this is the window's first frame.
+fn lenses_to_send(id: u64) -> (Option<Vec<[f32; 4]>>, bool) {
     let now: Vec<_> = LIVE.with_borrow_mut(|live| {
         let mine = live.iter().filter(|(of, _)| *of == id);
         // Half pixels: a spring's last creep is not worth a message.
@@ -1520,7 +1528,8 @@ fn lenses_to_send(id: u64) -> Option<Vec<[f32; 4]>> {
         mine
     });
     let last = SENT.with_borrow_mut(|sent| sent.insert(id, now.clone()));
-    (last.as_ref() != Some(&now)).then_some(now)
+    let first = last.is_none();
+    ((last.as_ref() != Some(&now)).then_some(now), first)
 }
 
 /// Use for: once, last in a window's root, where the window's controls can
@@ -1532,8 +1541,13 @@ pub fn lenses(send: impl Fn(Vec<[f32; 4]>) + 'static) -> impl IntoElement {
         move |_, _, window, _| {
             // Painted after every part has said where it is.
             let id = window.window_handle().window_id().as_u64();
-            if let Some(now) = lenses_to_send(id).filter(|_| lenses_drawn()) {
+            let (now, first) = lenses_to_send(id);
+            if let Some(now) = now.filter(|_| lenses_drawn()) {
                 send(now);
+            }
+            // Its controls drew without lenses, not knowing of this yet.
+            if first {
+                window.request_animation_frame();
             }
         },
     )
@@ -1549,14 +1563,14 @@ mod tests {
     fn lenses_go_out_while_controls_move_and_clear_once_they_settle() {
         let push = |id, lens| LIVE.with_borrow_mut(|live| live.push((id, lens)));
         // A new window clears whatever an earlier one left.
-        assert_eq!(lenses_to_send(7), Some(vec![]));
-        assert_eq!(lenses_to_send(7), None, "nothing moves: nothing to say");
+        assert_eq!(lenses_to_send(7), (Some(vec![]), true));
+        assert_eq!(lenses_to_send(7).0, None, "nothing moves: nothing to say");
         push(7, [10.0, 20.0, 40.0, 26.0]);
         push(8, [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(lenses_to_send(7), Some(vec![[10.0, 20.0, 40.0, 26.0]]), "only its own");
+        assert_eq!(lenses_to_send(7).0, Some(vec![[10.0, 20.0, 40.0, 26.0]]), "only its own");
         push(7, [10.2, 20.0, 40.0, 26.0]);
-        assert_eq!(lenses_to_send(7), None, "a creep under half a pixel");
-        assert_eq!(lenses_to_send(7), Some(vec![]), "settled: cleared");
+        assert_eq!(lenses_to_send(7).0, None, "a creep under half a pixel");
+        assert_eq!(lenses_to_send(7).0, Some(vec![]), "settled: cleared");
     }
 
     #[test]
