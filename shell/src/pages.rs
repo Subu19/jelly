@@ -666,13 +666,10 @@ pub fn sound(system: &System) -> Vec<Line> {
         let icon = if muted { icons::MUTED } else { icons::SPEAKER };
         lines.push(level(icon, volume, Slide::Volume));
     }
+    // Pictures of where it plays, not a list of names.
     if !system.sinks.is_empty() {
         lines.push(label("Play sound on"));
-    }
-    for sink in &system.sinks {
-        let tail = if sink.default { Tail::Check } else { Tail::None };
-        let act = Act::Change(format!("wpctl set-default {}", sink.id));
-        lines.push(row(&sink.name, "", tail, Some(act)));
+        lines.push(Line::Outputs(outputs(system)));
     }
     if system.volume.is_none() && system.sinks.is_empty() {
         lines.push(Line::Note(NO_SPEAKERS.into()));
@@ -1339,16 +1336,9 @@ pub fn find_layouts<'a>(known: &'a [(String, String)], typed: &str) -> Vec<&'a (
     found
 }
 
-/// Where sound plays, as tiles, its volume, the microphone with its live
-/// level, and the apps playing.
-fn sound_settings(system: &System) -> Vec<Line> {
-    let mut lines = Vec::new();
-    if !system.loaded {
-        return vec![Line::Note("Looking…".into())];
-    }
-    lines.extend(system.trouble.clone().map(Line::Note));
-    lines.push(label_line("Play sound on"));
-    let outputs: Vec<Output> = system
+/// The places sound can play, as tiles: the panel's and the page's.
+fn outputs(system: &System) -> Vec<Output> {
+    system
         .sinks
         .iter()
         .map(|sink| {
@@ -1377,7 +1367,19 @@ fn sound_settings(system: &System) -> Vec<Line> {
                 act: Act::Change(format!("wpctl set-default {}", sink.id)),
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Where sound plays, as tiles, its volume, the microphone with its live
+/// level, and the apps playing.
+fn sound_settings(system: &System) -> Vec<Line> {
+    let mut lines = Vec::new();
+    if !system.loaded {
+        return vec![Line::Note("Looking…".into())];
+    }
+    lines.extend(system.trouble.clone().map(Line::Note));
+    lines.push(label_line("Play sound on"));
+    let outputs = outputs(system);
     if outputs.is_empty() {
         lines.push(Line::Note(NO_SPEAKERS.into()));
     } else {
@@ -1860,6 +1862,9 @@ mod tests {
             .collect();
         assert_eq!(sliders, [&Slide::Volume, &Slide::Stream(9), &Slide::Mic]);
         assert!(lines.contains(&Line::Label("Microphone · muted".into())));
+        let tiles =
+            lines.iter().find_map(|l| if let Line::Outputs(o) = l { Some(o) } else { None });
+        assert!(tiles.is_some_and(|o| o.len() == 1 && o[0].chosen), "outputs as tiles: {lines:?}");
         let Line::Head { value, .. } = &lines[0] else { panic!() };
         assert_eq!(value.as_deref(), Some("45%"));
     }

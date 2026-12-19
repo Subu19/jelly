@@ -33,8 +33,10 @@ Rules:
 ## 2. Everything comes from the island
 
 - Panels, Settings, Files, dialogs, alerts and the launcher all grow out of the pill and shrink back into it. Nothing just appears in the middle of the screen.
+- The shell's own windows (Settings, Files, the gallery) grow down out of the island as glass, their content fading in once the shape is mostly there, and on close shrink back up into it. They end at their normal place and size; only the way there changes.
+- The blobs beside the pill are origins too: the quick panels (Wi-Fi, Bluetooth, Sound, Power, Notices) pour out of the status icons and go back into them; the tray's drop pours out of the tray. A panel belongs to the blob whose right edge it hangs under.
 - One at a time: opening another one morphs the open one into it; it doesn't stack a second one on top. The only exception is an alert raised by something already open.
-- An app's own windows are not ours: they tile as usual. This applies to everything the shell draws.
+- An app's own windows are not ours: they tile, open and close as usual. Everything above applies to what the shell draws.
 - With the island in centre mode, things grow out of the centre blob, and one of its drops can carry a notice up (as notices do now).
 
 ## 3. Motion

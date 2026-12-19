@@ -58,6 +58,9 @@ pub struct Ghost {
     pub parts: Vec<Still>,
     pub strip: Id,
     pub halo: Id,
+    /// Its glass and smoke, for one going back into the island.
+    pub backdrop: Id,
+    pub haze: Id,
 }
 
 pub fn title_of(window: &Window) -> String {
@@ -414,14 +417,17 @@ impl Jelly {
             let alpha = s.alpha * 0.9 * ((strip - 14.0) / 14.0).min(1.0);
             p.text(&title, 13.0, TEXT, (s.rect.x + 14.0, middle), width, alpha);
         }
-        let alpha = s.alpha * s.content;
-        if alpha > 0.004 {
+        // Growing out of the island, the glass is there before what is on it.
+        let body = s.alpha * s.content;
+        let alpha = body * s.sprout.unwrap_or(1.0);
+        if body > 0.004 {
             let mut by = Scale::from((
                 f64::from(s.rect.w) / f64::from(size.w.max(1)),
                 f64::from(s.rect.h) / f64::from(size.h.max(1)),
             ));
-            if card {
-                // Never squashed: a card that was a tile still has its shape.
+            if card || s.sprout.is_some() {
+                // Never squashed: a card that was a tile still has its shape,
+                // and words never stretch with the glass they sit on.
                 by.y = by.x;
             }
             let origin: Point<i32, Physical> = clip.loc.to_i32_round();
@@ -489,34 +495,27 @@ impl Jelly {
                 // A see-through app that asks for it gets frosted glass behind.
                 // A card always does: the cards behind it must not show
                 // through a see-through terminal.
+                let sprout = s.sprout.is_some();
                 let wants = card
+                    || sprout
                     || frosted && s.role != Role::Fullscreen && blur::wants_glass(win.surface());
-                if wants && (!s.at_rest || !frosted) {
-                    // Glass under something moving would capture all behind
-                    // it every frame; plain smoke is near free.
-                    let fill = match self.config.tone {
-                        Tone::Dark => [0.06, 0.065, 0.075, 1.0],
-                        Tone::Light => [0.93, 0.94, 0.955, 1.0],
-                    };
+                // Growing out of the island it is real glass, like a panel.
+                if wants {
+                    let real = frosted && (s.at_rest || sprout);
                     let thick = if card { 0.9 } else { 0.55 };
-                    let haze = FrameLook { fill, alpha: thick * alpha, ..FrameLook::default() };
-                    p.frame(&win.haze, shows, s.radius, haze);
-                } else if wants {
-                    let shape = backdrop_shape(shows, s.radius);
-                    let shape = on_output(shape, p.corner, p.scale as f32);
-                    let skin = (Look::Liquid, self.config.tone);
-                    let style = style(skin, Material::Window, p.scale as f32);
-                    let style = GlassStyle { opacity: alpha, ..style };
-                    let id = win.backdrop.clone();
-                    p.scene.push(
-                        glass(p.shaders, id, vec![shape], 0.0, style, Rung::SingleSample).into(),
-                    );
+                    let ids = (&win.backdrop, &win.haze);
+                    body_glass(p, tone, ids, shows, s.radius, body, real, thick);
                 }
             } else if let Some(ghost) = ghost.map(|at| &self.ghosts[at]) {
                 for part in &ghost.parts {
                     if let Some(part) = p.fitted(part.at(origin, alpha), clip, crop, by) {
                         p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
                     }
+                }
+                // Going back into the island, its glass goes all the way.
+                if s.sprout.is_some() {
+                    let ids = (&ghost.backdrop, &ghost.haze);
+                    body_glass(p, tone, ids, shows, s.radius, body, frosted, 0.55);
                 }
             }
         }
@@ -873,6 +872,35 @@ fn alone(
         && inset == Point::default()
 }
 
+/// The glass behind a window's body, or, where it would capture all
+/// behind it every frame (under something moving), plain smoke, which
+/// is near free.
+#[allow(clippy::too_many_arguments)]
+fn body_glass(
+    p: &mut Painter,
+    tone: Tone,
+    (backdrop, haze): (&Id, &Id),
+    shows: Rect,
+    radius: f32,
+    alpha: f32,
+    real: bool,
+    thick: f32,
+) {
+    if !real {
+        let fill = match tone {
+            Tone::Dark => [0.06, 0.065, 0.075, 1.0],
+            Tone::Light => [0.93, 0.94, 0.955, 1.0],
+        };
+        let haze_look = FrameLook { fill, alpha: thick * alpha, ..FrameLook::default() };
+        return p.frame(haze, shows, radius, haze_look);
+    }
+    let shape = on_output(backdrop_shape(shows, radius), p.corner, p.scale as f32);
+    let style = style((Look::Liquid, tone), Material::Window, p.scale as f32);
+    let style = GlassStyle { opacity: alpha, ..style };
+    let glass = glass(p.shaders, backdrop.clone(), vec![shape], 0.0, style, Rung::SingleSample);
+    p.scene.push(glass.into());
+}
+
 fn backdrop_shape(rect: Rect, radius: f32) -> GlassShape {
     let (w, h) = (rect.w / 2.0, rect.h / 2.0);
     GlassShape {
@@ -903,6 +931,7 @@ mod tests {
             above: None,
             focus: 1.0,
             at_rest: true,
+            sprout: None,
         }
     }
 

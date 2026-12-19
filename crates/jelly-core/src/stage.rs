@@ -38,6 +38,10 @@ const FADE: Tuning = Tuning { response: 0.20, damping: 1.0 };
 /// The springs stop within 0.002 of their target, which is too rough for
 /// values between 0 and 1.
 const FADE_UNIT: f32 = 0.1;
+/// The shell's own windows grow out of the island like its panels, and
+/// shrink back into it (`docs/design.md` §2 and §3).
+const SPROUT_OPEN: Tuning = Tuning { response: 0.34, damping: 0.78 };
+const SPROUT_CLOSE: Tuning = Tuning { response: 0.22, damping: 1.0 };
 
 /// Where a window lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,6 +100,11 @@ struct Actor {
     closing: bool,
     /// Taken out of the deck: it lies over the cards until it is in place.
     lifted: bool,
+    /// The island it grows out of or goes back into, and its corners:
+    /// only the shell's own windows, and only while on the way.
+    sprout: Option<(Rect, f32)>,
+    /// Its size when it began to close.
+    was: Rect,
 }
 
 /// What a window is to the deck, in [`Stage::picture`].
@@ -134,6 +143,10 @@ pub struct Shown {
     pub focus: f32,
     /// Neither the window nor what it stands on moves.
     pub at_rest: bool,
+    /// Growing out of the island or going back: how much of its content
+    /// shows, which comes once the glass is mostly there. `None` for the
+    /// rest, which show all of it.
+    pub sprout: Option<f32>,
 }
 
 #[derive(Debug)]
@@ -163,6 +176,8 @@ pub struct Stage {
     shifting_on: HashSet<OutputId>,
     /// Something moves on all of them, like the overview opening.
     moving_everywhere: bool,
+    /// The shell's windows about to open, and the island each grows from.
+    sprouts: HashMap<WindowId, (Rect, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,6 +212,20 @@ fn scaled(rect: Rect, by: f32) -> Rect {
 fn under_bar(desktop: &Desktop, output: OutputId, rect: Rect, by: f32) -> Rect {
     let top = desktop.areas(output).map_or(rect.y, |(_, usable)| usable.y as f32);
     Rect { y: top, ..scaled(rect, by) }
+}
+
+/// How much of a window growing out of the island shows, by how far its
+/// glass has come: nothing until the shape is mostly there, all of it near
+/// the end, as a panel's words come. Going back, the same from the size it had.
+fn sprouted(now: Rect, target: Rect) -> f32 {
+    let far = (now.w / target.w.max(1.0)).min(now.h / target.h.max(1.0));
+    ((far - 0.7) / 0.28).clamp(0.0, 1.0)
+}
+
+/// Every side of `a` within `by` of `b`'s.
+fn near(a: Rect, b: Rect, by: f32) -> bool {
+    let sides = |r: Rect| [r.x, r.y, r.x + r.w, r.y + r.h];
+    sides(a).into_iter().zip(sides(b)).all(|(a, b)| (a - b).abs() <= by)
 }
 
 fn between(a: Rect, b: Rect, t: f32) -> Rect {
@@ -298,7 +327,15 @@ impl Stage {
             moving_on: HashSet::new(),
             shifting_on: HashSet::new(),
             moving_everywhere: false,
+            sprouts: HashMap::new(),
         }
+    }
+
+    /// The window about to open is the shell's own: it grows out of the
+    /// island at `from`, whose corners are `radius`. Call before the
+    /// [`Stage::sync`] that brings it.
+    pub fn grow_from(&mut self, window: WindowId, from: Rect, radius: f32) {
+        self.sprouts.insert(window, (from, radius));
     }
 
     pub fn set_style(&mut self, style: Style) {
@@ -405,7 +442,8 @@ impl Stage {
                 Some(at) => old.remove(at),
                 None => {
                     let behind = matches!(place.role, Role::DeckEdge { .. });
-                    self.enter(desktop, &place, home, back.filter(|_| behind))
+                    let sprout = self.sprouts.remove(&place.window);
+                    self.enter(desktop, &place, home, back.filter(|_| behind), sprout)
                 }
             };
             if (actor.output, actor.home) != (place.output, home) {
@@ -610,13 +648,16 @@ impl Stage {
         place: &Placement,
         home: Home,
         behind: Option<Rect>,
+        sprout: Option<(Rect, f32)>,
     ) -> Actor {
         let target = real(place.rect);
         // Fullscreen from the start, like a screenshot tool's frozen screen:
         // it is there at once, or the whole screen seems to come in again.
         let at_once = place.role == Role::Fullscreen;
+        let sprout = sprout.filter(|_| !at_once && home != Home::Deck);
         let from = match (home, behind) {
             _ if at_once => target,
+            _ if sprout.is_some() => sprout.map_or(target, |(from, _)| from),
             (_, Some(behind)) => behind,
             (Home::Workspace(_), _) => scaled(target, SMALL),
             (Home::Deck, None) => under_bar(desktop, place.output, target, DECK_SMALL),
@@ -628,12 +669,23 @@ impl Stage {
             role: place.role,
             rect: SpringRect::new(from),
             target,
-            radius: Spring::new(if at_once { 0.0 } else { self.style.radius }),
-            alpha: if at_once { Fade::new(1.0, 1.0) } else { Fade::new(0.0, 1.0) },
+            radius: Spring::new(match sprout {
+                _ if at_once => 0.0,
+                Some((_, radius)) => radius,
+                None => self.style.radius,
+            }),
+            // Out of the island it is glass at once; its content comes later.
+            alpha: if at_once || sprout.is_some() {
+                Fade::new(1.0, 1.0)
+            } else {
+                Fade::new(0.0, 1.0)
+            },
             content: Fade::new(1.0, 1.0),
             focus: Fade::new(0.0, 0.0),
             closing: false,
             lifted: false,
+            sprout,
+            was: target,
         }
     }
 
@@ -666,9 +718,10 @@ impl Stage {
         self.views.get(&(output, number)).map(|view| view.rect.rect())
     }
 
-    /// The window is gone; what was drawn last fades out. Returns `false` if
-    /// there is nothing to fade.
-    pub fn close(&mut self, window: WindowId) -> bool {
+    /// The window is gone; what was drawn last fades out, or, with `into`,
+    /// shrinks back into the island there. Returns `false` if there is
+    /// nothing to draw.
+    pub fn close(&mut self, window: WindowId, into: Option<(Rect, f32)>) -> bool {
         let Some(at) = self.actors.iter().position(|a| a.window == window) else { return false };
         if self.style.still || self.actors[at].alpha.get() == 0.0 {
             self.actors.remove(at);
@@ -676,7 +729,12 @@ impl Stage {
         }
         let actor = &mut self.actors[at];
         actor.closing = true;
-        actor.target = scaled(actor.rect.rect(), SMALL);
+        actor.was = actor.rect.rect();
+        actor.sprout = into.filter(|_| actor.home != Home::Deck && actor.role != Role::Fullscreen);
+        actor.target = match actor.sprout {
+            Some((into, _)) => into,
+            None => scaled(actor.rect.rect(), SMALL),
+        };
         true
     }
 
@@ -710,19 +768,38 @@ impl Stage {
             }
         }
         for actor in &mut self.actors {
-            let radius = if actor.role == Role::Fullscreen { 0.0 } else { rest };
+            let radius = match actor.sprout {
+                _ if actor.role == Role::Fullscreen => 0.0,
+                Some((_, radius)) if actor.closing => radius,
+                _ => rest,
+            };
             let held = self.held.is_some_and(|(window, _)| window == actor.window);
             let (center, size) = match actor.home {
                 _ if held => (HELD, size),
+                _ if actor.sprout.is_some() && actor.closing => (SPROUT_CLOSE, SPROUT_CLOSE),
+                _ if actor.sprout.is_some() => {
+                    let open = SPROUT_OPEN.with_jelly(self.style.jelly);
+                    (open, open)
+                }
                 Home::Deck => (DECK, DECK),
                 Home::Workspace(_) => (center, size),
             };
+            // Going back into the island it stays glass until it is there.
+            if actor.closing && actor.sprout.is_some() {
+                let there = sprouted(actor.rect.rect(), actor.was) == 0.0
+                    && near(actor.rect.rect(), actor.target, 4.0);
+                actor.alpha.target = f32::from(u8::from(!there));
+            }
             let fades = actor.alpha.step(dt);
             let moves = actor.rect.step(actor.target, center, size, dt);
             actor.lifted &= moves;
             let shifts =
                 moves | actor.radius.step(radius, FADE, dt) | fades | actor.content.step(dt);
             let shades = actor.focus.step(dt);
+            // Grown: from now on it moves like any window.
+            if !actor.closing && actor.rect.is_at(actor.target) {
+                actor.sprout = None;
+            }
             if shifts {
                 self.shifting_on.insert(actor.output);
             }
@@ -763,6 +840,7 @@ impl Stage {
             actor.alpha.snap();
             actor.content.snap();
             actor.lifted = false;
+            actor.sprout = None;
             actor.focus.snap();
         }
         self.drop_faded();
@@ -824,6 +902,10 @@ impl Stage {
                     // Its own place only: a fade elsewhere, or of its shade,
                     // must not change how it is drawn.
                     at_rest: actor.rect.is_at(actor.target) && view_rests,
+                    sprout: actor.sprout.map(|_| {
+                        let from = if actor.closing { actor.was } else { actor.target };
+                        sprouted(actor.rect.rect(), from)
+                    }),
                 };
                 (visible && alpha > 0.004).then_some((shown, depth(actor)))
             })
@@ -918,7 +1000,7 @@ mod tests {
 
         fn close(&mut self, id: u64) {
             self.desktop.close(WindowId(id));
-            self.stage.close(WindowId(id));
+            self.stage.close(WindowId(id), None);
             self.sync();
         }
 
@@ -1073,6 +1155,35 @@ mod tests {
             play.rest();
             play.check();
         }
+    }
+
+    #[test]
+    fn the_shells_window_grows_out_of_the_island_and_goes_back() {
+        let mut play = Play::new(0);
+        let island = Rect { x: 1200.0, y: 8.0, w: 160.0, h: 28.0 };
+        play.stage.grow_from(WindowId(1), island, 14.0);
+        play.open(1);
+        let start = play.find(1).unwrap();
+        assert_eq!((start.rect, start.alpha, start.sprout), (island, 1.0, Some(0.0)), "{start:?}");
+        // Mostly there before its content shows.
+        let mut shown = Vec::new();
+        for _ in 0..40 {
+            play.stage.step(DT);
+            shown.push(play.find(1).unwrap().sprout.unwrap_or(1.0));
+        }
+        assert!(shown[3] == 0.0 && shown.windows(2).any(|w| w[1] > w[0]), "{shown:?}");
+        play.rest();
+        let grown = play.find(1).unwrap();
+        assert_eq!(grown.sprout, None);
+        play.check();
+        play.desktop.close(WindowId(1));
+        assert!(play.stage.close(WindowId(1), Some((island, 14.0))));
+        play.sync();
+        play.stage.step(DT);
+        let leaving = play.find(1).unwrap();
+        assert!(leaving.alpha == 1.0 && leaving.rect.h < grown.rect.h, "{leaving:?}");
+        play.rest();
+        assert!(play.find(1).is_none(), "gone into the island");
     }
 
     #[test]
