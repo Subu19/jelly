@@ -76,6 +76,8 @@ use crate::{
 
 /// How long the pill shows a new notice.
 const PEEK: Duration = Duration::from_secs(6);
+/// How long the stack stays once the pointer has left it.
+const LINGER: Duration = Duration::from_millis(1500);
 /// How long sound and light stay in the pill.
 const FLASH: Duration = Duration::from_millis(1400);
 
@@ -85,9 +87,12 @@ pub struct Model {
     pub clock: SharedString,
     pub battery: Option<Battery>,
     pub flash: Option<Flash>,
-    /// The notice the pill has grown to show, for a few seconds.
-    pub peek: Option<u32>,
+    /// The notices the pill has grown to show, newest first: those that
+    /// came close together stack, for a few seconds after the last.
+    pub peek: Vec<u32>,
     peeks: u32,
+    /// The pointer is on the stack: it stays until the pointer leaves.
+    pub peek_held: bool,
     /// Counts them, so an old timer does not end a new one.
     flashes: u64,
     pub track: Option<Track>,
@@ -554,7 +559,7 @@ impl Model {
         // The master down in the middle dances to the music itself: a
         // second drop for it beside the notice would be one too many.
         let bare = monitor.is_some_and(|m| m.bare);
-        let wanted = self.peek.is_some() && playing && !self.covered() && !bare;
+        let wanted = !self.peek.is_empty() && playing && !self.covered() && !bare;
         let width = monitor.map_or(0.0, |m| m.width);
         if !wanted || width == 0.0 {
             if let Some(window) = self.bubble.take() {
@@ -1276,25 +1281,34 @@ impl Model {
             .detach();
         }
         if added.peek {
-            // The pill grows to show it, then shrinks back into a bell.
-            // A notice replaced by a newer one keeps its number: only the
-            // newest peek's timer may end it.
-            self.peek = Some(id);
+            // The pill grows to show it, on top of those that came just
+            // before. A notice replaced by a newer one keeps its number:
+            // only the newest peek's timer may end the stack.
+            stack(&mut self.peek, id, &self.shelf.shown);
             self.peeks += 1;
-            let count = self.peeks;
-            cx.spawn(async move |model, cx| {
-                cx.background_executor().timer(PEEK).await;
-                let _ = model.update(cx, |model, cx| {
-                    if model.peeks == count {
-                        model.peek = None;
-                        model.keep_bubble(cx);
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
+            self.end_peek(PEEK, self.peeks, cx);
         }
         self.tell_apps(added.told, cx);
+    }
+
+    /// The stack goes `after` this, if no newer notice came meanwhile, and
+    /// never from under the pointer: then a moment after it leaves.
+    pub fn end_peek(&mut self, after: Duration, count: u32, cx: &mut Context<Self>) {
+        cx.spawn(async move |model, cx| {
+            cx.background_executor().timer(after).await;
+            let _ = model.update(cx, |model, cx| {
+                if model.peeks != count {
+                    return;
+                }
+                if model.peek_held {
+                    return model.end_peek(LINGER, count, cx);
+                }
+                model.peek.clear();
+                model.keep_bubble(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The user chose one of its actions, or put it away.
@@ -1324,8 +1338,9 @@ impl Model {
                 std::thread::spawn(move || notices::report(&bus, &told));
             }
         }
-        if self.peek.is_some_and(|id| !self.shelf.shown.iter().any(|n| n.id == id)) {
-            self.peek = None;
+        let before = self.peek.len();
+        self.peek.retain(|id| self.shelf.shown.iter().any(|n| n.id == *id));
+        if self.peek.len() != before {
             self.keep_bubble(cx);
         }
         self.keep_drop(cx);
@@ -1449,6 +1464,7 @@ fn fake_island(what: &str, tell: link::Teller) {
     }
     let _ = tell.unbounded_send(News::Inputs(says("inputs")));
     let (flash, notice, mic) = (says("flash"), says("notice"), says("mic"));
+    let stacked = says("stack");
     // Music that moves, a flash that never runs out, and a notice once the
     // island has settled.
     std::thread::spawn(move || {
@@ -1478,6 +1494,21 @@ fn fake_island(what: &str, tell: link::Teller) {
                     ..notices::Notice::default()
                 };
                 let _ = tell.unbounded_send(News::Notice(notice));
+            }
+            // Three close together, for the stack; the first one twice.
+            let said = [(1, "Mail", "Bill", "The report is in"), (2, "Chat", "Ana", "On my way")];
+            let said = said.into_iter().chain([(3, "Mail", "Bill", "The report is in")]);
+            for (n, (id, app, title, body)) in said.enumerate().filter(|_| stacked) {
+                if step == 45 + 4 * n as u32 {
+                    let notice = notices::Notice {
+                        id: 100 + id,
+                        app: app.into(),
+                        title: title.into(),
+                        body: body.into(),
+                        ..notices::Notice::default()
+                    };
+                    let _ = tell.unbounded_send(News::Notice(notice));
+                }
             }
             std::thread::sleep(Duration::from_millis(33));
         }
@@ -1557,8 +1588,9 @@ fn main() {
             clock: SharedString::default(),
             battery: None,
             flash: None,
-            peek: None,
+            peek: Vec::new(),
             peeks: 0,
+            peek_held: false,
             flashes: 0,
             track: None,
             tray: Vec::new(),
@@ -1617,4 +1649,38 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// Puts a new notice on top of the stack. One the same as it, from the same
+/// app with the same words, it takes the place of: an app that says a thing
+/// twice is shown it once.
+fn stack(peek: &mut Vec<u32>, id: u32, shown: &[notices::Notice]) {
+    let words = |id: u32| shown.iter().find(|n| n.id == id).map(|n| (&n.app, &n.title, &n.body));
+    let new = words(id);
+    peek.retain(|old| *old != id && (new.is_none() || words(*old) != new));
+    peek.insert(0, id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(id: u32, app: &str, title: &str) -> notices::Notice {
+        notices::Notice { id, app: app.into(), title: title.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn notices_close_together_stack_newest_first_and_doubles_once() {
+        let shown = [said(1, "Chat", "Ana"), said(2, "Mail", "Bill"), said(3, "Chat", "Ana")];
+        let mut peek = Vec::new();
+        stack(&mut peek, 1, &shown);
+        stack(&mut peek, 2, &shown);
+        assert_eq!(peek, [2, 1]);
+        // The same words again: the new one takes the old one's place.
+        stack(&mut peek, 3, &shown);
+        assert_eq!(peek, [3, 2]);
+        // Told again under its own number: on top, once.
+        stack(&mut peek, 2, &shown);
+        assert_eq!(peek, [2, 3]);
+    }
 }
