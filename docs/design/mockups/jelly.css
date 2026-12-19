@@ -1,0 +1,22 @@
+/* Shared by the v2 mockups. Jelly's own palette: amber, rose, lilac, sky, mint, leaf, honey, slate. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+body{margin:0;font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+:root{--amber:#f2a65a;--rose:#ef6f8a;--lilac:#a98bf0;--sky:#5aa9f2;--mint:#52c7b0;--leaf:#7cc46a;--honey:#e3bd4e;--slate:#8b96a3}
+/* Jelly glass: clear, lit on top, bent at the rim. */
+.glass{backdrop-filter:blur(18px) saturate(190%) brightness(1.08);box-shadow:inset 0 1.5px 0 rgba(255,255,255,.75),inset 0 -1px 0 rgba(255,255,255,.25),inset 1px 0 0 rgba(255,255,255,.35),inset -1px 0 0 rgba(255,255,255,.2),inset 0 0 24px rgba(255,255,255,.12),0 10px 30px rgba(0,0,0,.18)}
+.light .glass{background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.28))}
+.dark .glass{background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.05));box-shadow:inset 0 1.5px 0 rgba(255,255,255,.45),inset 0 -1px 0 rgba(255,255,255,.1),inset 1px 0 0 rgba(255,255,255,.18),inset -1px 0 0 rgba(255,255,255,.1),inset 0 0 24px rgba(255,255,255,.06),0 10px 30px rgba(0,0,0,.3)}
+/* Frosted: the window body. */
+.light .frost{background:rgba(246,247,250,.58);backdrop-filter:blur(44px) saturate(160%)}
+.dark .frost{background:rgba(34,26,22,.55);backdrop-filter:blur(44px) saturate(160%)}
+/* Cards: where the words are. */
+.light .card{background:rgba(255,255,255,.82);box-shadow:0 1px 2px rgba(0,0,0,.04),0 6px 18px rgba(30,40,60,.06)}
+.dark .card{background:rgba(255,240,228,.08);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.light{color:#1b1e24}.dark{color:#f6ede6}
+.q{opacity:.55}.tab{font-variant-numeric:tabular-nums}
+.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.round{width:40px;height:40px;border-radius:20px;border:0;display:inline-flex;align-items:center;justify-content:center;color:inherit;padding:0}
+.sw{width:46px;height:28px;border-radius:14px;border:0;position:relative;padding:0;background:rgba(120,130,150,.28)}
+.sw.on{background:var(--amber)}
+.sw i{position:absolute;top:2px;left:2px;width:34px;height:24px;border-radius:12px;background:linear-gradient(180deg,#fff,#f1f3f6);box-shadow:0 2px 5px rgba(0,0,0,.2),inset 0 1px 0 #fff}
+.sw.on i{left:10px}
