@@ -226,6 +226,7 @@ impl Tty {
             scanout_frames: 0,
         }));
         let render = main.node_with_type(NodeType::Render).and_then(Result::ok);
+        jelly.gbm = Some(opened.gbm.clone());
         jelly.announce_buffers(render.or(Some(main)));
         jelly.prepare_drawing()?;
         let device = opened.drm.device_fd().clone();

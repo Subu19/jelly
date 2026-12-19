@@ -473,10 +473,7 @@ impl Cast {
         let (size, _) = jelly.cast_size(&target).ok_or("nothing to share")?;
         let fps = jelly.cast_fps(&target);
         let info = jelly.cast_info(&target).ok_or("nothing to share")?;
-        let gbm = jelly.render_node.and_then(|node| {
-            let file = File::options().read(true).write(true).open(node.dev_path()?).ok()?;
-            Some(GbmAllocator::new(GbmDevice::new(file).ok()?, GbmBufferFlags::RENDERING))
-        });
+        let gbm = jelly.gpu().map(|gpu| GbmAllocator::new(gpu, GbmBufferFlags::RENDERING));
         let shared = Rc::new(RefCell::new(Shared {
             asker: Some(link.try_clone()?),
             info,

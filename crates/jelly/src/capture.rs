@@ -12,7 +12,8 @@ use std::{
 use jelly_core::{geom::IRect, ipc::Event as Told};
 use smithay::{
     backend::{
-        allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf},
+        allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf, gbm::GbmDevice},
+        drm::DrmDeviceFd,
         renderer::{
             Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
@@ -24,7 +25,6 @@ use smithay::{
     output::{Output, WeakOutput},
     reexports::{
         calloop::channel::{self, Event},
-        gbm,
         rustix::fs::{OFlags, fcntl_setfl},
         wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
     },
@@ -460,15 +460,13 @@ impl Jelly {
     /// The layouts of GPU memory we can draw these formats into and other
     /// programs can read: `None` while nothing draws.
     pub fn dma_formats(&mut self, codes: &[Fourcc]) -> Option<Vec<(Fourcc, Vec<Modifier>)>> {
-        let node = self.render_node;
+        let gpu = self.gpu();
         let renderer = self.backend.renderer()?;
         let known = renderer.egl_context().dmabuf_render_formats();
         // Compressed layouts come in several parts, and not every program
         // reads them right: they would show a black screen.
-        let gpu = node.and_then(|node| File::open(node.dev_path()?).ok());
-        let gpu = gpu.and_then(|file| gbm::Device::new(file).ok());
         let plain = |format: &&Format| {
-            let parts = |gpu: &gbm::Device<File>| {
+            let parts = |gpu: &GbmDevice<DrmDeviceFd>| {
                 gpu.format_modifier_plane_count(format.code, format.modifier)
             };
             format.modifier != Modifier::Invalid && gpu.as_ref().and_then(parts) == Some(1)

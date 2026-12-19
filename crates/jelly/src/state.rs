@@ -323,6 +323,10 @@ pub struct Jelly {
     pub casts: Vec<crate::cast::Cast>,
     pub pipewire: Option<crate::cast::PipeWire>,
     pub render_node: Option<DrmNode>,
+    /// The drawing GPU's one gbm device. A second one in this process
+    /// crashed Mesa 26.3 (iris) the moment a screen share started.
+    pub gbm:
+        Option<smithay::backend::allocator::gbm::GbmDevice<smithay::backend::drm::DrmDeviceFd>>,
     /// A menu has the keyboard and the pointer.
     pub menu_open: bool,
     /// The virtual keyboard whose keymap is in use.
@@ -551,6 +555,7 @@ impl Jelly {
             casts: Vec::new(),
             pipewire: None,
             render_node: None,
+            gbm: None,
             menu_open: false,
             typed_by: None,
             typed_keys: Vec::new(),
@@ -620,6 +625,21 @@ impl Jelly {
             handle,
             dh,
         })
+    }
+
+    /// The drawing GPU's gbm device: the backend's own, or opened once.
+    pub fn gpu(
+        &mut self,
+    ) -> Option<smithay::backend::allocator::gbm::GbmDevice<smithay::backend::drm::DrmDeviceFd>>
+    {
+        if self.gbm.is_none() {
+            let path = self.render_node?.dev_path()?;
+            let file = std::fs::File::options().read(true).write(true).open(path).ok()?;
+            let fd = smithay::utils::DeviceFd::from(std::os::fd::OwnedFd::from(file));
+            let fd = smithay::backend::drm::DrmDeviceFd::new(fd);
+            self.gbm = smithay::backend::allocator::gbm::GbmDevice::new(fd).ok();
+        }
+        self.gbm.clone()
     }
 
     /// Tells apps which kinds of buffers the GPU takes. Needs the backend.
