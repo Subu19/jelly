@@ -373,6 +373,8 @@ pub const PILL: &str = "jelly-pill:";
 /// Left of the bar, and right of it, beside the pill.
 pub const WORKSPACES: &str = "jelly-workspaces:";
 pub const STATUS: &str = "jelly-status:";
+/// Apps in the background: their own drop, left of the status icons.
+pub const TRAY: &str = "jelly-tray:";
 /// The clock on the master in the middle of an empty workspace.
 pub const CENTRE: &str = "jelly-centre:";
 /// A second activity, in a round drop beside the pill.
@@ -385,14 +387,14 @@ pub const TOOLS: &str = "jelly-tools:";
 
 /// The monitor a piece of the bar belongs to, from its name.
 pub fn monitor_of(namespace: &str) -> Option<&str> {
-    [PILL, WORKSPACES, STATUS, CENTRE, BUBBLE, SHOT, TOOLS]
+    [PILL, WORKSPACES, STATUS, TRAY, CENTRE, BUBBLE, SHOT, TOOLS]
         .iter()
         .find_map(|prefix| namespace.strip_prefix(prefix))
 }
 
 /// Whether a surface is one of the small pieces beside the pill.
 pub fn is_beside(namespace: &str) -> bool {
-    [WORKSPACES, STATUS, BUBBLE, TOOLS].iter().any(|prefix| namespace.starts_with(prefix))
+    [WORKSPACES, STATUS, TRAY, BUBBLE, TOOLS].iter().any(|prefix| namespace.starts_with(prefix))
 }
 
 /// Counters since the start, and times over the last few hundred frames.
