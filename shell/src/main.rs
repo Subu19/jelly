@@ -118,6 +118,8 @@ pub struct Model {
     pub quiet: bool,
     /// Some app records from the microphone.
     pub listening: bool,
+    /// The app that plays sound now, by name: shown when no music plays.
+    pub sounding: Option<String>,
     /// What apps see of the screen now, and the handle that stops it.
     pub shared: Vec<jelly_core::ipc::CastTarget>,
     /// When the screen began to be seen, for the pill's timer.
@@ -278,6 +280,14 @@ pub fn open<V: Render + 'static>(
 impl Model {
     /// A film in full screen keeps the screens on, even when the app does not
     /// say so; music in the background does not.
+    /// Listens only while something plays and its bars can be seen: the
+    /// recorder ends when they cannot.
+    fn listen(&mut self) {
+        let music = self.track.as_ref().is_some_and(|track| track.playing);
+        let on = audio::wanted(music, self.sounding.is_some(), &self.state);
+        self.listener.set(on, &self.tell);
+    }
+
     fn keep_video(&self) {
         let playing = self.track.as_ref().is_some_and(|track| track.playing);
         awake::video(playing && self.state.monitors.iter().any(|monitor| monitor.covered));
@@ -290,6 +300,7 @@ impl Model {
                     cx.refresh_windows();
                 }
                 self.state = state;
+                self.listen();
                 self.keep_video();
                 self.keep_pills(cx);
             }
@@ -351,9 +362,8 @@ impl Model {
                 self.keep_drop(cx);
             }
             News::Track(track) => {
-                let playing = track.as_ref().is_some_and(|track| track.playing);
-                self.listener.set(playing, &self.tell);
                 self.track = track;
+                self.listen();
                 self.keep_video();
             }
             // Thirty times a second: it skips the rest of the shell.
@@ -377,6 +387,10 @@ impl Model {
             }
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
+            News::Sounding(app) => {
+                self.sounding = app;
+                self.listen();
+            }
             News::Choose(choosing) => return self.choose_share(choosing, cx),
             News::Sharing(shown) => {
                 match (self.shared.is_empty(), shown.is_empty()) {
@@ -1516,7 +1530,7 @@ fn fake_island(what: &str, tell: link::Teller) {
     }
     let _ = tell.unbounded_send(News::Inputs(says("inputs")));
     let (flash, notice, mic) = (says("flash"), says("notice"), says("mic"));
-    let stacked = says("stack");
+    let (stacked, game) = (says("stack"), says("game"));
     // Music that moves, a flash that never runs out, and a notice once the
     // island has settled.
     std::thread::spawn(move || {
@@ -1529,6 +1543,10 @@ fn fake_island(what: &str, tell: link::Teller) {
                 let icon = theme::icons::SPEAKER;
                 let flash = device::Flash { icon, level: Some(0.6), text: "60%".into() };
                 let _ = tell.unbounded_send(News::Flash(flash));
+            }
+            // Again and again: the real watches say nothing plays.
+            if game && step % 30 == 0 {
+                let _ = tell.unbounded_send(News::Sounding(Some("Minecraft".into())));
             }
             // Again and again: the real microphone watch says it is off.
             if mic {
@@ -1595,6 +1613,7 @@ fn main() {
     };
     device::watch(tell.clone());
     device::watch_microphone(tell.clone());
+    audio::watch_streams(tell.clone());
     media::watch(tell.clone());
     // A test's made-up world has made-up apps in the tray.
     match std::env::var_os("JELLY_TEST").and(std::env::var_os("JELLY_TEST_WORLD")) {
@@ -1694,6 +1713,7 @@ fn main() {
             system: system::System::default(),
             quiet,
             listening: false,
+            sounding: None,
             shared: Vec::new(),
             shared_since: None,
             sharing,

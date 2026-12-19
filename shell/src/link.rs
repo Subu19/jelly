@@ -23,6 +23,8 @@ use crate::{
 pub enum News {
     /// Some app records from the microphone.
     Listening(bool),
+    /// The app that plays sound now, by name, besides music or without it.
+    Sounding(Option<String>),
     State(State),
     Open(Panel),
     /// Open the Files window, or bring it forward.
