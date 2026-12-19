@@ -35,10 +35,12 @@ use smithay::{
     },
     desktop::utils::OutputPresentationFeedback,
     input::keyboard::LedState,
-    output::{Mode, Output, PhysicalProperties},
+    output::{Mode, Output, OutputModeSource, PhysicalProperties},
     reexports::{
         calloop::{EventLoop, RegistrationToken},
-        drm::control::{Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
+        drm::control::{
+            ControlDevice, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc, property,
+        },
         input::{AccelProfile, Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
         wayland_protocols::wp::{
@@ -60,10 +62,10 @@ use smithay_drm_extras::{
 use tracing::{error, info, warn};
 
 use crate::{
-    backend::{Backend, Drawn, Feedback},
+    backend::{Backend, Drawn, Feedback, Stretch},
     paint::Scene,
     render::{BACKGROUND, Redraw, refresh_time},
-    state::{Jelly, Screen, mode_info},
+    state::{Jelly, Screen, add_scaled_modes, mode_info},
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -92,8 +94,91 @@ struct Monitor {
     vrr: bool,
     /// Its card was reset because of this monitor. Once has to be enough.
     reset: bool,
-    /// The ways it can be driven, as the card knows them.
+    /// The ways it can be driven, as the card knows them, and smaller sizes
+    /// its panel fitter scales up.
     modes: Vec<DrmMode>,
+    /// Its own size, at which smaller sizes the card cannot scale are drawn.
+    own: (u16, u16),
+    /// While one of those is used.
+    stretch: Option<Stretch>,
+    /// Where its compositor takes the size to draw at, when not stretching.
+    auto: OutputModeSource,
+}
+
+impl Monitor {
+    /// How to drive it at `mode`, best first: as the card has it, else at
+    /// its own size with the picture stretched.
+    fn ways(&self, mode: Mode) -> Vec<(DrmMode, bool)> {
+        let exact = self.modes.iter().copied().find(|m| Mode::from(*m) == mode);
+        let smaller = mode.size.w < i32::from(self.own.0) && mode.size.h < i32::from(self.own.1);
+        let own =
+            self.modes.iter().copied().find(|m| {
+                m.size() == self.own && Mode::from(*m).refresh == mode.refresh && smaller
+            });
+        exact.map(|m| (m, false)).into_iter().chain(own.map(|m| (m, true))).collect()
+    }
+
+    fn stretching(&mut self, stretch: bool) {
+        self.stretch = stretch.then(Stretch::default);
+        let (w, h) = self.own;
+        let source = match stretch {
+            true => OutputModeSource::Static {
+                size: (i32::from(w), i32::from(h)).into(),
+                scale: 1.0.into(),
+                transform: smithay::utils::Transform::Normal,
+            },
+            false => self.auto.clone(),
+        };
+        self.drm.with_compositor(|drm| drm.set_output_mode_source(source));
+        // What was on its way was for the old mode.
+        let _ = self.drm.frame_submitted();
+        self.drm.reset_buffers();
+    }
+}
+
+/// Asks the card to scale smaller modes up to the whole panel, keeping their
+/// shape, as `xrandr` does on a laptop. Says whether it can.
+fn fit_to_panel(device: &impl ControlDevice, connector: connector::Handle) -> bool {
+    let Ok(properties) = device.get_properties(connector) else { return false };
+    let (handles, values) = properties.as_props_and_values();
+    for (&handle, &value) in handles.iter().zip(values) {
+        let Ok(info) = device.get_property(handle) else { continue };
+        if info.name().to_bytes() != b"scaling mode" {
+            continue;
+        }
+        let property::ValueType::Enum(choices) = info.value_type() else { return false };
+        let (raw, names) = choices.values();
+        let named = |name: &[u8]| {
+            raw.iter().zip(names).find(|(_, n)| n.name().to_bytes() == name).map(|(r, _)| *r)
+        };
+        let Some(fit) = named(b"Full aspect").or_else(|| named(b"Full")) else { return false };
+        if value == fit || named(b"Full") == Some(value) {
+            return true;
+        }
+        return match device.set_property(connector, handle, fit) {
+            Ok(()) => true,
+            Err(error) => {
+                warn!("the panel fitter stays off: {error}");
+                false
+            }
+        };
+    }
+    false
+}
+
+/// `native` at a smaller size: the same timings with less of each line and
+/// fewer lines shown, which the panel fitter scales up.
+fn smaller_mode(native: DrmMode, (width, height): (u16, u16)) -> DrmMode {
+    let mut raw: drm_ffi::drm_mode_modeinfo = native.into();
+    raw.hdisplay = width;
+    raw.vdisplay = height;
+    raw.type_ = (raw.type_ & !ModeTypeFlags::PREFERRED.bits()) | ModeTypeFlags::USERDEF.bits();
+    let name = format!("{width}x{height}");
+    raw.name = [0; 32];
+    for (to, byte) in raw.name.iter_mut().zip(name.bytes().take(31)) {
+        *to = byte as _;
+    }
+    raw.into()
 }
 
 pub struct Tty {
@@ -304,6 +389,23 @@ impl Tty {
         // Nothing is drawn behind a fullscreen window. A black background is
         // what the display shows under an app's picture by itself.
         let background = if covered { [0.0, 0.0, 0.0, 1.0] } else { BACKGROUND };
+        // A size the card cannot scale is drawn at that size first, then
+        // stretched over the whole monitor.
+        let stretched;
+        let (scene, inner) = match &mut monitor.stretch {
+            Some(stretch) => {
+                let own = (i32::from(monitor.own.0), i32::from(monitor.own.1)).into();
+                match stretch.draw(&mut self.renderer, &screen.output, scene, background, own)? {
+                    Some((picture, states)) => {
+                        stretched = [picture];
+                        flags = FrameFlags::empty();
+                        (&stretched[..], Some(states))
+                    }
+                    None => return Ok(Drawn::Same),
+                }
+            }
+            None => (scene, None),
+        };
         let vrr = covered && screen.vrr && monitor.vrr;
         let switched = monitor.drm.with_compositor(|drm| {
             if drm.vrr_enabled() == vrr { Ok(()) } else { drm.use_vrr(vrr) }
@@ -329,7 +431,7 @@ impl Tty {
                 if matches!(result.primary_element, PrimaryPlaneElement::Element(_)) {
                     self.scanout_frames += 1;
                 }
-                result.states
+                inner.unwrap_or(result.states)
             }
             Err(error) => return Err(error.into()),
         };
@@ -369,20 +471,30 @@ impl Tty {
         let Tty { cards, renderer, .. } = self;
         let mut found = cards.values_mut().flat_map(|card| card.monitors.values_mut());
         let monitor = found.find(|monitor| monitor.id == id).ok_or("no such monitor")?;
-        let drm_mode = |mode: Mode| monitor.modes.iter().copied().find(|m| Mode::from(*m) == mode);
-        let (new, old) = (drm_mode(mode).ok_or("no such mode")?, old.and_then(drm_mode));
         let elements = DrmOutputRenderElements::<GlesRenderer, Scene>::default();
-        if let Err(error) = monitor.drm.use_mode(new, renderer, &elements) {
-            // In case it got half way.
-            if let Some(old) = old {
-                let _ = monitor.drm.use_mode(old, renderer, &elements);
+        let ways = monitor.ways(mode);
+        let mut refused = "no such mode".to_string();
+        for (drm_mode, stretch) in ways {
+            // The card tests the mode before it takes it.
+            match monitor.drm.use_mode(drm_mode, renderer, &elements) {
+                Ok(()) => {
+                    monitor.stretching(stretch);
+                    if stretch {
+                        info!("the card does not scale this size: Jelly stretches it");
+                    }
+                    return Ok(());
+                }
+                Err(error) => refused = error.to_string(),
             }
-            return Err(error.to_string().into());
         }
-        // What was on its way was for the old mode.
-        let _ = monitor.drm.frame_submitted();
-        monitor.drm.reset_buffers();
-        Ok(())
+        // In case it got half way.
+        for (drm_mode, stretch) in old.map(|old| monitor.ways(old)).unwrap_or_default() {
+            if monitor.drm.use_mode(drm_mode, renderer, &elements).is_ok() {
+                monitor.stretching(stretch);
+                break;
+            }
+        }
+        Err(refused.into())
     }
 
     pub fn set_on(&mut self, id: OutputId, on: bool) {
@@ -717,12 +829,36 @@ impl Jelly {
         let progressive = modes.iter().filter(|mode| !mode.flags().contains(ModeFlags::INTERLACE));
         progressive.clone().for_each(|mode| output.add_mode(Mode::from(*mode)));
         output.set_preferred(Mode::from(*first));
+        let scaled = add_scaled_modes(&output);
+        // Only a laptop's own panel: a monitor would be sent these timings
+        // as they are. Elsewhere Jelly stretches the picture itself.
+        let panel = matches!(
+            info.interface(),
+            connector::Interface::EmbeddedDisplayPort
+                | connector::Interface::LVDS
+                | connector::Interface::DSI
+        );
+        let fitted: Vec<DrmMode> = if panel && fit_to_panel(card.manager.device(), info.handle()) {
+            let at_own = |rate| {
+                progressive
+                    .clone()
+                    .find(|m| m.size() == first.size() && Mode::from(**m).refresh == rate)
+            };
+            let size = |mode: &Mode| (mode.size.w as u16, mode.size.h as u16);
+            scaled
+                .iter()
+                .filter_map(|mode| Some(smaller_mode(*at_own(mode.refresh)?, size(mode))))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let all = progressive.clone().chain(&fitted);
         // The config's mode first, if the monitor has it.
         let infos: Vec<_> =
             output.modes().into_iter().map(|mode| mode_info(&output, mode)).collect();
         if let Some(wanted) = wanted.mode.and_then(|mode| mode.pick(&infos)) {
             let same = |mode: &&_| mode_info(&output, Mode::from(**mode)) == wanted;
-            choices.splice(0..0, progressive.clone().find(same).copied());
+            choices.splice(0..0, all.clone().find(same).copied());
         }
         let mut attempt = Err("no mode was tried".to_string());
         for drm_mode in choices {
@@ -764,14 +900,16 @@ impl Jelly {
                 .ok()
         });
         info!("{name}: {} refresh rate", if vrr { "variable" } else { "fixed" });
+        let auto = OutputModeSource::from(&output);
         let id = self.add_screen(output);
         if let Some(screen) = self.screens.iter_mut().chain(&mut self.off).find(|s| s.id == id) {
             screen.near = near;
             screen.vrr_supported = vrr;
         }
         if let Some(card) = self.tty().and_then(|tty| tty.cards.get_mut(&node)) {
-            let modes = progressive.copied().collect();
-            let monitor = Monitor { id, drm, vrr, reset: false, modes };
+            let modes = all.copied().collect();
+            let own = first.size();
+            let monitor = Monitor { id, drm, vrr, reset: false, modes, own, stretch: None, auto };
             card.monitors.insert(crtc, monitor);
         }
         // The config may want it off: it was not there to turn off before.

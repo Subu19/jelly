@@ -13,6 +13,72 @@ pub struct ModeInfo {
     pub refresh: i32,
     /// What the monitor itself asks for.
     pub preferred: bool,
+    /// A smaller size drawn and scaled up to fill the monitor, which does not
+    /// have it itself.
+    #[serde(default)]
+    pub scaled: bool,
+}
+
+/// The sizes other systems offer below a monitor's own, by shape.
+const COMMON_SIZES: [(i32, i32); 19] = [
+    // 16:9
+    (3840, 2160),
+    (3200, 1800),
+    (2560, 1440),
+    (1920, 1080),
+    (1600, 900),
+    (1366, 768),
+    (1280, 720),
+    // 16:10
+    (2880, 1800),
+    (2560, 1600),
+    (1920, 1200),
+    (1680, 1050),
+    (1440, 900),
+    (1280, 800),
+    // 3:2
+    (2160, 1440),
+    (1920, 1280),
+    (1500, 1000),
+    // 21:9
+    (3440, 1440),
+    (2560, 1080),
+    // 4:3, for old games
+    (1024, 768),
+];
+
+/// Smaller sizes to draw at and scale up to the whole monitor, as Windows and
+/// macOS offer them: the common sizes of the same shape below its own, at
+/// every rate it has at its own size. Sizes it has already are left out.
+pub fn scaled_modes(modes: &[ModeInfo]) -> Vec<ModeInfo> {
+    let Some(own) = modes.iter().find(|m| m.preferred).or(modes.first()) else {
+        return Vec::new();
+    };
+    let shape = f64::from(own.width) / f64::from(own.height);
+    let mut rates: Vec<i32> = modes
+        .iter()
+        .filter(|m| (m.width, m.height) == (own.width, own.height))
+        .map(|m| m.refresh)
+        .collect();
+    rates.sort_by_key(|r| std::cmp::Reverse(*r));
+    rates.dedup();
+    // 1366 x 768 is not quite 16:9.
+    let same_shape = |w: i32, h: i32| (f64::from(w) / f64::from(h) / shape - 1.0).abs() < 0.01;
+    let had = |w: i32, h: i32| modes.iter().any(|m| (m.width, m.height) == (w, h));
+    let sizes = COMMON_SIZES
+        .into_iter()
+        .filter(|&(w, h)| w < own.width && h < own.height && same_shape(w, h) && !had(w, h));
+    sizes
+        .flat_map(|(width, height)| {
+            rates.iter().map(move |&refresh| ModeInfo {
+                width,
+                height,
+                refresh,
+                preferred: false,
+                scaled: true,
+            })
+        })
+        .collect()
 }
 
 /// How a monitor is turned, counterclockwise, and whether it is mirrored.
@@ -405,8 +471,13 @@ mod tests {
         for bad in ["", "2560", "2560x", "x1440", "0x0", "2560x1440@", "2560x1440@-5", "fast"] {
             assert!(bad.parse::<WantedMode>().is_err(), "{bad}");
         }
-        let mode =
-            |width, height, refresh, preferred| ModeInfo { width, height, refresh, preferred };
+        let mode = |width, height, refresh, preferred| ModeInfo {
+            width,
+            height,
+            refresh,
+            preferred,
+            scaled: false,
+        };
         let modes = [
             mode(2560, 1440, 60_000, true),
             mode(2560, 1440, 165_003, false),
@@ -419,5 +490,61 @@ mod tests {
         assert_eq!(size(1920, 1080, None).pick(&modes), Some(modes[2]));
         assert_eq!(size(1920, 1080, Some(144.0)).pick(&modes), None);
         assert_eq!(size(800, 600, None).pick(&modes), None);
+    }
+
+    #[test]
+    fn smaller_sizes_keep_the_shape_and_rates() {
+        let mode = |width, height, refresh, preferred| ModeInfo {
+            width,
+            height,
+            refresh,
+            preferred,
+            scaled: false,
+        };
+        // The laptop's panel: one size at two rates.
+        let panel = [mode(2560, 1440, 165_003, true), mode(2560, 1440, 60_001, false)];
+        let scaled = scaled_modes(&panel);
+        let sizes: Vec<_> = scaled.iter().map(|m| (m.width, m.height)).collect();
+        let pairs = |size| [size, size];
+        assert_eq!(
+            sizes,
+            [(1920, 1080), (1600, 900), (1366, 768), (1280, 720)].map(pairs).concat()
+        );
+        assert!(scaled.iter().all(|m| m.scaled && !m.preferred));
+        assert_eq!(scaled[0].refresh, 165_003);
+        assert_eq!(scaled[1].refresh, 60_001);
+        // Sizes it has are not offered twice, and none are above its own.
+        let monitor = [
+            mode(1920, 1200, 60_000, true),
+            mode(1680, 1050, 60_000, false),
+            mode(2560, 1600, 30_000, false),
+        ];
+        let sizes: Vec<_> = scaled_modes(&monitor).iter().map(|m| (m.width, m.height)).collect();
+        assert_eq!(sizes, [(1440, 900), (1280, 800)]);
+        let mut seen = std::collections::HashSet::new();
+        assert!(scaled.iter().all(|m| seen.insert((m.width, m.height, m.refresh))));
+        assert!(scaled_modes(&[]).is_empty());
+        assert!(scaled_modes(&[mode(1280, 720, 60_000, true)]).is_empty(), "nothing smaller");
+    }
+
+    #[test]
+    fn a_scaled_mode_is_saved_like_any_other() {
+        let config: OutputConfig = toml::from_str("mode = '1920x1080@165.003'").unwrap();
+        let text = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<OutputConfig>(&text).unwrap(), config);
+        let scaled = scaled_modes(&[ModeInfo {
+            width: 2560,
+            height: 1440,
+            refresh: 165_003,
+            preferred: true,
+            scaled: false,
+        }]);
+        assert_eq!(config.mode.unwrap().pick(&scaled), Some(scaled[0]));
+        // A mode from an older compositor, without `scaled`, still reads.
+        let old: ModeInfo = serde_json::from_str(
+            r#"{"width":1920,"height":1080,"refresh":60000,"preferred":false}"#,
+        )
+        .unwrap();
+        assert!(!old.scaled);
     }
 }

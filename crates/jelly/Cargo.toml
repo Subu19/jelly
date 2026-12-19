@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
+# Building a smaller mode from a panel's own; already under smithay.
+drm-ffi = "0.9"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 jelly-core = { path = "../jelly-core" }
 jelly-glass = { path = "../jelly-glass" }
