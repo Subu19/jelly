@@ -100,6 +100,15 @@ fn below(e: &ClickEvent) -> Point<Pixels> {
     e.position() + gpui::point(px(0.0), px(26.0))
 }
 
+/// A card floating over the files (a menu, a dialog): nearly solid, so
+/// they never show through it.
+pub(super) fn float_fill() -> Hsla {
+    match crate::theme::tone() {
+        Tone::Light => gpui::white().opacity(0.97),
+        Tone::Dark => gpui::rgb(0x202329).into(),
+    }
+}
+
 /// A field's fill, as `ui::search_field`'s.
 fn field_fill() -> Hsla {
     match crate::theme::tone() {
@@ -846,11 +855,7 @@ impl FilesView {
             .id("menu")
             .w(px(260.0))
             .p(px(S1))
-            // It floats over the files: nearly solid, so they never show through.
-            .bg(match crate::theme::tone() {
-                Tone::Light => gpui::white().opacity(0.97),
-                Tone::Dark => gpui::rgb(0x202329).into(),
-            })
+            .bg(float_fill())
             .shadow_lg()
             .occlude()
             .text_size(px(LABEL))
