@@ -33,7 +33,7 @@ unexplained() {
             line = substr($0, 2)
             if (line ~ /^[ \t]*\/\//) { if (line ~ /cost:/) costed = 1; next }
             if (line ~ /thread::sleep|Timer::(after|interval|from_duration)|TimeoutAction::ToDuration|recv_timeout|wait_timeout|\.timer\(|tokio::time::(sleep|interval)/ \
-                && line !~ /cost:/ && !costed && file !~ /tests?(\/|\.rs)/)
+                && line !~ /cost:/ && !costed && file ~ /\.rs$/ && file !~ /tests?(\/|\.rs)/)
                 print file ": " line
             costed = 0
         }
