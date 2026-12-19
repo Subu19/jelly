@@ -1006,6 +1006,9 @@ impl Model {
             return;
         }
         (self.showing, self.panel_anchor) = (None, Anchor::TOP | Anchor::RIGHT);
+        // Under the tray's own drop, so it pours out of it.
+        let focused = self.state.monitors.iter().find(|m| m.focused).map(|m| m.name.clone());
+        let side = focused.and_then(|name| self.trays.get(&name)).map_or(12.0, |(_, side)| *side);
         let model = cx.entity();
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
@@ -1015,7 +1018,7 @@ impl Model {
             keys: true,
             room: None,
             anchor: self.panel_anchor,
-            side: 12.0,
+            side,
         };
         let view = {
             let model = model.clone();
