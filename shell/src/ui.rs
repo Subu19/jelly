@@ -1354,6 +1354,21 @@ pub fn dialog_head(title: impl Into<SharedString>, explain: impl Into<SharedStri
         })
 }
 
+/// Use for: a dialog's surface, as tall as what it holds: once drawn, the
+/// window grows or shrinks to `content`, which must not fill it.
+pub fn fit_height(content: impl IntoElement) -> Div {
+    div().size_full().child(content).on_children_prepainted(|children, window, cx| {
+        let Some(wanted) = children.first().map(|child| child.size.height.ceil()) else {
+            return;
+        };
+        let now = window.viewport_size();
+        if (wanted - now.height).abs() >= px(1.0) {
+            let to = gpui::Size::new(now.width, wanted);
+            window.defer(cx, move |window, _| window.resize(to));
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

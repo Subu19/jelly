@@ -42,6 +42,7 @@ const OTHERS: [&str; 4] = [
 ];
 /// Longer passwords are cut: the buffer never grows, so never leaves a copy.
 const ROOM: usize = 512;
+/// It opens this size, then fits what it says.
 pub const SIZE: (f32, f32) = (440.0, 252.0);
 
 /// A password, wiped from memory when dropped.
@@ -445,16 +446,11 @@ impl Render for AskView {
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
         let go = ui::primary_button("go", "Continue")
             .on_click(cx.listener(|view, _, window, cx| view.send(window, cx)));
-        div()
-            .font_family(crate::theme::font())
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .size_full()
+        let content = div()
             .flex()
             .flex_col()
             .gap(px(S4))
             .p(px(S6))
-            .text_color(ink())
             .child(ui::dialog_head(self.heading.clone(), self.message.clone()))
             .child(
                 div()
@@ -464,7 +460,13 @@ impl Render for AskView {
                     .child(ui::typing_field("password", None, dots, ask))
                     .children(note),
             )
-            .child(div().flex().justify_end().gap(px(S3)).child(cancel).child(go))
+            .child(div().flex().justify_end().gap(px(S3)).child(cancel).child(go));
+        // As tall as the message needs: polkit's and the keyring's run long.
+        ui::fit_height(content)
+            .font_family(crate::theme::font())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .text_color(ink())
     }
 }
 

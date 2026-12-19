@@ -433,15 +433,9 @@ pub enum Asked {
     Account { reason: Option<String>, name: String, picture: Option<PathBuf> },
 }
 
-/// Tall enough for what it says.
-pub fn consent_size(asked: &Asked) -> (f32, f32) {
-    let tall = match asked {
-        Asked::Access { body, .. } if !body.is_empty() => 240.0,
-        Asked::Account { reason: Some(_), .. } => 300.0,
-        Asked::Account { .. } => 260.0,
-        _ => 200.0,
-    };
-    (460.0, tall)
+/// The size it opens at; then it fits what it says.
+pub fn consent_size(_: &Asked) -> (f32, f32) {
+    (460.0, 200.0)
 }
 
 /// Allow or Deny, Enter or Esc. Closing it any other way denies.
@@ -543,7 +537,17 @@ impl Render for ConsentView {
             .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
         let allow = ui::primary_button("allow", self.grant.clone())
             .on_click(cx.listener(|view, _, window, _| view.finish(true, window)));
-        div()
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(S4))
+            .p(px(S6))
+            .child(ui::dialog_head(self.title.clone(), self.said.clone()))
+            .children(who)
+            .children(body)
+            .child(div().pt(px(S2)).child(buttons(deny, Some(allow))));
+        // As tall as what the app says.
+        ui::fit_height(content)
             .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, _| {
@@ -553,22 +557,7 @@ impl Render for ConsentView {
                     _ => {}
                 }
             }))
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .p(px(S6))
             .text_color(ink())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S4))
-                    .child(ui::dialog_head(self.title.clone(), self.said.clone()))
-                    .children(who)
-                    .children(body),
-            )
-            .child(buttons(deny, Some(allow)))
     }
 }
 

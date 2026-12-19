@@ -1577,23 +1577,36 @@ fn main() {
     if testing && let Ok(fake) = std::env::var("JELLY_TEST_ISLAND") {
         fake_island(&fake, tell.clone());
     }
-    // The password dialog to look at, after this many seconds: asked once
-    // and told the password was wrong, as a test's picture wants it.
+    // The dialogs to look at, from this many seconds on, six apart: the
+    // password (told it was wrong), the screen chooser, and a question.
+    // Nothing answers them; a test's pictures want them.
     if testing && let Some(wait) = std::env::var("JELLY_TEST_ASK").ok().and_then(|s| s.parse().ok()) {
         let tell = tell.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(wait));
+            let sleep = |s| std::thread::sleep(std::time::Duration::from_secs(s));
+            sleep(wait);
             let (answers, _heard) = std::sync::mpsc::channel();
             let (message, heading) = (
-                "An app is trying to change the system's settings.".to_string(),
-                "Authentication is needed".to_string(),
+                "An application is attempting to perform an action that requires privileges. \
+                 Authentication is required to perform this action."
+                    .to_string(),
+                "Authentication is needed to change the system's settings".to_string(),
             );
             let ask = |asking| tell.unbounded_send(News::Ask("test".into(), asking));
             let _ = ask(polkit::Asking::Open { message, heading, answers });
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            sleep(1);
             let _ = ask(polkit::Asking::Note("That password was not right. Try again.".into()));
-            // Held, or the dialog would close as unanswerable.
-            std::thread::sleep(std::time::Duration::from_secs(600));
+            sleep(5);
+            let (answer, _shared) = futures::channel::oneshot::channel();
+            let (app, monitors, windows) = ("org.example.Meet".into(), true, true);
+            let choosing = share::Choosing { app, monitors, windows, answer };
+            let _ = tell.unbounded_send(News::Choose(choosing));
+            sleep(6);
+            let (answer, _allowed) = futures::channel::oneshot::channel();
+            let (app, asked) = ("org.example.Deskflow".into(), share::Asked::Capture);
+            let _ = tell.unbounded_send(News::Consent(share::Consenting { app, asked, answer }));
+            // Held, or the dialogs would close as unanswerable.
+            sleep(600);
         });
     }
     let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();

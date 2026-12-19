@@ -386,6 +386,9 @@ impl Render for PanelView {
         let typed = !self.typed.trim().is_empty();
         let nothing = shown.is_empty().then(|| {
             let words = match self.panel {
+                Panel::Launcher if self.typed.starts_with(':') => {
+                    "No emoji by that name. Try another word, like smile or heart"
+                }
                 Panel::Launcher if typed => "Type a command after > to run it",
                 Panel::Launcher => ask,
                 Panel::Clipboard if typed => "Nothing you copied has these words",

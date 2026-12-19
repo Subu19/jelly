@@ -3877,11 +3877,10 @@ fn pictures_of_the_panels() {
             std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
         };
         let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
-        // On an empty workspace the launcher grows out of the master, once
-        // the shell is up.
+        // Before any window, once the shell is up.
         std::thread::sleep(Duration::from_secs(3));
         s.act("launcher");
-        shoot(&mut s, "launcher-centre");
+        shoot(&mut s, "launcher-first");
         s.press("escape");
         s.act("files");
         while !has(&mut s, "jelly-files") {
@@ -3890,6 +3889,28 @@ fn pictures_of_the_panels() {
         }
         std::thread::sleep(Duration::from_secs(10).saturating_sub(started.elapsed()));
         shoot(&mut s, "password");
+        s.press("escape");
+        // The screen chooser, then a question: six seconds apart.
+        std::thread::sleep(Duration::from_secs(15).saturating_sub(started.elapsed()));
+        shoot(&mut s, "share");
+        s.press("right");
+        shoot(&mut s, "share-chosen");
+        s.press("escape");
+        std::thread::sleep(Duration::from_secs(21).saturating_sub(started.elapsed()));
+        shoot(&mut s, "capture");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(400));
+        // Something copied, for the clipboard to show.
+        let mut notes = App::open(&mut s, "notes");
+        s.press("h");
+        idle(&mut [&mut notes], Duration::from_millis(50));
+        notes.copy("Lunch at noon? The usual place.\nBring the slides from Tuesday.");
+        idle(&mut [&mut notes], Duration::from_secs(1));
+        notes.copy("https://example.org/jelly");
+        idle(&mut [&mut notes], Duration::from_secs(1));
+        s.act("clipboard");
+        idle(&mut [&mut notes], Duration::from_millis(300));
+        shoot(&mut s, "clipboard-copies");
         s.press("escape");
         std::thread::sleep(Duration::from_millis(400));
         s.act("launcher");
@@ -3961,6 +3982,7 @@ fn pictures_of_the_panels() {
         let args: Vec<_> = args.into_iter().chain(["1", "reason", "s", reason]).collect();
         ask("account", "Account", &args, "escape");
         assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(notes);
         drop(s);
         if let Some(mut bus) = bus {
             let _ = bus.kill();
