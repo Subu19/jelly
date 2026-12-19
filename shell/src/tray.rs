@@ -406,7 +406,8 @@ pub fn menu(item: &Item, parent: i32) -> Option<Vec<Entry>> {
     let _ = bus.call_method(name, path, Some(MENU), "AboutToShow", &parent);
     let none: &[&str] = &[];
     let reply = bus.call_method(name, path, Some(MENU), "GetLayout", &(parent, -1, none)).ok()?;
-    let body: Structure = reply.body().deserialize().ok()?;
+    let body = reply.body();
+    let body: Structure = body.deserialize().ok()?;
     Some(layout(body.fields().get(1)?)?.children)
 }
 
@@ -440,12 +441,12 @@ mod tests {
 
     fn node(
         id: i32,
-        props: Vec<(&str, Value<'static>)>,
+        props: Vec<(&'static str, Value<'static>)>,
         children: Vec<Value<'static>>,
     ) -> Value<'static> {
-        let props: HashMap<&str, Value> = props.into_iter().collect();
+        let props: HashMap<&'static str, Value<'static>> = props.into_iter().collect();
         // Children come wrapped in variants, as on the bus.
-        let children: Vec<Value> =
+        let children: Vec<Value<'static>> =
             children.into_iter().map(|child| Value::Value(Box::new(child))).collect();
         Value::from(Structure::from((id, props, children)))
     }
