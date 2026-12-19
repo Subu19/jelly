@@ -12,8 +12,13 @@
 # install.sh writes where the repository is.
 set -eu
 repo=@REPO@
-cd "$repo"
 dir=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
+# Said out loud: a silent exit left Settings showing the last result.
+cd "$repo" 2>/dev/null || {
+    mkdir -p "$dir" && echo "failed it does not know where Jelly's folder is: run install.sh once" >"$dir/update"
+    echo "Jelly did not update: run install.sh once"
+    exit 1
+}
 log=$dir/update.log
 
 say() {
@@ -67,7 +72,7 @@ CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 \
 step installing
 say "Installing Jelly" "it asks for your password"
 # The updater comes along, so the next update is done by this one.
-sed "s|@REPO@|'$repo'|" dist/jelly-update >target/jelly-update
+sed "s|^repo=@REPO@$|repo='$repo'|" dist/jelly-update >target/jelly-update
 # What is new, read before the copy changes it.
 changed=
 for program in jelly jelly-shell; do
