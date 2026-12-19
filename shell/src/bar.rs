@@ -151,12 +151,14 @@ pub struct StatusView {
     monitor: String,
     scrolled: Rc<Cell<f32>>,
     _seen: Subscription,
+    /// Its window growing or shrinking: the tray chip beside it moves too.
+    resized: Option<Subscription>,
 }
 
 impl StatusView {
     pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        StatusView { model, monitor, scrolled: Rc::default(), _seen: seen }
+        StatusView { model, monitor, scrolled: Rc::default(), _seen: seen, resized: None }
     }
 }
 
@@ -190,7 +192,15 @@ fn level(battery: Battery) -> SharedString {
 }
 
 impl Render for StatusView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.resized.is_none() {
+            // It is as wide as its icons, known only once they are laid out,
+            // as when the update ring comes: the tray chip is placed after.
+            let model = self.model.clone();
+            self.resized = Some(cx.observe_window_bounds(window, move |_, _, cx| {
+                model.update(cx, |model, cx| model.keep_trays(cx));
+            }));
+        }
         let model = self.model.read(cx);
         let accent = color(model.state.accent);
         let act = |action: Action| {
