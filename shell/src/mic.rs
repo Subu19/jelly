@@ -301,17 +301,30 @@ fn runtime(name: &str) -> PathBuf {
     PathBuf::from(dir).join(name)
 }
 
-/// Ends a filter left by a shell before this one.
+/// Ends every filter left by a shell before this one, however stuck: two
+/// smart filters of one name confuse WirePlumber, and a filter waiting on
+/// a hung PipeWire does not answer a polite stop.
 fn end_leftover() {
-    let pid_file = runtime("jelly-mic.pid");
-    let Ok(pid) = std::fs::read_to_string(&pid_file) else { return };
-    let pid = pid.trim();
-    let ours = std::fs::read(format!("/proc/{pid}/cmdline"))
-        .is_ok_and(|line| String::from_utf8_lossy(&line).contains("jelly-mic.conf"));
-    if ours {
-        let _ = Command::new("kill").arg(pid).status();
+    let conf = runtime("jelly-mic.conf");
+    let conf = conf.to_string_lossy();
+    let Ok(all) = std::fs::read_dir("/proc") else { return };
+    for entry in all.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
+            continue;
+        };
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        if leftover(&line, &conf) {
+            // SAFETY: a plain signal to a process of ours, found just now.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
     }
-    let _ = std::fs::remove_file(pid_file);
+}
+
+/// Whether a `/proc/<pid>/cmdline` is a studio mic filter.
+fn leftover(cmdline: &[u8], conf: &str) -> bool {
+    let mut words = cmdline.split(|b| *b == 0).map(String::from_utf8_lossy);
+    words.next().is_some_and(|program| program.ends_with("pipewire"))
+        && words.any(|word| word == conf)
 }
 
 /// PipeWire's ids of the filter's nodes, from `pw-dump`.
@@ -328,7 +341,7 @@ pub fn node_ids(dump: &str) -> Vec<u32> {
 fn find_nodes(wait: Duration) -> Vec<u32> {
     let until = Instant::now() + wait;
     loop {
-        let dump = Command::new("pw-dump").output().ok();
+        let dump = Command::new("timeout").args(["-k", "1", "4", "pw-dump"]).output().ok();
         let text = dump.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
         let ids = node_ids(&text.unwrap_or_default());
         if ids.len() == 2 || Instant::now() >= until {
@@ -350,7 +363,6 @@ fn start(tier: Tier, echo: bool) -> Option<Child> {
         .spawn()
         .inspect_err(|e| log::warn!("could not start the studio mic: {e}"))
         .ok()?;
-    let _ = std::fs::write(runtime("jelly-mic.pid"), child.id().to_string());
     Some(child)
 }
 
@@ -452,6 +464,16 @@ pub fn test_command(mic: &str, filtered: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_studio_mic_filter_is_a_leftover() {
+        let conf = "/run/user/1000/jelly-mic.conf";
+        assert!(leftover(b"pipewire\0-c\0/run/user/1000/jelly-mic.conf\0", conf));
+        assert!(leftover(b"/usr/bin/pipewire\0-c\0/run/user/1000/jelly-mic.conf\0", conf));
+        assert!(!leftover(b"/usr/bin/pipewire\0", conf), "the sound server itself");
+        assert!(!leftover(b"vim\0/run/user/1000/jelly-mic.conf\0", conf));
+        assert!(!leftover(b"", conf));
+    }
 
     #[test]
     fn each_tier_sets_the_same_graph_differently() {

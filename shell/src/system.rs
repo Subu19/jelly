@@ -452,7 +452,9 @@ pub fn profiles(list: &str) -> Vec<(String, bool)> {
 }
 
 fn output(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).output().ok()?;
+    // A hung sound server must not leave the panel loading for ever, nor
+    // pile up waiting helpers: each gets a few seconds.
+    let out = Command::new("timeout").args(["-k", "1", "4", program]).args(args).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -463,7 +465,12 @@ pub fn refresh(tell: Teller) {
 
 fn read(tell: Teller, trouble: Option<String>) {
     {
-        let status = output("wpctl", &["status"]).unwrap_or_default();
+        let status = output("wpctl", &["status"]);
+        let trouble = match status {
+            None => trouble.or(Some("The sound service is not answering".into())),
+            Some(_) => trouble,
+        };
+        let status = status.unwrap_or_default();
         let mut system = System {
             loaded: true,
             sinks: sinks(&status),
