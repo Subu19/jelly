@@ -11,7 +11,6 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fs::File,
     io::{Cursor, Write},
     net::Shutdown,
     os::{
@@ -473,7 +472,7 @@ impl Cast {
         let (size, _) = jelly.cast_size(&target).ok_or("nothing to share")?;
         let fps = jelly.cast_fps(&target);
         let info = jelly.cast_info(&target).ok_or("nothing to share")?;
-        let gbm = jelly.gpu().map(|gpu| GbmAllocator::new(gpu, GbmBufferFlags::RENDERING));
+        let gbm = jelly.gbm.clone().map(|gpu| GbmAllocator::new(gpu, GbmBufferFlags::RENDERING));
         let shared = Rc::new(RefCell::new(Shared {
             asker: Some(link.try_clone()?),
             info,
