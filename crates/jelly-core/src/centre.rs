@@ -85,6 +85,8 @@ pub struct Centre {
     /// A panel swelled out of it and holds its glass: only its drops show,
     /// fading into the panel.
     held: bool,
+    /// The drop that flew up to be a notice: it is not drawn here meanwhile.
+    lent: Option<usize>,
     handed: Option<GlassShape>,
     /// What the shell last said plays: bass to treble, 0 to 1.
     beat: [f32; 4],
@@ -121,6 +123,7 @@ impl Centre {
             life: 1.0,
             shown: false,
             held: false,
+            lent: None,
             handed: None,
             beat: [0.0; 4],
             level: [Spring::default(); 4],
@@ -148,7 +151,7 @@ impl Centre {
             Some(place) if !self.shown => {
                 self.master = Blob::new(home, home.h / 2.0, jelly);
                 self.master.retarget(place, place.w / 2.0);
-                (self.shown, self.out) = (true, 0.0);
+                (self.shown, self.out, self.lent) = (true, 0.0, None);
                 self.poke();
             }
             Some(place) if self.place != Some(place) => self.master.retarget(place, place.w / 2.0),
@@ -161,6 +164,16 @@ impl Centre {
             _ => {}
         }
         self.place = place;
+    }
+
+    /// It leaves home as the pill's own glass, motion and all: a fresh blob
+    /// narrower than a wide pill would show the pill's ends behind it as two
+    /// masters. True if it took it.
+    pub fn leave_with(&mut self, glass: Blob) -> bool {
+        let Some(place) = self.place.filter(|_| self.shown && !self.held) else { return false };
+        self.master = glass;
+        self.master.retarget(place, place.w / 2.0);
+        true
     }
 
     /// Something happened: it wakes up. True if it was asleep, so it needs
@@ -335,6 +348,36 @@ impl Centre {
     /// The master, the lobes the music pushes out of it, and its drops; only
     /// the drops while a panel holds it. Never more than eight.
     pub fn shapes(&self) -> Vec<GlassShape> {
+        let mut shapes = self.every_shape();
+        if let Some(at) = self.lent.filter(|_| shapes.len() >= DROPS) {
+            shapes.remove(shapes.len() - DROPS + at);
+        }
+        shapes
+    }
+
+    /// Lends the drop nearest the top, to fly up and be a notice while the
+    /// master stays: where it is now. None if one is out already.
+    pub fn lend(&mut self) -> Option<GlassShape> {
+        let all = self.every_shape();
+        let drops = all.get(all.len().checked_sub(DROPS)?..).filter(|_| self.lent.is_none())?;
+        let at = (0..DROPS).min_by(|a, b| drops[*a].center[1].total_cmp(&drops[*b].center[1]))?;
+        self.lent = Some(at);
+        Some(drops[at])
+    }
+
+    /// Where the lent drop would be now: what comes back flies to it.
+    pub fn lent(&self) -> Option<GlassShape> {
+        let all = self.every_shape();
+        let drops = all.get(all.len().checked_sub(DROPS)?..)?;
+        self.lent.map(|at| drops[at])
+    }
+
+    /// The lent drop is back among the others.
+    pub fn returned(&mut self) {
+        self.lent = None;
+    }
+
+    fn every_shape(&self) -> Vec<GlassShape> {
         if !self.shown || self.held && self.out == 0.0 {
             return Vec::new();
         }
@@ -482,6 +525,44 @@ mod tests {
         assert!((x - 1280.0).abs() < 3.0 && (y - 720.0).abs() < 3.0, "lands: {x} {y}");
         assert_eq!(centre.text(), 1.0);
         assert_eq!(centre.shapes().len(), 1 + DROPS);
+    }
+
+    /// A pill wider than the master leaves no pill behind: the master is its
+    /// glass, from where it was, not a new blob inside it.
+    #[test]
+    fn it_leaves_as_a_wide_pills_own_glass() {
+        let wide = Rect { x: 1100.0, y: 6.0, w: 360.0, h: 34.0 };
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), wide, 1.0);
+        assert!(centre.leave_with(Blob::new(wide, 17.0, 1.0)));
+        let first = centre.shapes()[0];
+        assert_eq!(first.center, wide.center());
+        assert!((first.half[0] - 180.0).abs() < 0.5, "as wide as the pill: {:?}", first.half);
+        run(&mut centre, 3.0);
+        let [x, y] = centre.shapes()[0].center;
+        assert!((x - 1280.0).abs() < 3.0 && (y - 720.0).abs() < 3.0, "lands: {x} {y}");
+        centre.hold();
+        assert!(!centre.leave_with(Blob::new(wide, 17.0, 1.0)), "not while a panel holds it");
+    }
+
+    /// A notice takes the drop nearest the top; the master and the other
+    /// drops stay, and the drop comes back where it would be by then.
+    #[test]
+    fn it_lends_its_top_drop_to_a_notice_and_takes_it_back() {
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        let all = centre.shapes();
+        let drop = centre.lend().expect("a drop to lend");
+        let top = all[all.len() - DROPS..].iter().map(|d| d.center[1]).fold(f32::MAX, f32::min);
+        assert_eq!(drop.center[1], top, "the one nearest the pill");
+        assert_eq!(centre.shapes().len(), all.len() - 1, "not drawn while it is away");
+        assert!(centre.lend().is_none(), "one at a time");
+        run(&mut centre, 1.0);
+        assert!(centre.lent().is_some_and(|now| now.center != drop.center), "it goes on moving");
+        assert_eq!(centre.text(), 1.0, "the master stays, clock and all");
+        centre.returned();
+        assert_eq!(centre.shapes().len(), all.len());
     }
 
     #[test]
