@@ -3814,3 +3814,155 @@ fn deskflow_controls_the_desktop() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Pictures of the launcher, its sister panels and the dialogs in both
+/// tones, for a person to look at, not a check: with Files open, so each
+/// hangs under the pill it grows out of. Written to `JELLY_PANELS_OUT`, or
+/// `/tmp/jelly-panels`:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_the_panels -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_the_panels() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::env::var_os("JELLY_PANELS_OUT").unwrap_or("/tmp/jelly-panels".into());
+    let out = std::path::PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let wall = std::env::temp_dir().join(format!("jelly-panels-{}.png", std::process::id()));
+    let paint = |x: u32, y: u32| {
+        let (fx, fy) = (x as f32 / 1600.0, y as f32 / 900.0);
+        let base = [60.0 + 160.0 * fx, 90.0 + 120.0 * fy, 200.0 - 120.0 * fx * fy];
+        let stripe = ((x + 2 * y) / 70) % 5;
+        let lift = [0.55, 1.0, 1.35, 0.8, 1.6][stripe as usize];
+        image::Rgb(base.map(|v| (v * lift).clamp(0.0, 255.0) as u8))
+    };
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    for tone in ["dark", "light"] {
+        let conf = std::env::temp_dir().join(format!("jelly-panels-bus-{}", std::process::id()));
+        std::fs::write(&conf, BUS).unwrap();
+        let mut bus = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", conf.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok();
+        let address = bus.as_mut().and_then(|bus| {
+            let mut line = String::new();
+            BufReader::new(bus.stdout.take()?).read_line(&mut line).ok()?;
+            Some(line.trim().to_string())
+        });
+        let address = address.unwrap_or_else(|| "unix:path=/nonexistent".into());
+        let xdg =
+            std::env::temp_dir().join(format!("jelly-panels-xdg-{tone}-{}", std::process::id()));
+        std::fs::create_dir_all(&xdg).unwrap();
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", address.as_str()),
+            ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+            ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+            ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+            // The password dialog comes this many seconds in.
+            ("JELLY_TEST_ASK", "8"),
+        ];
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
+        let started = Instant::now();
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        let shoot = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(900));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
+        let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
+        // On an empty workspace the launcher grows out of the master.
+        s.act("launcher");
+        shoot(&mut s, "launcher-centre");
+        s.press("escape");
+        s.act("files");
+        while !has(&mut s, "jelly-files") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::thread::sleep(Duration::from_secs(9).saturating_sub(started.elapsed()));
+        shoot(&mut s, "password");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(400));
+        s.act("launcher");
+        shoot(&mut s, "launcher");
+        s.press("t");
+        s.press("e");
+        shoot(&mut s, "launcher-typed");
+        // Nothing like it: it offers to run it as a command.
+        for key in ["backspace", "backspace", "x", "q", "z", "j"] {
+            s.press(key);
+        }
+        shoot(&mut s, "launcher-run");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(400));
+        for panel in ["clipboard", "emoji"] {
+            s.act(panel);
+            shoot(&mut s, panel);
+            s.press("escape");
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        s.act("emoji");
+        for key in ["h", "e", "a", "r", "t", "right", "right", "down"] {
+            s.press(key);
+        }
+        shoot(&mut s, "emoji-heart");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(400));
+        let portal = |iface: &str, args: &[&str]| {
+            Command::new("busctl")
+                .arg(format!("--address={address}"))
+                .args(["--timeout=20", "call", "org.freedesktop.impl.portal.desktop.jelly"])
+                .args(["/org/freedesktop/portal/desktop", iface])
+                .args(args)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()
+        };
+        let mut ask = |what: &str, iface: &str, args: &[&str], key: &str| {
+            let asking = portal(&format!("org.freedesktop.impl.portal.{iface}"), args);
+            shoot(&mut s, what);
+            s.press(key);
+            let _ = asking.and_then(|c| c.wait_with_output().ok());
+            std::thread::sleep(Duration::from_millis(400));
+        };
+        let open_with: Vec<&str> =
+            ["ChooseApplication", "ossasa{sv}", "/r/1", "org.example.Mail", ""]
+                .into_iter()
+                .chain(["3", "jelly-files", "Alacritty", "org.example.NotInstalled"])
+                .chain(["1", "filename", "s", "Quarterly report.txt"])
+                .collect();
+        ask("open-with", "AppChooser", &open_with, "escape");
+        let none = ["ChooseApplication", "ossasa{sv}", "/r/1", "org.example.Mail", "", "0", "0"];
+        ask("open-with-none", "AppChooser", &none, "escape");
+        let camera = [
+            "AccessDialog",
+            "osssssa{sv}",
+            "/r/1",
+            "org.example.Cheese",
+            "",
+            "Allow Cheese to use the camera?",
+            "Cheese wants to access the camera",
+            "Camera access can be changed at any time from the privacy settings.",
+            "0",
+        ];
+        ask("access", "Access", &camera, "escape");
+        let reason = "Allows your name to be included with recipes you share with your friends.";
+        let args = ["GetUserInformation", "ossa{sv}", "/r/1", "org.example.Recipes", ""];
+        let args: Vec<_> = args.into_iter().chain(["1", "reason", "s", reason]).collect();
+        ask("account", "Account", &args, "escape");
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(s);
+        if let Some(mut bus) = bus {
+            let _ = bus.kill();
+            let _ = bus.wait();
+        }
+    }
+}

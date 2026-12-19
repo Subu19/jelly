@@ -1577,6 +1577,25 @@ fn main() {
     if testing && let Ok(fake) = std::env::var("JELLY_TEST_ISLAND") {
         fake_island(&fake, tell.clone());
     }
+    // The password dialog to look at, after this many seconds: asked once
+    // and told the password was wrong, as a test's picture wants it.
+    if testing && let Some(wait) = std::env::var("JELLY_TEST_ASK").ok().and_then(|s| s.parse().ok()) {
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            let (answers, _heard) = std::sync::mpsc::channel();
+            let (message, heading) = (
+                "An app is trying to change the system's settings.".to_string(),
+                "Authentication is needed".to_string(),
+            );
+            let ask = |asking| tell.unbounded_send(News::Ask("test".into(), asking));
+            let _ = ask(polkit::Asking::Open { message, heading, answers });
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let _ = ask(polkit::Asking::Note("That password was not right. Try again.".into()));
+            // Held, or the dialog would close as unanswerable.
+            std::thread::sleep(std::time::Duration::from_secs(600));
+        });
+    }
     let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();
     if !testing {
         keyring::serve(tell.clone());
