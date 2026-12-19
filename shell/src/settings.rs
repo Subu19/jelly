@@ -81,7 +81,7 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
             Setting {
                 path: &["corners"],
                 label: "Corners",
-                kind: number(0.0, 30.0, 2.0, false, " px"),
+                kind: number(0.0, 20.0, 2.0, false, " px"),
                 get: |c| Current::Number(f64::from(c.corners)),
             },
             Setting {
