@@ -919,14 +919,15 @@ impl RenderOnce for Choice {
             }
         };
         let icons = matches!(self.items.first(), Some(Item::Icon(..)));
-        // Equal parts, as wide as the longest words need.
+        // Equal parts, as wide as the longest words need, measured in the
+        // font they are drawn in.
         let part = match icons {
             true => 44.0,
             false => {
                 let longest = self.items.iter().map(|item| match item {
-                    Item::Words(words) | Item::Icon(_, words) => words.chars().count(),
+                    Item::Words(words) | Item::Icon(_, words) => words_width(words, window),
                 });
-                longest.max().unwrap_or(0) as f32 * 7.4 + 32.0
+                longest.fold(0.0, f32::max) + 32.0
             }
         };
         // Parts share what room there is: as wide as their words need when
@@ -1005,6 +1006,9 @@ impl RenderOnce for Choice {
                 .id(self.id)
                 .relative()
                 .flex()
+                // Its own width, so nothing beside it squeezes it; narrower
+                // (the words cut short) only where the row has less room.
+                .w(px(n as f32 * part + 2.0 * (pad - inset)))
                 .min_w_0()
                 .max_w_full()
                 .py(px(pad))
@@ -1018,6 +1022,21 @@ impl RenderOnce for Choice {
 }
 
 const ICON_LARGE_TAB: f32 = 20.0;
+
+/// How wide a choice's words are drawn: medium weight, label size.
+fn words_width(words: &SharedString, window: &mut Window) -> f32 {
+    let font = gpui::Font { weight: FontWeight::MEDIUM, ..gpui::font(theme::font()) };
+    let run = gpui::TextRun {
+        len: words.len(),
+        font,
+        color: ink(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(words.clone(), tx(LABEL), &[run], None);
+    f32::from(line.width)
+}
 
 /// Use for: an action beside others: Cancel, Forget, Add. A glass capsule.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
