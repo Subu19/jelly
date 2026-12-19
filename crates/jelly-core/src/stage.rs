@@ -724,7 +724,7 @@ impl Stage {
     /// its glass goes on as the island's.
     pub fn drawn(&self, window: WindowId) -> Option<(Rect, f32)> {
         let actor = self.actors.iter().find(|a| a.window == window && !a.closing)?;
-        (actor.alpha.get() > 0.0).then(|| (actor.rect.rect(), actor.radius.get()))
+        (actor.alpha.get() > 0.0).then(|| (actor.rect.rect(), actor.radius.value))
     }
 
     /// The window is gone and its glass went on as the island's: what was
