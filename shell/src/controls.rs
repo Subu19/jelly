@@ -107,12 +107,29 @@ fn follow(scrolled: f32, (top, bottom): (f32, f32), shown: f32) -> f32 {
 /// The microphone heard while the Sound page shows: `parec`, as the beat
 /// listener, from the input. It is named `jelly`, so the island does not
 /// count it as an app listening. Gone with the page.
-struct Ears(std::process::Child);
+/// One `parec`, started, read and ended on a thread of its own: never the
+/// UI thread. `ended`: it stopped, or never started.
+struct Ears {
+    child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Ears {
+    fn alive(&self) -> bool {
+        !self.ended.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 impl Drop for Ears {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+        let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut child) = child {
+            std::thread::spawn(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+            });
+        }
     }
 }
 
@@ -231,15 +248,7 @@ impl ControlView {
         let testing = std::env::var_os("JELLY_TEST").is_some();
         let sample =
             (testing && std::env::var_os("JELLY_TEST_WORLD").is_some()).then(pages::sample);
-        // shortcut: the first word of the full name; a name with its family
-        // name first is greeted by that.
-        // SAFETY: getuid only reads the process's user.
-        let user = crate::polkit::user_of(unsafe { libc::getuid() });
-        let name = match user {
-            Some((_, full)) if !full.is_empty() => full.split(' ').next().unwrap_or("").into(),
-            Some((login, _)) => pages::capital(&login),
-            None => String::new(),
-        };
+        let name = String::new();
         let mut view = ControlView {
             model,
             panel,
@@ -283,6 +292,17 @@ impl ControlView {
         };
         view.load();
         if own {
+            // Who is greeted, and what the computer is: user lookups can go
+            // over the network and /proc/cpuinfo is long, so not here.
+            cx.spawn(async move |view, cx| {
+                let found = cx.background_executor().spawn(async { (greeting(), pages::about()) });
+                let (name, about) = found.await;
+                let _ = view.update(cx, |view, cx| {
+                    (view.name, view.about) = (name, about);
+                    cx.notify();
+                });
+            })
+            .detach();
             view.find_walls(cx);
             view.ask(cx);
             cx.spawn(async move |view, cx| {
@@ -485,7 +505,7 @@ impl ControlView {
         });
         // Also again when one stopped: the filter was not there yet, or
         // restarted under it.
-        let alive = self.ears.iter_mut().all(|ears| matches!(ears.0.try_wait(), Ok(None)));
+        let alive = self.ears.iter().all(Ears::alive);
         if want == self.listening && alive {
             return;
         }
@@ -494,28 +514,49 @@ impl ControlView {
         self.heard_out.clear();
         self.listening = want.clone();
         let Some((mic, cleaned)) = want else { return };
-        self.ears.extend(self.hear(&mic, false, cx));
+        self.ears.push(self.hear(&mic, false, cx));
         if cleaned {
-            self.ears.extend(self.hear(mic::NODE, true, cx));
+            self.ears.push(self.hear(mic::NODE, true, cx));
         }
     }
 
     /// `parec` from one source, its levels into `heard`, or `heard_out`
     /// when it is what others hear.
-    fn hear(&self, device: &str, cleaned: bool, cx: &mut Context<Self>) -> Option<Ears> {
-        let child = std::process::Command::new("parec")
-            .arg(format!("--device={device}"))
-            .args(["--format=s16le", "--rate=11025"])
-            .args(["--channels=1", "--latency-msec=60", "--raw", "--client-name=jelly"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let mut child =
-            child.inspect_err(|e| log::warn!("cannot hear the microphone: {e}")).ok()?;
-        let mut out = child.stdout.take()?;
+    fn hear(&self, device: &str, cleaned: bool, cx: &mut Context<Self>) -> Ears {
+        let ears = Ears { child: Default::default(), ended: Default::default() };
+        let (keep, ended) = (ears.child.clone(), ears.ended.clone());
+        let device = device.to_string();
         let (tell, mut levels) = futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             use std::io::Read;
+            let spawned = std::process::Command::new("parec")
+                .arg(format!("--device={device}"))
+                .args(["--format=s16le", "--rate=11025"])
+                .args(["--channels=1", "--latency-msec=60", "--raw", "--client-name=jelly"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            let mut child = match spawned {
+                Ok(child) => child,
+                Err(error) => {
+                    log::warn!("cannot hear the microphone: {error}");
+                    return ended.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            };
+            let out = child.stdout.take();
+            {
+                let mut kept = keep.lock().unwrap_or_else(|e| e.into_inner());
+                // Let go of before it started: it ends at once.
+                if ended.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                *kept = Some(child);
+            }
+            let Some(mut out) = out else {
+                return ended.store(true, std::sync::atomic::Ordering::Relaxed);
+            };
             // About fifteen times a second.
             let mut bytes = vec![0u8; 1470];
             while out.read_exact(&mut bytes).is_ok() {
@@ -527,6 +568,8 @@ impl ControlView {
                     return;
                 }
             }
+            // The stream ended: the filter went, or the server restarted.
+            ended.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         cx.spawn(async move |view, cx| {
             use futures::StreamExt;
@@ -545,7 +588,7 @@ impl ControlView {
             }
         })
         .detach();
-        Some(Ears(child))
+        ears
     }
 
     /// `look_for_radios` once the model is free: `show` and `turn_to` run
@@ -578,7 +621,6 @@ impl ControlView {
         if self.panel == Panel::Settings && self.doc.is_none() {
             self.path = settings::config_path();
             self.doc = Some(read(self.path.as_deref()));
-            self.about = pages::about();
         }
     }
 
@@ -2879,6 +2921,17 @@ fn typed_field(typed: &str, hint: &str) -> gpui::Div {
                 .text_size(tx(BODY)),
         )
         .child(ui::ring(18.0))
+}
+
+/// Whom Settings greets: the first word of the full name, else the login.
+// shortcut: a name with its family name first is greeted by that.
+fn greeting() -> String {
+    // SAFETY: getuid only reads the process's user.
+    match crate::polkit::user_of(unsafe { libc::getuid() }) {
+        Some((_, full)) if !full.is_empty() => full.split(' ').next().unwrap_or("").into(),
+        Some((login, _)) => pages::capital(&login),
+        None => String::new(),
+    }
 }
 
 /// The config as it is on disk. Only a file that is not there counts as

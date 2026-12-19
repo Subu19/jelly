@@ -25,6 +25,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 emojis = "0.8"
 env_logger = "0.11"
 futures = "0.3"
+# Already under zbus: a deadline for a D-Bus wait without a thread.
+async-io = "2"
 gio = "0.22"
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland"] }
 gpui_platform = { version = "=0.3.0", features = ["wayland"] }

@@ -12,15 +12,27 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, SharedString,
     Subscription, Window, canvas, div, fill, img, point, prelude::*, px, rgb, size,
 };
-use jelly_core::{geom::Rect, ipc::Request};
+use jelly_core::{geom::Rect, ipc::Request, spring::Tuning};
 
 use crate::{
     link::Requests,
-    theme::{CAPTION, ICON, S2, icon, icons, ink, lit, pressed, rule, sp, tx},
+    theme::{CAPTION, ICON, S2, icon, icons, ink, lit, pressed, rule, tx},
 };
 
 /// The glass toolbar, centred near the bottom of the screen.
-pub const TOOLS_SIZE: (f32, f32) = (600.0, 52.0);
+/// The toolbar's parts, and from them its size: 8 px round the end buttons
+/// at both ends, as above and below them.
+const TOOL: f32 = 36.0;
+const DOT: f32 = 26.0;
+const BETWEEN: f32 = 2.0;
+const EDGE: f32 = S2;
+/// A rule between groups, with its room on both sides.
+const RULE: f32 = 1.0 + 2.0 * S2;
+pub const TOOLS_SIZE: (f32, f32) = (
+    // 7 tools, 5 colours, undo and redo, save and close; 3 rules; 19 in a row.
+    11.0 * TOOL + 5.0 * DOT + 3.0 * RULE + 18.0 * BETWEEN + 2.0 * EDGE,
+    TOOL + 2.0 * EDGE,
+);
 pub const TOOLS_BELOW: f32 = 28.0;
 /// The ink colours to draw with.
 const COLORS: [u32; 5] = [0xff5d6c, 0xffc94d, 0x5be3a8, 0x5ab0ff, 0xf4f6f5];
@@ -220,7 +232,6 @@ pub struct Shot {
     /// The monitor it is open on, which may have lost the focus since.
     monitor: String,
     pub phase: Phase,
-    opened: Instant,
     /// When the part was let go: its handles pop out.
     chosen: Instant,
     requests: Requests,
@@ -245,10 +256,6 @@ pub fn load(path: &Path) -> Option<Frozen> {
         return None;
     }
     Some(Frozen { file, pixels, size: (info.width, info.height) })
-}
-
-fn ease(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
 /// Overshoots a little before it settles, like the glass.
@@ -279,7 +286,6 @@ impl Shot {
             typing: None,
             monitor,
             phase: Phase::Open,
-            opened: now,
             chosen: now,
             requests,
         }
@@ -599,20 +605,22 @@ impl Render for ShotView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shot = self.shot.read(cx);
         let [w, h] = shot.screen;
-        let opening = share(shot.opened, OPENS);
-        let (shown, flash) = match shot.phase {
-            Phase::Closing { since, taken } => {
-                let t = ease(share(since, CLOSES));
-                (1.0 - t, if taken { (1.0 - t) * 0.55 } else { 0.0 })
-            }
-            Phase::Gone => (0.0, 0.0),
-            _ => (ease(opening), 0.0),
+        // Fades in and out on a spring: at the user's motion speed, and at
+        // once with reduced motion.
+        let target = match shot.phase {
+            Phase::Closing { .. } | Phase::Gone => 0.0,
+            _ => 1.0,
         };
+        let shown =
+            crate::ui::follow_from("shot-shown", 0.0, target, Tuning::SNAP, window, cx).value;
+        let shown = shown.clamp(0.0, 1.0);
+        let flash = match shot.phase {
+            Phase::Closing { taken: true, .. } => shown * 0.55,
+            _ => 0.0,
+        };
+        let shot = self.shot.read(cx);
         let chrome = shot.phase == Phase::Open;
-        let animating = opening < 1.0
-            || matches!(shot.phase, Phase::Closing { .. })
-            || share(shot.chosen, OPENS) < 1.0;
-        if animating {
+        if share(shot.chosen, OPENS) < 1.0 && !jelly_core::spring::reduced() {
             window.request_animation_frame();
         }
         let shade = gpui::black().opacity(DIM * shown);
@@ -720,7 +728,8 @@ impl Render for ShotView {
                 block(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0).border_1().border_color(edge),
             );
             // The handles pop out of the corners once it is let go.
-            let grown = if shot.drag.is_some() { 1.0 } else { pop(share(shot.chosen, OPENS)) };
+            let still = shot.drag.is_some() || jelly_core::spring::reduced();
+            let grown = if still { 1.0 } else { pop(share(shot.chosen, OPENS)) };
             let d = 11.0 * grown.max(0.0);
             for [cx_, cy] in
                 [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]]
@@ -797,7 +806,7 @@ impl ToolsView {
         let shot = self.shot.clone();
         div()
             .id(id)
-            .size(px(36.0))
+            .size(px(TOOL))
             .flex_none()
             .flex()
             .items_center()
@@ -823,10 +832,11 @@ impl Render for ToolsView {
             let shot = self.shot.read(cx);
             (shot.tool, shot.color)
         };
-        let gap = || div().w(px(1.0)).h(px(22.0)).mx(sp(S2)).bg(rule());
-        let mut row =
-            // The end buttons 8 px from the capsule all round, as from its top.
-            div().size_full().font_family(crate::theme::font()).flex().items_center().justify_center().gap(px(2.0)).px(sp(S2));
+        let gap = || div().w(px(1.0)).h(px(22.0)).mx(px((RULE - 1.0) / 2.0)).bg(rule());
+        // The end buttons EDGE from the capsule all round, as from its top:
+        // fixed sizes, as the window's own is worked out from them.
+        let row = div().size_full().font_family(crate::theme::font()).flex().items_center();
+        let mut row = row.justify_center().gap(px(BETWEEN)).px(px(EDGE));
         for (id, (each, data, _)) in ["v", "p", "a", "r", "m", "t", "x"].into_iter().zip(TOOLS) {
             let button = self.button(id, tool == each, move |shot, _| shot.tool = each);
             row = row.child(button.child(icon(data, ICON, ink())));
@@ -835,7 +845,7 @@ impl Render for ToolsView {
         for (id, each) in ["c0", "c1", "c2", "c3", "c4"].into_iter().zip(COLORS) {
             let each: Hsla = rgb(each).into();
             let chosen = color == each;
-            let dot = self.button(id, false, move |shot, _| shot.color = each).size(px(26.0));
+            let dot = self.button(id, false, move |shot, _| shot.color = each).size(px(DOT));
             let grown = if chosen { 18.0 } else { 13.0 };
             let mut spot = div().size(px(grown)).rounded_full().bg(each);
             if chosen {

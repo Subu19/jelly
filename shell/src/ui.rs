@@ -475,7 +475,20 @@ fn follow(
     window: &mut Window,
     cx: &mut App,
 ) -> Spring {
-    let state = window.use_keyed_state(id, cx, |_, _| (Spring::new(target), Instant::now()));
+    follow_from(id, target, target, tuning, window, cx)
+}
+
+/// [`follow`], starting at `from` the first time: for a view's own motion,
+/// as the screenshot tool fading in.
+pub(crate) fn follow_from(
+    id: impl Into<ElementId>,
+    from: f32,
+    target: f32,
+    tuning: Tuning,
+    window: &mut Window,
+    cx: &mut App,
+) -> Spring {
+    let state = window.use_keyed_state(id, cx, |_, _| (Spring::new(from), Instant::now()));
     let (mut spring, last) = *state.read(cx);
     let now = Instant::now();
     // A long pause between frames is not motion.
