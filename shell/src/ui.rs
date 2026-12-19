@@ -950,7 +950,7 @@ impl RenderOnce for Choice {
             .h(px(height))
             .px(px(inset))
             .child(pill);
-        let mut parts = div().relative().flex_grow().min_w_0().flex().child(pill);
+        let mut parts = div().relative().flex_auto().min_w_0().flex().child(pill);
         for (at_item, item) in self.items.into_iter().enumerate() {
             let here = at_item == chosen;
             // The chosen one's words go from dark on white to ink on glass
@@ -1502,7 +1502,7 @@ impl RenderOnce for ViewSwitch {
             .shadow(vec![
                 BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
             ]);
-        let mut parts = div().relative().flex_grow().min_w_0().flex().child(pill);
+        let mut parts = div().relative().flex().child(pill);
         for (at_item, (glyph, name)) in self.items.into_iter().enumerate() {
             let here = at_item == chosen;
             let change = self.change.clone();
