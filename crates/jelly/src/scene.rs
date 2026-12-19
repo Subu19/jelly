@@ -768,7 +768,7 @@ impl Jelly {
         }
     }
 
-    /// What the keys do right now, for when that is not plain.
+    /// How to work a mode the user is in, where that is not plain.
     fn hint_text(&self) -> Option<String> {
         if self.picking.is_some() {
             return Some(
@@ -778,40 +778,8 @@ impl Jelly {
         if self.resizing {
             return Some("Resizing:   arrows or J K L ;      Enter  done".into());
         }
-        if self.stage.overview() {
-            return Some(
-                "arrows or numbers  workspace      Tab  window      Enter  go there".into(),
-            );
-        }
-        if self.desktop.deck_open() {
-            let more = if self.desktop.deck().len() > 1 { "next card" } else { "put away" };
-            let keys = [
-                (Action::Deck, more),
-                (Action::Float, "make it a tile"),
-                (Action::Dismiss, "put away"),
-            ];
-            return Some(self.keys_line(&keys));
-        }
-        let current = self.desktop.current_output()?;
-        let empty = !self.placements.iter().any(|p| p.output == current);
-        empty.then(|| {
-            self.keys_line(&[
-                (Action::Terminal, "terminal"),
-                (Action::Launcher, "apps"),
-                (Action::Deck, "deck"),
-                (Action::Dismiss, "power"),
-                (Action::Keys, "all keys"),
-            ])
-        })
-    }
-
-    /// The keys for some actions as one line, with a word for each.
-    fn keys_line(&self, actions: &[(Action, &str)]) -> String {
-        let part = |(action, word): &(Action, &str)| {
-            let (keys, _) = self.config.hints(std::slice::from_ref(action)).pop()?;
-            Some(format!("{keys}  {word}"))
-        };
-        actions.iter().filter_map(part).collect::<Vec<_>>().join("      ")
+        // No reminders of shortcuts: only how to work a mode and leave it.
+        None
     }
 
     fn add_cursor(&mut self, p: &mut Painter) {
