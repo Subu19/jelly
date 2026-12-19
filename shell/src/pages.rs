@@ -739,6 +739,12 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 chosen: doc.choice("Look"),
                 to: Pick::Setting("Look"),
             });
+            lines.push(label_line("Tone"));
+            lines.push(Line::Choice {
+                options: ["Dark", "Light"].map(String::from).to_vec(),
+                chosen: doc.choice("Tone"),
+                to: Pick::Setting("Tone"),
+            });
             lines.push(label_line("Accent"));
             lines.push(Line::Swatches {
                 colors: doc.colors("Accent"),

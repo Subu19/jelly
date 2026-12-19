@@ -42,6 +42,7 @@ fn steps(sum: &Cell<f32>, event: &ScrollEvent) -> i32 {
 /// The surface is exactly as wide as what it shows.
 fn fit(content: Div) -> Div {
     div()
+        .font_family(crate::theme::font())
         .size_full()
         .flex()
         .justify_center()
@@ -216,7 +217,7 @@ impl Render for StatusView {
             .on_scroll(scroll(Adjust::Louder, Adjust::Quieter));
         let battery = model.battery.map(|now| {
             let glyph = if now.charging { icons::CHARGE } else { icons::POWER };
-            let tone = if now.charging { accent } else { ink() };
+            let tone = if now.charging { crate::theme::accent_text(accent) } else { ink() };
             button("battery", glyph, Some(level(now)))
                 .text_color(tone)
                 .on_click(act(Action::Power))
@@ -551,6 +552,7 @@ impl Render for TrayView {
             window.defer(cx, move |window, _| window.resize(to));
         }
         div()
+            .font_family(crate::theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .size_full()
@@ -622,6 +624,7 @@ impl Render for CentreView {
         };
         let hint = div().text_size(px(CAPTION)).text_color(quiet()).child("type to search");
         div()
+            .font_family(crate::theme::font())
             .id("centre")
             .size_full()
             .flex()

@@ -288,7 +288,7 @@ impl FilesView {
             return line_view(line, self.accent)
                 .px(px(S1))
                 .rounded(px(nested(ROW_RADIUS, 2.0)))
-                .bg(gpui::black().opacity(0.5))
+                .bg(crate::theme::card_fill())
                 .border_1()
                 .border_color(self.accent)
                 .into_any_element();

@@ -38,11 +38,13 @@ enum Current {
 }
 
 const LOOKS: &[&str] = &["liquid", "solid", "minimal"];
+const TONES: &[&str] = &["dark", "light"];
 const ACCELERATIONS: &[&str] = &["adaptive", "flat"];
 /// What closing the lid does, as `lid` takes it.
 pub const LIDS: &[&str] = &["suspend", "lock", "off", "nothing"];
+/// Jelly's palette, `theme::PALETTE`, amber first.
 const ACCENTS: &[&str] =
-    &["#ffb570", "#ff7a8a", "#c68be8", "#6aa7e8", "#6ad1d1", "#8fcf8a", "#e8c46a", "#dfe6ea"];
+    &["#f2a65a", "#ef6f8a", "#a98bf0", "#5aa9f2", "#52c7b0", "#7cc46a", "#e3bd4e", "#8b96a3"];
 
 const fn number(min: f64, max: f64, by: f64, whole: bool, unit: &'static str) -> Kind {
     Kind::Number { min, max, by, whole, unit, zero: "" }
@@ -62,6 +64,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Look",
                 kind: Kind::Choice(LOOKS),
                 get: |c| Current::Text(format!("{:?}", c.look).to_lowercase()),
+            },
+            Setting {
+                path: &["tone"],
+                label: "Tone",
+                kind: Kind::Choice(TONES),
+                get: |c| Current::Text(format!("{:?}", c.tone).to_lowercase()),
             },
             Setting {
                 path: &["accent"],
@@ -603,7 +611,9 @@ mod tests {
         assert!(!doc.on("Night light"));
         doc.flip("Night light").unwrap();
         assert!(doc.on("Night light"));
-        assert_eq!(doc.colors("Accent")[0], [0xff, 0xb5, 0x70]);
+        assert_eq!(doc.colors("Accent")[0], crate::theme::AMBER);
+        doc.set_choice("Tone", 1).unwrap();
+        assert!(doc.text().contains("tone = \"light\""), "{}", doc.text());
         doc.set_number("Lock after", 0.0).unwrap();
         assert_eq!(doc.shown_by("Lock after"), "never");
         doc.set_level("Touchpad speed", 0.75).unwrap();

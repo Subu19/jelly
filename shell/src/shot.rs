@@ -614,6 +614,7 @@ impl Render for ShotView {
             div().absolute().left(px(x)).top(px(y)).w(px(bw.max(0.0))).h(px(bh.max(0.0)))
         };
         let mut root = div()
+            .font_family(crate::theme::font())
             .id("shot")
             .relative()
             .size_full()
@@ -736,7 +737,7 @@ impl Render for ShotView {
                     .rounded_full()
                     .bg(gpui::black().opacity(0.55 * shown))
                     .text_size(px(CAPTION))
-                    .text_color(ink().opacity(shown))
+                    .text_color(crate::theme::on_dark().opacity(shown))
                     .child(label),
             );
         } else if chrome && shot.drag.is_none() {
@@ -748,7 +749,7 @@ impl Render for ShotView {
                         .rounded_full()
                         .bg(gpui::black().opacity(0.5 * shown))
                         .text_size(px(14.0))
-                        .text_color(ink().opacity(shown))
+                        .text_color(crate::theme::on_dark().opacity(shown))
                         .child("Drag to choose  ·  Enter takes the whole screen  ·  Esc leaves"),
                 ),
             );
@@ -817,7 +818,7 @@ impl Render for ToolsView {
         let gap = || div().w(px(1.0)).h(px(22.0)).mx(px(S2)).bg(rule());
         let mut row =
             // The end buttons 8 px from the capsule all round, as from its top.
-            div().size_full().flex().items_center().justify_center().gap(px(2.0)).px(px(S2));
+            div().size_full().font_family(crate::theme::font()).flex().items_center().justify_center().gap(px(2.0)).px(px(S2));
         for (id, (each, data, _)) in ["v", "p", "a", "r", "m", "t", "x"].into_iter().zip(TOOLS) {
             let button = self.button(id, tool == each, move |shot, _| shot.tool = each);
             row = row.child(button.child(icon(data, ICON, ink())));
