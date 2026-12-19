@@ -785,6 +785,7 @@ impl Jelly {
         // deadly mistake if it were gone.
         let global = screen.global.clone();
         self.dh.disable_global::<Jelly>(global.clone());
+        // cost: one wake, once per monitor that goes.
         let later = Timer::from_duration(Duration::from_secs(10));
         let added = self.handle.insert_source(later, move |_, _, jelly| {
             jelly.dh.remove_global::<Jelly>(global.clone());

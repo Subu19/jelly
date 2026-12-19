@@ -71,6 +71,7 @@ Not in a brief: the rules, the map, how to build, your own guess at the cause. A
 | `dev/check` | format, the sleep rule, then only what the changed paths need: core tests, the changed shell modules' tests, a compile of what depends on them | every change |
 | `dev/check session <name>` | one session test | a compositor change |
 | `dev/check full` | everything, with clippy | the lead, once per landing |
+| `dev/check sweep` | every sleep and timer in the tree without a `// cost:` | before a quality review |
 
 Tests have missed real bugs that the live log showed at once. For anything a user reported, read the session log and `coredumpctl` on the machine before writing a test.
 

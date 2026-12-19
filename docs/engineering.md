@@ -56,7 +56,7 @@ Every background worker follows this:
 ## Rules
 
 **Work**
-- Events before polling: D-Bus signals, inotify, PipeWire and Pulse subscriptions, Wayland events. A loop that sleeps needs a `// cost:` comment on it or the line above: why no event exists, how often, when it stops. `dev/check` fails without it.
+- Events before polling: D-Bus signals, inotify, PipeWire and Pulse subscriptions, Wayland events. A sleep, a timer, a `recv_timeout` or `wait_timeout`, or a calloop `ToDuration` needs a `// cost:` comment on it or in the comment block just above: why no event exists, how often, when it stops. A one-shot deadline says so. `dev/check` fails a change without it; `dev/check sweep` lists any in the whole tree.
 - Nothing redraws when nothing changed. Compare before `cx.notify()`. In the compositor, an element's commit changes only when it would look different (see `pane::glass`).
 - A frame callback or `request_animation_frame` ends when the motion rests. Springs report when they are at rest: use it.
 - Off the hot threads: spawning, D-Bus calls, file reads, picture decoding, anything that can wait on the outside world.

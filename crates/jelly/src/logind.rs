@@ -98,6 +98,7 @@ pub fn start(jelly: &mut Jelly) {
             }
             // ponytail: long enough for the lock to be on screen. Wait for the
             // page flip itself if a window ever flashes up after sleep.
+            // cost: one wake, once per sleep.
             let later = Timer::from_duration(Duration::from_millis(250));
             let added = jelly.handle.insert_source(later, move |_, _, _| {
                 let _ = &held;

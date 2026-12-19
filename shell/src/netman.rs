@@ -343,6 +343,7 @@ fn wait(states: Receiver<(u32, u32, u32)>) -> Result<(), String> {
     let deadline = Instant::now() + JOIN_FOR;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
+        // cost: woken by NetworkManager; the timeout is only the join's deadline.
         match states.recv_timeout(left) {
             Ok((100, ..)) => return Ok(()),
             Ok((120, _, reason)) => return Err(why(reason)),

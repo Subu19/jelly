@@ -233,6 +233,7 @@ pub fn next(
             Ok(_) => {}
             Err(_) => {
                 assert!(Instant::now() < deadline, "nothing came in time");
+                // cost: a test helper, until its deadline.
                 std::thread::sleep(Duration::from_millis(10));
             }
         }

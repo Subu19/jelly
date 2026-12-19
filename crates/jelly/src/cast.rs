@@ -735,6 +735,7 @@ impl Jelly {
             {
                 if cast.wake.is_none() {
                     let id = cast.conn;
+                    // cost: one wake per frame a paced cast skips; none without a consumer.
                     let timer = Timer::from_duration(wait);
                     let woken = self.handle.insert_source(timer, move |_, _, jelly| {
                         // The turn ends and the frame comes.

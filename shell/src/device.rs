@@ -58,6 +58,7 @@ pub fn watch(tell: Teller) {
             // here; wakes at the next minute, or in 10 s, short enough to be
             // right soon after the laptop slept. Parks while nothing is seen.
             let rest = 60 - u64::from(now.second().min(59));
+            // cost: said above: the next minute, at most 10 s.
             std::thread::sleep(Duration::from_secs(rest.min(10)));
             crate::theme::wait_seen();
         }

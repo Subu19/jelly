@@ -595,6 +595,7 @@ impl Jelly {
         self.old_shell = Some((pid, client));
         self.spawn_shell(&program);
         // One that takes long to draw still takes over in the end.
+        // cost: one wake, once per shell start: a deadline.
         let timer = Timer::from_duration(HUNG);
         let added = self.handle.insert_source(timer, move |_, _, jelly| {
             if jelly.old_shell.as_ref().is_some_and(|(old, _)| *old == pid) {
@@ -1056,6 +1057,7 @@ impl Jelly {
         if self.unanswered.is_none() {
             let asked = Instant::now();
             self.unanswered = Some((asked, command));
+            // cost: one wake per unanswered command: a deadline.
             let timer = Timer::from_duration(HUNG);
             let added = self.handle.insert_source(timer, move |_, _, jelly| {
                 jelly.replace_hung_shell(asked);
@@ -1065,6 +1067,7 @@ impl Jelly {
                 warn!("cannot tell if {PROGRAM} hangs: {error}");
             }
         }
+        // cost: one wake, once: a deadline.
         let timer = self.handle.insert_source(Timer::from_duration(PATIENCE), |_, _, jelly| {
             if jelly.opening.take().is_some_and(|opening| !opening.keys.is_empty()) {
                 warn!("the launcher took too long, dropping what was typed");

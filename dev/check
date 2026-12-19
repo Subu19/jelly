@@ -5,6 +5,7 @@
 #   dev/check session <name>  one session test of the compositor
 #   dev/check full            everything, with clippy: once per landing
 #   dev/check selftest        checks the sleep rule itself
+#   dev/check sweep           every sleep and timer in the tree without a cost
 #
 # DRY=1 prints the commands instead of running them. BASE names another
 # branch to compare with. Builds only on Linux.
@@ -22,16 +23,19 @@ in_shell() {
 }
 
 # Law 3: an added sleep or repeating timer says what it costs, on its line
-# or the added line above. Reads a diff made with -U0; prints offenders.
+# or in the comment block just above. Reads a diff made with -U0; prints
+# offenders. `dev/check sweep` reads every line of every file instead.
 unexplained() {
     awk '
-        /^\+\+\+ / { file = substr($0, 7); next }
-        /^@@/ { above = ""; next }
+        /^\+\+\+ / { file = substr($0, 7); costed = 0; next }
+        /^@@/ { costed = 0; next }
         /^\+/ {
-            if ($0 ~ /thread::sleep|Timer::after|Timer::interval|tokio::time::(sleep|interval)/ \
-                && $0 !~ /cost:/ && above !~ /cost:/ && file !~ /tests?(\/|\.rs)/)
-                print file ": " substr($0, 2)
-            above = $0
+            line = substr($0, 2)
+            if (line ~ /^[ \t]*\/\//) { if (line ~ /cost:/) costed = 1; next }
+            if (line ~ /thread::sleep|Timer::(after|interval|from_duration)|TimeoutAction::ToDuration|recv_timeout|wait_timeout|\.timer\(|tokio::time::(sleep|interval)/ \
+                && line !~ /cost:/ && !costed && file ~ /\.rs$/ && file !~ /tests?(\/|\.rs)/)
+                print file ": " line
+            costed = 0
         }
     '
 }
@@ -42,9 +46,26 @@ selftest)
         '+    // cost: no signal for this; every 2 s while the panel is open' \
         '+    std::thread::sleep(TWO);' '+    let x = 1;' \
         '+    std::thread::sleep(BAD);' '+++ b/shell/src/fileops/tests.rs' '@@ -1 +1 @@' \
-        '+    std::thread::sleep(IN_A_TEST);' | unexplained)
-    [ "$out" = "shell/src/a.rs:     std::thread::sleep(BAD);" ] || { echo "selftest failed: $out" >&2; exit 1; }
+        '+    std::thread::sleep(IN_A_TEST);' '+++ b/crates/jelly/src/b.rs' '@@ -1 +1,6 @@' \
+        '+    // cost: one wake a minute,' '+    // while it is locked.' \
+        '+    TimeoutAction::ToDuration(MINUTE)' '+    TimeoutAction::ToDuration(LOOSE)' \
+        '+    let got = take.recv_timeout(SOON);' | unexplained)
+    want="shell/src/a.rs:     std::thread::sleep(BAD);
+crates/jelly/src/b.rs:     TimeoutAction::ToDuration(LOOSE)
+crates/jelly/src/b.rs:     let got = take.recv_timeout(SOON);"
+    [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
     echo "ok"
+    exit 0
+    ;;
+sweep)
+    # Every file as if all of it were new: what the diff check never saw.
+    # Not spikes, benches or test modules: they never run in a session.
+    git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' 'shell/src/*.rs' 'shell/src/**/*.rs' |
+        grep -v '/bin/' | while read -r f; do
+            echo "+++ b/$f"
+            echo "@@"
+            sed -n '/^#\[cfg(test)\]/q; s/^/+/p' "$f"
+        done | unexplained
     exit 0
     ;;
 session)

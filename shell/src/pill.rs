@@ -670,6 +670,7 @@ impl Render for PillView {
                 view.leaving = true;
                 cx.notify();
                 cx.spawn(async move |view, cx| {
+                    // cost: one wake, as the pill closes.
                     cx.background_executor().timer(CLOSE).await;
                     let _ = view.update(cx, |view, cx| {
                         if view.leaving {
