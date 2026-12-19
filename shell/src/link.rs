@@ -69,6 +69,8 @@ pub enum News {
     Inputs(bool),
     /// The compositor began or ended an input capture.
     Captured(Option<jelly_core::ipc::Captured>),
+    /// The apps in the tray, as they are now.
+    Tray(Vec<crate::tray::Item>),
 }
 
 pub type Teller = UnboundedSender<News>;

@@ -325,11 +325,16 @@ fn pixels(value: &Value) -> Option<Icon> {
             rgba.push(if alpha { byte(at + 3)? } else { 255 });
         }
     }
+    rgba_icon(w as u32, h as u32, &rgba)
+}
+
+/// A picture from its pixels, as a PNG.
+pub fn rgba_icon(w: u32, h: u32, rgba: &[u8]) -> Option<Icon> {
     let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, w as u32, h as u32);
+    let mut encoder = png::Encoder::new(&mut png, w, h);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header().and_then(|mut out| out.write_image_data(&rgba)).ok()?;
+    encoder.write_header().and_then(|mut out| out.write_image_data(rgba)).ok()?;
     Some(Icon::Pixels(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png))))
 }
 
