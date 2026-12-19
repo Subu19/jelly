@@ -82,7 +82,14 @@ for new in target/release/jelly target/release/jelly-shell target/jelly-update; 
     cmp -s "$new" "$to" && continue
     install -Dm755 "$new" "$to.new"
     mv -f "$to.new" "$to"
-done'
+done
+# New portals and apps come with an update too, not only programs.
+install -Dm644 dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf
+install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal
+install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop'
+portals_changed=
+cmp -s dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal || portals_changed=1
+cmp -s dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf || portals_changed=1
 if [ -t 0 ]; then ask=sudo; else ask=pkexec; fi
 got=0
 $ask sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 || got=$?
@@ -94,6 +101,8 @@ case $got in
 *) fail "it could not be installed" ;;
 esac
 git rev-parse HEAD >"$dir/installed"
+# The portal service reads its list at start: apps see new portals only then.
+[ -z "$portals_changed" ] || systemctl --user try-restart xdg-desktop-portal.service >>"$log" 2>&1 || true
 
 # Tells every Jelly of this user that runs; fails if none listens.
 tell() {
