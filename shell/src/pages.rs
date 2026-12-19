@@ -938,6 +938,12 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 "Tone · Dark or light glass and words",
                 &["Dark", "Light"],
             ));
+            lines.extend(choose(
+                doc,
+                "Cards",
+                "Cards · Solid reads best; frosted lets the glass through",
+                &["Solid", "Frosted"],
+            ));
             lines.push(label_line("Wallpaper"));
             let now = doc.wallpaper();
             let mut pictures = vec![None];

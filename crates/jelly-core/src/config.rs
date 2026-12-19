@@ -341,10 +341,23 @@ impl Density {
     }
 }
 
-/// The user's own take on the shell's design tokens: type, space, font and
-/// motion. The defaults are Jelly as designed.
+/// What content cards are made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cards {
+    /// Near solid: long text reads best.
+    #[default]
+    Solid,
+    /// See-through, so the window's glass shows through them.
+    Frosted,
+}
+
+/// The user's own take on the shell's design tokens: type, space, font,
+/// motion and cards. The defaults are Jelly as designed. Unknown keys are
+/// left alone: a compositor not yet restarted after an update must not
+/// refuse the whole file for a key the new shell wrote.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Ui {
     pub text: TextSize,
     pub density: Density,
@@ -354,6 +367,7 @@ pub struct Ui {
     pub motion: f32,
     /// Things fade where they would grow, slide or wobble.
     pub reduce_motion: bool,
+    pub cards: Cards,
 }
 
 impl Default for Ui {
@@ -364,6 +378,7 @@ impl Default for Ui {
             font: String::new(),
             motion: 1.0,
             reduce_motion: false,
+            cards: Cards::Solid,
         }
     }
 }
@@ -1222,6 +1237,9 @@ mod tests {
         assert_eq!((config.gap, config.jelly), (64, 0.0));
         assert_eq!(parse("gap = -1\njelly = nan").unwrap().gap, 0);
         assert_eq!(parse("jelly = nan").unwrap().jelly, 1.0);
+        // A key a newer shell wrote under [ui] costs nothing else.
+        let config = parse("[ui]\ncards = \"frosted\"\nfrom_the_future = 1").unwrap();
+        assert_eq!(config.ui.cards, Cards::Frosted);
         let config = parse("[keyboard]\nrepeat_rate = 0\nrepeat_delay = 1").unwrap();
         assert_eq!((config.keyboard.repeat_rate, config.keyboard.repeat_delay), (1, 100));
         let goo =

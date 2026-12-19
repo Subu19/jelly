@@ -50,6 +50,7 @@ pub const LIDS: &[&str] = &["suspend", "lock", "off", "nothing"];
 const GLASS_TINTS: &[&str] = &["neutral", "accent", "warm"];
 const TEXT_SIZES: &[&str] = &["smaller", "default", "larger"];
 const DENSITIES: &[&str] = &["compact", "comfortable"];
+const CARDS: &[&str] = &["solid", "frosted"];
 /// The tables the Customise settings write, taken away whole to reset.
 const CUSTOMISE: &[&str] = &["glass", "ui"];
 
@@ -173,6 +174,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Density",
                 kind: Kind::Choice(DENSITIES),
                 get: |c| Current::Text(format!("{:?}", c.ui.density).to_lowercase()),
+            },
+            Setting {
+                path: &["ui", "cards"],
+                label: "Cards",
+                kind: Kind::Choice(CARDS),
+                get: |c| Current::Text(format!("{:?}", c.ui.cards).to_lowercase()),
             },
             Setting {
                 path: &["ui", "motion"],
@@ -782,17 +789,20 @@ mod tests {
         assert_eq!(doc.choice("Glass tint"), 0);
         assert_eq!(doc.choice("Text size"), 1, "default");
         assert_eq!(doc.choice("Density"), 1, "comfortable");
+        assert_eq!(doc.choice("Cards"), 0, "solid");
         assert!(!doc.on("Reduce motion"));
         assert_eq!(doc.text(), "# mine\ngap = 4\n", "nothing written until changed");
         doc.set_level("Clarity", 1.0).unwrap();
         doc.set_choice("Glass tint", 1).unwrap();
         doc.set_choice("Text size", 2).unwrap();
+        doc.set_choice("Cards", 1).unwrap();
         doc.flip("Reduce motion").unwrap();
         doc.set_font("Cantarell").unwrap();
         let text = doc.text();
         assert!(text.contains("[glass]\nclarity = 2.0\ntint = \"accent\""), "{text}");
         assert!(text.contains("text = \"larger\""), "{text}");
         assert!(text.contains("reduce_motion = true"), "{text}");
+        assert!(text.contains("cards = \"frosted\""), "{text}");
         assert_eq!(doc.font(), "Cantarell");
         let again = Doc::parse(&text).unwrap();
         assert_eq!((again.shown_by("Clarity"), again.choice("Text size")), ("2".into(), 2));
