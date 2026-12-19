@@ -84,6 +84,8 @@ fi
 # Only main, and only a fast-forward: local work is never thrown away.
 branch=$(git symbolic-ref -q --short HEAD) || branch=
 [ "$branch" = main ] || fail "Jelly's folder is on ${branch:-no branch}, not main: switch it to main"
+# Cargo rewrites its lock files while building; that is never the user's work.
+git checkout -q -- Cargo.lock shell/Cargo.lock 2>>"$log" || true
 git merge -q --ff-only origin/main >>"$log" 2>&1 || {
     [ -z "$(git status --porcelain --untracked-files=no)" ] ||
         fail "Jelly's folder has changes not committed: commit or stash them"
