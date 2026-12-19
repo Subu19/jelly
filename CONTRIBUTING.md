@@ -1,13 +1,16 @@
 # Working on Jelly
 
+The rules are in [CLAUDE.md](CLAUDE.md), for people and agents alike. The
+standard a change is held to is [docs/engineering.md](docs/engineering.md);
+how the agents work together is [docs/agents.md](docs/agents.md).
+
 ## Build and test
 
 The libraries to install are in the [README](README.md#start).
 
 ```sh
-cargo test --workspace            # the compositor, the layout and the glass
-(cd shell && cargo test)          # the bar, launcher and panels
-cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
+dev/check          # only what your change needs
+dev/check full     # everything, with clippy
 ```
 
 `crates/jelly/tests` starts whole sessions without a display. They need a
