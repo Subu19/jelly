@@ -1454,7 +1454,6 @@ fn sound_settings(system: &System) -> Vec<Line> {
 fn apps(system: &System) -> Vec<Line> {
     let mut lines = Vec::new();
     if !system.streams.is_empty() {
-        lines.push(Line::Sep);
         lines.push(label("Apps"));
     }
     for stream in &system.streams {
@@ -1479,7 +1478,6 @@ fn microphone(system: &System) -> Vec<Line> {
     // Boosted, the slider holds 0 to 200%.
     let shown = if system.boost { volume / 2.0 } else { volume };
     vec![
-        Line::Sep,
         label("Microphone"),
         row(name, &state, Tail::Meter, None),
         level(icon, shown, Slide::Mic(system.boost)),

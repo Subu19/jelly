@@ -50,6 +50,12 @@ const TILE: (f32, f32) = (136.0, 84.0);
 const ARRANGE_H: f32 = 200.0;
 /// A panel's tallest.
 const PANEL_MOST: f32 = 620.0;
+/// Sound's: its apps and microphone show whole, Boost too, without a scroll.
+const SOUND_MOST: f32 = 780.0;
+
+fn most(panel: Panel) -> f32 {
+    if panel == Panel::Sound { SOUND_MOST } else { PANEL_MOST }
+}
 
 /// About how tall a line is drawn, for a panel's first size; once drawn,
 /// the panel is as tall as what it holds.
@@ -80,7 +86,7 @@ pub fn height(line: &Line) -> f32 {
 pub fn size(panel: Panel, lines: &[Line]) -> (f32, f32) {
     let width = if panel == Panel::Notices { 380.0 } else { 350.0 };
     let tall: f32 = lines.iter().map(height).sum();
-    (width, (tall + 2.0 * PAD).clamp(100.0, PANEL_MOST))
+    (width, (tall + 2.0 * PAD).clamp(100.0, most(panel)))
 }
 
 /// How far the rows are scrolled once the line from `top` to `bottom` must
@@ -2870,8 +2876,11 @@ impl Render for ControlView {
         if !self.window {
             let (width, about) = size(self.panel, &lines);
             let drawn = self.content.get();
-            let tall =
-                if drawn > 0.0 { (drawn + 2.0 * PAD).clamp(100.0, PANEL_MOST) } else { about };
+            let tall = if drawn > 0.0 {
+                (drawn + 2.0 * PAD).clamp(100.0, most(self.panel))
+            } else {
+                about
+            };
             if (width, tall) != self.size {
                 self.size = (width, tall);
                 window.resize(Size::new(px(width), px(tall)));
