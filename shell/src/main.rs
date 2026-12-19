@@ -42,7 +42,7 @@ mod walls;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::{StreamExt, channel::mpsc::unbounded};
@@ -111,6 +111,8 @@ pub struct Model {
     pub listening: bool,
     /// What apps see of the screen now, and the handle that stops it.
     pub shared: Vec<jelly_core::ipc::CastTarget>,
+    /// When the screen began to be seen, for the pill's timer.
+    pub shared_since: Option<Instant>,
     pub sharing: portal::Sharing,
     /// Some app takes or sends keys and pointer, and the handle that stops it.
     pub inputs_on: bool,
@@ -361,7 +363,14 @@ impl Model {
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
             News::Choose(choosing) => return self.choose_share(choosing, cx),
-            News::Sharing(shown) => self.shared = shown,
+            News::Sharing(shown) => {
+                match (self.shared.is_empty(), shown.is_empty()) {
+                    (true, false) => self.time_share(cx),
+                    (_, true) => self.shared_since = None,
+                    _ => {}
+                }
+                self.shared = shown;
+            }
             News::Consent(consenting) => {
                 let model = cx.entity();
                 let view = move |window: &mut Window, cx: &mut Context<share::ConsentView>| {
@@ -504,6 +513,29 @@ impl Model {
             };
             open(surface, cx, view, |_, _| {});
         });
+    }
+
+    /// Starts the timer of a share, and wakes the pill each second until the
+    /// share ends or another begins.
+    fn time_share(&mut self, cx: &mut Context<Self>) {
+        let since = Instant::now();
+        self.shared_since = Some(since);
+        cx.spawn(async move |model, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let on = model.update(cx, |model, cx| {
+                    let on = model.shared_since == Some(since);
+                    if on {
+                        cx.notify();
+                    }
+                    on
+                });
+                if !on.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Music beside the pill while the pill shows a notice: two activities
@@ -1386,6 +1418,64 @@ pub fn state_path(name: &str) -> Option<PathBuf> {
     Some(state.or_else(home)?.join("jelly").join(name))
 }
 
+/// For the pictures of the island: what plays, a shared screen, remote keys,
+/// the microphone and a flash, which a test cannot make happen for real.
+/// `what` names them, split by commas.
+fn fake_island(what: &str, tell: link::Teller) {
+    let says = |part: &str| what.split(',').any(|it| it == part);
+    if says("media") {
+        let track = media::Track {
+            player: "test".into(),
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            playing: true,
+            art: says("art")
+                .then(|| std::env::var_os("JELLY_TEST_ART").map(PathBuf::from))
+                .flatten(),
+        };
+        let _ = tell.unbounded_send(News::Track(Some(track)));
+    }
+    if says("sharing") {
+        let shown = vec![jelly_core::ipc::CastTarget::Monitor("test".into())];
+        let _ = tell.unbounded_send(News::Sharing(shown));
+    }
+    let _ = tell.unbounded_send(News::Inputs(says("inputs")));
+    let (flash, notice, mic) = (says("flash"), says("notice"), says("mic"));
+    // Music that moves, a flash that never runs out, and a notice once the
+    // island has settled.
+    std::thread::spawn(move || {
+        for step in 0u32.. {
+            let level = |band: usize| ((step as f32 / 3.0 + band as f32).sin() + 1.0) / 2.0;
+            if tell.unbounded_send(News::Audio(std::array::from_fn(level))).is_err() {
+                return;
+            }
+            if flash && step % 30 == 0 {
+                let icon = theme::icons::SPEAKER;
+                let flash = device::Flash { icon, level: Some(0.6), text: "60%".into() };
+                let _ = tell.unbounded_send(News::Flash(flash));
+            }
+            // Again and again: the real microphone watch says it is off.
+            if mic {
+                let _ = tell.unbounded_send(News::Listening(true));
+            }
+            if notice && step == 45 {
+                let notice = notices::Notice {
+                    app: "Messages".into(),
+                    title: "Ana".into(),
+                    body: "Are we still on for tonight? I can bring the cake.".into(),
+                    actions: vec![
+                        ("reply".into(), "Reply".into()),
+                        ("later".into(), "Later".into()),
+                    ],
+                    ..notices::Notice::default()
+                };
+                let _ = tell.unbounded_send(News::Notice(notice));
+            }
+            std::thread::sleep(Duration::from_millis(33));
+        }
+    });
+}
+
 fn main() {
     // `jelly-shell --open PATH...`: asks the running shell to show them.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1429,6 +1519,9 @@ fn main() {
     if testing {
         log::warn!("a test: not the password dialog, and no Wi-Fi or Bluetooth");
     }
+    if testing && let Ok(fake) = std::env::var("JELLY_TEST_ISLAND") {
+        fake_island(&fake, tell.clone());
+    }
     let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();
     if !testing {
         keyring::serve(tell.clone());
@@ -1471,6 +1564,7 @@ fn main() {
             quiet,
             listening: false,
             shared: Vec::new(),
+            shared_since: None,
             sharing,
             inputs_on: false,
             inputs,

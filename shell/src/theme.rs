@@ -15,9 +15,7 @@
 //!   tint, [`chosen`]; under the pointer and pressed are [`lit`] and
 //!   [`pressed`].
 
-use gpui::{
-    Bounds, Div, Hsla, IntoElement, PathBuilder, Pixels, Rgba, Styled, canvas, point, px, rgb, svg,
-};
+use gpui::{Div, FontFeatures, Hsla, IntoElement, Rgba, Styled, px, rgb, svg};
 pub use jelly_core::theme::{CENTRE_SIZE, PANEL_RADIUS, PILL_HEIGHT, nested};
 
 /// Between the top of the screen and the island.
@@ -128,6 +126,21 @@ pub fn alarm() -> Hsla {
     rgb(0xff5d6c).into()
 }
 
+/// The island's activities, one colour each, as on a phone: the screen is
+/// seen, and another computer has the keys.
+pub fn recording() -> Hsla {
+    rgb(0xff453a).into()
+}
+
+pub fn remote() -> Hsla {
+    rgb(0x0a84ff).into()
+}
+
+/// Digits all as wide, so a counting number does not shake.
+pub fn tabular() -> FontFeatures {
+    FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 pub fn color([r, g, b]: [u8; 3]) -> Hsla {
     let part = |v: u8| f32::from(v) / 255.0;
     Rgba { r: part(r), g: part(g), b: part(b), a: 1.0 }.into()
@@ -147,40 +160,6 @@ pub fn meter(levels: [f32; 8], color: Hsla, tall: f32) -> impl IntoElement {
             .child(gpui::div().w(px(tall / 6.0)).h(px(height)).rounded(px(tall / 12.0)).bg(color));
     }
     row
-}
-
-/// A line that ripples as far as the level goes.
-pub fn wave(level: f32, color: Hsla) -> impl IntoElement + Styled {
-    canvas(
-        |_, _, _| {},
-        move |bounds: Bounds<Pixels>, (), window, _| {
-            let (left, middle) = (bounds.left(), bounds.center().y);
-            let (width, level) = (f32::from(bounds.size.width), level.clamp(0.0, 1.0));
-            let split = width * level;
-            let height = |x: f32| {
-                // Calm at both ends, so it joins the still part.
-                let ends = (x / 10.0).min((split - x) / 10.0).clamp(0.0, 1.0);
-                (x / 5.2).sin() * 4.2 * ends
-            };
-            let mut still = PathBuilder::stroke(px(2.0));
-            still.move_to(point(left + px(split), middle));
-            still.line_to(point(left + px(width), middle));
-            let mut rippling = PathBuilder::stroke(px(2.6));
-            rippling.move_to(point(left, middle));
-            for step in 1..=split as usize {
-                let x = step as f32;
-                rippling.line_to(point(left + px(x), middle + px(height(x))));
-            }
-            if let Ok(path) = still.build() {
-                window.paint_path(path, faint());
-            }
-            if split >= 1.0
-                && let Ok(path) = rippling.build()
-            {
-                window.paint_path(path, color);
-            }
-        },
-    )
 }
 
 /// Our own icons: round strokes with a wave or a drop wherever one fits.
@@ -221,10 +200,12 @@ pub mod icons {
         CHARGE = r#"<path d="M11 2.500L5.500 11H10l-1 6.500L14.500 9H10z"/>"#;
         FOLDER = r#"<path d="M2.500 6.500a2 2 0 0 1 2-2h3l2 2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z"/>"#;
         FILE = r#"<path d="M5 2.500h6l4 4v11H5z"/><path d="M11 2.500v4h4"/>"#;
-        PLAY = r#"<path d="M6.500 4.500v11l9-5.500z"/>"#;
-        PAUSE = r#"<path d="M7 4.500v11M13 4.500v11"/>"#;
-        PREVIOUS = r#"<path d="M15 5v10l-7-5zM5 5v10"/>"#;
-        NEXT = r#"<path d="M5 5v10l7-5zM15 5v10"/>"#;
+        // Solid, as media controls are everywhere else.
+        PLAY = r#"<path d="M6.500 4.500v11l9-5.500z" fill="black"/>"#;
+        PAUSE = r#"<rect x="5.500" y="4.500" width="3" height="11" rx="1" fill="black"/><rect x="11.500" y="4.500" width="3" height="11" rx="1" fill="black"/>"#;
+        PREVIOUS = r#"<path d="M17 6v8l-6.500-4zM10 6v8L3.500 10z" fill="black"/>"#;
+        NEXT = r#"<path d="M3 6v8l6.500-4zM10 6v8l6.500-4z" fill="black"/>"#;
+        KEYBOARD = r#"<rect x="2.500" y="5" width="15" height="10" rx="2.500"/><path d="M7 12h6M6 8.500h0M10 8.500h0M14 8.500h0"/>"#;
         SETTINGS = r#"<path d="M3 6h7M14 6h3M3 14h3M10 14h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/>"#;
         // The screenshot tool.
         CROP = r#"<path d="M5 2.500V13a2 2 0 0 0 2 2h10.500M2.500 5H13a2 2 0 0 1 2 2v10.500"/>"#;

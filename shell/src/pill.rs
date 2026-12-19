@@ -1,8 +1,11 @@
 //! The pill at rest, and the drop below it.
 
+use std::time::Duration;
+
 use gpui::{
-    Context, Div, Entity, FontWeight, MouseButton, SharedString, Size, Subscription, Window, div,
-    prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton,
+    SharedString, Size, Stateful, Subscription, Window, div, ease_out_quint, prelude::*, px,
+    relative,
 };
 use jelly_core::desktop::Action;
 
@@ -11,8 +14,8 @@ use crate::{
     device::{Battery, Flash},
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
-        BODY, CAPTION, ICON, ICON_LARGE, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
-        alarm, chosen, color, faint, icon, icons, ink, lit, pressed, quiet, wave, well,
+        BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
+        alarm, color, faint, icon, icons, ink, meter, quiet, recording, remote, tabular, well,
     },
 };
 
@@ -27,8 +30,10 @@ const BAR: f32 = 8.0;
 pub struct PillView {
     model: Entity<Model>,
     monitor: String,
-    /// The pointer is on it: what plays opens into its controls.
+    /// The pointer is on it: what goes on opens into its controls.
     hovered: bool,
+    /// The pointer left: the controls fade before the pill shrinks.
+    leaving: bool,
     _seen: Subscription,
     _heard: Subscription,
 }
@@ -37,7 +42,7 @@ impl PillView {
     pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
         let heard = cx.observe(&model.read(cx).audio.clone(), |_, _, cx| cx.notify());
-        PillView { model, monitor, hovered: false, _seen: seen, _heard: heard }
+        PillView { model, monitor, hovered: false, leaving: false, _seen: seen, _heard: heard }
     }
 }
 
@@ -72,12 +77,133 @@ impl Render for BubbleView {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(crate::theme::meter(levels, accent, 18.0))
+            .child(meter(levels, accent, 18.0))
             .on_click(move |_, _, cx| {
                 use jelly_core::desktop::Adjust;
                 toggle.update(cx, |model, _| model.adjust(Adjust::PlayPause));
             })
     }
+}
+
+/// How long new content takes to come, and the controls to go.
+const FADE: Duration = Duration::from_millis(200);
+const CLOSE: Duration = Duration::from_millis(140);
+/// Each end of the pill at rest, as wide as its widest thing, so the clock
+/// sits in the middle.
+const END: f32 = 40.0;
+
+/// What sits at an end of the pill at rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    /// The screen is seen: a red dot, and for how long.
+    Recording,
+    Elapsed,
+    /// Another computer has the keys.
+    Keyboard,
+    Art,
+    Meter,
+    /// A critical notice waits.
+    Critical,
+    Deck,
+    Battery,
+}
+
+/// What goes on, for the ends of the pill.
+#[derive(Clone, Copy, Default)]
+struct Going {
+    sharing: bool,
+    remote: bool,
+    playing: bool,
+    art: bool,
+    critical: bool,
+    deck: bool,
+    low: bool,
+}
+
+/// One thing at each end, the most pressing first: a share, then remote
+/// keys, then music; then a critical notice, the deck and a low battery.
+fn ends(now: Going) -> (Option<End>, Option<End>) {
+    let lead = if now.sharing {
+        Some(End::Recording)
+    } else if now.remote {
+        Some(End::Keyboard)
+    } else if now.playing {
+        Some(if now.art { End::Art } else { End::Meter })
+    } else {
+        None
+    };
+    let trail = if now.sharing {
+        Some(End::Elapsed)
+    } else if now.playing && lead != Some(End::Meter) {
+        Some(End::Meter)
+    } else if now.critical {
+        Some(End::Critical)
+    } else if now.deck {
+        Some(End::Deck)
+    } else if now.low {
+        Some(End::Battery)
+    } else {
+        None
+    };
+    (lead, trail)
+}
+
+/// `m:ss`, as a phone counts a call.
+pub fn elapsed(time: Duration) -> String {
+    let seconds = time.as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+pub fn dot(size: f32, tone: gpui::Hsla) -> Div {
+    div().size(px(size)).flex_none().rounded_full().bg(tone)
+}
+
+/// A number that changes in place: semibold, every digit as wide.
+pub fn number(text: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).font_features(tabular()).child(text.into())
+}
+
+/// The track's cover, rounded as an app icon is, or `instead`.
+fn art(
+    track: &crate::media::Track,
+    size: f32,
+    instead: impl Fn() -> AnyElement + 'static,
+) -> AnyElement {
+    let Some(path) = track.art.clone() else { return instead() };
+    let picture = gpui::img(path).size(px(size)).flex_none().rounded(px(size * 0.22));
+    picture.with_fallback(instead).into_any_element()
+}
+
+/// A bare glyph that answers the pointer by fading, as Apple's do.
+fn glyph(id: &'static str, picture: &'static [u8], size: f32) -> Stateful<Div> {
+    div().id(id).cursor_pointer().hover(|b| b.opacity(0.6)).active(|b| b.opacity(0.4)).child(icon(
+        picture,
+        size,
+        ink(),
+    ))
+}
+
+/// A capsule for a word to press: solid for the one thing to do.
+fn capsule(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    fill: gpui::Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(28.0))
+        .px(px(S3))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(fill)
+        .cursor_pointer()
+        .hover(|b| b.opacity(0.6))
+        .active(|b| b.opacity(0.4))
+        .text_size(px(LABEL))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(name.into())
 }
 
 /// A vessel that is as full as the battery.
@@ -100,15 +226,17 @@ fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
         .child(div().h_full().w(relative(battery.level.clamp(0.08, 1.0))).rounded_full().bg(fill))
 }
 
-fn flash(flash: &Flash, accent: gpui::Hsla) -> Div {
+/// A glyph and how far the level goes, in one straight line; or the words.
+fn flash(flash: &Flash) -> Div {
     let row = div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(S3)).px(px(S4));
-    let row = row.child(icon(flash.icon, ICON, accent));
-    let row = match flash.level {
-        Some(level) => row.child(wave(level, accent).w(px(150.0)).h(px(16.0))),
-        None => row,
-    };
-    let text = div().min_w(px(26.0)).text_right().child(SharedString::from(flash.text.clone()));
-    row.child(text)
+    let row = row.child(icon(flash.icon, ICON, ink()));
+    match flash.level {
+        Some(level) => {
+            let fill = div().h_full().w(relative(level.clamp(0.0, 1.0))).rounded_full().bg(ink());
+            row.child(div().w(px(120.0)).h(px(4.0)).rounded_full().bg(faint()).child(fill))
+        }
+        None => row.child(SharedString::from(flash.text.clone())),
+    }
 }
 
 /// The pill grown into a notice: who, what, and what can be done.
@@ -125,128 +253,166 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     let tone = if notice.urgency == Urgency::Critical { alarm() } else { accent };
     let head = div()
         .flex()
-        .items_center()
+        .items_baseline()
         .gap(px(S2))
-        .child(picture(notice, ICON_SMALL, tone))
-        .child(div().text_size(px(CAPTION)).text_color(quiet()).child(short(&notice.app, 24)));
-    let title = div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&notice.title, 60));
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(short(&notice.title, 60)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(CAPTION))
+                .text_color(quiet())
+                .child(short(&notice.app, 24)),
+        );
     let body = div()
         .text_size(px(LABEL))
         .line_height(px(LINE))
         .text_color(quiet())
         .line_clamp(2)
         .child(SharedString::from(notice.body.clone()));
-    let mut choices = div().flex().gap(px(S2)).pt(px(S1));
+    let mut choices = div().flex().gap(px(S2)).pt(px(S2));
     for (nth, (key, name)) in buttons(notice).enumerate() {
         let choose = close(Some(key.clone()));
-        choices = choices.child(
-            div()
-                .id(("peek-choice", nth))
-                .px(px(S3))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .bg(well())
-                .hover(|b| b.bg(lit()))
-                .active(|b| b.bg(pressed()))
-                .text_size(px(LABEL))
-                .child(SharedString::from(name.clone()))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    choose(cx);
-                }),
-        );
+        choices = choices.child(capsule(("peek-choice", nth), name.clone(), well()).on_click(
+            move |_, _, cx| {
+                cx.stop_propagation();
+                choose(cx);
+            },
+        ));
     }
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(head)
+        .child(body)
+        .children(progress(notice, tone))
+        .when(buttons(notice).next().is_some(), |d| d.child(choices));
     let click = close(default.then(|| "default".into()));
     let away = close(None);
     let card = div()
         .id("peek")
         .w(px(DROP_WIDTH))
         .flex()
-        .flex_col()
-        .gap(px(2.0))
+        .gap(px(S3))
         .px(px(S5))
-        .py(px(S3))
-        .child(head)
-        .child(title)
-        .child(body)
-        .children(progress(notice, tone))
-        .when(buttons(notice).next().is_some(), |d| d.child(choices))
+        .py(px(S4))
+        .child(picture(notice, 28.0, tone))
+        .child(words)
         .on_click(move |_, _, cx| click(cx))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx));
     div().child(card)
 }
 
-/// The pill grown into what plays: its name, who, and the buttons.
-fn playing(
-    track: &crate::media::Track,
+/// One activity, opened: what it is, and the button that ends it.
+fn activity(
+    id: &'static str,
+    lead: impl IntoElement,
+    what: &'static str,
+    since: Option<String>,
+    stop: impl Fn() + 'static,
+) -> Div {
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_baseline()
+        .gap(px(S2))
+        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(what))
+        .children(since.map(|since| number(since).text_color(quiet())));
+    div()
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .child(div().size(px(ICON)).flex_none().flex().items_center().justify_center().child(lead))
+        .child(words)
+        .child(capsule(id, "Stop", recording()).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            stop();
+        }))
+}
+
+/// The pill opened under the pointer: every activity, one row each, and
+/// what plays with its buttons.
+fn opened(
+    model: &Model,
+    entity: &Entity<Model>,
     levels: crate::audio::Levels,
-    model: &Entity<Model>,
     accent: gpui::Hsla,
 ) -> Div {
     use jelly_core::desktop::Adjust;
-    let button = |id: &'static str, picture: &'static [u8], what: Adjust, big: bool| {
-        let model = model.clone();
-        let size = if big { 44.0 } else { 36.0 };
-        div()
-            .id(id)
-            .size(px(size))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .when(big, |b| b.bg(well()))
-            .hover(|b| b.bg(lit()))
-            .active(|b| b.bg(pressed()))
-            .cursor_pointer()
-            .child(icon(picture, if big { ICON_LARGE } else { ICON }, ink()))
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                model.update(cx, |model, _| model.adjust(what));
-            })
+    let mut card = div().w(px(DROP_WIDTH)).flex().flex_col().gap(px(S3)).px(px(S5)).py(px(S4));
+    if !model.shared.is_empty() {
+        let sharing = model.sharing.clone();
+        let since = model.shared_since.map(|since| elapsed(since.elapsed()));
+        let stop = move || sharing.stop_all();
+        card = card.child(activity(
+            "stop-sharing",
+            dot(8.0, recording()),
+            "Sharing your screen",
+            since,
+            stop,
+        ));
+    }
+    if model.inputs_on {
+        let inputs = model.inputs.clone();
+        let keys = icon(icons::KEYBOARD, ICON, remote());
+        let stop = move || inputs.stop_all();
+        card = card.child(activity(
+            "stop-inputs",
+            keys,
+            "Another computer controls this one",
+            None,
+            stop,
+        ));
+    }
+    let Some(track) = &model.track else { return card };
+    let button = |id: &'static str, picture: &'static [u8], what: Adjust, size: f32| {
+        let model = entity.clone();
+        glyph(id, picture, size).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            model.update(cx, |model, _| model.adjust(what));
+        })
     };
     let toggle = if track.playing { icons::PAUSE } else { icons::PLAY };
+    let still = move || {
+        let well = div().size(px(52.0)).rounded(px(CARD_RADIUS)).bg(well());
+        well.flex()
+            .items_center()
+            .justify_center()
+            .child(meter(levels, accent, 20.0))
+            .into_any_element()
+    };
     let words = div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
         .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&track.title, 40)))
-        .child(
-            div()
-                .text_size(px(CAPTION))
-                .text_color(quiet())
-                .truncate()
-                .child(short(&track.artist, 40)),
-        );
-    div().child(
-        div()
-            .w(px(380.0))
-            .flex()
-            .flex_col()
-            .gap(px(S2))
-            .px(px(S5))
-            .py(px(S3))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .child(words)
-                    .child(crate::theme::meter(levels, accent, 22.0)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_center()
-                    .items_center()
-                    .gap(px(S4))
-                    .child(button("previous", icons::PREVIOUS, Adjust::PreviousTrack, false))
-                    .child(button("play", toggle, Adjust::PlayPause, true))
-                    .child(button("next", icons::NEXT, Adjust::NextTrack, false)),
-            ),
-    )
+        .child(div().text_color(quiet()).truncate().child(short(&track.artist, 40)));
+    let about = div()
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .child(art(track, 52.0, still))
+        .child(words)
+        .child(meter(levels, accent, 20.0));
+    let buttons = div()
+        .flex()
+        .justify_center()
+        .items_center()
+        .gap(px(S6))
+        .child(button("previous", icons::PREVIOUS, Adjust::PreviousTrack, 22.0))
+        .child(button("play", toggle, Adjust::PlayPause, 28.0))
+        .child(button("next", icons::NEXT, Adjust::NextTrack, 22.0));
+    card.child(about).child(buttons)
 }
 
 fn short(text: &str, most: usize) -> SharedString {
@@ -255,6 +421,79 @@ fn short(text: &str, most: usize) -> SharedString {
     }
     let cut: String = text.chars().take(most - 1).collect();
     format!("{}…", cut.trim_end()).into()
+}
+
+impl PillView {
+    /// The pill at rest: the clock in the middle, one thing at each end.
+    fn rest(
+        &self,
+        model: &Model,
+        levels: crate::audio::Levels,
+        accent: gpui::Hsla,
+    ) -> (Div, String) {
+        let track = model.track.as_ref().filter(|track| track.playing);
+        let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
+        let now = Going {
+            sharing: !model.shared.is_empty(),
+            remote: model.inputs_on,
+            playing: track.is_some(),
+            art: track.is_some_and(|track| track.art.is_some()),
+            critical: model.shelf.shown.iter().any(|n| n.urgency == Urgency::Critical),
+            deck: model.state.deck > 0,
+            low: low.is_some(),
+        };
+        let (lead, trail) = ends(now);
+        let shown = |end: End| -> AnyElement {
+            match end {
+                End::Recording => dot(8.0, recording()).into_any_element(),
+                End::Elapsed => {
+                    let since = model.shared_since.map(|since| since.elapsed()).unwrap_or_default();
+                    number(elapsed(since)).text_color(recording()).into_any_element()
+                }
+                End::Keyboard => icon(icons::KEYBOARD, ICON_SMALL, remote()).into_any_element(),
+                End::Art => {
+                    let still = move || meter(levels, accent, 16.0).into_any_element();
+                    match track {
+                        Some(track) => art(track, 20.0, still),
+                        None => still(),
+                    }
+                }
+                End::Meter => meter(levels, accent, 16.0).into_any_element(),
+                End::Critical => dot(6.0, recording()).into_any_element(),
+                End::Deck => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S1))
+                    .text_color(quiet())
+                    .child(icon(icons::DECK, ICON_SMALL, quiet()))
+                    .child(number(model.state.deck.to_string()))
+                    .into_any_element(),
+                End::Battery => match low {
+                    Some(now) => battery(now, accent).into_any_element(),
+                    None => div().into_any_element(),
+                },
+            }
+        };
+        // Like a phone: a dot while something listens, just inside the end.
+        let mic = model.listening.then(|| dot(6.0, gpui::rgb(0xff9f0a).into()));
+        let wide = END + if mic.is_some() { 6.0 + S1 } else { 0.0 };
+        let slot = || div().w(px(wide)).flex_none().flex().items_center().gap(px(S1));
+        let requests = model.requests.clone();
+        let clock = number(model.clock.clone()).id("clock");
+        // A click on the clock opens the launcher; right click the notices.
+        let clock = clock.on_click(move |_, _, _| requests.act(Action::Launcher));
+        let row = div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(S2)).px(px(S3));
+        let any = lead.is_some() || trail.is_some() || mic.is_some();
+        let row = if any {
+            let back = slot().justify_end().children(mic).children(trail.map(&shown));
+            row.child(slot().children(lead.map(&shown)))
+                .child(div().flex_1().flex().justify_center().child(clock))
+                .child(back)
+        } else {
+            row.min_w(px(120.0)).justify_center().child(clock)
+        };
+        (row, format!("rest-{lead:?}-{trail:?}"))
+    }
 }
 
 impl Render for PillView {
@@ -267,112 +506,33 @@ impl Render for PillView {
         };
         // The master: the clock, and whatever the moment needs.
         let peek = model.peek.and_then(|id| model.shelf.shown.iter().find(|n| n.id == id));
-        let content = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
-            flash(now, accent)
+        let going = model.track.is_some() || !model.shared.is_empty() || model.inputs_on;
+        let (content, key) = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
+            (flash(now), "flash".to_string())
         } else if let Some(notice) = peek.filter(|_| monitor.focused) {
-            grown(notice, &self.model, accent)
-        } else if let Some(track) = model.track.as_ref().filter(|_| self.hovered) {
-            // Never narrower than it was when the pointer came: a long title
-            // makes the pill at rest wider than its controls, and shrinking
+            (grown(notice, &self.model, accent), format!("notice-{}", notice.id))
+        } else if going && self.hovered {
+            // Never narrower than it was when the pointer came: shrinking
             // from under the pointer on its edge would end the hover.
             let now = window.viewport_size().width;
-            playing(track, levels, &self.model, accent).min_w(now).flex().justify_center()
+            let card = opened(model, &self.model, levels, accent).min_w(now);
+            (card, if self.leaving { "closing" } else { "open" }.to_string())
         } else {
-            let row =
-                div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(S3)).px(px(S4));
-            let playing = model.track.as_ref().filter(|track| track.playing);
-            let row = row.children(playing.map(|track| {
-                let words = div().text_color(quiet()).child(short(&track.title, 28));
-                let note = crate::theme::meter(levels, accent, 16.0);
-                div().flex().items_center().gap(px(S2)).child(note).child(words)
-            }));
-            let row = row.children((model.state.deck > 0).then(|| {
-                let count = SharedString::from(model.state.deck.to_string());
-                let cards = icon(icons::DECK, ICON_SMALL, quiet());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S1))
-                    .text_color(quiet())
-                    .child(cards)
-                    .child(count)
-            }));
-            // What came and is not dealt with: a bell and how many.
-            let waiting = model.shelf.shown.len();
-            let row = row.children((waiting > 0).then(|| {
-                let tone = if model.shelf.shown.iter().any(|n| n.urgency == Urgency::Critical) {
-                    alarm()
-                } else {
-                    accent
-                };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S1))
-                    .text_color(quiet())
-                    .child(icon(icons::BELL, ICON_SMALL, tone))
-                    .child(SharedString::from(waiting.to_string()))
-            }));
-            // Like a phone: a dot while something listens.
-            let row = row.when(model.listening, |row| {
-                row.child(div().size(px(8.0)).rounded_full().bg(gpui::rgb(0xff9f0a)))
-            });
-            // A red one while an app sees the screen; a click stops it.
-            let row = row.when(!model.shared.is_empty(), |row| {
-                let sharing = model.sharing.clone();
-                row.child(
-                    div()
-                        .id("sharing")
-                        .h(px(S6))
-                        .pl(px(S2))
-                        .pr(px(S1))
-                        .flex()
-                        .items_center()
-                        .gap(px(S1))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .bg(chosen(alarm()))
-                        .hover(|b| b.bg(alarm().opacity(0.38)))
-                        .text_size(px(CAPTION))
-                        .child(div().size(px(S2)).rounded_full().bg(alarm()))
-                        .child("Sharing")
-                        .child(icon(icons::CLOSE, 12.0, ink()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, _| sharing.stop_all()),
-                )
-            });
-            // The same while an app takes or sends keys and pointer.
-            let row = row.when(model.inputs_on, |row| {
-                let inputs = model.inputs.clone();
-                row.child(
-                    div()
-                        .id("inputs")
-                        .h(px(S6))
-                        .pl(px(S2))
-                        .pr(px(S1))
-                        .flex()
-                        .items_center()
-                        .gap(px(S1))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .bg(chosen(alarm()))
-                        .hover(|b| b.bg(alarm().opacity(0.38)))
-                        .text_size(px(CAPTION))
-                        .child(div().size(px(S2)).rounded_full().bg(alarm()))
-                        .child("Keyboard")
-                        .child(icon(icons::CLOSE, 12.0, ink()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, _| inputs.stop_all()),
-                )
-            });
-            let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
-            let row = row.children(low.map(|now| battery(now, accent)));
-            let requests = model.requests.clone();
-            let clock =
-                div().id("clock").font_weight(FontWeight::SEMIBOLD).child(model.clock.clone());
-            // A click on the master opens the launcher; right click the notices.
-            row.child(clock.on_click(move |_, _, _| requests.act(Action::Launcher)))
+            self.rest(model, levels, accent)
         };
+        // What is new comes in softly once the glass holds it; the controls
+        // go before the glass shrinks.
+        let leaving = key == "closing";
+        let ease = if key.starts_with("notice") {
+            // A drop flies up and grows into it: the words wait for the glass.
+            let late = |t: f32| ease_out_quint()(((t - 0.45) / 0.55).clamp(0.0, 1.0));
+            Animation::new(FADE * 2).with_easing(late)
+        } else {
+            Animation::new(if leaving { CLOSE } else { FADE }).with_easing(ease_out_quint())
+        };
+        let content = content.with_animation(ElementId::Name(key.into()), ease, move |el, t| {
+            el.opacity(if leaving { 1.0 - t } else { t })
+        });
         let requests = model.requests.clone();
         // Only a real move counts: before any, the window thinks the
         // pointer sits at its corner, which is on the pill.
@@ -380,16 +540,27 @@ impl Render for PillView {
             .id("master")
             .child(content)
             .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {
-                if !view.hovered {
-                    view.hovered = true;
+                if !view.hovered || view.leaving {
+                    (view.hovered, view.leaving) = (true, false);
                     cx.notify();
                 }
             }))
             .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                if !hovered && view.hovered {
-                    view.hovered = false;
-                    cx.notify();
+                if *hovered || !view.hovered || view.leaving {
+                    return;
                 }
+                view.leaving = true;
+                cx.notify();
+                cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(CLOSE).await;
+                    let _ = view.update(cx, |view, cx| {
+                        if view.leaving {
+                            (view.hovered, view.leaving) = (false, false);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }));
         let content = content.on_mouse_down(MouseButton::Right, move |_, _, _| {
             requests.act(Action::Notices);
@@ -442,15 +613,22 @@ impl DropView {
     }
 }
 
-/// The app's own picture, or a bell.
+/// The app's own picture, or a bell on a tile of the same shape.
 fn picture(notice: &Notice, size: f32, tone: gpui::Hsla) -> gpui::AnyElement {
+    let rounded = px(size * 0.22);
+    let bell = move || {
+        let tile = div().size(px(size)).flex_none().rounded(rounded).bg(well());
+        tile.flex()
+            .items_center()
+            .justify_center()
+            .child(icon(icons::BELL, ICON_SMALL, tone))
+            .into_any_element()
+    };
     let source: gpui::ImageSource = match &notice.icon {
         Some(Icon::File(path)) => path.clone().into(),
         Some(Icon::Pixels(image)) => image.clone().into(),
-        _ => return icon(icons::BELL, size, tone).into_any_element(),
+        _ => return bell(),
     };
-    let rounded = px(size / 4.0);
-    let bell = move || icon(icons::BELL, size, tone).into_any_element();
     let picture = gpui::img(source).size(px(size)).flex_none().rounded(rounded);
     picture.with_fallback(bell).into_any_element()
 }
@@ -485,7 +663,7 @@ impl Render for DropView {
             .line_height(px(20.0))
             .text_color(ink());
         if model.shelf.shown.is_empty() {
-            let now = model.flash.as_ref().map(|now| flash(now, accent));
+            let now = model.flash.as_ref().map(flash);
             return all.flex().justify_center().children(now);
         }
         let row = |(at, notice): (usize, &Notice)| {
@@ -529,22 +707,12 @@ impl Render for DropView {
                 any = true;
                 let choose = close(Some(key.clone()));
                 choices = choices.child(
-                    div()
-                        .id(("choice", at * 10 + nth))
-                        .px(px(S3))
-                        .h(px(26.0))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .bg(well())
-                        .hover(|choice| choice.bg(lit()))
-                        .active(|choice| choice.bg(pressed()))
-                        .text_size(px(LABEL))
-                        .child(SharedString::from(name.clone()))
-                        .on_click(move |_, _, cx| {
+                    capsule(("choice", at * 10 + nth), name.clone(), well()).on_click(
+                        move |_, _, cx| {
                             cx.stop_propagation();
                             choose(cx);
-                        }),
+                        },
+                    ),
                 );
             }
             div()
@@ -554,11 +722,42 @@ impl Render for DropView {
                 .gap(px(S3))
                 .px(px(S4))
                 .py(px(10.0))
-                .child(div().pt(px(1.0)).child(picture(notice, ICON, tone)))
+                .child(div().pt(px(1.0)).child(picture(notice, 28.0, tone)))
                 .child(words.children(any.then_some(choices)))
                 .on_click(move |_, _, cx| click(cx))
                 .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx))
         };
         all.flex().flex_col().children(model.shelf.shown.iter().enumerate().map(row))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_end_holds_the_most_pressing_thing() {
+        let rest = Going::default();
+        assert_eq!(ends(rest), (None, None), "at rest: only the clock");
+        let music = Going { playing: true, ..rest };
+        assert_eq!(ends(music), (Some(End::Meter), None));
+        let cover = Going { art: true, ..music };
+        assert_eq!(ends(cover), (Some(End::Art), Some(End::Meter)));
+        let shared = Going { sharing: true, remote: true, ..cover };
+        assert_eq!(ends(shared), (Some(End::Recording), Some(End::Elapsed)));
+        let keys = Going { remote: true, ..music };
+        assert_eq!(ends(keys), (Some(End::Keyboard), Some(End::Meter)), "music keeps its end");
+        let all = Going { critical: true, deck: true, low: true, ..rest };
+        assert_eq!(ends(all), (None, Some(End::Critical)));
+        assert_eq!(ends(Going { deck: true, low: true, ..rest }), (None, Some(End::Deck)));
+        assert_eq!(ends(Going { low: true, ..rest }), (None, Some(End::Battery)));
+        assert_eq!(ends(Going { deck: true, ..music }), (Some(End::Meter), Some(End::Deck)));
+    }
+
+    #[test]
+    fn a_share_counts_minutes_and_seconds() {
+        assert_eq!(elapsed(Duration::from_secs(0)), "0:00");
+        assert_eq!(elapsed(Duration::from_millis(65_900)), "1:05");
+        assert_eq!(elapsed(Duration::from_secs(3725)), "62:05");
     }
 }

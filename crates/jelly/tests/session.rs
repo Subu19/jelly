@@ -1965,6 +1965,102 @@ fn pictures_of_the_shell() {
     }
 }
 
+/// Pictures of the island for a person to look at, not a check: at rest,
+/// with music, a shared screen, remote keys and a flash, at the top and in
+/// the centre, and opened under the pointer, cropped and saved to
+/// `/tmp/jelly-island/`. The shell fakes each through `JELLY_TEST_ISLAND`:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_the_island -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_the_island() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-island");
+    std::fs::create_dir_all(&out).unwrap();
+    let wall = std::env::temp_dir().join(format!("jelly-island-{}.png", std::process::id()));
+    let paint = |x: u32, y: u32| image::Rgb([(40 + x / 20) as u8, (60 + y / 12) as u8, 110]);
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    // Cover art the fake track may name.
+    let art = std::env::temp_dir().join(format!("jelly-island-art-{}.png", std::process::id()));
+    let cover = |x: u32, y: u32| image::Rgb([(200 + x / 4) as u8, (60 + y) as u8, (180 - x) as u8]);
+    image::RgbImage::from_fn(64, 64, cover).save(&art).unwrap();
+    let states = [
+        "rest",
+        "media",
+        "media,art",
+        "sharing",
+        "inputs",
+        "flash",
+        "notice",
+        "media,art,sharing,inputs,mic",
+    ];
+    for centre in [false, true] {
+        for state in states {
+            // A bus of its own, so nothing of the user's hears the shell.
+            let conf =
+                std::env::temp_dir().join(format!("jelly-island-bus-{}", std::process::id()));
+            std::fs::write(&conf, BUS).unwrap();
+            let mut bus = Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", conf.display()))
+                .args(["--nofork", "--print-address=1"])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .ok();
+            let address = bus.as_mut().and_then(|bus| {
+                let mut line = String::new();
+                BufReader::new(bus.stdout.take()?).read_line(&mut line).ok()?;
+                Some(line.trim().to_string())
+            });
+            let address = address.unwrap_or_else(|| "unix:path=/nonexistent".into());
+            let xdg = std::env::temp_dir().join(format!("jelly-island-xdg-{}", std::process::id()));
+            std::fs::create_dir_all(&xdg).unwrap();
+            let env = [
+                ("JELLY_SHELL", shell.to_str().unwrap()),
+                ("DBUS_SESSION_BUS_ADDRESS", address.as_str()),
+                ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+                ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+                ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+                ("JELLY_TEST_ISLAND", state),
+                ("JELLY_TEST_ART", art.to_str().unwrap()),
+            ];
+            let config =
+                format!("look = 'liquid'\ncentre = {centre}\nwallpaper = '{}'", wall.display());
+            let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+            let name =
+                format!("{}-{}", if centre { "centre" } else { "top" }, state.replace(',', "+"));
+            let shoot = |s: &mut Session, what: &str| {
+                s.screenshot();
+                let picture = image::open(s.dir.join("shot.png")).unwrap();
+                picture
+                    .crop_imm(500, 0, 600, 260)
+                    .save(out.join(format!("{name}{what}.png")))
+                    .unwrap();
+                // The centre's master, and the top where its drops fly.
+                if centre {
+                    let part = picture.crop_imm(550, 250, 500, 400);
+                    part.save(out.join(format!("{name}{what}-middle.png"))).unwrap();
+                }
+            };
+            std::thread::sleep(Duration::from_millis(3000));
+            shoot(&mut s, "");
+            if !centre && state != "rest" && state != "notice" {
+                // Two moves: the shell counts only a real one.
+                s.pointer(800, 30);
+                std::thread::sleep(Duration::from_millis(100));
+                s.pointer(801, 18);
+                std::thread::sleep(Duration::from_millis(1500));
+                shoot(&mut s, "-open");
+            }
+            drop(s);
+            if let Some(mut bus) = bus {
+                let _ = bus.kill();
+                let _ = bus.wait();
+            }
+        }
+    }
+}
+
 // Lock and idle
 
 #[test]
