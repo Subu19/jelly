@@ -123,14 +123,14 @@ pub fn parse_info(text: &str) -> Option<(PathBuf, String)> {
     Some((path?, date))
 }
 
-/// Moves one file or folder to its trash.
-pub fn trash(world: &World, path: &Path) -> Result<TrashItem, String> {
+/// Moves one file or folder to its trash: what undo needs, if it is known.
+pub fn trash(world: &World, path: &Path) -> Result<Option<TrashItem>, String> {
     let path = std::path::absolute(path).map_err(|error| say(&error))?;
     if world.gio_trash {
         let trashed = gio::File::for_path(&path).trash(gio::Cancellable::NONE);
         trashed.map_err(|error| error.message().to_string())?;
-        return find(world, &path)
-            .ok_or_else(|| "It went to the trash, but was not found there to undo".into());
+        // Trashed all the same, also when gio put it where it cannot be undone.
+        return Ok(find(world, &path));
     }
     let meta = fs::symlink_metadata(&path).map_err(|error| say(&error))?;
     let (dir, written) = choose(world, &path)?;
@@ -163,14 +163,14 @@ pub fn trash(world: &World, path: &Path) -> Result<TrashItem, String> {
             .and_then(|()| rename_new(&path, &trashed));
         match moved {
             Ok(()) => {
-                return Ok(TrashItem {
+                return Ok(Some(TrashItem {
                     original: path,
                     deleted,
                     size: size(&trashed),
                     dir: meta.is_dir(),
                     file: trashed,
                     info,
-                });
+                }));
             }
             Err(error) => {
                 let _ = fs::remove_file(&info);

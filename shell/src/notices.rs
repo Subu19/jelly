@@ -425,8 +425,10 @@ impl Server {
         expire_timeout: i32,
     ) -> u32 {
         // 0 means "none" to apps, also after four billion of them.
-        let new = || self.next.fetch_add(1, Ordering::Relaxed).max(1);
-        let id = if replaces_id > 0 { replaces_id } else { new() };
+        // The shell's own notices are never an app's to replace.
+        let new = || self.next.fetch_add(1, Ordering::Relaxed).clamp(1, crate::update::NOTICE - 1);
+        let ours = replaces_id == crate::update::NOTICE;
+        let id = if replaces_id > 0 && !ours { replaces_id } else { new() };
         let notice =
             notice_from(id, app_name, app_icon, summary, body, &actions, &hints, expire_timeout);
         let _ = self.tell.unbounded_send(News::Notice(notice));
@@ -434,6 +436,9 @@ impl Server {
     }
 
     fn close_notification(&self, id: u32) {
+        if id == crate::update::NOTICE {
+            return;
+        }
         let _ = self.tell.unbounded_send(News::CloseNotice(id));
     }
 

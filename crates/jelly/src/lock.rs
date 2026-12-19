@@ -166,6 +166,8 @@ impl Jelly {
             return;
         }
         info!("locking");
+        // Nobody can say yes to settings on trial behind the lock.
+        self.end_trial(false);
         self.release_keys();
         let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
         pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());

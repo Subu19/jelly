@@ -187,6 +187,32 @@ async fn polkit_asks(bus: &zbus::Connection, header: &Header<'_>) -> Result<(), 
     }
 }
 
+/// Only the desktop portal may ask for the screen, input or the clipboard:
+/// any other caller could name an app the user allowed before.
+pub async fn portal_calls(bus: &zbus::Connection, header: &Header<'_>) -> zbus::fdo::Result<()> {
+    owner_calls(bus, header, &["org.freedesktop.portal.Desktop"]).await
+}
+
+/// Whether the caller is the process that owns one of `names`. By process,
+/// not connection: a program may own its name on another connection.
+pub async fn owner_calls(
+    bus: &zbus::Connection,
+    header: &Header<'_>,
+    names: &[&str],
+) -> zbus::fdo::Result<()> {
+    let refused = || zbus::fdo::Error::AccessDenied("not for this caller".into());
+    let sender = header.sender().ok_or_else(refused)?;
+    let dbus = zbus::fdo::DBusProxy::new(bus).await?;
+    let caller = dbus.get_connection_unix_process_id(sender.clone().into()).await?;
+    for name in names {
+        let Ok(name) = zbus::names::BusName::try_from(*name) else { continue };
+        if dbus.get_connection_unix_process_id(name).await.is_ok_and(|pid| pid == caller) {
+            return Ok(());
+        }
+    }
+    Err(refused())
+}
+
 fn name_of(uid: u32) -> Option<String> {
     user_of(uid).map(|(name, _)| name)
 }

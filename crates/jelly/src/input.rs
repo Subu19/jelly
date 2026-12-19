@@ -259,11 +259,12 @@ impl Jelly {
 
     fn key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
         self.take_own_keymap();
-        if self.trial_key(code, state == KeyState::Pressed) {
-            return;
-        }
+        // The lock first: Enter for the password must not keep a trial.
         if self.lock.is_some() {
             return self.lock_key(code, state, time);
+        }
+        if self.trial_key(code, state == KeyState::Pressed) {
+            return;
         }
         let keyboard = self.keyboard.clone();
         self.key_repeat.key_event(&keyboard, code, state, time, Self::on_repeat);

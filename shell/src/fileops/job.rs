@@ -391,10 +391,11 @@ impl Engine {
         }
     }
 
-    /// The answer to the clash the job is asking about.
-    pub fn answer(&self, id: JobId, answer: Answer) {
+    /// The answer to the clash about `target`; dropped if the job asks
+    /// about something else by now, as when another window answered first.
+    pub fn answer(&self, id: JobId, target: &Path, answer: Answer) {
         let Some(job) = self.find(id) else { return };
-        if matches!(job.snapshot().state, State::Asking(_)) {
+        if matches!(&job.snapshot().state, State::Asking(clash) if clash.target == target) {
             lock(&job.ctl).answer = Some(answer);
             job.wake.notify_all();
         }

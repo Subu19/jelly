@@ -262,7 +262,7 @@ impl<'a> Work<'a> {
                     self.check()?;
                     self.current(&path);
                     match trash::trash(&world, &path) {
-                        Ok(found) => self.trashed.push(found),
+                        Ok(found) => self.trashed.extend(found),
                         Err(why) => self.fail_why(&path, why),
                     }
                     self.done(1, 0);

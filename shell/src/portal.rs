@@ -22,6 +22,7 @@ use jelly_core::ipc::{CastInfo, CastTarget, Reply, Request, WindowInfo};
 use zbus::{
     blocking::{Connection, connection::Builder},
     interface,
+    message::Header,
     object_server::SignalEmitter,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
@@ -54,13 +55,18 @@ const VENDOR: &str = "jelly";
 
 #[interface(name = "org.freedesktop.impl.portal.Screenshot")]
 impl Screenshot {
-    fn screenshot(
+    async fn screenshot(
         &self,
         _handle: ObjectPath<'_>,
         _app_id: &str,
         _parent_window: &str,
         _options: HashMap<&str, Value<'_>>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let Some(path) = self.take() else { return (FAILED, HashMap::new()) };
         let uri = Value::from(format!("file://{}", path.display()));
         let mut results = HashMap::new();
@@ -323,7 +329,12 @@ impl ScreenCast {
         _app_id: String,
         _options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let key = session_handle.to_string();
         let session = ShareSession {
             key: key.clone(),
@@ -348,7 +359,12 @@ impl ScreenCast {
         session_handle: OwnedObjectPath,
         _app_id: String,
         options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let mut sessions = self.sharing.0.lock().unwrap();
         let Some(asked) = sessions.get_mut(session_handle.as_str()) else {
             return (FAILED, HashMap::new());
@@ -368,7 +384,11 @@ impl ScreenCast {
         _parent_window: String,
         _options: HashMap<String, OwnedValue>,
         #[zbus(connection)] bus: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let key = session_handle.to_string();
         let (types, cursor, persist, restore) = {
             let sessions = self.sharing.0.lock().unwrap();

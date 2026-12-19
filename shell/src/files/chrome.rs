@@ -1111,8 +1111,7 @@ impl FilesView {
                 let keep = pane.folder.dir.file_name().map(|n| n.to_string_lossy().into_owned());
                 jobs.push((pane.id, Which::Above, pane.above.go(parent.to_path_buf(), keep)));
             }
-            let inside =
-                pane.folder.entry().filter(|e| e.dir).map(|e| pane.folder.dir.join(&e.name));
+            let inside = pane.folder.entry().filter(|e| e.dir).map(|e| e.path_in(&pane.folder.dir));
             if let Some(inside) = inside
                 && pane.inside.dir != inside
             {

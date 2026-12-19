@@ -42,7 +42,8 @@ build)
 install)
     build
     # The updater builds from this very repository.
-    sed "s|^repo=@REPO@$|repo='$PWD'|" dist/jelly-update > target/jelly-update
+    # Quoted for the shell whatever the path holds; sed would read | & \\.
+    REPO="$PWD" awk '$0 == "repo=@REPO@" { n = split(ENVIRON["REPO"], p, "\047"); q = p[1]; for (i = 2; i <= n; i++) q = q "\047\\\047\047" p[i]; print "repo=\047" q "\047"; next } 1' dist/jelly-update >target/jelly-update
     # What is new, read before the copy changes it.
     changed=
     for program in jelly jelly-shell; do

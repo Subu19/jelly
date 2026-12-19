@@ -22,6 +22,7 @@ use jelly_core::ipc::{Barrier, Captured, Reply, Request, eis_path};
 use zbus::{
     blocking::Connection,
     fdo, interface,
+    message::Header,
     zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value},
 };
 
@@ -342,7 +343,12 @@ impl InputCapture {
         _parent_window: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let devices = number(&options, "capabilities").unwrap_or(0) & (KEYBOARD | POINTER);
         if devices == 0 {
             return (FAILED, HashMap::new());
@@ -371,7 +377,10 @@ impl InputCapture {
         app_id: String,
         _options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> fdo::Result<HashMap<String, OwnedValue>> {
+        crate::polkit::portal_calls(bus, &header).await?;
         let session = Session { capture: true, app: app_id, ..Default::default() };
         if !self.0.open(session_handle.as_str(), session, server).await {
             return Err(fdo::Error::Failed("no input session".into()));
@@ -386,7 +395,12 @@ impl InputCapture {
         app_id: String,
         _parent_window: String,
         options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let devices = number(&options, "capabilities").unwrap_or(0) & (KEYBOARD | POINTER);
         if devices == 0 {
             return (FAILED, HashMap::new());
@@ -420,7 +434,12 @@ impl InputCapture {
         session_handle: OwnedObjectPath,
         _app_id: String,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let found = zones().await;
         let mut inner = self.0.inner.lock().unwrap();
         let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
@@ -446,7 +465,12 @@ impl InputCapture {
         _options: HashMap<String, OwnedValue>,
         barriers: Vec<HashMap<String, OwnedValue>>,
         zone_set: u32,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let failed = {
             let mut inner = self.0.inner.lock().unwrap();
             let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
@@ -470,7 +494,12 @@ impl InputCapture {
         session_handle: OwnedObjectPath,
         _app_id: String,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         {
             let mut inner = self.0.inner.lock().unwrap();
             let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
@@ -489,7 +518,12 @@ impl InputCapture {
         session_handle: OwnedObjectPath,
         _app_id: String,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         {
             let mut inner = self.0.inner.lock().unwrap();
             let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
@@ -506,7 +540,12 @@ impl InputCapture {
         session_handle: OwnedObjectPath,
         _app_id: String,
         options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let ours =
             self.0.inner.lock().unwrap().capturing.as_deref() == Some(session_handle.as_str());
         if !ours {
@@ -523,7 +562,10 @@ impl InputCapture {
         session_handle: OwnedObjectPath,
         _app_id: String,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> fdo::Result<OwnedFd> {
+        crate::polkit::portal_calls(bus, &header).await?;
         self.0.connect(session_handle.as_str(), true)
     }
 
@@ -549,7 +591,12 @@ impl RemoteDesktop {
         app_id: String,
         _options: HashMap<String, OwnedValue>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let key = session_handle.to_string();
         let session = Session { app: app_id, devices: KEYBOARD | POINTER, ..Default::default() };
         if !self.0.open(&key, session, server).await {
@@ -566,7 +613,12 @@ impl RemoteDesktop {
         session_handle: OwnedObjectPath,
         _app_id: String,
         options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let mut inner = self.0.inner.lock().unwrap();
         let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
             return (FAILED, HashMap::new());
@@ -583,7 +635,12 @@ impl RemoteDesktop {
         _app_id: String,
         _parent_window: String,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> (u32, HashMap<String, OwnedValue>) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return (FAILED, HashMap::new());
+        }
         let key = session_handle.to_string();
         let found =
             self.0.inner.lock().unwrap().sessions.get(&key).map(|s| (s.app.clone(), s.devices));
@@ -614,7 +671,10 @@ impl RemoteDesktop {
         session_handle: OwnedObjectPath,
         _app_id: String,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> fdo::Result<OwnedFd> {
+        crate::polkit::portal_calls(bus, &header).await?;
         self.0.connect(session_handle.as_str(), false)
     }
 
@@ -638,7 +698,12 @@ impl Clipboard {
         &self,
         session_handle: OwnedObjectPath,
         _options: HashMap<String, OwnedValue>,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return;
+        }
         let mut inner = self.0.inner.lock().unwrap();
         if let Some(session) = inner.sessions.get_mut(session_handle.as_str()) {
             session.clipboard = !session.started;
@@ -652,7 +717,9 @@ impl Clipboard {
         session_handle: OwnedObjectPath,
         options: HashMap<String, OwnedValue>,
         #[zbus(connection)] bus: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
+        crate::polkit::portal_calls(bus, &header).await?;
         let kinds = options.get("mime_types").and_then(tuple::<Vec<String>>).unwrap_or_default();
         // shortcut: only text and pictures cross; files from another
         // computer name paths that are not here.
@@ -678,7 +745,10 @@ impl Clipboard {
         &self,
         session_handle: OwnedObjectPath,
         serial: u32,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> fdo::Result<OwnedFd> {
+        crate::polkit::portal_calls(bus, &header).await?;
         let asked = self.0.inner.lock().unwrap().transfers.remove(&serial);
         let Some((_, kind)) = asked.filter(|(key, _)| key == session_handle.as_str()) else {
             return Err(fdo::Error::InvalidArgs("no such transfer".into()));
@@ -706,7 +776,12 @@ impl Clipboard {
         _session_handle: OwnedObjectPath,
         _serial: u32,
         _success: bool,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) {
+        if crate::polkit::portal_calls(bus, &header).await.is_err() {
+            return;
+        }
     }
 
     /// The app pastes what this computer copied.
@@ -714,7 +789,10 @@ impl Clipboard {
         &self,
         session_handle: OwnedObjectPath,
         mime_type: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &zbus::Connection,
     ) -> fdo::Result<OwnedFd> {
+        crate::polkit::portal_calls(bus, &header).await?;
         if !self.0.inner.lock().unwrap().shares(session_handle.as_str()) {
             return Err(fdo::Error::AccessDenied("the clipboard is not shared".into()));
         }

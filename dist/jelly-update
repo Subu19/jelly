@@ -120,7 +120,8 @@ build 2 shell
 step installing
 say "Installing Jelly" "it asks for your password"
 # The updater comes along, so the next update is done by this one.
-sed "s|^repo=@REPO@$|repo='$repo'|" dist/jelly-update >target/jelly-update
+# Quoted for the shell whatever the path holds; sed would read | & \\.
+REPO="$repo" awk '$0 == "repo=@REPO@" { n = split(ENVIRON["REPO"], p, "\047"); q = p[1]; for (i = 2; i <= n; i++) q = q "\047\\\047\047" p[i]; print "repo=\047" q "\047"; next } 1' dist/jelly-update >target/jelly-update
 # Each next to its place, then renamed over it: a running program is never
 # written into (this very updater goes on reading its old copy), and one
 # that did not change is left alone, so the running compositor can tell
