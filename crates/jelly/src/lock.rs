@@ -6,7 +6,8 @@
 use std::{
     io::{Read, Write},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -141,17 +142,27 @@ enum Verdict {
     Wrong(String),
 }
 
-/// Blocks until the system has an answer.
-fn ask(checker: &PathBuf, args: &[&str], password: &Typed) -> std::io::Result<Verdict> {
+/// Blocks until the system has an answer. The checker waits in `held`
+/// meanwhile, where the timer that gives up on it can end it.
+fn ask(
+    checker: &PathBuf,
+    args: &[&str],
+    password: &Typed,
+    held: &Mutex<Option<Child>>,
+) -> std::io::Result<Verdict> {
     let mut child =
         Command::new(checker).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-    if let Some(mut input) = child.stdin.take() {
+    let (input, output) = (child.stdin.take(), child.stdout.take());
+    *held.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    if let Some(mut input) = input {
         input.write_all(&password.0)?;
     }
     let mut said = String::new();
-    if let Some(output) = child.stdout.take() {
+    if let Some(output) = output {
         output.take(4096).read_to_string(&mut said)?;
     }
+    let child = held.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(mut child) = child else { return Err(std::io::ErrorKind::TimedOut.into()) };
     let status = child.wait()?;
     if status.success() {
         return Ok(Verdict::Right);
@@ -278,11 +289,13 @@ impl Jelly {
         lock.says = "checking".into();
         let check = lock.checks;
         let (tell, told) = channel::channel();
+        let held = Arc::new(Mutex::new(None));
+        let given_up = held.clone();
         std::thread::spawn(move || {
             // This name still works after the file was replaced.
             let verdict = match checker {
-                Some(checker) => ask(&checker.into(), &[], &typed),
-                None => ask(&"/proc/self/exe".into(), &["check-password"], &typed),
+                Some(checker) => ask(&checker.into(), &[], &typed, &held),
+                None => ask(&"/proc/self/exe".into(), &["check-password"], &typed, &held),
             };
             let _ = tell.send(verdict);
         });
@@ -313,6 +326,13 @@ impl Jelly {
             let lock = jelly.lock.as_mut().filter(|lock| lock.checks == check && lock.checking);
             if let Some(lock) = lock {
                 warn!("the check of the password hangs");
+                // Not yet waited for, so not yet anyone else's pid.
+                let child = given_up.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(mut child) = child {
+                    let _ = child.kill();
+                    // Reaped off the loop: never block it, even for a moment.
+                    std::thread::spawn(move || child.wait());
+                }
                 // Its answer no longer counts.
                 lock.checks += 1;
                 (lock.checking, lock.says) = (false, "no answer, try again".into());

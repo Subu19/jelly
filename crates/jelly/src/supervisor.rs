@@ -1,5 +1,6 @@
-//! Runs the compositor as a child and ends the session if it crashes or
-//! hangs, so the login screen or terminal comes back.
+//! Runs the compositor as a child and starts it again if it crashes or
+//! hangs; if it keeps doing so, ends the session, so the login screen or
+//! terminal comes back.
 
 use std::{
     io::Read,
@@ -21,6 +22,22 @@ const START: Duration = Duration::from_secs(60);
 pub const RESTART: u8 = 75;
 /// How long it may take to clean up after being told to end.
 const GRACE: Duration = Duration::from_secs(2);
+/// Crashes in a minute after which it is not started again: it would only
+/// crash on, and the user is better off at the login screen.
+const MOST_CRASHES: usize = 3;
+
+/// Recent crashes, to tell one bad moment from a compositor that cannot run.
+#[derive(Default)]
+struct Crashes(Vec<Duration>);
+
+impl Crashes {
+    /// One more crash at `now`; whether to start it again.
+    fn again(&mut self, now: Duration) -> bool {
+        self.0.retain(|at| now.saturating_sub(*at) < Duration::from_secs(60));
+        self.0.push(now);
+        self.0.len() < MOST_CRASHES
+    }
+}
 
 /// Times are from a clock that stops during suspend, as `Instant` does here.
 struct Watchdog {
@@ -63,19 +80,31 @@ pub fn run(args: &[String]) -> ExitCode {
             .spawn()
     };
     let before = Before::remember();
+    let (since, mut crashes) = (Instant::now(), Crashes::default());
     loop {
         let how = match start() {
             Ok(child) => watch(child, LIMIT),
             Err(error) => {
                 error!("could not start: {error}");
-                Some(ExitCode::FAILURE)
+                before.restore();
+                return ExitCode::FAILURE;
             }
         };
-        if let Some(how) = how {
-            before.restore();
-            return how;
+        match how {
+            None => info!("restarting the compositor"),
+            Some(how) if how == ExitCode::SUCCESS => {
+                before.restore();
+                return how;
+            }
+            Some(_) if crashes.again(since.elapsed()) => {
+                info!("starting the compositor again after a crash");
+            }
+            Some(how) => {
+                error!("it crashed {MOST_CRASHES} times in a minute, ending the session");
+                before.restore();
+                return how;
+            }
         }
-        info!("restarting the compositor");
     }
 }
 
@@ -154,6 +183,18 @@ mod tests {
         dog.beat(SECOND * 11);
         assert!(!dog.expired(SECOND * 21));
         assert!(dog.expired(SECOND * 22));
+    }
+
+    #[test]
+    fn crashes_are_started_again_until_three_in_a_minute() {
+        let mut crashes = Crashes::default();
+        assert!(crashes.again(SECOND));
+        assert!(crashes.again(SECOND * 2));
+        assert!(!crashes.again(SECOND * 3), "three in a minute");
+        let mut crashes = Crashes::default();
+        for minute in 1..10 {
+            assert!(crashes.again(SECOND * 61 * minute), "one now and then is started again");
+        }
     }
 
     #[test]

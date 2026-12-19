@@ -76,8 +76,9 @@ fn serve(jelly: &mut Jelly, stream: UnixStream) -> Res<()> {
     let added = jelly.handle.insert_source(source, move |_, stream, jelly| {
         let action = take_lines(jelly, stream, &mut input, conn);
         if matches!(action, PostAction::Remove) {
-            // Screens it shares stop with it.
+            // Screens it shares stop with it, and its listener goes.
             jelly.end_casts_of(conn);
+            jelly.listeners.retain(|(_, _, of)| *of != conn);
         }
         Ok(action)
     });
@@ -103,13 +104,17 @@ fn take_lines(
     while let Some(end) = input.iter().position(|byte| *byte == b'\n') {
         let line: Vec<u8> = input.drain(..=end).collect();
         let reply = match serde_json::from_slice(&line) {
+            // One listener per connection, however often it asks.
+            Ok(Request::Subscribe) if jelly.listeners.iter().any(|(_, _, of)| *of == conn) => {
+                continue;
+            }
             Ok(Request::Subscribe) => {
                 let Ok(mut copy) = stream.try_clone() else { return PostAction::Remove };
                 let shell = jelly.options.test || jelly.is_shell_process(&copy);
                 if shell {
                     jelly.greet_shell(&mut copy);
                 }
-                jelly.listeners.push((copy, shell));
+                jelly.listeners.push((copy, shell, conn));
                 (jelly.told, jelly.state_changed) = (None, true);
                 continue;
             }
@@ -186,7 +191,10 @@ const MOST_KNOBS: usize = 64;
 impl Jelly {
     fn answer(&mut self, request: Request) -> Reply {
         let testing = self.options.test;
-        let harmless = |action: &Action| matches!(action, Action::Lock | Action::Adjust(_));
+        // An update that ends while locked brings the new shell all the same.
+        let harmless = |action: &Action| {
+            matches!(action, Action::Lock | Action::Adjust(_) | Action::ReloadShell)
+        };
         if self.lock.is_some()
             && match &request {
                 Request::Action(action) => !harmless(action),

@@ -38,11 +38,21 @@ fn hold(bus: &Connection) -> Option<OwnedFd> {
 
 fn listen(tell: &channel::Sender<Told>) -> zbus::Result<()> {
     let bus = Connection::system()?;
-    let id = std::env::var("XDG_SESSION_ID").unwrap_or_default();
-    let session: OwnedObjectPath = bus
-        .call_method(Some(NAME), PATH, Some(MANAGER), "GetSession", &(id,))?
-        .body()
-        .deserialize()?;
+    // Started without a session id (by hand, or by some login managers):
+    // the session this process belongs to.
+    let reply = match std::env::var("XDG_SESSION_ID") {
+        Ok(id) if !id.is_empty() => {
+            bus.call_method(Some(NAME), PATH, Some(MANAGER), "GetSession", &(id,))?
+        }
+        _ => bus.call_method(
+            Some(NAME),
+            PATH,
+            Some(MANAGER),
+            "GetSessionByPID",
+            &(std::process::id(),),
+        )?,
+    };
+    let session: OwnedObjectPath = reply.body().deserialize()?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(NAME)?.build();
     let signals = MessageIterator::for_match_rule(rule, &bus, None)?;
     let mut held = hold(&bus);
@@ -63,17 +73,22 @@ fn listen(tell: &channel::Sender<Told>) -> zbus::Result<()> {
             _ => continue,
         };
         if tell.send(told).is_err() {
-            break;
+            return Ok(());
         }
     }
-    Ok(())
+    Err(zbus::Error::Failure("the system bus went away".into()))
 }
 
 pub fn start(jelly: &mut Jelly) {
     let (tell, told) = channel::channel();
     std::thread::spawn(move || {
-        if let Err(error) = listen(&tell) {
-            warn!("will not lock before sleep: {error}");
+        let mut wait = std::time::Duration::from_secs(1);
+        while let Err(error) = listen(&tell) {
+            warn!("will not lock before sleep until logind answers again: {error}");
+            // cost: no event says the system bus or logind is back; one try
+            // after 1 s, doubling to a minute, only while there is none.
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(std::time::Duration::from_secs(60));
         }
     });
     let added = jelly.handle.insert_source(told, |event, _, jelly| match event {

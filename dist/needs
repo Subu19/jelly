@@ -44,9 +44,13 @@ while [ -e /var/lib/pacman/db.lck ] && [ "$waited" -lt 120 ]; do
     sleep 2
     waited=$((waited + 2))
 done
-# Never asks, and never -Sy alone: that half-updates Arch. A package the
-# mirrors no longer have means the system itself is out of date.
-# shellcheck disable=SC2086
-timeout 600 pacman -S --needed --noconfirm $missing </dev/null ||
-    echo "Could not install:" $missing "- update the system (pacman -Syu), then Jelly again"
+# Never asks, and never -Sy alone: that half-updates Arch. One at a time:
+# one that conflicts (tlp with power-profiles-daemon) or that the mirrors
+# no longer have must not keep the others out.
+failed=
+for package in $missing; do
+    timeout 300 pacman -S --needed --noconfirm "$package" </dev/null || failed="$failed $package"
+done
+[ -z "$failed" ] ||
+    echo "Could not install:$failed - it may conflict with something installed, or the system is out of date (pacman -Syu)"
 exit 0

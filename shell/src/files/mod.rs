@@ -420,6 +420,15 @@ impl FilesView {
         };
         view.load_everything(cx);
         view.new_tab(dirs.home.clone(), window, cx);
+        // A job that asked while no window was open has waited for one:
+        // its question comes first, or later jobs to that disk queue behind it.
+        let asking = view.jobs.iter().find_map(|job| match &job.state {
+            State::Asking(clash) => Some(Overlay::Clash(job.id, clash.clone(), false)),
+            _ => None,
+        });
+        if asking.is_some() {
+            view.overlay = asking;
+        }
         view
     }
 

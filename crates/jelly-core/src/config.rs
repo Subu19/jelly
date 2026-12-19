@@ -65,7 +65,7 @@ impl Visualizer {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Keyboard {
     pub layout: String,
     pub variant: String,
@@ -91,7 +91,7 @@ impl Default for Keyboard {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Touchpad {
     pub tap: bool,
     pub natural_scroll: bool,
@@ -133,7 +133,7 @@ pub enum Acceleration {
 /// Shortcuts to the display. Each can be turned off in case a graphics
 /// driver does not get along with it.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Display {
     /// Fullscreen apps go to the display without being copied.
     pub direct: bool,
@@ -151,7 +151,7 @@ impl Default for Display {
 
 /// What happens when nobody is there. Times are in minutes, 0 is never.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Idle {
     pub screen_off_after: f32,
     pub lock_after: f32,
@@ -254,7 +254,7 @@ fn matches(pattern: &str, text: &str) -> bool {
 /// all change together so a lens stays clearer than a panel. 1 is as
 /// designed.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Glass {
     /// Above 1 clearer, below 1 more frosted.
     pub clarity: f32,
@@ -394,6 +394,9 @@ impl Ui {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    /// Keys at the top of the file this Jelly does not know: from a newer
+    /// one, or mistyped.
+    pub unknown: Vec<String>,
     pub look: Look,
     pub tone: Tone,
     pub gap: i32,
@@ -453,9 +456,47 @@ struct Binding {
     action: Action,
 }
 
-/// The file as written.
+/// The top of the file as [`File`] reads it.
+const KNOWN: &[&str] = &[
+    "look",
+    "tone",
+    "gap",
+    "jelly",
+    "corners",
+    "wallpaper",
+    "accent",
+    "terminal",
+    "launcher",
+    "power_menu",
+    "shell",
+    "centre",
+    "visualizer",
+    "hot_corner",
+    "night_light",
+    "night_light_from",
+    "night_light_to",
+    "night_light_kelvin",
+    "startup",
+    "float",
+    "gpu",
+    "keyboard",
+    "touchpad",
+    "display",
+    "idle",
+    "lid",
+    "goo",
+    "glass",
+    "ui",
+    "scale",
+    "output",
+    "keys",
+];
+
+/// The file as written. Keys it does not know are left alone, never
+/// refused: after an update the old compositor runs on with a config the
+/// new shell wrote, until it is restarted. They are named in the log.
 #[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 struct File {
     look: Look,
     tone: Tone,
@@ -725,7 +766,10 @@ impl Config {
             }
         }
         let Keyboard { repeat_rate, repeat_delay, .. } = file.keyboard;
+        let table: toml::Table = toml::from_str(text).unwrap_or_default();
+        let unknown = table.keys().filter(|key| !KNOWN.contains(&key.as_str())).cloned().collect();
         Ok(Config {
+            unknown,
             look: file.look,
             tone: file.tone,
             gap: file.gap.clamp(0, 64),
@@ -1200,7 +1244,7 @@ mod tests {
         );
         let error = parse("[output.x]\nmode = 'fast'\n").unwrap_err().to_string();
         assert!(error.contains("not a mode"), "{error}");
-        assert!(parse("[output.x]\nrotate = 90\n").is_err());
+        assert!(parse("[output.x]\nrotate = 90\n").is_ok(), "a newer Jelly's key");
     }
 
     #[test]
@@ -1237,6 +1281,10 @@ mod tests {
         assert_eq!((config.gap, config.jelly), (64, 0.0));
         assert_eq!(parse("gap = -1\njelly = nan").unwrap().gap, 0);
         assert_eq!(parse("jelly = nan").unwrap().jelly, 1.0);
+        // Keys from a newer Jelly cost nothing else, and are named.
+        let config =
+            parse("gap = 4\nsparkle = true\n[future]\nx = 1\n[keyboard]\nnew = 1").unwrap();
+        assert_eq!((config.gap, config.unknown), (4, vec!["future".into(), "sparkle".into()]));
         // A key a newer shell wrote under [ui] costs nothing else.
         let config = parse("[ui]\ncards = \"frosted\"\nfrom_the_future = 1").unwrap();
         assert_eq!(config.ui.cards, Cards::Frosted);

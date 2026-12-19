@@ -122,10 +122,21 @@ fn drive(
     ejectable: bool,
 ) -> Drive {
     let root = mount.as_ref().map(|mount| mount.root());
-    // Asks the disk, or the network: slow only when that is.
-    let fs = root
-        .as_ref()
-        .and_then(|root| root.query_filesystem_info("filesystem::*", gio::Cancellable::NONE).ok());
+    // Asks the disk, or the network: a share that died would hold this
+    // thread for good, so the network gets a few seconds.
+    let fs = root.as_ref().and_then(|root| {
+        let cancel = gio::Cancellable::new();
+        if !root.has_uri_scheme("file") {
+            let late = cancel.clone();
+            // cost: a query has no deadline of its own; one sleeping thread
+            // per network drive asked, for 3 s, only while drives are read.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                late.cancel();
+            });
+        }
+        root.query_filesystem_info("filesystem::*", Some(&cancel)).ok()
+    });
     let removable = disk.as_ref().is_none_or(|d| d.is_removable() || d.is_media_removable());
     Drive {
         id,

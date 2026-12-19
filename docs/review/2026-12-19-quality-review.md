@@ -23,23 +23,23 @@
 
 ## 2. Staying up
 
-- [ ] ✔ **A compositor crash ends the session.** `crates/jelly/src/supervisor.rs:104` (and `:74`). Any crash or 10 s hang returns FAILURE to the login screen; no restart is tried. Fix: start it again, capped per minute like the shell's `MAX_STARTS`, then give up.
-- [ ] ✔ **`deny_unknown_fields` across versions.** `crates/jelly-core/src/config.rs:347` (Ui), `:443`, `outputs.rs:185`. After an update the old compositor runs with a new shell: the next config key makes `reload_config` (`state.rs:968`) reject the whole file, the next `OutputConfig` field breaks `TryOutputs`, and `Ui` rides inside `ipc::State`. Fix: drop it from `Ui` and `OutputConfig`; warn on unknown config keys.
-- [ ] ✔ **reload-shell is refused while locked.** `crates/jelly/src/ipc.rs:186`. `harmless` lets only Lock and Adjust through, though `act()` (`input.rs:464`) allows `ReloadShell`. An update that ends while locked leaves the old shell. Fix: add it to `harmless`.
-- [ ] **An update keeps no way back.** `dist/jelly-update:126-132`, `install.sh:54-59`. The new compositor is renamed over the old with no copy kept and no check that it starts. Fix: keep `jelly.old`, a `jelly-update back`, and a cheap self-test before the rename.
-- [ ] **One package blocks all.** `dist/needs:50`. One `pacman -S --noconfirm` for everything: one conflict (tlp against power-profiles-daemon) or unknown name and nothing installs, again on every update. Fix: one at a time, say which failed. **Do this before merging #87, which adds packages.**
-- [ ] **Polkit agent never registers again.** `shell/src/polkit.rs:365`. After polkitd restarts there is no password dialog and `jelly-update` cannot install. Fix: watch `NameOwnerChanged`.
-- [ ] **Sound subscriptions die with the sound server.** `shell/src/device.rs:71`, `audio.rs:93`. Both `pactl subscribe` readers end and never restart; `kill()` without `wait()` leaves a zombie. Fix: loop with a backoff, reap, re-ask state.
-- [ ] **logind listener gives up.** `crates/jelly/src/logind.rs:41`. Without `XDG_SESSION_ID`, or after the system bus drops, suspend sleeps unlocked. Fix: fall back to `/org/freedesktop/login1/session/auto`; restart with a backoff.
-- [ ] **A hung password check leaves its process.** `crates/jelly/src/lock.rs:310` (`ask` at `:145`). The 30 s timer only bumps `checks`. Fix: keep the child and kill it.
-- [ ] **Subscribe leaks fds.** `crates/jelly/src/ipc.rs:106`. Every Subscribe line on a connection adds a cloned fd. Fix: one listener per connection, removed with it.
-- [ ] **A shell reload kills running copies.** `dist/jelly-update:185`, `install.sh:91`, `shell/src/main.rs:1681`. Originals are safe, but `.jelly-<pid>-N.part` (`work.rs:69-73`) stays for good. Fix: no reload while jobs run; remove stale `.part` of dead pids when a folder is read.
-- [ ] **A question nobody sees blocks the lane.** `shell/src/fileops/work.rs:514-524`, `files/mod.rs:373`. A job asking with no window waits for ever and later jobs to that disk queue behind it. Fix: `FilesView::new` opens the clash overlay for jobs already Asking.
-- [ ] **A dead share blocks the drives thread.** `shell/src/fileops/drives.rs:126-128`, `:203`. Fix: async query with a timeout.
-- [ ] **The studio mic filter outlives the shell.** `shell/src/mic.rs:297`, `:420`. The next shell kills and restarts it (an audible cut); `follow` holds the ENGINE lock across 5 s of polling. Fix: adopt a live one; no lock across the wait.
-- [ ] **Written in place.** `shell/src/main.rs:1494-1503` (✔ `apps.json`), `main.rs:1420-1437`, `system.rs:176` (`mics.json`), `remote.rs:297` (`allowed-input`). Fix: temp file and rename, off the UI thread, as `Doc::save` (`settings.rs:643`).
-- [ ] **Absolute pointers only reach the first monitor.** `crates/jelly/src/input.rs:153`.
-- [ ] **A fresh Arch has nothing to build with.** `install.sh:24`. Addressed by #87; confirm there.
+- [x] ✔ **A compositor crash ends the session.** `crates/jelly/src/supervisor.rs:104` (and `:74`). Any crash or 10 s hang returns FAILURE to the login screen; no restart is tried. Fix: start it again, capped per minute like the shell's `MAX_STARTS`, then give up.
+- [x] ✔ **`deny_unknown_fields` across versions.** `crates/jelly-core/src/config.rs:347` (Ui), `:443`, `outputs.rs:185`. After an update the old compositor runs with a new shell: the next config key makes `reload_config` (`state.rs:968`) reject the whole file, the next `OutputConfig` field breaks `TryOutputs`, and `Ui` rides inside `ipc::State`. Fix: drop it from `Ui` and `OutputConfig`; warn on unknown config keys.
+- [x] ✔ **reload-shell is refused while locked.** `crates/jelly/src/ipc.rs:186`. `harmless` lets only Lock and Adjust through, though `act()` (`input.rs:464`) allows `ReloadShell`. An update that ends while locked leaves the old shell. Fix: add it to `harmless`.
+- [x] **An update keeps no way back.** `dist/jelly-update:126-132`, `install.sh:54-59`. The new compositor is renamed over the old with no copy kept and no check that it starts. Fix: keep `jelly.old`, a `jelly-update back`, and a cheap self-test before the rename.
+- [x] **One package blocks all.** `dist/needs:50`. One `pacman -S --noconfirm` for everything: one conflict (tlp against power-profiles-daemon) or unknown name and nothing installs, again on every update. Fix: one at a time, say which failed. **Do this before merging #87, which adds packages.**
+- [x] **Polkit agent never registers again.** `shell/src/polkit.rs:365`. After polkitd restarts there is no password dialog and `jelly-update` cannot install. Fix: watch `NameOwnerChanged`.
+- [x] **Sound subscriptions die with the sound server.** `shell/src/device.rs:71`, `audio.rs:93`. Both `pactl subscribe` readers end and never restart; `kill()` without `wait()` leaves a zombie. Fix: loop with a backoff, reap, re-ask state.
+- [x] **logind listener gives up.** `crates/jelly/src/logind.rs:41`. Without `XDG_SESSION_ID`, or after the system bus drops, suspend sleeps unlocked. Fix: fall back to `/org/freedesktop/login1/session/auto`; restart with a backoff.
+- [x] **A hung password check leaves its process.** `crates/jelly/src/lock.rs:310` (`ask` at `:145`). The 30 s timer only bumps `checks`. Fix: keep the child and kill it.
+- [x] **Subscribe leaks fds.** `crates/jelly/src/ipc.rs:106`. Every Subscribe line on a connection adds a cloned fd. Fix: one listener per connection, removed with it.
+- [x] **A shell reload kills running copies.** `dist/jelly-update:185`, `install.sh:91`, `shell/src/main.rs:1681`. Originals are safe, but `.jelly-<pid>-N.part` (`work.rs:69-73`) stays for good. Fix: no reload while jobs run; remove stale `.part` of dead pids when a folder is read. *Half copies of a dead shell are taken away when their folder is read; a reload is still not held off while copies run.*
+- [x] **A question nobody sees blocks the lane.** `shell/src/fileops/work.rs:514-524`, `files/mod.rs:373`. A job asking with no window waits for ever and later jobs to that disk queue behind it. Fix: `FilesView::new` opens the clash overlay for jobs already Asking.
+- [x] **A dead share blocks the drives thread.** `shell/src/fileops/drives.rs:126-128`, `:203`. Fix: async query with a timeout.
+- [ ] **The studio mic filter outlives the shell.** `shell/src/mic.rs:297`, `:420`. The next shell kills and restarts it (an audible cut); `follow` holds the ENGINE lock across 5 s of polling. Fix: adopt a live one; no lock across the wait. *Not done: adopting a live filter needs a pid-based handle in `mic.rs`; #94 made a stuck one end. The lock across the wait only holds other `follow` calls, all off the UI thread.*
+- [x] **Written in place.** `shell/src/main.rs:1494-1503` (✔ `apps.json`), `main.rs:1420-1437`, `system.rs:176` (`mics.json`), `remote.rs:297` (`allowed-input`). Fix: temp file and rename, off the UI thread, as `Doc::save` (`settings.rs:643`).
+- [x] **Absolute pointers only reach the first monitor.** `crates/jelly/src/input.rs:153`.
+- [ ] **A fresh Arch has nothing to build with.** `install.sh:24`. Addressed by #87; confirm there. *Still with #87.*
 
 ## 3. Work while unseen: the shell
 

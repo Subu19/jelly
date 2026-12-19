@@ -11,7 +11,7 @@ use crate::spring::{Spring, SpringRect, Tuning};
 
 /// The feel of it, all in one place so it can be tuned live.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct GooTuning {
     /// Seconds a drop takes to get there, about.
     pub response: f32,

@@ -380,32 +380,52 @@ pub fn serve(tell: Teller, requests: Requests) {
     };
     std::thread::spawn(move || {
         // The old shell ends once the new one has drawn: well within this.
-        for attempt in 0..AGENT_TRIES {
-            match start() {
-                Ok(bus) => {
-                    if attempt > 0 {
-                        log::info!("Jelly is the password dialog again");
+        'again: loop {
+            for attempt in 0..AGENT_TRIES {
+                match start() {
+                    Ok(bus) => {
+                        if attempt > 0 {
+                            log::info!("Jelly is the password dialog again");
+                        }
+                        // The agent lives as long as its bus connection, and
+                        // as long as this polkit: a new one knows no agent.
+                        polkit_restarted(&bus);
+                        log::info!("polkit started again: asking to be its password dialog");
+                        continue 'again;
                     }
-                    // The agent lives as long as its bus connection.
-                    let _held = bus;
-                    loop {
-                        std::thread::park();
+                    Err((again, error)) if again && attempt + 1 < AGENT_TRIES => {
+                        log::debug!("not the password dialog yet: {error}");
+                        std::thread::sleep(std::time::Duration::from_millis(500));
                     }
-                }
-                Err((again, error)) if again && attempt + 1 < AGENT_TRIES => {
-                    log::debug!("not the password dialog yet: {error}");
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                }
-                Err((_, error)) => {
-                    log::warn!("Jelly is not the password dialog: {error}");
-                    if let Some(other) = OTHERS.iter().find(|path| Path::new(path).is_file()) {
-                        requests.act(Action::Spawn(other.to_string()));
+                    Err((_, error)) => {
+                        log::warn!("Jelly is not the password dialog: {error}");
+                        if let Some(other) = OTHERS.iter().find(|path| Path::new(path).is_file()) {
+                            requests.act(Action::Spawn(other.to_string()));
+                        }
+                        return;
                     }
-                    return;
                 }
             }
+            return;
         }
     });
+}
+
+/// Waits until polkit is started again, as by an update; for ever if the
+/// bus cannot say.
+fn polkit_restarted(bus: &Connection) {
+    let changes = zbus::blocking::fdo::DBusProxy::new(bus)
+        .and_then(|proxy| proxy.receive_name_owner_changed_with_args(&[(0, POLKIT)]));
+    if let Ok(changes) = changes {
+        for change in changes {
+            if change.args().is_ok_and(|args| args.new_owner().is_some()) {
+                return;
+            }
+        }
+    }
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Half-second tries: a minute for the old shell to let go.

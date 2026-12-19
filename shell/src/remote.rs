@@ -294,8 +294,7 @@ fn keep_allowed(app: &str, capture: bool) {
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     text.push_str(&allowed_line(app, capture));
     text.push('\n');
-    let _ = path.parent().map(std::fs::create_dir_all);
-    if let Err(error) = std::fs::write(&path, text) {
+    if let Err(error) = crate::write_whole(&path, text.as_bytes()) {
         log::warn!("cannot remember that {app} is allowed: {error}");
     }
 }
