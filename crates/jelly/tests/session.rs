@@ -4359,9 +4359,11 @@ fn typing_never_leaves_a_button_down_and_can_be_turned_off() {
     s.device(1_020, true, Button { code: LEFT, pressed: false });
     idle(&mut [&mut app], Duration::from_millis(50));
     assert_eq!(app.data.pointer_buttons, [(LEFT, true), (LEFT, false)]);
+}
+
 /// Frames of a tap on the gallery's tabs, a switch flipped and a slider
 /// held, every few milliseconds of their motion (the shell in slow motion,
-/// ten times), in both tones: the control turns to glass once and back,
+/// fifteen times), in both tones: the control turns to glass once and back,
 /// never white for a frame in between. Each strip, and the brightness of
 /// the control frame by frame, go to `JELLY_LENS_OUT` (else
 /// `/tmp/jelly-lens-frames`):
@@ -4391,7 +4393,7 @@ fn frames_of_lenses() {
             ("XDG_DATA_HOME", xdg.to_str().unwrap()),
             ("XDG_STATE_HOME", xdg.to_str().unwrap()),
             ("JELLY_TEST_GALLERY", "1"),
-            ("JELLY_TEST_SLOW", "10"),
+            ("JELLY_TEST_SLOW", "15"),
         ];
         let config = format!(
             "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
@@ -4413,7 +4415,16 @@ fn frames_of_lenses() {
             ("switch", (285, 153), (255, 136, 60, 36), 60),
             ("slider", (238, 233), (205, 215, 70, 36), 1200),
         ];
+        let light = |frame: &image::RgbImage| {
+            let sum: f64 =
+                frame.pixels().map(|p| p.0.iter().map(|&v| f64::from(v)).sum::<f64>()).sum();
+            sum / (3.0 * f64::from(frame.width() * frame.height()))
+        };
         for (name, (x, y), (cx, cy, cw, ch), hold) in parts {
+            // At rest, before the pointer's light is on it.
+            s.screenshot();
+            let picture = image::open(s.dir.join("shot.png")).unwrap().to_rgb8();
+            let rest = light(&image::imageops::crop_imm(&picture, cx, cy, cw, ch).to_image());
             s.pointer(x, y);
             std::thread::sleep(Duration::from_millis(300));
             s.button(LEFT, true);
@@ -4423,17 +4434,12 @@ fn frames_of_lenses() {
             s.pointer(1500, 860);
             let mut frames = Vec::new();
             let started = Instant::now();
-            while started.elapsed() < Duration::from_secs(7) {
-                let at = started.elapsed().as_millis() / 10;
+            while started.elapsed() < Duration::from_secs(9) {
+                let at = started.elapsed().as_millis() / 15;
                 s.screenshot();
                 let picture = image::open(s.dir.join("shot.png")).unwrap().to_rgb8();
                 frames.push((at, image::imageops::crop_imm(&picture, cx, cy, cw, ch).to_image()));
             }
-            let light = |frame: &image::RgbImage| {
-                let sum: f64 =
-                    frame.pixels().map(|p| p.0.iter().map(|&v| f64::from(v)).sum::<f64>()).sum();
-                sum / (3.0 * f64::from(frame.width() * frame.height()))
-            };
             let lights: Vec<f64> = frames.iter().map(|(_, f)| light(f)).collect();
             // Ten frames a row, read like a page.
             let rows = frames.len().div_ceil(10) as u32;
@@ -4448,7 +4454,7 @@ fn frames_of_lenses() {
             std::fs::write(out.join(format!("{tone}-{name}.txt")), log.join("\n")).unwrap();
             // Brighter than both its resting and its glassiest look, in
             // the middle of the motion: a white flash.
-            let (rest, end) = (lights[0], *lights.last().unwrap());
+            let end = *lights.last().unwrap();
             let low = lights.iter().copied().fold(f64::MAX, f64::min);
             let dip = lights.iter().position(|&l| l == low).unwrap();
             let back = lights[..dip].iter().any(|&l| l > rest.max(end) + 3.0)
