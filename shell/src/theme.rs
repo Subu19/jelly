@@ -188,10 +188,17 @@ pub fn pane() -> Hsla {
     by_tone(gpui::white().opacity(0.06), gpui::white().opacity(0.55))
 }
 
-/// Where words are: a content card, near solid (design.md, "Solid content").
+/// Where words are: a content card, near solid (design.md, "Solid content"),
+/// or frosted when the user asks, so the window's glass shows through.
 pub fn card_fill() -> Hsla {
-    by_tone(Hsla::from(rgb(0x202329)).opacity(0.92), gpui::white().opacity(0.82))
+    match FROSTED.load(Ordering::Relaxed) {
+        false => by_tone(Hsla::from(rgb(0x202329)).opacity(0.92), gpui::white().opacity(0.82)),
+        true => by_tone(gpui::white().opacity(0.07), gpui::white().opacity(0.45)),
+    }
 }
+
+/// Cards are frosted, not near solid.
+static FROSTED: AtomicBool = AtomicBool::new(false);
 
 /// The line between groups, and between the rows of a card.
 pub fn rule() -> Hsla {
@@ -350,6 +357,8 @@ pub fn set_ui(ui: &Ui) -> bool {
     let font = Some(ui.font.clone()).filter(|f| installed().contains(f)).map(SharedString::from);
     let changed = TEXT.swap(text, Ordering::Relaxed) != text;
     let changed = SPACE.swap(space, Ordering::Relaxed) != space || changed;
+    let frosted = ui.cards == jelly_core::config::Cards::Frosted;
+    let changed = FROSTED.swap(frosted, Ordering::Relaxed) != frosted || changed;
     let Ok(mut now) = FONT.write() else { return changed };
     let changed = *now != font || changed;
     *now = font;
