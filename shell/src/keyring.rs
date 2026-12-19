@@ -543,6 +543,10 @@ mod tests {
         let (tell, news) = unbounded();
         let connection = bus.connect();
         std::thread::spawn(move || serve_on(connection, tell));
+        // The keyring's name is held in this process, as gnome-keyring holds it.
+        let owner = bus.connect();
+        owner.request_name("org.gnome.keyring").unwrap();
+        std::mem::forget(owner);
         let asker = DBusProxy::new(&bus.connect()).unwrap();
         while !asker.name_has_owner(NAME.try_into().unwrap()).unwrap() {
             std::thread::sleep(Duration::from_millis(20));
