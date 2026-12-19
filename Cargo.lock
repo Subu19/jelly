@@ -947,6 +947,7 @@ name = "jelly"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "drm-ffi",
  "image",
  "jelly-core",
  "jelly-glass",

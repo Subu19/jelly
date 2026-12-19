@@ -152,10 +152,10 @@ pub fn streams(
             return None;
         }
         let program = says("application.process.binary").or(says("node.name"));
-        // An app named only by its program ("java") says less than its window.
-        let own = says("application.name").filter(|name| {
-            !generic(name) && program.is_none_or(|program| !name.eq_ignore_ascii_case(program))
-        });
+        // An app named only by its program ("java") says less than its window;
+        // "Firefox" for program "firefox" is a real name.
+        let own = says("application.name")
+            .filter(|name| !generic(name) && program.is_none_or(|program| name != program));
         let window = match own {
             Some(_) => None,
             None => {
