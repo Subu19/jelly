@@ -34,12 +34,15 @@ pub struct Wall {
     asked: Vec<Pixels>,
     sender: Option<Sender<Loaded>>,
     loaded: Vec<Loaded>,
+    /// Goes up with every new picture, so the screen is drawn again.
+    pub version: usize,
 }
 
 impl Wall {
     pub fn set_path(&mut self, path: Option<PathBuf>) {
         if self.path != path {
-            *self = Wall { path, sender: self.sender.take(), ..Wall::default() };
+            let version = self.version + 1;
+            *self = Wall { path, sender: self.sender.take(), version, ..Wall::default() };
         }
     }
 
@@ -57,6 +60,7 @@ impl Wall {
                 let buffer = (size.w, size.h).into();
                 let texture = renderer.import_memory(&pixels, Fourcc::Abgr8888, buffer, false)?;
                 self.textures.insert((size.w, size.h), texture);
+                self.version += 1;
             }
         }
         if let (Some(path), Some(sender)) = (&self.path, &self.sender)

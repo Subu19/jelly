@@ -82,7 +82,7 @@ nothing else depends on it.
 | Super+O | all workspaces at once. Arrows or the mouse choose one |
 | Super+1 to 0, add Shift | go to a workspace, send the window there |
 | Super+Tab, Alt+Tab | next workspace, next window |
-| Super+F, Super+T | fullscreen, float or tile |
+| Super+F, Super+T | fullscreen, float or tile (a card in the open deck becomes a tile) |
 | Super+Shift+T | between floating windows and tiles |
 | Super+S | show the deck, then the next card |
 | Super+Shift+- | put the window in the deck, or make the card a tile |
