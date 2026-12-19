@@ -1862,7 +1862,8 @@ fn pictures_of_the_shell() {
     let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
         return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
     };
-    let out = std::path::PathBuf::from("/tmp/jelly-ui");
+    let out =
+        std::env::var_os("JELLY_UI_OUT").map_or("/tmp/jelly-ui".into(), std::path::PathBuf::from);
     std::fs::create_dir_all(&out).unwrap();
     let walls: [(&str, fn(u32, u32) -> [u8; 3]); 3] = [
         ("light", |x, y| {
@@ -1907,9 +1908,15 @@ fn pictures_of_the_shell() {
             ("XDG_CACHE_HOME", xdg),
             ("XDG_DATA_HOME", xdg),
             ("XDG_STATE_HOME", xdg),
+            // Made-up radios, sound and battery, so the pages have something.
+            ("JELLY_TEST_WORLD", "1"),
         ];
-        let config =
-            format!("look = 'liquid'\nterminal = 'true'\nwallpaper = '{}'", wall.display());
+        // The light tone over the light wallpaper.
+        let tone = if name == "light" { "light" } else { "dark" };
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
         let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
         std::fs::create_dir_all(s.dir.join("Pictures")).unwrap();
         std::fs::create_dir_all(s.dir.join("Documents")).unwrap();
@@ -1927,12 +1934,13 @@ fn pictures_of_the_shell() {
             std::thread::sleep(Duration::from_millis(500));
         }
         shoot(&mut s, "settings-0");
-        for page in 1..4 {
+        // Every page of Settings.
+        for page in 1..13 {
             s.press("down");
             shoot(&mut s, &format!("settings-{page}"));
         }
         s.act("close");
-        for panel in ["wifi", "power", "sound", "launcher"] {
+        for panel in ["wifi", "bluetooth", "power", "sound", "notices", "launcher"] {
             s.act(panel);
             shoot(&mut s, panel);
             s.press("escape");

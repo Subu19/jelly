@@ -1,214 +1,86 @@
 //! Panels and settings made of switches, sliders and choices. What they hold
-//! comes from `pages.rs`; this draws it and makes it work with the keys,
-//! the mouse and the touchpad.
+//! comes from `pages.rs`; this draws it with the parts in `ui.rs` and makes
+//! it work with the keys, the mouse and the touchpad.
 
 use std::{
-    cell::RefCell,
-    collections::HashMap,
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent, MouseButton,
-    MouseMoveEvent, ObjectFit, Pixels, ScrollEvent, ScrollHandle, SharedString, Size, Subscription,
-    Window, canvas, div, img, point, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseMoveEvent, ObjectFit, Pixels, Role, ScrollEvent, ScrollHandle, SharedString, Size,
+    Subscription, Window, canvas, div, img, point, prelude::*, px, relative,
 };
 use jelly_core::{
     desktop::Action,
     ipc::{Panel, Request},
     outputs::WantedMode,
-    spring::{Spring, Tuning},
 };
 
 use crate::{
     Model,
-    device::Flash,
+    device::{Battery, Flash},
     displays::{self, Frame, Side},
     known::{self, Known},
     link::News,
-    pages::{self, Act, Detail, Do, Line, Pick, Slide, Tail, Typing, World},
-    radio::{Answer, Field, Job, Question, Scan},
+    pages::{self, Act, Detail, Do, Glance, Line, Output, Pick, Slide, Tail, Typing, World},
+    radio::{Answer, Field, Job, Question, Radios, Scan},
     settings::{self, Doc},
+    system::System,
     theme::{
-        BODY, CAPTION, CARD_RADIUS, DISPLAY, HEADLINE, ICON, ICON_LARGE, ICON_SMALL, LABEL,
-        LIST_INSET, PANE_RADIUS, PANEL_INSET, PANEL_ROW_RADIUS, ROW_RADIUS, S1, S2, S3, TITLE,
-        WINDOW_INSET, chosen, color, focus_ring, icon, icons, ink, lit, nested, pane, pressed,
-        quiet, rule, smoke, well,
+        self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_LARGE, ICON_SMALL, LABEL,
+        PANEL_INSET, S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, pane,
+        quiet, smoke, well,
     },
-    walls,
+    ui, walls,
 };
 
 const PAD: f32 = PANEL_INSET;
 /// The Settings window: a window of its own, which floats, tiles and closes
 /// like any other.
 pub const APP_ID: &str = "jelly-settings";
-pub const SETTINGS_SIZE: (f32, f32) = (880.0, 620.0);
-const NAV: f32 = 196.0;
+pub const SETTINGS_SIZE: (f32, f32) = (1040.0, 720.0);
 /// A wallpaper to choose, 16:9.
-const TILE: (f32, f32) = (152.0, 90.0);
-const NAV_STEP: f32 = 40.0;
+const TILE: (f32, f32) = (136.0, 84.0);
 /// The canvas the monitors are arranged on.
 const ARRANGE_H: f32 = 200.0;
+/// A panel's tallest.
+const PANEL_MOST: f32 = 620.0;
 
-/// Kinds of glass knob, as the compositor reads them.
-const THUMB: f32 = 0.0;
-const LIFTED: f32 = 1.0;
-const CLEAR: f32 = 2.0;
-const PRESSED: f32 = 3.0;
-/// Under the pointer: a clear drop, or a thumb, swollen a little.
-const HOVERED: f32 = 4.0;
-const HOVERED_THUMB: f32 = 5.0;
-
-/// Where the knobs are. On the island the compositor makes them glass and
-/// moves them on its springs; a normal window has no glass knobs, so there
-/// they are drawn here, on springs of their own: across, and in width.
-#[derive(Clone)]
-enum Knobs {
-    Glass(Rc<RefCell<Vec<[f32; 5]>>>),
-    Drawn(Rc<RefCell<HashMap<(usize, usize), Moving>>>),
-}
-
-/// A drawn knob on its way, from the left of what it sits in.
-struct Moving {
-    left: Spring,
-    width: Spring,
-    when: Instant,
-}
-
-impl Moving {
-    /// One step towards where it goes; `true` while it is still on its way.
-    fn glide(&mut self, left: f32, width: f32, now: Instant) -> bool {
-        // A long pause, as when the window was hidden, is one frame.
-        let dt = now.duration_since(self.when).as_secs_f32().min(0.05);
-        self.when = now;
-        let tuning = Tuning::SMOOTH;
-        self.left.step(left, tuning, dt) | self.width.step(width, tuning, dt)
-    }
-}
-
-/// Puts a knob where `at` says, from the bounds of what it sits in. `key`
-/// names it, so a drawn one can move from where it was.
-fn spot(
-    knobs: &Knobs,
-    key: (usize, usize),
-    at: impl Fn(Bounds<Pixels>) -> [f32; 5] + 'static,
-) -> impl IntoElement {
-    let knobs = knobs.clone();
-    canvas(
-        move |bounds, window, _| {
-            let [x, y, w, h, kind] = at(bounds);
-            let knobs = match &knobs {
-                Knobs::Drawn(moving) => {
-                    let left = f32::from(bounds.left());
-                    let mut moving = moving.borrow_mut();
-                    let now = Instant::now();
-                    let knob = moving.entry(key).or_insert_with(|| Moving {
-                        left: Spring::new(x - left),
-                        width: Spring::new(w),
-                        when: now,
-                    });
-                    if knob.glide(x - left, w, now) {
-                        window.request_animation_frame();
-                    }
-                    return Some(([left + knob.left.value, y, knob.width.value, h], kind));
-                }
-                Knobs::Glass(knobs) => knobs,
-            };
-            if let Some([x, y, w, h]) = clip([x, y, w, h], seen(window)) {
-                knobs.borrow_mut().push([x, y, w, h, kind]);
-            }
-            None
-        },
-        |_, drawn, window, _| {
-            if let Some((rect, kind)) = drawn {
-                window.paint_quad(drawn_knob(rect, kind));
-            }
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
-/// A knob without the compositor's glass: frosted white for thumbs, a clear
-/// lighter capsule for what is chosen, as near the glass as flat paint gets.
-fn drawn_knob([x, y, w, h]: [f32; 4], kind: f32) -> gpui::PaintQuad {
-    // A lifted thumb grows a little, as the glass one does.
-    let grow = if kind == LIFTED { 2.0 } else { 0.0 };
-    let bounds = Bounds::new(
-        point(px(x - grow), px(y - grow)),
-        Size::new(px(w + 2.0 * grow), px(h + 2.0 * grow)),
-    );
-    let (fill, rim) = match kind {
-        k if k == THUMB => (gpui::white().opacity(0.86), gpui::black().opacity(0.14)),
-        k if k == HOVERED_THUMB || k == LIFTED => {
-            (gpui::white().opacity(0.97), gpui::black().opacity(0.14))
-        }
-        k if k == PRESSED => (gpui::white().opacity(0.3), gpui::white().opacity(0.5)),
-        k if k == HOVERED => (gpui::white().opacity(0.2), gpui::white().opacity(0.4)),
-        _ => (gpui::white().opacity(0.16), gpui::white().opacity(0.3)),
-    };
-    gpui::fill(bounds, fill)
-        .corner_radii(px((h + 2.0 * grow) / 2.0))
-        .border_widths(px(1.0))
-        .border_color(rim)
-}
-
-/// What of the window is not scrolled away, around what is drawn now.
-pub fn seen(window: &Window) -> [f32; 4] {
-    let (x, y, w, h) = edges(window.content_mask().bounds);
-    [x, y, w, h]
-}
-
-/// A knob only where it can be seen: gone once its middle is scrolled out
-/// of sight, and cut to the edge before that.
-pub fn clip([x, y, w, h]: [f32; 4], [sx, sy, sw, sh]: [f32; 4]) -> Option<[f32; 4]> {
-    let (mx, my) = (x + w / 2.0, y + h / 2.0);
-    if mx < sx || mx > sx + sw || my < sy || my > sy + sh {
-        return None;
-    }
-    let (left, top) = (x.max(sx), y.max(sy));
-    let (right, bottom) = ((x + w).min(sx + sw), (y + h).min(sy + sh));
-    Some([left, top, right - left, bottom - top])
-}
-
-fn edges(b: Bounds<Pixels>) -> (f32, f32, f32, f32) {
-    (f32::from(b.left()), f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height))
-}
-
+/// About how tall a line is drawn, for a panel's first size; once drawn,
+/// the panel is as tall as what it holds.
 pub fn height(line: &Line) -> f32 {
     match line {
-        Line::Head { .. } => 38.0,
-        Line::Row { about, .. } if !about.is_empty() => 50.0,
-        Line::Row { .. } => 40.0,
+        Line::Head { .. } => 84.0,
+        Line::Row { .. } => 53.0,
         Line::Label(_) => 26.0,
-        Line::Slider { .. } => 38.0,
-        Line::Choice { .. } => 44.0,
-        Line::Swatches { .. } => 40.0,
-        Line::Big { .. } => 64.0,
-        Line::Note(_) => 38.0,
-        Line::Sep => 17.0,
-        Line::Buttons(_) => 76.0,
-        Line::Ask { .. } => 84.0,
-        Line::Field(..) => 46.0,
-        // Wraps to the width; only Settings has it, which is not sized by it.
-        Line::Pictures { .. } => 120.0,
+        Line::Slider { .. } => 53.0,
+        Line::Choice { .. } => 53.0,
+        Line::Swatches { .. } => 53.0,
+        Line::Big { .. } => 110.0,
+        Line::Note(_) => 53.0,
+        Line::Sep => 12.0,
+        Line::Buttons(_) => 90.0,
+        Line::Ask { .. } => 120.0,
+        Line::Field(..) => 53.0,
+        Line::Pictures { .. } => 140.0,
         Line::Arrange { .. } => ARRANGE_H + 8.0,
+        Line::Looks(_) => 200.0,
+        Line::Outputs(_) => 120.0,
+        Line::Hello { .. } => 80.0,
+        Line::Glance(_) => 166.0,
     }
 }
 
-/// The width of a status panel, and its height for what it holds.
+/// The width of a status panel, and about its height for what it holds.
 pub fn size(panel: Panel, lines: &[Line]) -> (f32, f32) {
     let width = if panel == Panel::Notices { 380.0 } else { 350.0 };
     let tall: f32 = lines.iter().map(height).sum();
-    (width, (tall + 2.0 * PAD).clamp(100.0, 620.0))
-}
-
-/// Where a line sits in the rows, from the top: its top and its bottom.
-fn span(lines: &[Line], at: usize) -> (f32, f32) {
-    let top: f32 = lines[..at].iter().map(height).sum();
-    (top, top + height(&lines[at]))
+    (width, (tall + 2.0 * PAD).clamp(100.0, PANEL_MOST))
 }
 
 /// How far the rows are scrolled once the line from `top` to `bottom` must
@@ -223,6 +95,21 @@ fn follow(scrolled: f32, (top, bottom): (f32, f32), shown: f32) -> f32 {
     }
     .max(0.0)
 }
+
+/// The microphone heard while the Sound page shows: `parec`, as the beat
+/// listener, from the input. It is named `jelly`, so the island does not
+/// count it as an app listening. Gone with the page.
+struct Ears(std::process::Child);
+
+impl Drop for Ears {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// How many of the microphone's last levels show.
+const HEARD: usize = 14;
 
 pub struct ControlView {
     model: Entity<Model>,
@@ -261,22 +148,23 @@ pub struct ControlView {
     detail: Option<Detail>,
     /// Bluetooth looks for devices while they show.
     scan: Option<Scan>,
-    /// Where each slider is on screen, by line.
-    sliders: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    /// The slider being dragged, by line.
     dragging: Option<usize>,
     /// The keys were used last: only then the chosen control shows a ring.
     keyed: bool,
-    /// The button under a press: its glass swells.
-    pressing: Option<(usize, usize)>,
-    /// The knob under the pointer: its line and its part.
-    hovering: Option<(usize, usize)>,
-    /// A slider's level as moved, before the system says it again.
     /// Levels the user set, kept over what the system says until it agrees.
     held: HashMap<usize, (f32, Instant)>,
-    requests: crate::link::Requests,
-    knobs: Knobs,
-    /// What the compositor was told last.
-    sent: Rc<RefCell<Vec<[f32; 5]>>>,
+    /// Where each line was drawn last, to scroll the keys' place into sight.
+    places: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    /// How tall a panel's rows were drawn, to fit the panel to them.
+    content: Rc<Cell<f32>>,
+    /// The made-up world of pictures of the shell, in place of the real one.
+    sample: Option<(Radios, System, Option<Battery>)>,
+    /// Whom the Overview greets.
+    name: String,
+    /// The microphone, heard while the Sound page shows, and its last levels.
+    ears: Option<Ears>,
+    heard: VecDeque<f32>,
     about: Vec<(String, String)>,
     size: (f32, f32),
     focus: FocusHandle,
@@ -324,8 +212,19 @@ impl ControlView {
             view.follow_question(cx);
             cx.notify();
         });
-        let requests = model.read(cx).requests.clone();
         let own = panel == Panel::Settings;
+        let testing = std::env::var_os("JELLY_TEST").is_some();
+        let sample =
+            (testing && std::env::var_os("JELLY_TEST_WORLD").is_some()).then(pages::sample);
+        // shortcut: the first word of the full name; a name with its family
+        // name first is greeted by that.
+        // SAFETY: getuid only reads the process's user.
+        let user = crate::polkit::user_of(unsafe { libc::getuid() });
+        let name = match user {
+            Some((_, full)) if !full.is_empty() => full.split(' ').next().unwrap_or("").into(),
+            Some((login, _)) => pages::capital(&login),
+            None => String::new(),
+        };
         let mut view = ControlView {
             model,
             panel,
@@ -348,15 +247,15 @@ impl ControlView {
             reveal: false,
             detail: None,
             scan: None,
-            sliders: Rc::default(),
             dragging: None,
             keyed: false,
-            pressing: None,
-            hovering: None,
             held: HashMap::new(),
-            requests,
-            knobs: if own { Knobs::Drawn(Rc::default()) } else { Knobs::Glass(Rc::default()) },
-            sent: Rc::default(),
+            places: Rc::default(),
+            content: Rc::default(),
+            sample,
+            name,
+            ears: None,
+            heard: VecDeque::new(),
             about: Vec::new(),
             size: (0.0, 0.0),
             focus,
@@ -520,13 +419,70 @@ impl ControlView {
     /// around once when its list opens.
     fn look_for_radios(&mut self, cx: &mut Context<Self>) {
         let settings = self.panel == Panel::Settings;
-        let bluetooth = self.panel == Panel::Bluetooth || settings && self.page == 2;
+        let on = |name| settings && self.query.is_empty() && self.page == pages::page(name);
+        let bluetooth = self.panel == Panel::Bluetooth || on("Bluetooth");
         if bluetooth != self.scan.is_some() {
             self.scan = if bluetooth { self.model.read(cx).scan() } else { None };
         }
-        if self.panel == Panel::Wifi || settings && self.page == 1 {
+        if self.panel == Panel::Wifi || on("Wi-Fi") {
             self.model.read(cx).look();
         }
+        self.listen(on("Sound") && self.sample.is_none(), cx);
+    }
+
+    /// Hears the microphone, or stops.
+    fn listen(&mut self, on: bool, cx: &mut Context<Self>) {
+        if on == self.ears.is_some() {
+            return;
+        }
+        self.heard.clear();
+        if !on {
+            self.ears = None;
+            return;
+        }
+        let child = std::process::Command::new("parec")
+            .args(["--device=@DEFAULT_SOURCE@", "--format=s16le", "--rate=11025"])
+            .args(["--channels=1", "--latency-msec=60", "--raw", "--client-name=jelly"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut child) = child.inspect_err(|e| log::warn!("cannot hear the microphone: {e}"))
+        else {
+            return;
+        };
+        let Some(mut out) = child.stdout.take() else { return };
+        let (tell, mut levels) = futures::channel::mpsc::unbounded();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            // About fifteen times a second.
+            let mut bytes = vec![0u8; 1470];
+            while out.read_exact(&mut bytes).is_ok() {
+                let loudest =
+                    bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs());
+                // Speech sits low: a root spreads it over the bars.
+                let level = (f32::from(loudest.max().unwrap_or(0)) / 32768.0).sqrt();
+                if tell.unbounded_send(level).is_err() {
+                    return;
+                }
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            use futures::StreamExt;
+            while let Some(level) = levels.next().await {
+                let heard = view.update(cx, |view, cx| {
+                    view.heard.push_back(level);
+                    while view.heard.len() > HEARD {
+                        view.heard.pop_front();
+                    }
+                    cx.notify();
+                });
+                if heard.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+        self.ears = Some(Ears(child));
     }
 
     /// `look_for_radios` once the model is free: `show` and `turn_to` run
@@ -565,25 +521,31 @@ impl ControlView {
 
     fn lines(&self, cx: &Context<Self>) -> Vec<Line> {
         let model = self.model.read(cx);
+        let (radios, system, battery) = match &self.sample {
+            Some((radios, system, battery)) => (radios, system, *battery),
+            None => (&model.radios, &model.system, model.battery),
+        };
         let radio_page = match self.panel {
             Panel::Wifi | Panel::Bluetooth => true,
-            Panel::Settings => matches!(self.page, 1 | 2),
+            Panel::Settings => {
+                [pages::page("Wi-Fi"), pages::page("Bluetooth")].contains(&self.page)
+            }
             _ => false,
         };
         let mut lines = match self.panel {
             _ if radio_page && self.detail.is_some() => {
-                pages::details(&model.radios, self.detail.as_ref().unwrap())
+                pages::details(radios, self.detail.as_ref().unwrap())
             }
-            Panel::Wifi => pages::wifi(&model.radios),
-            Panel::Bluetooth => pages::bluetooth(&model.radios),
-            Panel::Sound => pages::sound(&model.system),
-            Panel::Power => pages::power(&model.system, model.battery),
+            Panel::Wifi => pages::wifi(radios),
+            Panel::Bluetooth => pages::bluetooth(radios),
+            Panel::Sound => pages::sound(system),
+            Panel::Power => pages::power(system, battery),
             Panel::Notices => pages::notices(&model.shelf.past, model.quiet),
             Panel::Settings => {
                 let world = World {
-                    radios: &model.radios,
-                    system: &model.system,
-                    battery: model.battery,
+                    radios,
+                    system,
+                    battery,
                     about: &self.about,
                     update: &model.update,
                     walls: &self.walls,
@@ -600,10 +562,13 @@ impl ControlView {
                             .map(|page| (pages::PAGES[page].1, pages::settings(page, doc, &world)));
                         pages::search(all, &self.query)
                     }
-                    Some(Ok(doc)) => pages::settings(self.page, doc, &world),
-                    Some(Err(error)) => {
-                        vec![Line::Note(format!("the config has a mistake: {error}"))]
+                    Some(Ok(doc)) if self.page == pages::page("Overview") => {
+                        pages::overview(doc, &world, model.shelf.past.len(), &self.name)
                     }
+                    Some(Ok(doc)) => pages::settings(self.page, doc, &world),
+                    Some(Err(error)) => vec![Line::Note(format!(
+                        "The config has a mistake, so nothing here can change it: {error}"
+                    ))],
                     None => Vec::new(),
                 }
             }
@@ -645,6 +610,8 @@ impl ControlView {
             match lines.get_mut(*at) {
                 Some(Line::Slider { level: shown, .. }) => *shown = *level,
                 Some(Line::Choice { chosen, .. }) => *chosen = *level as usize,
+                Some(Line::Glance(Glance::Sound { level: shown, .. })) => *shown = *level,
+                Some(Line::Glance(Glance::Display { level: Some(shown), .. })) => *shown = *level,
                 _ => {}
             }
         }
@@ -780,7 +747,6 @@ impl ControlView {
                     model.hear(News::Flash(flash), cx);
                 });
             }
-            Act::Wallpaper => self.choose_wallpaper(cx),
             Act::Type(kind) => {
                 let now = match (&self.doc, kind) {
                     (Some(Ok(doc)), Typing::Command(key)) => doc.command(key).to_string(),
@@ -1034,10 +1000,23 @@ impl ControlView {
                 let next = (chosen.unwrap_or(0) + 1) % colors.len().max(1);
                 self.save(|doc| doc.set_choice("Accent", next), cx);
             }
+            Line::Pictures { .. } if part == 1 => self.choose_wallpaper(cx),
             Line::Pictures { pictures, chosen } => {
                 let next = chosen.map_or(0, |c| c + 1) % pictures.len().max(1);
                 self.wall(pictures.get(next).cloned().flatten(), cx);
             }
+            Line::Looks(chosen) => self.pick(at, &Pick::Setting("Look"), (chosen + 1) % 3, cx),
+            Line::Outputs(outputs) => {
+                let now = outputs.iter().position(|o| o.chosen).unwrap_or(0);
+                if let Some(next) = outputs.get((now + 1) % outputs.len().max(1)) {
+                    self.act(next.act.clone(), window, cx);
+                }
+            }
+            Line::Hello { act: Some(act), .. } => self.act(act, window, cx),
+            // A switch acts; every other tile opens its page.
+            Line::Glance(Glance::Radio { switch: Some((_, act)), .. }) => self.act(act, window, cx),
+            Line::Glance(Glance::Quiet { .. }) => self.act(Act::Quiet, window, cx),
+            Line::Glance(glance) => self.act(Act::Settings(glance.page()), window, cx),
             Line::Slider { to: Slide::Volume, .. } => {
                 let command = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle".to_string();
                 self.model.update(cx, |model, _| model.change(command));
@@ -1083,9 +1062,28 @@ impl ControlView {
                 let next = (chosen.unwrap_or(0) as i32 + by).rem_euclid(colors.len().max(1) as i32);
                 self.save(|doc| doc.set_choice("Accent", next as usize), cx);
             }
-            Line::Pictures { pictures, chosen } => {
+            Line::Pictures { pictures, chosen } if part == 0 => {
                 let next = (chosen.unwrap_or(0) as i32 + by).clamp(0, pictures.len() as i32 - 1);
                 self.wall(pictures.get(next as usize).cloned().flatten(), cx);
+            }
+            Line::Looks(chosen) => {
+                let next = (*chosen as i32 + by).clamp(0, 2) as usize;
+                if next != *chosen {
+                    self.pick(at, &Pick::Setting("Look"), next, cx);
+                }
+            }
+            Line::Outputs(outputs) => {
+                let now = outputs.iter().position(|o| o.chosen).unwrap_or(0) as i32;
+                let next = (now + by).clamp(0, outputs.len() as i32 - 1) as usize;
+                if let Some(output) = outputs.get(next).filter(|o| !o.chosen) {
+                    self.act(output.act.clone(), window, cx);
+                }
+            }
+            Line::Glance(Glance::Sound { level, .. }) => {
+                self.slide(at, &Slide::Volume, level + by as f32 * 0.05, cx)
+            }
+            Line::Glance(Glance::Display { level: Some(level), .. }) => {
+                self.slide(at, &Slide::Brightness, level + by as f32 * 0.05, cx)
             }
             Line::Buttons(buttons) => {
                 let next = (part as i32 + by).clamp(0, buttons.len() as i32 - 1) as usize;
@@ -1121,7 +1119,7 @@ impl ControlView {
                 _ => {}
             }
         }
-        (self.dragging, self.pressing) = (None, None);
+        self.dragging = None;
         self.release_later(cx);
         cx.notify();
     }
@@ -1150,6 +1148,8 @@ impl ControlView {
                 let system = match lines.get(*at) {
                     Some(Line::Slider { level, .. }) => Some(*level),
                     Some(Line::Choice { chosen, .. }) => Some(*chosen as f32),
+                    Some(Line::Glance(Glance::Sound { level, .. })) => Some(*level),
+                    Some(Line::Glance(Glance::Display { level, .. })) => *level,
                     _ => None,
                 };
                 still_held(*level, system, when.elapsed())
@@ -1161,7 +1161,7 @@ impl ControlView {
         self.turn_to(page, cx);
         // The radios and the sound are read again when their page opens.
         self.model.update(cx, |model, cx| model.refresh_for(self.page, cx));
-        if matches!(pages::PAGES[self.page].1, "Default apps" | "Date & time") {
+        if matches!(pages::PAGES[self.page].1, "Default apps" | "Date and time") {
             self.ask(cx);
         }
     }
@@ -1173,17 +1173,9 @@ impl ControlView {
         (self.stop, self.detail) = (0, None);
         self.query.clear();
         self.held.clear();
-        self.still();
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.radios_later(cx);
         cx.notify();
-    }
-
-    /// Other lines are shown: their knobs start where they are, not from
-    /// where the last ones were.
-    fn still(&self) {
-        if let Knobs::Drawn(moving) = &self.knobs {
-            moving.borrow_mut().clear();
-        }
     }
 
     /// Words typed into the search of Settings; empty shows the page again.
@@ -1191,22 +1183,10 @@ impl ControlView {
         self.query = query;
         (self.stop, self.detail, self.side) = (0, None, self.query.is_empty() && self.side);
         self.held.clear();
-        self.still();
         self.scroll.set_offset(point(px(0.0), px(0.0)));
+        // Searching, no page listens.
+        self.look_for_radios(cx);
         cx.notify();
-    }
-
-    /// The pointer came over a knob, or left it: the glass swells to meet it.
-    fn hover(&mut self, knob: (usize, usize), on: bool, cx: &mut Context<Self>) {
-        let was = self.hovering;
-        if on {
-            self.hovering = Some(knob);
-        } else if self.hovering == Some(knob) {
-            self.hovering = None;
-        }
-        if was != self.hovering {
-            cx.notify();
-        }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1367,598 +1347,362 @@ impl ControlView {
         cx.notify();
     }
 
-    /// Scrolls the rows so the line the keys are on can be seen.
+    /// Scrolls the page so the place the keys are on can be seen, by where
+    /// each line was drawn last.
     fn show_stop(&self, cx: &Context<Self>) {
         let lines = self.lines(cx);
         let Some(&(at, _)) = Self::stops(&lines).get(self.stop) else { return };
-        if self.window {
-            // The page's name and words come first.
-            return self.scroll.scroll_to_item(at + 2);
-        }
-        let shown = self.size.1 - 2.0 * PAD;
-        let to = follow(-f32::from(self.scroll.offset().y), span(&lines, at), shown);
+        let Some(place) = self.places.borrow().get(&at).copied() else { return };
+        let view = self.scroll.bounds();
+        let scrolled = -f32::from(self.scroll.offset().y);
+        let top = f32::from(place.top() - view.top()) + scrolled;
+        let line = (top - S3, top + f32::from(place.size.height) + S3);
+        let to = follow(scrolled, line, f32::from(view.size.height));
         self.scroll.set_offset(point(px(0.0), px(-to)));
     }
 
-    fn slide_to(&mut self, at: usize, x: Pixels, cx: &mut Context<Self>) {
-        let Some(bounds) = self.sliders.borrow().get(&at).copied() else { return };
-        let level = f32::from(x - bounds.left()) / f32::from(bounds.size.width);
-        if let Some(Line::Slider { to, .. }) = self.lines(cx).get(at) {
-            self.slide(at, &to.clone(), level, cx);
+    /// The keys' place moves to what the pointer used.
+    fn stop_at(&mut self, at: usize, part: usize, cx: &Context<Self>) {
+        if let Some(stop) = Self::stops(&self.lines(cx)).iter().position(|s| *s == (at, part)) {
+            self.stop = stop;
         }
+        self.side = false;
     }
 
+    /// `el`, keeping where it is drawn under its line.
+    fn placed(&self, at: usize, el: impl IntoElement) -> AnyElement {
+        let places = self.places.clone();
+        div()
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        places.borrow_mut().insert(at, bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(el)
+            .into_any_element()
+    }
+
+    /// The slider of line `at`: dragged, wheeled, or moved by the keys.
+    fn slider(
+        &self,
+        at: usize,
+        level: f32,
+        to: &Slide,
+        name: SharedString,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (drag, wheel) = (to.clone(), to.clone());
+        let colour = matches!(to, Slide::Brightness).then(|| color(theme::HONEY));
+        let mut slider = ui::slider(("slider", at), level).name(name).focused(focused).on_change(
+            cx.listener(move |view, level: &f32, _, cx| {
+                if view.dragging.replace(at).is_none() {
+                    view.stop_at(at, 0, cx);
+                }
+                view.slide(at, &drag, *level, cx);
+            }),
+        );
+        if let Some(colour) = colour {
+            slider = slider.colour(colour);
+        }
+        div()
+            .id(("wheel", at))
+            .flex_1()
+            .min_w(px(120.0))
+            .flex()
+            .items_center()
+            .child(slider)
+            .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                let by = f32::from(delta.y - delta.x) / 400.0;
+                if let Some(Line::Slider { level, .. }) = view.lines(cx).get(at) {
+                    view.slide(at, &wheel, level + by, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// One line, as a row of a card or a part of its own. `title` is the
+    /// label above a control: "Title · its explanation".
     fn draw(
         &self,
         at: usize,
         line: &Line,
+        title: Option<&str>,
         focus: Option<usize>,
-        accent: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ring = |el: gpui::Div, on: bool| focus_ring(el, on, accent);
-        // Rows sit 4 px inside a window's card, 12 px inside a panel's glass.
-        let row_radius = if self.window { ROW_RADIUS } else { PANEL_ROW_RADIUS };
+        let focused = focus.is_some();
+        let (name, explain) = match title.map(|t| t.split_once(" · ").unwrap_or((t, ""))) {
+            Some((name, explain)) => (Some(name.to_string()), explain.to_string()),
+            None => (None, String::new()),
+        };
+        let titled = |name: String| {
+            let row = ui::row(("line", at), name).focused(focused);
+            if explain.is_empty() { row } else { row.explain(explain.clone()) }
+        };
         match line {
             Line::Head { title, value, switch } => {
-                let mut right = div().flex().items_center().gap(px(S3));
-                if let Some(value) = value {
-                    right = right.child(
-                        div()
-                            .text_size(px(LABEL))
-                            .text_color(quiet())
-                            .child(SharedString::from(value.clone())),
-                    );
-                }
-                if let Some((on, _)) = switch {
-                    right = right.child(
-                        toggle(
-                            ("head", at),
-                            *on,
-                            focus.is_some(),
-                            self.hovering == Some((at, 100)),
-                            accent,
-                            &self.knobs,
-                            (at, 100),
-                        )
-                        .on_hover(
-                            cx.listener(move |view, on: &bool, _, cx| {
-                                view.hover((at, 100), *on, cx)
-                            }),
-                        )
-                        .on_click(
-                            cx.listener(move |view, _, window, cx| view.press(at, 0, window, cx)),
-                        ),
-                    );
-                }
-                div()
-                    .h(px(height(line)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(S3))
-                    .text_size(px(HEADLINE))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(SharedString::from(title.clone()))
-                    .child(right)
-                    .into_any_element()
+                let page = pages::PAGES.iter().find(|(_, page, _)| page == title);
+                let Some((glyph, _, colour)) = page else {
+                    return heading(title, value.as_deref()).into_any_element();
+                };
+                let end = match switch {
+                    Some((on, _)) => ui::switch(("head", at), *on)
+                        .name(title.clone())
+                        .focused(focused)
+                        .on_toggle(cx.listener(move |view, _: &bool, window, cx| {
+                            view.press(at, 0, window, cx)
+                        }))
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                };
+                let state = value.clone().unwrap_or_default();
+                ui::hero_row(glyph, color(*colour), title.clone(), state, end).into_any_element()
             }
-            Line::Row { icon: picture, title, about, tail, act } => {
-                let tail = self.tail(at, tail, accent, cx);
-                let words = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().truncate().child(SharedString::from(title.clone())))
-                    .when(!about.is_empty(), |w| {
-                        w.child(
-                            div()
-                                .truncate()
-                                .text_size(px(CAPTION))
-                                .text_color(quiet())
-                                .child(SharedString::from(about.clone())),
-                        )
-                    });
-                let clickable = act.is_some();
-                let row =
-                    div()
-                        .id(("row", at))
-                        .h(px(height(line) - 2.0))
-                        .my(px(1.0))
+            Line::Row { icon: glyph, title, about, tail, act } => {
+                let end = self.tail(at, tail, title, cx);
+                let mut row = ui::row(("line", at), title.clone()).focused(focused).end(end);
+                if !about.is_empty() {
+                    row = row.explain(about.clone());
+                }
+                if let Some(glyph) = glyph {
+                    row = row.icon(glyph);
+                }
+                if matches!(act, Some(Act::Settings(_))) {
+                    row = row.opens();
+                }
+                if act.is_some() {
+                    row = row.on_click(pressing(at, 0, cx));
+                }
+                row.into_any_element()
+            }
+            Line::Label(text) => heading(text, None).into_any_element(),
+            Line::Slider { icon: glyph, level, to, ends } => {
+                let label = name.clone().unwrap_or_else(|| "Level".into());
+                let slider =
+                    self.slider(at, *level, to, label.into(), focused && name.is_none(), cx);
+                match name {
+                    Some(name) => {
+                        let ends = if self.window { *ends } else { ["", ""] };
+                        let end = div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S2))
+                            .w(px(if self.window { 340.0 } else { 150.0 }))
+                            .when(!ends[0].is_empty(), |e| e.child(words(ends[0])))
+                            .child(slider)
+                            .when(!ends[1].is_empty(), |e| e.child(words(ends[1])));
+                        titled(name).end(end).into_any_element()
+                    }
+                    // The icon mutes what has a mute.
+                    None => div()
+                        .h(px(52.0))
+                        .px(px(S4))
                         .flex()
                         .items_center()
                         .gap(px(S3))
-                        .px(px(S3))
-                        .rounded(px(row_radius))
-                        .when_some(*picture, |row, picture| row.child(icon(picture, ICON, quiet())))
-                        .child(words)
-                        .child(tail)
-                        .when(focus.is_some(), |row| row.bg(chosen(accent)))
-                        .when(clickable, |row| {
-                            row.hover(|row| row.bg(lit()))
-                                .active(|row| row.bg(pressed()))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.press(at, 0, window, cx)
-                                }))
-                        });
-                row.into_any_element()
-            }
-            Line::Label(text) => div()
-                .h(px(height(line)))
-                .flex()
-                .items_end()
-                .pb(px(S1))
-                .px(px(S3))
-                .text_size(px(CAPTION))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(quiet())
-                .child(SharedString::from(text.clone()))
-                .into_any_element(),
-            Line::Slider { icon: picture, level, .. } => {
-                let sliders = self.sliders.clone();
-                let level = level.clamp(0.0, 1.0);
-                let kind = match () {
-                    _ if self.dragging == Some(at) => LIFTED,
-                    _ if self.hovering == Some((at, 0)) => HOVERED_THUMB,
-                    _ => THUMB,
-                };
-                // A thin track, the accent filling it, and a glass thumb.
-                let track = div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(px(11.0))
-                    .h(px(6.0))
-                    .rounded_full()
-                    .bg(well())
-                    .child(div().h_full().w(gpui::relative(level)).rounded_full().bg(accent));
-                let bar = div()
-                    .id(("slider", at))
-                    .relative()
-                    .h(px(28.0))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                sliders.borrow_mut().insert(at, bounds);
-                            },
-                            |_, _, _, _| {},
+                        .child(
+                            div()
+                                .id(("mute", at))
+                                .flex_none()
+                                .when(
+                                    matches!(to, Slide::Volume | Slide::Mic | Slide::Device(_)),
+                                    |b| {
+                                        b.cursor_pointer()
+                                            .role(Role::Button)
+                                            .aria_label("Mute")
+                                            .on_click(pressing(at, 0, cx))
+                                    },
+                                )
+                                .child(icon(glyph, ICON, quiet())),
                         )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(track)
-                    .child(spot(&self.knobs, (at, 0), move |b| {
-                        let (x, y, w, h) = edges(b);
-                        let (tw, th) = (38.0, 24.0);
-                        let middle = (x + level * w).clamp(x + tw / 2.0, x + w - tw / 2.0);
-                        [middle - tw / 2.0, y + (h - th) / 2.0, tw, th, kind]
-                    }))
-                    .cursor_pointer()
-                    .on_hover(
-                        cx.listener(move |view, on: &bool, _, cx| view.hover((at, 0), *on, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                            view.dragging = Some(at);
-                            if let Some(stop) =
-                                Self::stops(&view.lines(cx)).iter().position(|s| *s == (at, 0))
-                            {
-                                view.stop = stop;
-                            }
-                            view.slide_to(at, event.position.x, cx);
-                        }),
-                    )
-                    .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        let by = f32::from(delta.y - delta.x) / 400.0;
-                        if let Some(Line::Slider { level, to, .. }) = view.lines(cx).get(at) {
-                            view.slide(at, &to.clone(), level + by, cx);
+                        .child(slider)
+                        .into_any_element(),
+                }
+            }
+            Line::Choice { options, chosen, to } => {
+                let (to, now) = (to.clone(), *chosen);
+                let choice = ui::choice(("choice", at), options.clone(), *chosen)
+                    .focused(focused && name.is_none())
+                    .on_change(cx.listener(move |view, picked: &usize, _, cx| {
+                        view.stop_at(at, 0, cx);
+                        if *picked != now {
+                            view.pick(at, &to, *picked, cx);
                         }
                     }));
-                ring(
-                    div()
-                        .h(px(height(line)))
-                        .flex()
-                        .items_center()
-                        .gap(px(S3))
-                        .px(px(S3 - 2.0))
-                        .rounded(px(row_radius)),
-                    focus.is_some(),
-                )
-                .child(icon(picture, ICON, quiet()))
-                .child(div().flex_1().child(bar))
-                .into_any_element()
-            }
-            Line::Choice { options, chosen, .. } => {
-                let (n, now) = (options.len().max(1) as f32, *chosen as f32);
-                // The chosen part is a raised piece of clear glass.
-                let mark = spot(&self.knobs, (at, 200), move |b| {
-                    let (x, y, w, h) = edges(b);
-                    let part = w / n;
-                    [x + now * part + 3.0, y + 3.0, part - 6.0, h - 6.0, CLEAR]
-                });
-                let mut seg =
-                    div().relative().h(px(36.0)).flex().rounded_full().bg(well()).child(mark);
-                for (i, option) in options.iter().enumerate() {
-                    let to = match &line {
-                        Line::Choice { to, .. } => to.clone(),
-                        _ => unreachable!(),
-                    };
-                    let now = *chosen;
-                    seg = seg.child(
-                        div()
-                            .id(("seg", at * 16 + i))
-                            .flex_1()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(LABEL))
-                            .text_color(if i == *chosen { ink() } else { quiet() })
-                            .cursor_pointer()
-                            // Exactly where the chosen one's glass lies.
-                            .m(px(3.0))
-                            .rounded_full()
-                            .when(i != *chosen, |b| {
-                                b.hover(|b| b.bg(lit()).text_color(ink()))
-                                    .active(|b| b.bg(pressed()))
-                            })
-                            .child(SharedString::from(option.clone()))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(stop) =
-                                    Self::stops(&view.lines(cx)).iter().position(|s| *s == (at, 0))
-                                {
-                                    view.stop = stop;
-                                }
-                                if i != now {
-                                    view.pick(at, &to, i, cx);
-                                }
-                            })),
-                    );
-                }
-                ring(
-                    // Round all the way, as the capsule in it.
-                    div().h(px(height(line))).flex().items_center().p(px(2.0)).rounded_full(),
-                    focus.is_some(),
-                )
-                .child(div().flex_1().child(seg))
-                .into_any_element()
-            }
-            Line::Swatches { colors, chosen } => {
-                let mut row = div().flex().gap(px(S3)).items_center();
-                for (i, rgb) in colors.iter().enumerate() {
-                    let here = Some(i) == *chosen;
-                    row = row.child(
-                        div()
-                            .id(("swatch", i))
-                            .size(px(26.0))
-                            .rounded_full()
-                            .bg(color(*rgb))
-                            .border_2()
-                            .border_color(if here { ink() } else { gpui::transparent_black() })
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(ink().opacity(0.5)))
-                            .active(|s| s.border_color(ink()).opacity(0.75))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.save(|doc| doc.set_choice("Accent", i), cx)
-                            })),
-                    );
-                }
-                ring(
-                    div()
-                        .h(px(height(line)))
-                        .flex()
-                        .items_center()
-                        .px(px(S3 - 2.0))
-                        .rounded(px(row_radius)),
-                    focus.is_some(),
-                )
-                .child(row)
-                .into_any_element()
-            }
-            Line::Big { text, about } => div()
-                .h(px(height(line)))
-                .flex()
-                .items_end()
-                .gap(px(S3))
-                .px(px(S3))
-                .pb(px(S3))
-                .child(
-                    div()
-                        .text_size(px(DISPLAY))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child(SharedString::from(text.clone())),
-                )
-                .child(
-                    div().pb(px(S2)).text_color(quiet()).child(SharedString::from(about.clone())),
-                )
-                .into_any_element(),
-            Line::Note(text) => div()
-                .h(px(height(line)))
-                .flex()
-                .items_center()
-                .px(px(S3))
-                .text_color(quiet())
-                .child(SharedString::from(text.clone()))
-                .into_any_element(),
-            Line::Sep => div()
-                .h(px(height(line)))
-                .flex()
-                .items_center()
-                .px(px(S3))
-                .child(div().h(px(1.0)).flex_1().bg(rule()))
-                .into_any_element(),
-            Line::Buttons(buttons) => {
-                let mut row =
-                    div().h(px(height(line))).flex().items_center().justify_between().px(px(S1));
-                for (part, (picture, words, _)) in buttons.iter().enumerate() {
-                    let here = focus == Some(part);
-                    let kind = match () {
-                        _ if self.pressing == Some((at, part)) => PRESSED,
-                        _ if self.hovering == Some((at, part)) => HOVERED,
-                        _ => CLEAR,
-                    };
-                    row = row.child(
-                        div()
-                            .id(("button", at * 8 + part))
-                            .on_hover(cx.listener(move |view, on: &bool, _, cx| {
-                                view.hover((at, part), *on, cx)
-                            }))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(S1))
-                            .cursor_pointer()
-                            .child(
-                                // A drop of clear glass, which swells under a press.
-                                div()
-                                    .relative()
-                                    .size(px(44.0))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(here, |b| b.bg(chosen(accent)))
-                                    .child(spot(&self.knobs, (at, part), move |b| {
-                                        let (x, y, w, h) = edges(b);
-                                        [x, y, w, h, kind]
-                                    }))
-                                    .child(icon(picture, ICON_LARGE, ink())),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(CAPTION))
-                                    .text_color(if here { ink() } else { quiet() })
-                                    .child(*words),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, _, cx| {
-                                    view.pressing = Some((at, part));
-                                    cx.notify();
-                                }),
-                            )
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.press(at, part, window, cx)
-                            })),
-                    );
-                }
-                row.into_any_element()
-            }
-            Line::Pictures { pictures, chosen } => {
-                let mut grid = div().flex().flex_wrap().gap(px(S3)).p(px(S2));
-                for (i, picture) in pictures.iter().enumerate() {
-                    let here = Some(i) == *chosen;
-                    let thumbs = &self.model.read(cx).thumbs;
-                    let thumb = picture.as_ref().and_then(|p| thumbs.get(p)).cloned();
-                    let name: SharedString = match picture {
-                        None => "Jelly's own".into(),
-                        Some(path) => path
-                            .file_stem()
-                            .map_or(String::new(), |n| n.to_string_lossy().into_owned())
-                            .into(),
-                    };
-                    // Inside the chosen ring and its gap.
-                    let tile = div()
-                        .size_full()
-                        .rounded(px(nested(CARD_RADIUS, 4.0)))
-                        .overflow_hidden()
+                match name {
+                    Some(name) => titled(name).end(choice).into_any_element(),
+                    None => div()
+                        .h(px(52.0))
+                        .px(px(S4))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(match picture {
-                            // Ours is drawn by Jelly: its colours, roughly.
-                            None => accent.opacity(0.35),
-                            Some(_) => well(),
-                        })
-                        .when_some(thumb, |tile, thumb| {
-                            tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
-                        });
-                    let picture = picture.clone();
-                    grid = grid.child(
-                        div()
-                            .id(("wall", i))
-                            .w(px(TILE.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(S1))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .h(px(TILE.1))
-                                    .p(px(2.0))
-                                    .rounded(px(CARD_RADIUS))
-                                    .border_2()
-                                    .border_color(match here {
-                                        true => accent,
-                                        false => gpui::transparent_black(),
-                                    })
-                                    .hover(|b| b.border_color(ink().opacity(0.5)))
-                                    .child(tile),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .px(px(S1))
-                                    .text_size(px(CAPTION))
-                                    .text_color(if here { ink() } else { quiet() })
-                                    .child(name),
-                            )
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(stop) =
-                                    Self::stops(&view.lines(cx)).iter().position(|s| *s == (at, 0))
-                                {
-                                    view.stop = stop;
-                                }
-                                view.side = false;
-                                view.wall(picture.clone(), cx)
-                            })),
-                    );
+                        .child(choice)
+                        .into_any_element(),
                 }
-                ring(div().rounded(px(row_radius)), focus.is_some()).child(grid).into_any_element()
             }
-            Line::Arrange { tiles, chosen } => {
-                let carry = self.carry;
-                let tiles = match carry {
-                    Some(c) => self.model.read(cx).displays.tiles(Some((c.tile, c.to))),
-                    None => tiles.clone(),
-                };
-                let width = self.canvas.borrow().map_or(560.0, |b| f32::from(b.size.width));
-                let frame =
-                    carry.map_or_else(|| displays::frame(&tiles, width, ARRANGE_H), |c| c.frame);
-                let bounds = self.canvas.clone();
-                let mut area =
-                    div().relative().h(px(ARRANGE_H)).rounded(px(CARD_RADIUS)).bg(pane()).child(
-                        canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                    );
-                for (i, tile) in tiles.iter().enumerate() {
-                    let [x, y, w, h] = tile.rect.map(|n| n as f32 * frame.scale);
-                    let here = i == *chosen;
-                    let marks: Vec<&str> =
-                        [(tile.builtin, "built-in"), (tile.primary, "bar"), (!tile.on, "off")]
-                            .into_iter()
-                            .filter_map(|(on, word)| on.then_some(word))
-                            .collect();
-                    area = area.child(
-                        div()
-                            .id(("tile", i))
-                            .absolute()
-                            .left(px(frame.x + x + 2.0))
-                            .top(px(frame.y + y + 2.0))
-                            .w(px((w - 4.0).max(8.0)))
-                            .h(px((h - 4.0).max(8.0)))
-                            .rounded(px(nested(CARD_RADIUS, 4.0)))
-                            // Frosted glass, the chosen one in the accent.
-                            .bg(if here { accent.opacity(0.32) } else { well() })
-                            .border_1()
-                            .border_color(if here { accent } else { gpui::white().opacity(0.3) })
-                            .when(!tile.on, |t| t.opacity(0.45))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(LABEL))
-                                    .child(SharedString::from(tile.label.clone())),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(CAPTION))
-                                    .text_color(quiet())
-                                    .child(SharedString::from(marks.join(" · "))),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                                    view.grab(at, i, event.position, cx)
-                                }),
-                            ),
-                    );
+            Line::Swatches { colors, chosen } => {
+                let mut dots = div().flex().items_center().gap(px(S1));
+                for (i, rgb) in colors.iter().enumerate() {
+                    let here = Some(i) == *chosen;
+                    dots = dots.child(swatch(("swatch", i), *rgb, here, 28.0).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.stop_at(at, 0, cx);
+                            view.save(|doc| doc.set_choice("Accent", i), cx)
+                        }),
+                    ));
                 }
-                // Around the canvas: its corners, its gap and the ring.
-                ring(div().rounded(px(CARD_RADIUS + 4.0)).p(px(2.0)), focus.is_some())
-                    .child(area)
-                    .into_any_element()
+                titled(name.unwrap_or_else(|| "Accent colour".into())).end(dots).into_any_element()
             }
+            Line::Big { text, about } => match text.strip_suffix('%') {
+                Some(number) => ui::card()
+                    .p(px(S5))
+                    .gap(px(S1))
+                    .child(ui::big_value(number.to_string(), "%", DISPLAY))
+                    .child(div().text_size(px(LABEL)).text_color(quiet()).child(about.clone()))
+                    .into_any_element(),
+                None => ui::hero_row(
+                    icons::INFO,
+                    color(theme::SLATE),
+                    text.clone(),
+                    about.clone(),
+                    div(),
+                )
+                .into_any_element(),
+            },
+            Line::Note(text) => div()
+                .min_h(px(52.0))
+                .px(px(S4))
+                .py(px(S3))
+                .flex()
+                .items_center()
+                .text_size(px(LABEL))
+                .text_color(quiet())
+                .child(text.clone())
+                .into_any_element(),
+            Line::Sep => div().into_any_element(),
+            Line::Buttons(buttons) => self.buttons(at, buttons, focus, cx),
+            Line::Pictures { pictures, chosen } => self.pictures(at, pictures, *chosen, focus, cx),
+            Line::Arrange { tiles, chosen } => self.arrange(at, tiles, *chosen, focused, cx),
             Line::Field(kind, typed) => {
-                let empty = typed.is_empty();
                 let (hint, keys) = match kind {
                     Typing::Layout => ("German, fr, Japanese…", "Enter adds the first · Esc"),
-                    Typing::Command(_) => ("a command", "Enter keeps it · Esc"),
-                    Typing::Zone => ("a city or region", "Enter takes the first · Esc"),
+                    Typing::Command(_) => ("A command", "Enter keeps it · Esc"),
+                    Typing::Zone => ("A city or region", "Enter takes the first · Esc"),
                 };
-                let words: SharedString = match empty {
-                    true => hint.into(),
-                    false => format!("{typed}▏").into(),
-                };
+                let shown = if typed.is_empty() { hint.to_string() } else { format!("{typed}▏") };
                 div()
-                    .h(px(height(line) - 4.0))
-                    .my(px(2.0))
+                    .h(px(56.0))
+                    .px(px(S4))
+                    .flex()
+                    .items_center()
+                    .child(typed_field(shown, typed.is_empty()).child(words(keys)))
+                    .into_any_element()
+            }
+            Line::Ask { prompt, field } => self.question(prompt, *field, cx),
+            Line::Looks(chosen) => self.looks(at, *chosen, focused, cx),
+            Line::Outputs(outputs) => self.outputs(at, outputs, focused, cx),
+            Line::Hello { date, greeting, update, good, act } => {
+                let dot = match good {
+                    Some(true) => theme::live(),
+                    Some(false) => theme::accent(),
+                    None => quiet(),
+                };
+                let pill = ui::glass(div().id(("hello", at)))
+                    .relative()
+                    .flex_none()
+                    .h(px(36.0))
+                    .px(px(S4))
                     .flex()
                     .items_center()
                     .gap(px(S2))
-                    .px(px(S3))
-                    .rounded(px(row_radius))
-                    .bg(well())
-                    .border_1()
-                    .border_color(accent)
+                    .rounded_full()
+                    .role(Role::Button)
+                    .aria_label(update.clone())
+                    .child(div().size(px(8.0)).rounded_full().bg(dot))
                     .child(
                         div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(if empty { quiet() } else { ink() })
-                            .child(words),
+                            .text_size(px(LABEL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink())
+                            .child(update.clone()),
                     )
-                    .child(div().text_size(px(CAPTION)).text_color(quiet()).child(keys))
+                    .when(act.is_some(), |pill| {
+                        pill.cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
+                            .on_click(pressing(at, 0, cx))
+                    })
+                    .when(focused, |pill| pill.child(ui::ring(18.0)));
+                div()
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .gap(px(S4))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div().text_size(px(LABEL)).text_color(quiet()).child(date.clone()),
+                            )
+                            .child(ui::page_title(greeting.clone())),
+                    )
+                    .child(pill)
                     .into_any_element()
             }
-            Line::Ask { prompt, field } => self.question(at, line, prompt, *field, accent, cx),
+            Line::Glance(glance) => self.glance(at, glance, focused, cx),
         }
     }
 
-    fn tail(&self, at: usize, tail: &Tail, accent: Hsla, cx: &mut Context<Self>) -> AnyElement {
+    fn tail(&self, at: usize, tail: &Tail, title: &str, cx: &mut Context<Self>) -> AnyElement {
         match tail {
             Tail::None => div().into_any_element(),
-            Tail::Check => icon(crate::theme::icons::CHECK, ICON_SMALL, accent).into_any_element(),
+            Tail::Check => icon(icons::CHECK, ICON, theme::accent()).into_any_element(),
             Tail::Text(text) => div()
+                .flex_none()
                 .text_size(px(LABEL))
                 .text_color(quiet())
-                .child(SharedString::from(text.clone()))
+                .child(text.clone())
                 .into_any_element(),
             Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
-            Tail::Switch(on) => toggle(
-                ("row-switch", at),
-                *on,
-                false,
-                self.hovering == Some((at, 101)),
-                accent,
-                &self.knobs,
-                (at, 101),
-            )
-            .on_hover(cx.listener(move |view, on: &bool, _, cx| view.hover((at, 101), *on, cx)))
-            .into_any_element(),
+            Tail::Meter => {
+                let mut levels: Vec<f32> = match &self.sample {
+                    Some(_) => vec![0.3, 0.5, 0.75, 0.9, 0.6, 0.45, 0.2],
+                    None => self.heard.iter().copied().collect(),
+                };
+                // The newest on the right; quiet dots until it hears.
+                while levels.len() < HEARD {
+                    levels.insert(0, 0.0);
+                }
+                ui::meter(&levels, theme::live(), 20.0).into_any_element()
+            }
+            Tail::Switch(on) => {
+                ui::switch(("switch", at), *on).name(title.to_string()).into_any_element()
+            }
             Tail::More(inner, more) => {
                 let more = more.clone();
                 let button = div()
                     .id(("more", at))
-                    .size(px(28.0))
+                    .size(px(32.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .text_color(quiet())
                     .cursor_pointer()
-                    .hover(|b| b.bg(lit()).text_color(ink()))
-                    .active(|b| b.bg(pressed()))
-                    .child("›")
+                    .role(Role::Button)
+                    .aria_label("Details")
+                    .hover(|b| b.bg(theme::lit()))
+                    .active(|b| b.bg(theme::pressed()))
+                    .child(icon(icons::MORE, ICON_SMALL, quiet()))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         // Not the row's own click as well.
                         cx.stop_propagation();
@@ -1968,246 +1712,1039 @@ impl ControlView {
                     .flex()
                     .items_center()
                     .gap(px(S2))
-                    .child(self.tail(at, inner, accent, cx))
+                    .child(self.tail(at, inner, title, cx))
                     .child(button)
                     .into_any_element()
             }
         }
     }
 
-    /// A small glass-less button inside a question.
-    fn pill(
+    /// Ways out as round buttons with their names; a monitor's changes as
+    /// words, the first the main one.
+    fn buttons(
         &self,
-        id: usize,
-        words: &'static str,
-        strong: bool,
-        accent: Hsla,
+        at: usize,
+        buttons: &[(&'static [u8], &'static str, Act)],
+        focus: Option<usize>,
         cx: &mut Context<Self>,
-        then: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        div()
-            .id(("ask", id))
-            .px(px(S3))
-            .h(px(28.0))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .text_size(px(LABEL))
-            .bg(if strong { accent.opacity(0.55) } else { well() })
-            .cursor_pointer()
-            .hover(|b| b.bg(lit()))
-            .active(|b| b.bg(pressed()))
-            .child(words)
-            .on_click(cx.listener(move |view, _, _, cx| {
-                then(view, cx);
-                cx.notify();
-            }))
+        if buttons.iter().all(|(_, _, act)| matches!(act, Act::Screen(_))) {
+            let mut row =
+                div().h(px(60.0)).px(px(S4)).flex().items_center().justify_end().gap(px(S2));
+            // The main one on the right.
+            for (part, (_, words, _)) in buttons.iter().enumerate().rev() {
+                let id = ("button", at * 8 + part);
+                let button =
+                    if part == 0 { ui::primary_button(id, *words) } else { ui::button(id, *words) };
+                row = row.child(
+                    button
+                        .when(focus == Some(part), |b| b.child(ui::ring(20.0)))
+                        .on_click(pressing(at, part, cx)),
+                );
+            }
+            return row.into_any_element();
+        }
+        let mut row = div().flex().items_start().justify_around().py(px(S4));
+        for (part, (glyph, words, _)) in buttons.iter().enumerate() {
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        ui::round_button(("button", at * 8 + part), glyph, *words)
+                            .when(focus == Some(part), |b| b.child(ui::ring(20.0)))
+                            .on_click(pressing(at, part, cx)),
+                    )
+                    .child(div().text_size(px(CAPTION)).text_color(quiet()).child(*words)),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// Wallpapers as thumbnails, and a tile to add one.
+    fn pictures(
+        &self,
+        at: usize,
+        pictures: &[Option<PathBuf>],
+        chosen: Option<usize>,
+        focus: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut grid = div().flex().flex_wrap().gap(px(S3)).p(px(S4));
+        let thumbs = self.model.read(cx).thumbs.clone();
+        for (i, picture) in pictures.iter().enumerate() {
+            let here = Some(i) == chosen;
+            let thumb = picture.as_ref().and_then(|p| thumbs.get(p)).cloned();
+            let name: SharedString = match picture {
+                None => "Jelly's own".into(),
+                Some(path) => {
+                    path.file_stem().map_or(String::new(), |n| n.to_string_lossy().into()).into()
+                }
+            };
+            let inner = div()
+                .size_full()
+                .rounded(px(nested(CARD_RADIUS, 4.0)))
+                .overflow_hidden()
+                // Ours is drawn by Jelly: its colours, roughly.
+                .bg(if picture.is_none() { theme::accent().opacity(0.35) } else { well() })
+                .when_some(thumb, |tile, thumb| {
+                    tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
+                });
+            let picture = picture.clone();
+            grid = grid.child(
+                div()
+                    .id(("wall", i))
+                    .w(px(TILE.0))
+                    .h(px(TILE.1))
+                    .p(px(2.0))
+                    .rounded(px(CARD_RADIUS))
+                    .border_2()
+                    .border_color(if here { theme::accent() } else { gpui::transparent_black() })
+                    .cursor_pointer()
+                    .role(Role::RadioButton)
+                    .aria_label(name)
+                    .aria_selected(here)
+                    .hover(|b| b.opacity(0.85))
+                    .child(inner)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.stop_at(at, 0, cx);
+                        view.wall(picture.clone(), cx)
+                    })),
+            );
+        }
+        grid = grid.child(
+            div()
+                .id(("wall-add", at))
+                .relative()
+                .w(px(TILE.0))
+                .h(px(TILE.1))
+                .rounded(px(CARD_RADIUS))
+                .bg(well())
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(S1))
+                .cursor_pointer()
+                .role(Role::Button)
+                .aria_label("Add picture")
+                .hover(|b| b.bg(theme::lit()))
+                .active(|b| b.bg(theme::pressed()))
+                .child(icon(icons::PLUS, ICON, ink()))
+                .child(div().text_size(px(LABEL)).text_color(ink()).child("Add picture"))
+                .when(focus == Some(1), |b| b.child(ui::ring(CARD_RADIUS)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.stop_at(at, 1, cx);
+                    view.choose_wallpaper(cx)
+                })),
+        );
+        ui::card()
+            .relative()
+            .child(grid)
+            .when(focus == Some(0), |c| c.child(ui::ring(CARD_RADIUS)))
+            .into_any_element()
+    }
+
+    /// The monitors to scale where they are, to drag about.
+    fn arrange(
+        &self,
+        at: usize,
+        tiles: &[displays::Tile],
+        chosen: usize,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let carry = self.carry;
+        let tiles = match carry {
+            Some(c) => self.model.read(cx).displays.tiles(Some((c.tile, c.to))),
+            None => tiles.to_vec(),
+        };
+        let width = self.canvas.borrow().map_or(560.0, |b| f32::from(b.size.width));
+        let frame = carry.map_or_else(|| displays::frame(&tiles, width, ARRANGE_H), |c| c.frame);
+        let bounds = self.canvas.clone();
+        let accent = theme::accent();
+        let mut area = div()
+            .relative()
+            .h(px(ARRANGE_H))
+            .rounded(px(nested(CARD_RADIUS, S3)))
+            .bg(pane())
+            .child(
+                canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            );
+        for (i, tile) in tiles.iter().enumerate() {
+            let [x, y, w, h] = tile.rect.map(|n| n as f32 * frame.scale);
+            let here = i == chosen;
+            let marks: Vec<&str> =
+                [(tile.builtin, "built-in"), (tile.primary, "bar"), (!tile.on, "off")]
+                    .into_iter()
+                    .filter_map(|(on, word)| on.then_some(word))
+                    .collect();
+            area = area.child(
+                div()
+                    .id(("tile", i))
+                    .absolute()
+                    .left(px(frame.x + x + 2.0))
+                    .top(px(frame.y + y + 2.0))
+                    .w(px((w - 4.0).max(8.0)))
+                    .h(px((h - 4.0).max(8.0)))
+                    .rounded(px(nested(CARD_RADIUS, 6.0)))
+                    .bg(if here { accent.opacity(0.32) } else { well() })
+                    .border_1()
+                    .border_color(if here { accent } else { gpui::white().opacity(0.3) })
+                    .when(!tile.on, |t| t.opacity(0.45))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(div().truncate().text_size(px(LABEL)).child(tile.label.clone()))
+                    .child(
+                        div().text_size(px(CAPTION)).text_color(quiet()).child(marks.join(" · ")),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                            view.grab(at, i, event.position, cx)
+                        }),
+                    ),
+            );
+        }
+        ui::card()
+            .relative()
+            .p(px(S3))
+            .child(area)
+            .when(focused, |c| c.child(ui::ring(CARD_RADIUS)))
             .into_any_element()
     }
 
     /// The radios' question: what it asks, the field, and its buttons.
-    fn question(
-        &self,
-        at: usize,
-        line: &Line,
-        prompt: &str,
-        field: Field,
-        accent: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut buttons = div().flex().items_center().gap(px(S2));
+    fn question(&self, prompt: &str, field: Field, cx: &mut Context<Self>) -> AnyElement {
         let mut entry = None;
+        let mut buttons = div().flex().items_center().gap(px(S2));
+        let mut main = None;
         match field {
             Field::Text { secret } => {
-                let shown: SharedString = match () {
-                    _ if self.typed.is_empty() => "type here".into(),
-                    _ if secret && !self.reveal => "•".repeat(self.typed.chars().count()).into(),
-                    _ => self.typed.clone().into(),
+                let shown = match () {
+                    _ if self.typed.is_empty() => "Type here".to_string(),
+                    _ if secret && !self.reveal => "•".repeat(self.typed.chars().count()),
+                    _ => self.typed.clone(),
                 };
-                entry = Some(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .px(px(S3))
-                        .rounded_full()
-                        .bg(well())
-                        .border_1()
-                        .border_color(accent)
-                        .truncate()
-                        .text_color(if self.typed.is_empty() { quiet() } else { ink() })
-                        .child(shown),
-                );
+                entry = Some(typed_field(shown, self.typed.is_empty()));
                 if secret {
                     let words = if self.reveal { "Hide" } else { "Show" };
-                    buttons =
-                        buttons.child(self.pill(at * 4, words, false, accent, cx, |view, _| {
+                    buttons = buttons.child(ui::button("ask-show", words).on_click(cx.listener(
+                        |view, _, _, cx| {
                             view.reveal = !view.reveal;
-                        }));
+                            cx.notify();
+                        },
+                    )));
                 }
-                buttons =
-                    buttons.child(self.pill(at * 4 + 1, "OK", true, accent, cx, |view, cx| {
+                main = Some(ui::primary_button("ask-ok", "OK").on_click(cx.listener(
+                    |view, _, _, cx| {
                         let typed = std::mem::take(&mut view.typed);
                         view.reply(Answer::Text(typed), cx);
-                    }));
+                        cx.notify();
+                    },
+                )));
             }
             Field::YesNo => {
-                buttons =
-                    buttons.child(self.pill(at * 4 + 1, "Yes", true, accent, cx, |view, cx| {
-                        view.reply(Answer::Yes, cx)
-                    }));
+                main = Some(ui::primary_button("ask-ok", "Yes").on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.reply(Answer::Yes, cx);
+                        cx.notify();
+                    },
+                )));
             }
             Field::Shown => {}
         }
         let cancel = if field == Field::YesNo { "No" } else { "Cancel" };
-        buttons =
-            buttons.child(self.pill(at * 4 + 2, cancel, false, accent, cx, |view, cx| {
-                view.reply(Answer::No, cx)
-            }));
-        let row = div().flex().items_center().gap(px(S2)).children(entry).child(buttons);
+        buttons = buttons
+            .child(ui::button("ask-no", cancel).on_click(cx.listener(|view, _, _, cx| {
+                view.reply(Answer::No, cx);
+                cx.notify();
+            })))
+            .children(main);
         div()
-            .h(px(height(line) - 4.0))
-            .my(px(2.0))
+            .p(px(S4))
             .flex()
             .flex_col()
-            .justify_center()
-            .gap(px(S2))
-            .px(px(S3))
-            .rounded(px(if self.window { ROW_RADIUS } else { PANEL_ROW_RADIUS }))
-            .bg(pane())
+            .gap(px(S3))
+            .child(div().text_size(px(BODY)).text_color(ink()).child(prompt.to_string()))
             .child(
                 div()
-                    .truncate()
-                    .text_size(px(LABEL))
-                    .text_color(ink())
-                    .child(SharedString::from(prompt.to_string())),
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .children(entry)
+                    .when(
+                        field != Field::Text { secret: true }
+                            && field != Field::Text { secret: false },
+                        |d| d.child(div().flex_1()),
+                    )
+                    .child(buttons),
             )
-            .child(row)
             .into_any_element()
     }
 
-    fn body(&self, lines: &[Line], accent: Hsla, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The three looks as small pictures of the desktop.
+    fn looks(&self, at: usize, chosen: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        const LOOKS: [(&str, &str); 3] = [
+            ("Liquid", "Glass that bends the light"),
+            ("Solid", "Calm, no see-through"),
+            ("Minimal", "Just the words"),
+        ];
+        let now = match &self.doc {
+            Some(Ok(doc)) => doc.wallpaper().map(PathBuf::from),
+            _ => None,
+        };
+        let thumb = now.and_then(|now| self.model.read(cx).thumbs.get(&now).cloned());
+        let mut row = div().flex().gap(px(S3)).p(px(S3));
+        for (i, (name, about)) in LOOKS.into_iter().enumerate() {
+            let here = i == chosen;
+            let pill = div().w(px(46.0)).h(px(11.0)).rounded_full();
+            let pill = match i {
+                0 => ui::glass(pill).bg(gpui::white().opacity(0.4)),
+                1 => pill.bg(gpui::rgb(0x15171b)),
+                _ => pill.border_1().border_color(gpui::white().opacity(0.85)),
+            };
+            let window = div()
+                .w(relative(0.56))
+                .h(px(46.0))
+                .rounded(px(7.0))
+                .bg(gpui::rgb(0x202329))
+                .when(i == 0, |w| {
+                    w.opacity(0.88).border_1().border_color(gpui::white().opacity(0.3))
+                });
+            let picture = div()
+                .relative()
+                .h(px(96.0))
+                .rounded(px(10.0))
+                .overflow_hidden()
+                .bg(theme::accent().opacity(0.35))
+                .when_some(thumb.clone(), |p, thumb| {
+                    p.child(img(thumb).absolute().size_full().object_fit(ObjectFit::Cover))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .pt(px(S2))
+                        .gap(px(S3))
+                        .child(pill)
+                        .child(window),
+                );
+            row = row.child(
+                div()
+                    .id(("look", i))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.0))
+                    .cursor_pointer()
+                    .role(Role::RadioButton)
+                    .aria_label(name)
+                    .aria_selected(here)
+                    .child(
+                        div()
+                            .w_full()
+                            .mb(px(S2))
+                            .p(px(3.0))
+                            .rounded(px(13.0))
+                            .border_2()
+                            .border_color(if here {
+                                theme::accent()
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .hover(|b| b.opacity(0.88))
+                            .child(picture),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink())
+                            .child(name),
+                    )
+                    .child(div().text_size(px(CAPTION)).text_color(quiet()).child(about))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.stop_at(at, 0, cx);
+                        if i != chosen {
+                            view.pick(at, &Pick::Setting("Look"), i, cx);
+                        }
+                    })),
+            );
+        }
+        ui::card()
+            .relative()
+            .child(row)
+            .when(focused, |c| c.child(ui::ring(CARD_RADIUS)))
+            .into_any_element()
+    }
+
+    /// Where sound plays, as tiles; the one in use is marked.
+    fn outputs(
+        &self,
+        at: usize,
+        outputs: &[Output],
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let accent = theme::accent();
+        let mut row = div().relative().flex().gap(px(S3));
+        for (i, output) in outputs.iter().enumerate() {
+            let act = output.act.clone();
+            let mark = div()
+                .size(px(20.0))
+                .rounded_full()
+                .bg(accent)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icons::CHECK, 13.0, theme::on_accent()));
+            row = row.child(
+                ui::card()
+                    .id(("output", at * 16 + i))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(108.0))
+                    .p(px(S4))
+                    .justify_between()
+                    .cursor_pointer()
+                    .role(Role::RadioButton)
+                    .aria_label(output.name.clone())
+                    .aria_selected(output.chosen)
+                    .when(output.chosen, |t| t.border_2().border_color(accent))
+                    .hover(|t| t.opacity(0.9))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .child(icon(
+                                output.icon,
+                                ICON_LARGE,
+                                if output.chosen { accent } else { ink() },
+                            ))
+                            .when(output.chosen, |d| d.child(mark)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(BODY))
+                                    .text_color(ink())
+                                    .truncate()
+                                    .child(output.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(CAPTION))
+                                    .text_color(quiet())
+                                    .truncate()
+                                    .child(output.about.clone()),
+                            ),
+                    )
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.stop_at(at, 0, cx);
+                        view.act(act.clone(), window, cx)
+                    })),
+            );
+        }
+        row.when(focused, |r| r.child(ui::ring(CARD_RADIUS))).into_any_element()
+    }
+
+    /// A tile of the Overview.
+    fn glance(
+        &self,
+        at: usize,
+        glance: &Glance,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let page = glance.page();
+        // A switch in a tile's corner acts, and does not open the page too.
+        let corner = |on: bool, name: &str, act: Act, cx: &mut Context<Self>| {
+            ui::switch(("glance-switch", at), on).name(name.to_string()).on_toggle(cx.listener(
+                move |view, _: &bool, window, cx| {
+                    cx.stop_propagation();
+                    view.act(act.clone(), window, cx)
+                },
+            ))
+        };
+        let (glyph, _, colour) = pages::PAGES[page];
+        let tile = ui::tile(("glance", at), glyph, color(colour)).focused(focused);
+        match glance {
+            Glance::Radio { title, caption, switch, .. } => {
+                let tile = tile
+                    .title(title.clone())
+                    .caption(caption.clone())
+                    .on_click(opening(at, page, cx));
+                match switch {
+                    Some((on, act)) => tile.corner(corner(*on, title, act.clone(), cx)),
+                    None => tile,
+                }
+                .into_any_element()
+            }
+            Glance::Battery { level, caption, profile } => {
+                let tile = tile
+                    .caption(caption.clone())
+                    .corner(profile.clone())
+                    .on_click(opening(at, page, cx));
+                match level {
+                    Some(level) => tile.value(format!("{:.0}", level * 100.0), "%"),
+                    None => tile.title("Power"),
+                }
+                .into_any_element()
+            }
+            Glance::Quiet { on, caption } => tile
+                .title("Do not disturb")
+                .caption(caption.clone())
+                .corner(corner(*on, "Do not disturb", Act::Quiet, cx))
+                .on_click(opening(at, page, cx))
+                .into_any_element(),
+            Glance::Sound { level, muted, outputs, chosen, apps } => {
+                let acts: Vec<Act> = outputs.iter().map(|(_, act)| act.clone()).collect();
+                let names: Vec<String> = outputs.iter().map(|(name, _)| name.clone()).collect();
+                let now = *chosen;
+                let tabs = (names.len() > 1).then(|| {
+                    ui::choice(("outputs", at), names, now).on_change(cx.listener(
+                        move |view, picked: &usize, window, cx| {
+                            if let Some(act) = acts.get(*picked).filter(|_| *picked != now) {
+                                view.act(act.clone(), window, cx);
+                            }
+                        },
+                    ))
+                });
+                let dial = ui::dial(("dial", at), *level, if *muted { "Muted" } else { "Volume" })
+                    .size(168.0)
+                    .on_change(cx.listener(move |view, level: &f32, _, cx| {
+                        if view.dragging.replace(at).is_none() {
+                            view.stop_at(at, 0, cx);
+                        }
+                        view.slide(at, &Slide::Volume, *level, cx);
+                    }));
+                let mut playing = div().flex_1().min_w_0().flex().flex_col().gap(px(S3));
+                for (name, loud) in apps {
+                    playing = playing.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(S1))
+                            .child(
+                                div()
+                                    .text_size(px(LABEL))
+                                    .text_color(ink())
+                                    .truncate()
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div().h(px(6.0)).rounded_full().bg(well()).child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(loud.clamp(0.0, 1.0)))
+                                        .rounded_full()
+                                        .bg(theme::accent()),
+                                ),
+                            ),
+                    );
+                }
+                if apps.is_empty() {
+                    playing = playing.child(words("Nothing is playing"));
+                }
+                let change = |id: &'static str,
+                              glyph,
+                              name: &'static str,
+                              command: &'static str,
+                              cx: &mut Context<Self>| {
+                    ui::round_button(id, glyph, name).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.model.update(cx, |model, _| model.change(command.into()));
+                        },
+                    ))
+                };
+                playing = playing.child(
+                    div()
+                        .flex()
+                        .gap(px(S2))
+                        .child(change(
+                            "mute",
+                            icons::MUTED,
+                            "Mute",
+                            "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+                            cx,
+                        ))
+                        .child(change(
+                            "mic",
+                            icons::MIC,
+                            "Mute the microphone",
+                            "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle",
+                            cx,
+                        )),
+                );
+                ui::card()
+                    .id(("glance", at))
+                    .relative()
+                    .size_full()
+                    .p(px(18.0))
+                    .rounded(px(TILE_RADIUS))
+                    .gap(px(S3))
+                    .role(Role::Group)
+                    .aria_label("Sound")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(S2))
+                            .child(link("Sound", opening(at, page, cx)))
+                            .children(tabs),
+                    )
+                    .child(
+                        div().flex_1().flex().items_center().gap(px(S5)).child(dial).child(playing),
+                    )
+                    .when(focused, |c| c.child(ui::ring(TILE_RADIUS)))
+                    .into_any_element()
+            }
+            Glance::Display { level, night } => {
+                let bottom = match level {
+                    Some(level) => {
+                        let slider = ui::slider(("bright", at), *level)
+                            .name("Brightness")
+                            .colour(color(theme::HONEY))
+                            .on_change(cx.listener(move |view, level: &f32, _, cx| {
+                                if view.dragging.replace(at).is_none() {
+                                    view.stop_at(at, 0, cx);
+                                }
+                                view.slide(at, &Slide::Brightness, *level, cx);
+                            }));
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(S3))
+                            .child(icon(icons::SUN, ICON_SMALL, quiet()))
+                            .child(slider)
+                            .child(icon(icons::SUN, ICON_LARGE, ink()))
+                            .into_any_element()
+                    }
+                    None => words("Brightness is set on the display itself").into_any_element(),
+                };
+                ui::card()
+                    .id(("glance", at))
+                    .relative()
+                    .size_full()
+                    .min_h(px(150.0))
+                    .p(px(18.0))
+                    .rounded(px(TILE_RADIUS))
+                    .justify_between()
+                    .role(Role::Group)
+                    .aria_label("Display")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(link("Display", opening(at, page, cx)))
+                            .child(words(night)),
+                    )
+                    .child(bottom)
+                    .when(focused, |c| c.child(ui::ring(TILE_RADIUS)))
+                    .into_any_element()
+            }
+            Glance::Look { name, colors, chosen } => {
+                let mut dots = div().flex().gap(px(2.0));
+                for (i, rgb) in colors.iter().enumerate().take(6) {
+                    dots = dots.child(
+                        swatch(("glance-swatch", i), *rgb, i == *chosen, 22.0).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                cx.stop_propagation();
+                                view.save(|doc| doc.set_choice("Accent", i), cx)
+                            }),
+                        ),
+                    );
+                }
+                let now = match &self.doc {
+                    Some(Ok(doc)) => doc.wallpaper().map(PathBuf::from),
+                    _ => None,
+                };
+                let thumb = now.and_then(|now| self.model.read(cx).thumbs.get(&now).cloned());
+                let preview = div()
+                    .relative()
+                    .flex_none()
+                    .w(px(110.0))
+                    .h(px(64.0))
+                    .rounded(px(10.0))
+                    .overflow_hidden()
+                    .bg(theme::accent().opacity(0.35))
+                    .when_some(thumb, |p, thumb| {
+                        p.child(img(thumb).absolute().size_full().object_fit(ObjectFit::Cover))
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(6.0))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                ui::glass(div().w(px(34.0)).h(px(9.0)).rounded_full())
+                                    .bg(gpui::white().opacity(0.45)),
+                            ),
+                    );
+                ui::card()
+                    .id(("glance", at))
+                    .relative()
+                    .size_full()
+                    .min_h(px(150.0))
+                    .p(px(18.0))
+                    .rounded(px(TILE_RADIUS))
+                    .justify_between()
+                    .cursor_pointer()
+                    .role(Role::Group)
+                    .aria_label("Appearance")
+                    .on_click(opening(at, page, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(HERO))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Appearance"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(LABEL))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::accent_text(theme::accent()))
+                                    .child("Change"),
+                            ),
+                    )
+                    .child(
+                        div().flex().items_center().gap(px(S4)).child(preview).child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(S2))
+                                .child(
+                                    div()
+                                        .text_size(px(BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name.clone()),
+                                )
+                                .child(dots),
+                        ),
+                    )
+                    .when(focused, |c| c.child(ui::ring(TILE_RADIUS)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The page's lines as sections: a label is a heading, the rows under
+    /// it share one card, and pictures and tiles stand on their own.
+    fn body(&self, lines: &[Line], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let stops = Self::stops(lines);
         // On the list of pages, no control on the page is the keys'.
         let focused =
             stops.get(self.stop).copied().filter(|_| self.keyed && !(self.window && self.side));
-        lines
-            .iter()
-            .enumerate()
-            .map(|(at, line)| {
-                let focus = focused.filter(|(line, _)| *line == at).map(|(_, part)| part);
-                self.draw(at, line, focus, accent, cx)
-            })
-            .collect()
-    }
-
-    fn nav(&self, accent: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
-        let (page, searching) = (self.page, !self.query.is_empty());
-        let words: SharedString = match searching {
-            true => self.query.clone().into(),
-            false => "Search".into(),
+        let focus = |at: usize| focused.filter(|(line, _)| *line == at).map(|(_, part)| part);
+        let control = |line: &Line| {
+            matches!(line, Line::Slider { .. } | Line::Choice { .. } | Line::Swatches { .. })
         };
-        // Not a field to click into: typing anywhere goes here.
-        let find = div()
-            .h(px(NAV_STEP - 2.0))
-            .mb(px(S2))
-            .flex()
-            .items_center()
-            .gap(px(S3))
-            .px(px(S3))
-            .rounded(px(ROW_RADIUS))
-            .bg(well())
-            .border_1()
-            .border_color(if searching { accent.opacity(0.9) } else { gpui::transparent_black() })
-            .child(icon(icons::FIND, ICON, quiet()))
-            .child(
-                div().truncate().text_color(if searching { ink() } else { quiet() }).child(words),
-            );
-        let mut nav = div()
-            .relative()
-            .w(px(NAV))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .p(px(LIST_INSET))
-            .gap(px(2.0))
-            .rounded(px(PANE_RADIUS))
-            .bg(pane())
-            .child(find);
-        for (i, (picture, name, _)) in pages::PAGES.iter().enumerate() {
-            let here = i == page && !searching;
+        let mut page = Sections::default();
+        let mut tiles = Vec::new();
+        for (at, line) in lines.iter().enumerate() {
+            let title = match at.checked_sub(1).map(|before| &lines[before]) {
+                Some(Line::Label(text)) if control(line) => Some(text.as_str()),
+                _ => None,
+            };
+            match line {
+                // Its control's words.
+                Line::Label(_) if lines.get(at + 1).is_some_and(control) => {}
+                Line::Label(text) => page.heading(text.clone()),
+                Line::Sep => page.close(),
+                Line::Head { title, value, switch }
+                    if switch.is_none() && value.is_none()
+                        || !pages::PAGES.iter().any(|(_, page, _)| page == title) =>
+                {
+                    page.heading(match value {
+                        Some(value) => format!("{title} · {value}"),
+                        None => title.clone(),
+                    })
+                }
+                Line::Glance(glance) => {
+                    let tile = self.glance(at, glance, focus(at).is_some(), cx);
+                    tiles.push(self.placed(at, div().size_full().child(tile)));
+                    if !matches!(lines.get(at + 1), Some(Line::Glance(_))) {
+                        page.block(bento(std::mem::take(&mut tiles)));
+                    }
+                }
+                Line::Head { .. }
+                | Line::Big { .. }
+                | Line::Pictures { .. }
+                | Line::Arrange { .. }
+                | Line::Looks(_)
+                | Line::Outputs(_)
+                | Line::Hello { .. } => {
+                    let el = self.draw(at, line, title, focus(at), cx);
+                    page.block(self.placed(at, el))
+                }
+                _ => {
+                    let el = self.draw(at, line, title, focus(at), cx);
+                    page.row(self.placed(at, el))
+                }
+            }
+        }
+        page.close();
+        page.done
+    }
+
+    /// The list of pages, under the search.
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = !self.query.is_empty();
+        let mut side = ui::sidebar().flex_none().child(div().mb(px(S2)).child(ui::search_field(
+            "find",
+            self.query.clone(),
+            "Search",
+            searching,
+        )));
+        for (i, (glyph, name, colour)) in pages::PAGES.iter().enumerate() {
+            let here = i == self.page && !searching;
             let ringed = here && self.side && self.keyed;
-            let row = focus_ring(div(), ringed, accent)
-                .id(("page", i))
-                .relative()
-                .h(px(NAV_STEP - 2.0))
+            side = side.child(
+                ui::sidebar_item(("page", i), glyph, color(*colour), *name, here)
+                    .when(ringed, |item| item.child(ui::ring(theme::ROW_HIGHLIGHT_RADIUS)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.side = true;
+                        view.page_to(i, cx)
+                    })),
+            );
+        }
+        side
+    }
+}
+
+type Click = gpui::ClickEvent;
+
+/// A press on part `part` of line `at`, as Enter would.
+fn pressing(
+    at: usize,
+    part: usize,
+    cx: &mut Context<ControlView>,
+) -> impl Fn(&Click, &mut Window, &mut gpui::App) + 'static + use<> {
+    let view = cx.entity().downgrade();
+    move |_, window, cx| {
+        let _ = view.update(cx, |view, cx| view.press(at, part, window, cx));
+    }
+}
+
+/// A tile's click: its page opens.
+fn opening(
+    at: usize,
+    page: usize,
+    cx: &mut Context<ControlView>,
+) -> impl Fn(&Click, &mut Window, &mut gpui::App) + 'static + use<> {
+    let view = cx.entity().downgrade();
+    move |_, window, cx| {
+        let _ = view.update(cx, |view, cx| {
+            view.stop_at(at, 0, cx);
+            view.act(Act::Settings(page), window, cx)
+        });
+    }
+}
+
+/// Sections being laid out: those done, and the card being filled under
+/// its heading.
+#[derive(Default)]
+struct Sections {
+    done: Vec<AnyElement>,
+    rows: Vec<AnyElement>,
+    heading: Option<String>,
+}
+
+impl Sections {
+    /// Closes the card being filled, under its heading.
+    fn close(&mut self) {
+        let heading = self.heading.take();
+        let list = (!self.rows.is_empty()).then(|| ui::list(std::mem::take(&mut self.rows)));
+        let section = match (heading, list) {
+            (Some(heading), Some(list)) => ui::section(heading).child(list),
+            (Some(heading), None) => ui::section(heading),
+            (None, Some(list)) => list,
+            (None, None) => return,
+        };
+        self.done.push(section.into_any_element());
+    }
+
+    fn heading(&mut self, text: String) {
+        self.close();
+        self.heading = Some(text);
+    }
+
+    fn row(&mut self, el: AnyElement) {
+        self.rows.push(el);
+    }
+
+    /// A part of its own, under the heading waiting for it.
+    fn block(&mut self, el: AnyElement) {
+        if !self.rows.is_empty() {
+            self.close();
+        }
+        self.done.push(match self.heading.take() {
+            Some(heading) => ui::section(heading).child(el).into_any_element(),
+            None => el,
+        });
+    }
+}
+
+/// The Overview's tiles as a bento: Wi-Fi, Bluetooth, the battery and Do
+/// not disturb in pairs beside Sound, then Display and Appearance.
+fn bento(tiles: Vec<AnyElement>) -> AnyElement {
+    let gap = px(S4);
+    let Ok([wifi, bluetooth, sound, battery, quiet, display, look]) =
+        <[AnyElement; 7]>::try_from(tiles)
+    else {
+        return div().into_any_element();
+    };
+    // Shares of the width, two to one, edges lined up row to row.
+    let share = |el: gpui::Div, by: f32| el.flex_basis(px(0.0)).flex_grow(by).min_w_0();
+    let pair = |a, b| {
+        div().flex().gap(gap).child(share(div(), 1.0).child(a)).child(share(div(), 1.0).child(b))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(gap)
+        .child(
+            div()
                 .flex()
-                .items_center()
-                .gap(px(S3))
-                .px(px(S3 - 2.0))
-                .rounded(px(ROW_RADIUS))
-                .cursor_pointer()
-                .when(here, |row| row.bg(chosen(accent)))
-                .when(!here, |row| {
-                    row.hover(|b| b.bg(lit()).text_color(ink())).active(|b| b.bg(pressed()))
-                })
-                .child(icon(picture, ICON, if here { ink() } else { quiet() }))
-                .child(SharedString::from(*name))
-                .text_color(if here { ink() } else { quiet() })
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.side = true;
-                    view.page_to(i, cx)
-                }));
-            nav = nav.child(row);
-        }
-        nav
-    }
+                .gap(gap)
+                .child(
+                    share(div().flex().flex_col().gap(gap), 2.0)
+                        .child(pair(wifi, bluetooth))
+                        .child(pair(battery, quiet)),
+                )
+                .child(share(div().flex(), 1.0).child(sound)),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(gap)
+                .child(share(div().flex(), 2.0).child(display))
+                .child(share(div().flex(), 1.0).child(look)),
+        )
+        .into_any_element()
 }
 
-impl Drop for ControlView {
-    fn drop(&mut self) {
-        // Its knobs go with it.
-        if matches!(self.knobs, Knobs::Glass(_)) {
-            self.requests.send(Request::Knobs(Vec::new()));
-        }
-    }
+/// A heading that is not a page's: a monitor's name, a network's.
+fn heading(title: &str, value: Option<&str>) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(px(S1))
+        .child(
+            div()
+                .text_size(px(HERO))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink())
+                .child(title.to_string()),
+        )
+        .children(value.map(|value| words(value)))
 }
 
-/// A switch: a pill with an oval glass knob, which the compositor slides
-/// across on a spring.
-fn toggle(
+/// Quiet words beside something.
+fn words(text: &str) -> gpui::Div {
+    div().flex_none().text_size(px(CAPTION)).text_color(quiet()).child(text.to_string())
+}
+
+/// A tile's name that opens its page: "Sound ›".
+fn link(
+    name: &'static str,
+    open: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(name)
+        .flex()
+        .items_center()
+        .gap(px(2.0))
+        .cursor_pointer()
+        .role(Role::Link)
+        .aria_label(name)
+        .hover(|s| s.opacity(0.75))
+        .child(
+            div()
+                .text_size(px(HERO))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink())
+                .child(name),
+        )
+        .child(icon(icons::MORE, ICON_SMALL, quiet()))
+        .on_click(open)
+}
+
+/// A colour to choose: a dot, ringed in its own colour when chosen.
+fn swatch(
     id: impl Into<gpui::ElementId>,
-    on: bool,
-    focused: bool,
-    hovered: bool,
-    accent: Hsla,
-    knobs: &Knobs,
-    key: (usize, usize),
+    rgb: [u8; 3],
+    chosen: bool,
+    size: f32,
 ) -> gpui::Stateful<gpui::Div> {
-    let kind = if hovered { HOVERED_THUMB } else { THUMB };
     div()
         .id(id.into())
-        .relative()
         .flex_none()
-        .w(px(48.0))
-        .h(px(28.0))
+        .size(px(size))
+        .p(px(3.0))
         .rounded_full()
-        // See-through, so the glass knob has something to bend and shows
-        // its rim even on a light accent.
-        .bg(if on { accent.opacity(0.5) } else { well() })
-        .border_1()
-        .border_color(if focused { accent } else { gpui::white().opacity(0.14) })
+        .border_2()
+        .border_color(if chosen { color(rgb) } else { gpui::transparent_black() })
         .cursor_pointer()
-        .hover(|b| b.border_color(gpui::white().opacity(0.4)))
-        .active(|b| b.border_color(ink()))
-        .child(spot(knobs, key, move |b| {
-            let (x, y, w, h) = edges(b);
-            let (kw, kh) = (28.0, 22.0);
-            let left = if on { x + w - kw - 3.0 } else { x + 3.0 };
-            [left, y + (h - kh) / 2.0, kw, kh, kind]
-        }))
+        .role(Role::RadioButton)
+        .aria_selected(chosen)
+        .aria_label(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
+        .hover(|s| s.opacity(0.8))
+        .child(div().size_full().rounded_full().bg(color(rgb)))
+}
+
+/// What is typed: a capsule with the keys' ring, as it has them.
+fn typed_field(shown: String, empty: bool) -> gpui::Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(px(36.0))
+        .px(px(S3 + 2.0))
+        .rounded_full()
+        .bg(well())
+        .flex()
+        .items_center()
+        .gap(px(S2))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(BODY))
+                .text_color(if empty { quiet() } else { ink() })
+                .child(shown),
+        )
+        .child(ui::ring(18.0))
 }
 
 /// The config as it is on disk. Only a file that is not there counts as
@@ -2287,40 +2824,26 @@ fn bars(n: u8, lock: bool) -> impl IntoElement {
 
 impl Render for ControlView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = color(self.model.read(cx).state.accent);
         let lines = self.lines(cx);
         let stops = Self::stops(&lines).len();
         if self.stop >= stops {
             self.stop = stops.saturating_sub(1);
         }
-        // A window is sized by the user and the tiles; a panel by what it holds.
-        let size = size(self.panel, &lines);
-        if size != self.size && !self.window {
-            self.size = size;
-            window.resize(Size::new(px(size.0), px(size.1)));
+        // A window is sized by the user and the tiles; a panel by what it
+        // holds, as drawn last (or about, before it is drawn).
+        if !self.window {
+            let (width, about) = size(self.panel, &lines);
+            let drawn = self.content.get();
+            let tall =
+                if drawn > 0.0 { (drawn + 2.0 * PAD).clamp(100.0, PANEL_MOST) } else { about };
+            if (width, tall) != self.size {
+                self.size = (width, tall);
+                window.resize(Size::new(px(width), px(tall)));
+            }
         }
-        if let Knobs::Glass(knobs) = &self.knobs {
-            knobs.borrow_mut().clear();
-        }
-        let body = self.body(&lines, accent, cx);
-        // Painted last: tells the compositor where the knobs are now.
-        let (knobs, sent, requests) =
-            (self.knobs.clone(), self.sent.clone(), self.requests.clone());
-        let flush = canvas(
-            move |_, _, _| {
-                let Knobs::Glass(knobs) = &knobs else { return };
-                let now = knobs.borrow().clone();
-                if *sent.borrow() != now {
-                    requests.send(Request::Knobs(now.clone()));
-                    *sent.borrow_mut() = now;
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_0();
+        let body = self.body(&lines, cx);
         let root = div()
-            .font_family(crate::theme::font())
+            .font_family(theme::font())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
@@ -2333,10 +2856,8 @@ impl Render for ControlView {
                         _ => view.carry = None,
                     };
                 }
-                match (view.dragging, event.pressed_button) {
-                    (Some(at), Some(MouseButton::Left)) => view.slide_to(at, event.position.x, cx),
-                    (Some(_), _) => view.dragging = None,
-                    _ => {}
+                if event.pressed_button != Some(MouseButton::Left) {
+                    view.dragging = None;
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::let_go))
@@ -2345,90 +2866,82 @@ impl Render for ControlView {
             .text_size(px(BODY))
             .text_color(ink());
         if self.panel != Panel::Settings {
-            // The inner column keeps every row its height; the outer one scrolls.
+            // The inner column keeps every part its height; the outer one
+            // scrolls once the panel is at its tallest.
+            let content = self.content.clone();
+            let measure = canvas(
+                move |bounds, window, _| {
+                    let tall = f32::from(bounds.size.height);
+                    if (content.get() - tall).abs() > 0.5 {
+                        content.set(tall);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full();
             let rows = div()
                 .id("rows")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
-                .child(div().flex_none().flex().flex_col().children(body));
-            return root.relative().flex().flex_col().p(px(PAD)).child(rows).child(flush);
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap(px(S3))
+                        .child(measure)
+                        .children(body),
+                );
+            return root.relative().flex().flex_col().p(px(PAD)).child(rows);
         }
-        let (_, name, sub) = pages::PAGES[self.page];
-        let (name, sub) = match self.query.is_empty() {
-            true => (name, sub),
-            false => ("Search", "Found on every page; Esc shows the pages again"),
+        let name = pages::PAGES[self.page].1;
+        let title = match () {
+            _ if !self.query.is_empty() => Some("Search"),
+            // Its greeting is its title.
+            _ if name == "Overview" => None,
+            _ => Some(name),
         };
-        let hint: SharedString = match &self.note {
-            Some(note) => note.clone().into(),
-            None => "Type to search   ↑ ↓ choose   ← → change   Tab pages / page".into(),
-        };
-        let card = div()
-            .id("card")
+        // What went wrong last, or what runs, under the title.
+        let note = self.note.clone().map(|note| {
+            div().px(px(S1)).text_size(px(LABEL)).text_color(theme::alarm()).child(note)
+        });
+        let page = div()
+            .id("page")
             .flex_1()
-            .flex()
-            .flex_col()
-            // Rows 4 px from its edges, so their corners follow its own.
-            .px(px(LIST_INSET))
-            .py(px(S3))
-            .rounded(px(PANE_RADIUS))
-            .bg(pane())
+            .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(
                 div()
-                    .px(px(S3))
-                    .text_size(px(TITLE))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(name),
-            )
-            .child(div().px(px(S3)).pb(px(S3)).text_color(quiet()).child(sub))
-            // Each line keeps its height; the card scrolls.
-            .children(body.into_iter().map(|line| div().flex_none().child(line)));
+                    .flex()
+                    .flex_col()
+                    .gap(px(S6))
+                    .px(px(S6))
+                    .pt(px(S5))
+                    .pb(px(S6 + S4))
+                    .children(title.map(ui::page_title))
+                    .children(note)
+                    .children(body),
+            );
         root.relative()
             .flex()
-            .flex_col()
-            .p(px(WINDOW_INSET))
-            .gap(px(WINDOW_INSET))
+            .gap(px(S2))
+            .p(px(10.0))
             // Smoke over the glass, as in Files, so words read on any wallpaper.
             .bg(smoke())
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .gap(px(WINDOW_INSET))
-                    .min_h_0()
-                    .child(self.nav(accent, cx))
-                    .child(card),
-            )
-            .child(
-                div().px(px(S3)).pb(px(S1)).text_size(px(CAPTION)).text_color(quiet()).child(hint),
-            )
-            .child(flush)
+            .child(self.sidebar(cx))
+            .child(page)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_drawn_knob_glides_to_its_place_and_rests() {
-        let start = Instant::now();
-        let mut knob = Moving { left: Spring::new(3.0), width: Spring::new(28.0), when: start };
-        let mut now = start;
-        assert!(knob.glide(17.0, 28.0, now + Duration::from_millis(16)), "it sets off");
-        assert!(knob.left.value > 3.0 && knob.left.value < 17.0, "not there at once");
-        for _ in 0..200 {
-            now += Duration::from_millis(16);
-            if !knob.glide(17.0, 28.0, now) {
-                break;
-            }
-        }
-        assert!((knob.left.value - 17.0).abs() < 0.01, "{}", knob.left.value);
-        assert!(!knob.glide(17.0, 28.0, now + Duration::from_millis(16)), "and rests");
-    }
 
     #[test]
     fn in_settings_typing_searches_and_tab_goes_between_pages_and_page() {
@@ -2451,15 +2964,6 @@ mod tests {
     }
 
     #[test]
-    fn a_knob_scrolled_out_of_sight_is_dropped_and_one_half_seen_is_cut() {
-        let seen = [0.0, 100.0, 300.0, 200.0];
-        assert_eq!(clip([10.0, 120.0, 40.0, 20.0], seen), Some([10.0, 120.0, 40.0, 20.0]));
-        assert_eq!(clip([10.0, 400.0, 40.0, 20.0], seen), None);
-        assert_eq!(clip([10.0, 290.0, 40.0, 20.0], seen), Some([10.0, 290.0, 40.0, 10.0]));
-        assert_eq!(clip([10.0, 296.0, 40.0, 20.0], seen), None);
-    }
-
-    #[test]
     fn a_tall_panel_stops_at_its_cap_and_the_keys_scroll_it() {
         let rows: Vec<Line> = (0..30)
             .map(|n| Line::Row {
@@ -2470,17 +2974,16 @@ mod tests {
                 act: None,
             })
             .collect();
-        assert_eq!(size(Panel::Wifi, &rows).1, 620.0);
-        assert_eq!(size(Panel::Wifi, &rows[..3]).1, 144.0);
+        assert_eq!(size(Panel::Wifi, &rows).1, PANEL_MOST);
+        assert_eq!(size(Panel::Wifi, &rows[..3]).1, 3.0 * 53.0 + 2.0 * PAD);
         let shown = 596.0;
-        assert_eq!(span(&rows, 2), (80.0, 120.0));
-        assert_eq!(follow(0.0, span(&rows, 2), shown), 0.0, "in sight: still");
+        assert_eq!(follow(0.0, (80.0, 120.0), shown), 0.0, "in sight: still");
         assert_eq!(
-            follow(0.0, span(&rows, 20), shown),
+            follow(0.0, (800.0, 840.0), shown),
             840.0 - shown,
             "below: its bottom at the edge"
         );
-        assert_eq!(follow(500.0, span(&rows, 2), shown), 80.0, "above: its top at the edge");
+        assert_eq!(follow(500.0, (80.0, 120.0), shown), 80.0, "above: its top at the edge");
     }
 }
 
