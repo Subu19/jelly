@@ -1531,6 +1531,12 @@ fn lenses_drawn() -> bool {
     LENSES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The look is Liquid: glass lies behind the shell's windows. The
+/// compositor says so with the lenses it draws, which only Liquid has.
+pub fn liquid() -> bool {
+    lenses_drawn()
+}
+
 /// Lenses are drawn in `window`: it has a [`lenses`] at its root, which
 /// has run. Elsewhere a moving control keeps its drawn glass.
 fn lenses_here(window: &Window) -> bool {

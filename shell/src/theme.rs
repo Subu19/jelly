@@ -173,9 +173,15 @@ pub fn focus_ring(el: Div, on: bool, accent: Hsla) -> Div {
 }
 
 /// The frost over a window's glass, so words read on any wallpaper: smoke
-/// in the dark, mist in the light.
+/// in the dark, mist in the light. Without the Liquid look no glass lies
+/// behind the window, so it is the Solid panel's fill, opaque.
 pub fn smoke() -> Hsla {
-    by_tone(Hsla::from(rgb(0x0f1113)).opacity(0.5), Hsla::from(rgb(0xf6f7fa)).opacity(0.72))
+    match crate::ui::liquid() {
+        true => {
+            by_tone(Hsla::from(rgb(0x0f1113)).opacity(0.5), Hsla::from(rgb(0xf6f7fa)).opacity(0.72))
+        }
+        false => by_tone(rgb(0x0e161b).into(), rgb(0xedeff3).into()),
+    }
 }
 
 pub fn faint() -> Hsla {
@@ -354,6 +360,16 @@ pub mod icons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_opaque_without_liquid_glass_behind_it() {
+        let was = crate::ui::liquid();
+        crate::ui::set_lenses(false);
+        assert_eq!(smoke().a, 1.0, "Solid and Minimal: nothing shows through");
+        crate::ui::set_lenses(true);
+        assert!(smoke().a < 1.0, "Liquid: the glass shows");
+        crate::ui::set_lenses(was);
+    }
 
     #[test]
     fn the_tone_flips_every_colour_and_says_when_it_changed() {

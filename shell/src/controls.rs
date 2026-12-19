@@ -2996,7 +2996,10 @@ impl ControlView {
                 true => Request::Lenses { app: APP_ID.into(), lenses: rects, shown },
                 // 6: a live lens, placed exactly where drawn.
                 false => Request::Knobs(
-                    lenses.iter().map(|&[x, y, w, h, s]| [x, y, w, h, jelly_core::ipc::live_kind(s)]).collect(),
+                    lenses
+                        .iter()
+                        .map(|&[x, y, w, h, s]| [x, y, w, h, jelly_core::ipc::live_kind(s)])
+                        .collect(),
                 ),
             })
         })
