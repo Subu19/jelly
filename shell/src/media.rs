@@ -121,6 +121,7 @@ fn listen(tell: &Teller) -> zbus::Result<()> {
             return Ok(());
         }
         // Players send several changes at once.
+        // cost: 80 ms once per burst of player signals, to read them as one.
         std::thread::sleep(std::time::Duration::from_millis(80));
         while woken.try_recv().is_ok() {}
     }

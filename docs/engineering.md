@@ -80,7 +80,7 @@ Every pull request that adds a thread, process, timer, stream, surface, shader w
 
 | What runs | What the user sees for it | Starts when | Stops when | Cost while running | Cost while unseen |
 |---|---|---|---|---|---|
-| `parec` + FFT thread | bars in the pill | music plays and the pill shows | paused, covered, locked, 2 s of quiet | 1 process, 30 wakes/s | none: process ended |
+| `parec` + FFT thread | bars in the pill | music plays and the pill shows | paused, covered, locked; after 2 s of quiet it slows to 2 wakes/s with no FFT, back at the first sound | 1 process, 30 wakes/s | none: process ended |
 
 A row whose last cell is not "none" needs a reason.
 

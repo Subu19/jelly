@@ -45,25 +45,25 @@
 
 The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &State)`, tested, and the work stopped entirely while it is false.
 
-- [ ] ✔ **The recorder does not stop on silence.** `shell/src/audio.rs:173`. After `hushed` the thread only stops sending; `parec` and the analysis run on while any uncorked stream exists. Fix: end the recorder on hush, start again on the next sink-input event.
-- [ ] ✔ **Settings on the Sound page keeps recording.** `shell/src/controls.rs:219-228, 436-474`. One or two `parec`, 15 notifies a second, when locked, covered or on another workspace; the Bluetooth scan likewise. The file reads neither `unseen` nor `covered`.
-- [ ] ✔ **The caret wakes Settings twice a second.** `shell/src/ui.rs:1656-1697` (used at `controls.rs:2620-2628`). No stop when unseen, covered or inactive; no `// cost:`.
-- [ ] ✔ **A share notifies the whole model each second.** `shell/src/main.rs:562-581`. Also when covered by what is shared, and locked. Fix: tick only when seen; a small timer entity only the pill and centre observe.
-- [ ] ✔ **Every change redraws every view.** `shell/src/main.rs:483`; observers at `bar.rs:75, 157, 313, 392, 679`, `pill.rs:44, 63, 707`, `controls.rs:219-227`. `hear()` ends in a blind `cx.notify()`. Fix: compare first, or split the model per concern as `audio` is.
-- [ ] ✔ **Each Files window wakes once a second.** `shell/src/files/watch.rs:50`. A 1 s poll only to see the window closed; also `names.lock().unwrap()` (`:66`) and a late `inotify_add_watch` on a closed fd (`mod.rs:790`). Fix: an eventfd written from `Drop`.
-- [ ] **Audio reaches covered pills.** `shell/src/main.rs:373-379`, `pill.rs:44-45, 592-626`. 30 a second to every monitor's pill, covered or showing no meter; `Request::Beat` is sent with no bare monitor.
-- [ ] **The progress ring refreshes 8 times a second.** `shell/src/bar.rs:234-242`, `ui.rs:1865-1873, 1892-1908`. For minutes during an update, covered and locked too.
-- [ ] **Radios re-read on every signal.** `shell/src/radio.rs:490`, `netman.rs:229-253`. Up to 10 a second, each a `GetManagedObjects` plus one `GetSettings` per saved network, with nobody looking.
-- [ ] **The tray re-reads every item on any signal.** `shell/src/tray.rs:377`, `:331`, `notices.rs:332`. Up to 12 a second for an animated icon. Fix: only the sender's item; not while unseen.
-- [ ] **The share chooser redraws thumbnails for ever.** `shell/src/share.rs:146`, `:155`. Every 650 ms, blind notify, textures never dropped.
-- [ ] **Clock and battery wake every 10 s.** `shell/src/device.rs:59`. Fix: sleep to the minute; UPower signals; park while unseen.
-- [ ] **A burst of sound events runs many reads at once.** `shell/src/device.rs:83`, `system.rs:299-320`. Seven processes per line, no debounce, no order. Fix: one worker, coalescing, stamped as `radio.rs`.
-- [ ] **awake wakes every 20 s with nothing held.** `shell/src/awake.rs:213`; `Holds.list` (`:59`) has no cap.
-- [ ] **Files re-reads busy folders while hidden.** `shell/src/files/mod.rs:797-830` (`:816` clears `counts`).
-- [ ] **A search or a count outlives its window.** `shell/src/files/mod.rs:1413-1419`, `preview.rs:190-200`. No `Drop` sets the stop flags.
-- [ ] **A join leaves a thread and a bus match.** `shell/src/netman.rs:329`.
-- [ ] **Transfers grow.** `shell/src/remote.rs:668`, `:310`.
-- [ ] **Sleeps without `// cost:`.** `media.rs:124`, `radio.rs:503`, `tray.rs:387`, `bluez.rs:192, 361`, `mic.rs:337`, `remote.rs:141`, `portal.rs:72, 109`, `polkit.rs:371`, `device.rs:59`, `awake.rs:214`, `share.rs:149, 163`. One sweep.
+- [x] ✔ **The recorder does not stop on silence.** `shell/src/audio.rs:173`. After `hushed` the thread only stops sending; `parec` and the analysis run on while any uncorked stream exists. Fix: end the recorder on hush, start again on the next sink-input event.
+- [x] ✔ **Settings on the Sound page keeps recording.** `shell/src/controls.rs:219-228, 436-474`. One or two `parec`, 15 notifies a second, when locked, covered or on another workspace; the Bluetooth scan likewise. The file reads neither `unseen` nor `covered`.
+- [x] ✔ **The caret wakes Settings twice a second.** `shell/src/ui.rs:1656-1697` (used at `controls.rs:2620-2628`). No stop when unseen, covered or inactive; no `// cost:`.
+- [x] ✔ **A share notifies the whole model each second.** `shell/src/main.rs:562-581`. Also when covered by what is shared, and locked. Fix: tick only when seen; a small timer entity only the pill and centre observe.
+- [x] ✔ **Every change redraws every view.** `shell/src/main.rs:483`; observers at `bar.rs:75, 157, 313, 392, 679`, `pill.rs:44, 63, 707`, `controls.rs:219-227`. `hear()` ends in a blind `cx.notify()`. Fix: compare first, or split the model per concern as `audio` is.
+- [x] ✔ **Each Files window wakes once a second.** `shell/src/files/watch.rs:50`. A 1 s poll only to see the window closed; also `names.lock().unwrap()` (`:66`) and a late `inotify_add_watch` on a closed fd (`mod.rs:790`). Fix: an eventfd written from `Drop`.
+- [x] **Audio reaches covered pills.** `shell/src/main.rs:373-379`, `pill.rs:44-45, 592-626`. 30 a second to every monitor's pill, covered or showing no meter; `Request::Beat` is sent with no bare monitor.
+- [x] **The progress ring refreshes 8 times a second.** `shell/src/bar.rs:234-242`, `ui.rs:1865-1873, 1892-1908`. For minutes during an update, covered and locked too.
+- [ ] **Radios re-read on every signal.** `shell/src/radio.rs:490`, `netman.rs:229-253`. Up to 10 a second, each a `GetManagedObjects` plus one `GetSettings` per saved network, with nobody looking. *(Half: one read per 500 ms burst and none while unseen; still a full `GetManagedObjects` and every saved network's settings each time.)*
+- [ ] **The tray re-reads every item on any signal.** `shell/src/tray.rs:377`, `:331`, `notices.rs:332`. Up to 12 a second for an animated icon. Fix: only the sender's item; not while unseen. *(Half: none while unseen; still every item, not only the sender's.)*
+- [x] **The share chooser redraws thumbnails for ever.** `shell/src/share.rs:146`, `:155`. Every 650 ms, blind notify, textures never dropped.
+- [x] **Clock and battery wake every 10 s.** `shell/src/device.rs:59`. Fix: sleep to the minute; UPower signals; park while unseen.
+- [x] **A burst of sound events runs many reads at once.** `shell/src/device.rs:83`, `system.rs:299-320`. Seven processes per line, no debounce, no order. Fix: one worker, coalescing, stamped as `radio.rs`.
+- [x] **awake wakes every 20 s with nothing held.** `shell/src/awake.rs:213`; `Holds.list` (`:59`) has no cap.
+- [ ] **Files re-reads busy folders while hidden.** `shell/src/files/mod.rs:797-830` (`:816` clears `counts`). *(Half: 2 s in a window without the keys, none while unseen, only the changed folder's counts cleared; a window on another workspace still reads every 2 s.)*
+- [x] **A search or a count outlives its window.** `shell/src/files/mod.rs:1413-1419`, `preview.rs:190-200`. No `Drop` sets the stop flags.
+- [ ] **A join leaves a thread and a bus match.** `shell/src/netman.rs:329`. *(Not done: the thread ends at the next state change of the device; needs an async timer.)*
+- [x] **Transfers grow.** `shell/src/remote.rs:668`, `:310`.
+- [x] **Sleeps without `// cost:`.** `media.rs:124`, `radio.rs:503`, `tray.rs:387`, `bluez.rs:192, 361`, `mic.rs:337`, `remote.rs:141`, `portal.rs:72, 109`, `polkit.rs:371`, `device.rs:59`, `awake.rs:214`, `share.rs:149, 163`. One sweep.
 
 ## 4. Work while unseen and frame time: the compositor
 
@@ -89,7 +89,7 @@ The model is `audio::wanted`. Each of these needs the same: a pure `wanted(.., &
 - [ ] ✔ **A slider writes the config per step.** `shell/src/controls.rs:672-683, 994-998`. Read, parse, write, rename in the pointer-move handler. Fix: on release, as Night and Warmth.
 - [ ] **Opening Settings reads on the UI thread.** `controls.rs:236, 257, 283, 550-555, 2855-2863`, `pages.rs:1734-1757`, `main.rs:474-475`. Fix: as the xkb list at `controls.rs:287`.
 - [ ] **`fc-match` waited for in render.** `pages.rs:902`, `theme.rs:319-325`.
-- [ ] **`parec` spawned and reaped on the UI thread.** `controls.rs:478-487, 112-116`; `main.rs:288` with `audio.rs:129-130, 148`.
+- [ ] **`parec` spawned and reaped on the UI thread.** `controls.rs:478-487, 112-116`; `main.rs:288` with `audio.rs:129-130, 148`. *(Half: the pill's recorder now starts and ends on its own thread; Settings' meters in `controls.rs` still spawn there.)*
 - [ ] **A chooser stats on the UI thread.** `files/pick.rs:419`.
 - [ ] **The portal's screenshot polls on its dispatch thread.** `portal.rs:57`, `:71`. 15 ms for up to 3 s, stalling every other portal; a thread asleep 120 s per call.
 - [ ] **A screenshot stays in memory.** `main.rs:164, 489, 509`, `shot.rs:237-247, 268`. About 33 MB at 4K until the next one; decoded twice.

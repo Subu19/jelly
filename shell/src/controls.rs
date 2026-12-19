@@ -222,8 +222,9 @@ impl ControlView {
                 view.prune(cx);
             }
             view.follow_question(cx);
-            // Another microphone, or the studio mic on or off.
-            view.listen(view.listening.is_some(), cx);
+            // Another microphone, the studio mic on or off, or Settings
+            // hidden or shown again.
+            view.keep_listening(cx);
             cx.notify();
         });
         let own = panel == Panel::Settings;
@@ -434,16 +435,32 @@ impl ControlView {
     /// Bluetooth looks for devices while its list shows; Wi-Fi looks
     /// around once when its list opens.
     fn look_for_radios(&mut self, cx: &mut Context<Self>) {
-        let settings = self.panel == Panel::Settings;
-        let on = |name| settings && self.query.is_empty() && self.page == pages::page(name);
-        let bluetooth = self.panel == Panel::Bluetooth || on("Bluetooth");
+        if self.panel == Panel::Wifi || self.on_page("Wi-Fi") {
+            self.model.read(cx).look();
+        }
+        self.keep_listening(cx);
+    }
+
+    fn on_page(&self, name: &str) -> bool {
+        self.panel == Panel::Settings && self.query.is_empty() && self.page == pages::page(name)
+    }
+
+    /// The Bluetooth scan and the microphone meters run only while their
+    /// page can be seen: a panel is seen while open; Settings not when on
+    /// another workspace, under a fullscreen window, locked or dark.
+    fn keep_listening(&mut self, cx: &mut Context<Self>) {
+        let seen = {
+            let model = self.model.read(cx);
+            match self.panel {
+                Panel::Settings => model.seen(APP_ID),
+                _ => !model.state.unseen,
+            }
+        };
+        let bluetooth = seen && (self.panel == Panel::Bluetooth || self.on_page("Bluetooth"));
         if bluetooth != self.scan.is_some() {
             self.scan = if bluetooth { self.model.read(cx).scan() } else { None };
         }
-        if self.panel == Panel::Wifi || on("Wi-Fi") {
-            self.model.read(cx).look();
-        }
-        let sound = on("Sound") || self.panel == Panel::Sound;
+        let sound = seen && (self.on_page("Sound") || self.panel == Panel::Sound);
         self.listen(sound && self.sample.is_none(), cx);
     }
 

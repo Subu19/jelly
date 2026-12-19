@@ -388,6 +388,18 @@ pub struct WindowName {
     /// has the X11 bridge's. Missing from an older compositor.
     #[serde(default)]
     pub pid: Option<u32>,
+    /// On a workspace on screen and not under a fullscreen window: what in
+    /// it can be seen. Missing from an older compositor, which means it
+    /// may be: take it as shown.
+    #[serde(default)]
+    pub shown: Option<bool>,
+}
+
+impl WindowName {
+    /// Whether it can be seen, as far as the compositor says.
+    pub fn seen(&self) -> bool {
+        self.shown != Some(false)
+    }
 }
 
 /// Where the compositor of a Wayland display listens.

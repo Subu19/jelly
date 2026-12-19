@@ -383,7 +383,9 @@ fn listen(tell: &Teller) -> zbus::Result<()> {
         }
         let Ok(moved) = woken.recv() else { return Ok(()) };
         host_told &= !moved;
-        // Apps send several changes at once.
+        // Apps send several changes at once; none read while unseen.
+        crate::theme::wait_seen();
+        // cost: 80 ms once per burst of tray signals, to read them as one.
         std::thread::sleep(Duration::from_millis(80));
         while let Ok(moved) = woken.try_recv() {
             host_told &= !moved;

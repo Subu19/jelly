@@ -1695,6 +1695,8 @@ fn caret_on(since: std::time::Duration) -> (bool, std::time::Duration) {
 /// `tall` high in `colour` (the accent; a screenshot's words in their own),
 /// taking no room, that blinks and stays lit while `typed` changes. One per
 /// window: only one field has the keys.
+// cost: one wake per window each 530 ms while its field has the keys and
+// it is seen; none once the window loses the keys or the screens are off.
 pub fn caret(typed: &str, tall: f32, colour: Hsla) -> impl IntoElement {
     let stamp = {
         use std::hash::{Hash, Hasher};
@@ -1714,6 +1716,12 @@ pub fn caret(typed: &str, tall: f32, colour: Hsla) -> impl IntoElement {
                 }
                 now.duration_since(*at)
             });
+            // Its window without the keys (another app, another workspace,
+            // a fullscreen game), or nothing seen: no caret, and no wake-ups.
+            // Drawn again when the window gets the keys back, or is seen.
+            if !window.is_window_active() || theme::unseen() {
+                return;
+            }
             let (on, turns) = caret_on(since);
             // Tests take pictures at any moment: there it never blinks.
             let still = std::env::var_os("JELLY_TEST").is_some();
@@ -1910,7 +1918,8 @@ pub fn progress_ring(done: Option<f32>, size: f32, colour: Hsla) -> impl IntoEle
                     let now = Instant::now();
                     let ticks = now.duration_since(*EPOCH).as_millis() / TURN.as_millis();
                     let from = if still { 0.0 } else { (ticks % 16) as f32 / 16.0 };
-                    if !still {
+                    // Locked or dark: drawn again when seen, not turned meanwhile.
+                    if !still && !theme::unseen() {
                         turn_again(window, cx, now + TURN);
                     }
                     (from, from + 0.3)

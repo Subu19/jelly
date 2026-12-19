@@ -1,11 +1,14 @@
 //! Folders shown are watched with inotify, so what other programs change
 //! shows up without a refresh. One watch for the window; its thread sleeps
-//! in `poll` and goes away once the window has.
+//! in `poll` until a folder changes, and is woken to end when the window goes.
 
 use std::{
     collections::HashMap,
     ffi::CString,
-    os::unix::ffi::OsStrExt,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -24,7 +27,11 @@ const CHANGES: u32 = libc::IN_CREATE
     | libc::IN_MOVE_SELF;
 
 pub struct Watch {
-    fd: i32,
+    /// inotify's descriptor, closed when the last of the thread, the
+    /// window and any setter still running lets go of it.
+    fd: Arc<OwnedFd>,
+    /// Written once when the window goes: the thread wakes and ends.
+    gone: Arc<OwnedFd>,
     /// The folders watched, by inotify's number for them.
     watched: Arc<Mutex<HashMap<i32, PathBuf>>>,
 }
@@ -32,57 +39,71 @@ pub struct Watch {
 impl Watch {
     /// The watch, and where the folders that changed come out.
     pub fn new() -> Option<(Watch, UnboundedReceiver<PathBuf>)> {
-        // SAFETY: plain syscall; the flags are valid.
-        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if fd < 0 {
-            return None;
-        }
+        // SAFETY: plain syscalls with valid flags; each result is checked
+        // before it is owned.
+        let (fd, gone) = unsafe {
+            let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
+            let gone = libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC);
+            if fd < 0 || gone < 0 {
+                for owned in [fd, gone].into_iter().filter(|fd| *fd >= 0) {
+                    libc::close(owned);
+                }
+                return None;
+            }
+            (Arc::new(OwnedFd::from_raw_fd(fd)), Arc::new(OwnedFd::from_raw_fd(gone)))
+        };
         let watched: Arc<Mutex<HashMap<i32, PathBuf>>> = Arc::default();
         let (send, heard) = unbounded();
-        let names = watched.clone();
+        let (names, inotify, ended) = (watched.clone(), fd.clone(), gone.clone());
         std::thread::Builder::new()
             .name("files-watch".into())
             .spawn(move || {
                 let mut buffer = [0u8; 8192];
                 loop {
-                    let mut poll = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                    // SAFETY: one valid pollfd.
-                    unsafe { libc::poll(&mut poll, 1, 1000) };
-                    if send.is_closed() {
+                    let mut polls = [
+                        libc::pollfd { fd: inotify.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: ended.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                    ];
+                    // Sleeps until a folder changes or the window goes.
+                    // SAFETY: two valid pollfds.
+                    unsafe { libc::poll(polls.as_mut_ptr(), 2, -1) };
+                    if polls[1].revents != 0 || send.is_closed() {
                         break;
                     }
                     // SAFETY: reads into a buffer of the given length.
-                    let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+                    let read = unsafe {
+                        libc::read(inotify.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len())
+                    };
                     let mut at = 0;
                     let mut changed = Vec::new();
                     while read > 0 && at + 16 <= read as usize {
-                        let wd = i32::from_ne_bytes(buffer[at..at + 4].try_into().unwrap());
-                        let len = u32::from_ne_bytes(buffer[at + 12..at + 16].try_into().unwrap());
+                        let word = |from: usize| [0, 1, 2, 3].map(|i| buffer[from + i]);
+                        let wd = i32::from_ne_bytes(word(at));
+                        let len = u32::from_ne_bytes(word(at + 12));
                         if !changed.contains(&wd) {
                             changed.push(wd);
                         }
                         at += 16 + len as usize;
                     }
-                    let names = names.lock().unwrap();
+                    let names = names.lock().unwrap_or_else(|e| e.into_inner());
                     for dir in changed.iter().filter_map(|wd| names.get(wd)) {
                         let _ = send.unbounded_send(dir.clone());
                     }
                 }
-                // SAFETY: ours, and nobody uses it any more.
-                unsafe { libc::close(fd) };
             })
             .ok()?;
-        Some((Watch { fd, watched }, heard))
+        Some((Watch { fd, gone, watched }, heard))
     }
 
     /// Watches exactly these folders from now on. Touches the disk, so it
     /// is called off the UI thread: [`Watch::setter`].
-    fn set(fd: i32, watched: &Mutex<HashMap<i32, PathBuf>>, dirs: &[PathBuf]) {
-        let mut watched = watched.lock().unwrap();
+    fn set(fd: &OwnedFd, watched: &Mutex<HashMap<i32, PathBuf>>, dirs: &[PathBuf]) {
+        let fd = fd.as_raw_fd();
+        let mut watched = watched.lock().unwrap_or_else(|e| e.into_inner());
         watched.retain(|&wd, dir| {
             let keep = dirs.contains(dir);
             if !keep {
-                // SAFETY: a watch of ours on our descriptor.
+                // SAFETY: a watch of ours on our descriptor, still open.
                 unsafe { libc::inotify_rm_watch(fd, wd) };
             }
             keep
@@ -92,7 +113,7 @@ impl Watch {
                 continue;
             }
             let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else { continue };
-            // SAFETY: a valid C string.
+            // SAFETY: a valid C string, on our descriptor, still open.
             let wd = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), CHANGES) };
             if wd >= 0 {
                 watched.insert(wd, dir.clone());
@@ -102,8 +123,16 @@ impl Watch {
 
     /// The work of watching `dirs`, to hand to a background thread.
     pub fn setter(&self, dirs: Vec<PathBuf>) -> impl FnOnce() + Send + 'static {
-        let (fd, watched) = (self.fd, self.watched.clone());
-        move || Watch::set(fd, &watched, &dirs)
+        let (fd, watched) = (self.fd.clone(), self.watched.clone());
+        move || Watch::set(&fd, &watched, &dirs)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let one = 1u64.to_ne_bytes();
+        // SAFETY: writes 8 bytes from a buffer of 8 to our eventfd.
+        unsafe { libc::write(self.gone.as_raw_fd(), one.as_ptr().cast(), one.len()) };
     }
 }
 
@@ -132,8 +161,19 @@ mod tests {
         watch.setter(Vec::new())();
         while heard.try_recv().is_ok() {}
         std::fs::write(dir.join("other"), "").unwrap();
-        std::thread::sleep(Duration::from_millis(1300));
+        // cost: a test, waiting to hear nothing.
+        std::thread::sleep(Duration::from_millis(300));
         assert!(heard.try_recv().is_err());
+        // The window goes: its thread wakes at once and ends, closing the line.
+        drop(watch);
+        let started = Instant::now();
+        // try_recv cannot tell an empty line from a closed one in this futures.
+        #[allow(deprecated)]
+        while !matches!(heard.try_next(), Ok(None)) {
+            assert!(started.elapsed() < Duration::from_secs(1), "the thread is still there");
+            // cost: a test, for at most a second.
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

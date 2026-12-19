@@ -148,14 +148,15 @@ const STATUS_PANELS: [Panel; 5] =
 
 pub struct StatusView {
     model: Entity<Model>,
+    monitor: String,
     scrolled: Rc<Cell<f32>>,
     _seen: Subscription,
 }
 
 impl StatusView {
-    pub fn new(model: Entity<Model>, _monitor: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        StatusView { model, scrolled: Rc::default(), _seen: seen }
+        StatusView { model, monitor, scrolled: Rc::default(), _seen: seen }
     }
 }
 
@@ -233,7 +234,12 @@ impl Render for StatusView {
         let update = &model.update;
         let mark = match update {
             _ if update.running() => {
+                // Under a fullscreen window the ring holds still: nobody
+                // sees it turn, and it would wake the bar 8 times a second.
+                let covered =
+                    model.state.monitors.iter().any(|m| m.name == self.monitor && m.covered);
                 let done = update.percent().map(|p| f32::from(p) / 100.0);
+                let done = if covered { Some(done.unwrap_or(0.3)) } else { done };
                 let label = match update.percent() {
                     Some(p) => format!("Jelly is updating, {p}%"),
                     None => format!("Jelly is updating: {}", update.words()),
@@ -671,13 +677,15 @@ impl Render for TrayView {
 pub struct CentreView {
     model: Entity<Model>,
     _seen: Subscription,
+    _ticks: Subscription,
 }
 
 impl CentreView {
     pub fn new(model: Entity<Model>, _monitor: String, cx: &mut Context<Self>) -> Self {
         // The music shows in the master's glass itself, not here.
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        CentreView { model, _seen: seen }
+        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
+        CentreView { model, _seen: seen, _ticks: ticks }
     }
 }
 

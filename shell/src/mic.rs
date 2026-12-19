@@ -347,6 +347,8 @@ fn find_nodes(wait: Duration) -> Vec<u32> {
         if ids.len() == 2 || Instant::now() >= until {
             return ids;
         }
+        // cost: PipeWire is not asked to say when the filter's nodes come;
+        // every 200 ms until both are there or `until`, once per start.
         std::thread::sleep(Duration::from_millis(200));
     }
 }

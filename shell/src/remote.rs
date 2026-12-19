@@ -44,6 +44,9 @@ const FAILED: u32 = 2;
 const KEYBOARD: u32 = 1;
 const POINTER: u32 = 2;
 
+/// Clipboard transfers waiting for an app's answer at most.
+const MOST_TRANSFERS: u32 = 16;
+
 #[derive(Default)]
 struct Session {
     capture: bool,
@@ -70,6 +73,7 @@ struct Inner {
     capturing: Option<String>,
     activation: u32,
     /// Clipboard transfers asked of apps: by serial, the session and kind.
+    /// At most [`MOST_TRANSFERS`].
     serial: u32,
     transfers: HashMap<u32, (String, String)>,
 }
@@ -139,6 +143,7 @@ impl Inputs {
         // shortcut: waits for the portal to hear our answer to Start, which
         // turns its clipboard on; a slower portal misses it until the next copy.
         std::thread::spawn(move || {
+            // cost: one sleep of 500 ms per remote session started.
             std::thread::sleep(Duration::from_millis(500));
             owner_changed(&bus, &key, keeper.now().as_ref());
         });
@@ -307,7 +312,11 @@ struct InputSession {
 #[interface(name = "org.freedesktop.impl.portal.Session")]
 impl InputSession {
     async fn close(&self, #[zbus(connection)] bus: &zbus::Connection) {
-        let session = self.inputs.inner.lock().unwrap().sessions.remove(&self.key);
+        let session = {
+            let mut inner = self.inputs.inner.lock().unwrap();
+            inner.transfers.retain(|_, (key, _)| *key != self.key);
+            inner.sessions.remove(&self.key)
+        };
         for link in session.iter().flat_map(|s| &s.links) {
             let _ = link.shutdown(Shutdown::Both);
         }
@@ -731,6 +740,9 @@ impl Clipboard {
             }
             inner.serial = inner.serial.wrapping_add(1);
             let serial = inner.serial;
+            // An app that never answers does not grow the list: only the
+            // last few asked can still be answered.
+            inner.transfers.retain(|asked, _| serial.wrapping_sub(*asked) < MOST_TRANSFERS);
             inner.transfers.insert(serial, (key, kind.to_string()));
             serial
         };
