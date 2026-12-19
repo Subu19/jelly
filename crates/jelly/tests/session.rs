@@ -2065,6 +2065,7 @@ fn pictures_of_the_island() {
         "inputs",
         "flash",
         "notice",
+        "stack",
         "media,art,sharing,inputs,mic",
     ];
     for centre in [false, true] {

@@ -15,7 +15,8 @@ use crate::{
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
-        alarm, color, faint, icon, icons, ink, meter, quiet, recording, remote, tabular, well,
+        alarm, color, faint, icon, icons, ink, meter, quiet, recording, remote, rule, tabular,
+        well,
     },
 };
 
@@ -239,8 +240,9 @@ fn flash(flash: &Flash) -> Div {
     }
 }
 
-/// The pill grown into a notice: who, what, and what can be done.
-fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
+/// The pill grown into a notice: who, what, and what can be done. `more`:
+/// how many wait under it in the stack.
+fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     let id = notice.id;
     let close = |action: Option<String>| {
         let model = model.clone();
@@ -268,7 +270,11 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
                 .text_size(px(CAPTION))
                 .text_color(quiet())
                 .child(short(&notice.app, 24)),
-        );
+        )
+        .when(more > 0, |head| {
+            let count = SharedString::from(format!("+{more}"));
+            head.child(div().flex_none().text_size(px(CAPTION)).text_color(quiet()).child(count))
+        });
     let body = div()
         .text_size(px(LABEL))
         .line_height(px(LINE))
@@ -278,7 +284,8 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     let mut choices = div().flex().gap(px(S2)).pt(px(S2));
     for (nth, (key, name)) in buttons(notice).enumerate() {
         let choose = close(Some(key.clone()));
-        choices = choices.child(capsule(("peek-choice", nth), name.clone(), well()).on_click(
+        let key = id as usize * 8 + nth;
+        choices = choices.child(capsule(("peek-choice", key), name.clone(), well()).on_click(
             move |_, _, cx| {
                 cx.stop_propagation();
                 choose(cx);
@@ -298,7 +305,7 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     let click = close(default.then(|| "default".into()));
     let away = close(None);
     let card = div()
-        .id("peek")
+        .id(("peek", id as usize))
         .w(px(DROP_WIDTH))
         .flex()
         .gap(px(S3))
@@ -309,6 +316,32 @@ fn grown(notice: &Notice, model: &Entity<Model>, accent: gpui::Hsla) -> Div {
         .on_click(move |_, _, cx| click(cx))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx));
     div().child(card)
+}
+
+/// The edges of the notices stacked under the one on top, one sliver each
+/// for up to two, narrower and fainter as they go back.
+fn lip(more: usize) -> Div {
+    let sliver = |n: usize| {
+        let inset = S5 + S3 * n as f32;
+        div().mx(px(inset)).h(px(4.0)).rounded_b(px(4.0)).bg(well().opacity(1.0 - 0.35 * n as f32))
+    };
+    div().flex().flex_col().pb(px(S2)).gap(px(2.0)).children((0..more.min(2)).map(sliver))
+}
+
+/// The stack under the pointer, fanned out: every notice in it, newest
+/// first, each with its own buttons.
+fn fanned(stack: &[&Notice], model: &Entity<Model>, accent: gpui::Hsla) -> Div {
+    const SHOWN: usize = 4;
+    let cards = stack.iter().take(SHOWN).enumerate().map(|(at, notice)| {
+        let card = grown(notice, 0, model, accent);
+        card.when(at > 0, |card| card.border_t_1().border_color(rule()))
+    });
+    let rest = stack.len().saturating_sub(SHOWN);
+    let rest = (rest > 0).then(|| {
+        let words = SharedString::from(format!("{rest} more in the notices"));
+        div().pb(px(S3)).text_size(px(CAPTION)).text_color(quiet()).text_center().child(words)
+    });
+    div().flex().flex_col().children(cards).children(rest)
 }
 
 /// One activity, opened: what it is, and the button that ends it.
@@ -505,12 +538,20 @@ impl Render for PillView {
             return div();
         };
         // The master: the clock, and whatever the moment needs.
-        let peek = model.peek.and_then(|id| model.shelf.shown.iter().find(|n| n.id == id));
+        let stack: Vec<&Notice> = (model.peek.iter())
+            .filter_map(|id| model.shelf.shown.iter().find(|n| n.id == *id))
+            .collect();
         let going = model.track.is_some() || !model.shared.is_empty() || model.inputs_on;
         let (content, key) = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
             (flash(now), "flash".to_string())
-        } else if let Some(notice) = peek.filter(|_| monitor.focused) {
-            (grown(notice, &self.model, accent), format!("notice-{}", notice.id))
+        } else if let Some(top) = stack.first().filter(|_| monitor.focused) {
+            let more = stack.len() - 1;
+            if self.hovered && more > 0 {
+                (fanned(&stack, &self.model, accent), format!("stack-{}", top.id))
+            } else {
+                let card = grown(top, more, &self.model, accent).child(lip(more));
+                (card, format!("notice-{}", top.id))
+            }
         } else if going && self.hovered {
             // Never narrower than it was when the pointer came: shrinking
             // from under the pointer on its edge would end the hover.
@@ -542,6 +583,8 @@ impl Render for PillView {
             .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {
                 if !view.hovered || view.leaving {
                     (view.hovered, view.leaving) = (true, false);
+                    // The stack stays while the pointer is on it.
+                    view.model.update(cx, |model, _| model.peek_held = true);
                     cx.notify();
                 }
             }))
@@ -556,6 +599,7 @@ impl Render for PillView {
                     let _ = view.update(cx, |view, cx| {
                         if view.leaving {
                             (view.hovered, view.leaving) = (false, false);
+                            view.model.update(cx, |model, _| model.peek_held = false);
                             cx.notify();
                         }
                     });
