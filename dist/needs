@@ -37,6 +37,16 @@ fi
 missing=$(pacman -T $needs) || true
 [ -n "$missing" ] || exit 0
 echo "Installing what Jelly needs:" $missing
+# Another pacman (an update in a terminal) holds the database: waits for it
+# a while, never for ever.
+waited=0
+while [ -e /var/lib/pacman/db.lck ] && [ "$waited" -lt 120 ]; do
+    sleep 2
+    waited=$((waited + 2))
+done
+# Never asks, and never -Sy alone: that half-updates Arch. A package the
+# mirrors no longer have means the system itself is out of date.
 # shellcheck disable=SC2086
-pacman -S --needed --noconfirm $missing || echo "Could not install:" $missing
+timeout 600 pacman -S --needed --noconfirm $missing </dev/null ||
+    echo "Could not install:" $missing "- update the system (pacman -Syu), then Jelly again"
 exit 0

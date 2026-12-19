@@ -7,35 +7,55 @@
 #   jelly-update check    only say whether there is something new
 #
 # How far it is goes to $XDG_STATE_HOME/jelly/update, which the shell shows
-# in Settings and on the island; what it did goes to update.log beside it.
-# In a terminal it asks for the password with sudo, elsewhere with pkexec.
-# install.sh writes where the repository is.
+# in Settings, on the island and in the bar; what it did goes to update.log
+# beside it. In a terminal it asks for the password with sudo, elsewhere
+# with pkexec. install.sh writes where the repository is.
 set -eu
 repo=@REPO@
 dir=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
-# Said out loud: a silent exit left Settings showing the last result.
-cd "$repo" 2>/dev/null || {
-    mkdir -p "$dir" && echo "failed it does not know where Jelly's folder is: run install.sh once" >"$dir/update"
-    echo "Jelly did not update: run install.sh once"
-    exit 1
-}
-log=$dir/update.log
-
 say() {
     echo "$1${2:+: $2}"
 }
-
+# Said out loud: a silent exit left Settings showing the last result. Only
+# an update says so in Settings; a check never changes what it shows.
+cd "$repo" 2>/dev/null || {
+    if [ "${1:-}" != check ]; then
+        mkdir -p "$dir" && echo "failed it does not know where Jelly's folder is: run install.sh once" >"$dir/update"
+    fi
+    say "Jelly did not update" "run install.sh once"
+    exit 1
+}
+log=$dir/update.log
+mkdir -p "$dir"
+# One at a time: the shell reads a held lock as "still running". A check
+# while an update runs would race its fetch, so it says nothing then.
+exec 9>>"$dir/update.lock"
 if [ "${1:-}" = check ]; then
-    git fetch -q origin main
-    new=$(git rev-list --count HEAD..origin/main)
-    if [ "$new" -eq 0 ]; then say "Jelly is up to date"; else say "A Jelly update is ready" "$new new changes"; fi
-    exit 0
+    flock -n 9 || { say "Jelly is updating already"; exit 0; }
+else
+    flock -w 3 9 || { say "Jelly is updating already"; exit 0; }
 fi
 
-mkdir -p "$dir"
-# One update at a time: the shell reads a held lock as "still running".
-exec 9>>"$dir/update.lock"
-flock -w 3 9 || { say "Jelly is updating already"; exit 0; }
+# Never waits forever on the network, nor asks for a name or a password.
+fetch() {
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=20} \
+        timeout -k 10 120 git fetch -q origin main 9>&-
+}
+# What is installed: a build that failed, or a password not given, left the
+# repository ahead of it, and that is not up to date.
+installed=$(cat "$dir/installed" 2>/dev/null) || installed=
+git cat-file -e "$installed^{commit}" 2>/dev/null || installed=$(git rev-parse HEAD)
+
+if [ "${1:-}" = check ]; then
+    fetch
+    new=$(git rev-list --count "$installed..origin/main")
+    if [ "$new" -eq 0 ] && [ "$installed" = "$(git rev-parse HEAD)" ]; then
+        say "Jelly is up to date"
+    else
+        say "A Jelly update is ready" "$((new > 0 ? new : 1)) new changes"
+    fi
+    exit 0
+fi
 
 # What it does now, for the shell: written whole, then named.
 step() {
@@ -50,37 +70,59 @@ fail() {
 
 step checking
 date >"$log"
-git fetch -q origin main >>"$log" 2>&1 || fail "the repository cannot be reached"
+fetch >>"$log" 2>&1 || case $? in
+124 | 137) fail "the repository took too long to answer: check the network and try again" ;;
+*) fail "the repository cannot be reached: check the network and try again" ;;
+esac
 new=$(git rev-list --count HEAD..origin/main)
-# A build that failed, or a password not given, left the repository ahead
-# of what is installed: that is not up to date.
-installed=$(cat "$dir/installed" 2>/dev/null || git rev-parse HEAD)
 if [ "$new" -eq 0 ] && [ "$installed" = "$(git rev-parse HEAD)" ]; then
     step current
     say "Jelly is up to date"
     exit 0
 fi
 
-# Only a fast-forward: local work is never thrown away.
-git merge -q --ff-only origin/main >>"$log" 2>&1 || fail "the repository has changes of its own"
-step building
+# Only main, and only a fast-forward: local work is never thrown away.
+branch=$(git symbolic-ref -q --short HEAD) || branch=
+[ "$branch" = main ] || fail "Jelly's folder is on ${branch:-no branch}, not main: switch it to main"
+git merge -q --ff-only origin/main >>"$log" 2>&1 || {
+    [ -z "$(git status --porcelain --untracked-files=no)" ] ||
+        fail "Jelly's folder has changes not committed: commit or stash them"
+    fail "Jelly's folder has commits of its own that are not on main"
+}
+# A build from nothing needs a few GB: better said now than half way.
+free=$(df -Pk . | awk 'NR == 2 { print $4 }')
+[ "${free:-0}" -ge 3145728 ] || fail "the disk is nearly full: the build needs about 3 GB free"
+# It works on battery too, but a long build drains it.
+if ls /sys/class/power_supply/*/online >/dev/null 2>&1 && ! grep -qx 1 /sys/class/power_supply/*/online; then
+    say "On battery" "the build takes a while, plug in if you can"
+fi
+
 say "Updating Jelly" "building, this takes a while"
 # Cargo draws its bar into the log as well: the shell reads N/M from it.
-CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 \
-    ./install.sh build >>"$log" 2>&1 || fail "the build failed"
+# Two builds, said apart, so the shell shows one bar over both. Not with
+# the lock: a cache server the build starts (sccache) would keep it held.
+build() {
+    step "building $1/2"
+    echo "== $2" >>"$log"
+    CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 \
+        ./install.sh build "$2" >>"$log" 2>&1 9>&- || {
+        ! grep -q "No space left on device" "$log" || fail "the disk filled up while building"
+        ! grep -q "SIGKILL" "$log" || fail "the build ran out of memory"
+        ! grep -q "requires rustc" "$log" || fail "Rust is too old: run rustup update"
+        fail "the build failed"
+    }
+}
+build 1 compositor
+build 2 shell
 
 step installing
 say "Installing Jelly" "it asks for your password"
 # The updater comes along, so the next update is done by this one.
 sed "s|^repo=@REPO@$|repo='$repo'|" dist/jelly-update >target/jelly-update
-# What is new, read before the copy changes it.
-changed=
-for program in jelly jelly-shell; do
-    cmp -s "target/release/$program" "/usr/local/bin/$program" || changed="$changed $program"
-done
 # Each next to its place, then renamed over it: a running program is never
-# written into, and one that did not change is left alone, so the running
-# compositor can tell whether it is the newest.
+# written into (this very updater goes on reading its old copy), and one
+# that did not change is left alone, so the running compositor can tell
+# whether it is the newest.
 copy='cd "$1"
 for new in target/release/jelly target/release/jelly-shell target/jelly-update; do
     to=/usr/local/bin/${new##*/}
@@ -102,40 +144,46 @@ got=0
 if [ "$ask" = pkexec ]; then
     # Its own session and no input: with no password dialog to answer,
     # pkexec cannot fall back to a terminal and freeze; it says so instead.
-    setsid -w pkexec sh -eu -c "$copy" sh "$repo" </dev/null >>"$log" 2>&1 || got=$?
+    setsid -w pkexec sh -eu -c "$copy" sh "$repo" </dev/null >>"$log" 2>&1 9>&- || got=$?
 else
-    sudo sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 || got=$?
+    sudo sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 9>&- || got=$?
 fi
 case $got in
 0) ;;
 # What pkexec says: the dialog was dismissed, or the password refused.
 126) fail "no password was given" ;;
 127) fail "the password was not accepted, or no password dialog could open" ;;
-*) fail "it could not be installed" ;;
+*) fail "it could not be copied into place" ;;
 esac
 git rev-parse HEAD >"$dir/installed"
 # The portal service reads its list at start: apps see new portals only then.
-[ -z "$portals_changed" ] || systemctl --user try-restart xdg-desktop-portal.service >>"$log" 2>&1 || true
+[ -z "$portals_changed" ] || systemctl --user try-restart xdg-desktop-portal.service >>"$log" 2>&1 9>&- || true
 
+# Whether a running copy of the program was replaced on disk: also when an
+# earlier try copied it and then failed, so trying again still finishes.
+replaced() {
+    for exe in /proc/[0-9]*/exe; do
+        [ "$(readlink "$exe" 2>/dev/null)" != "/usr/local/bin/$1 (deleted)" ] || return 0
+    done
+    return 1
+}
 # Tells every Jelly of this user that runs; fails if none listens.
 tell() {
     told=1
     for socket in "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"/jelly-*.sock; do
         [ -S "$socket" ] || continue
         display=${socket##*/jelly-}
-        WAYLAND_DISPLAY=${display%.sock} /usr/local/bin/jelly msg "$1" >>"$log" 2>&1 && told=0
+        WAYLAND_DISPLAY=${display%.sock} /usr/local/bin/jelly msg "$1" >>"$log" 2>&1 9>&- && told=0
     done
     return $told
 }
-case "$changed " in
 # A new compositor may speak to its shell differently: both start together.
-*" jelly "*) step done && say "Jelly is updated" "restart Jelly to finish: on the island, or Settings, About" ;;
-*jelly-shell*)
-    if tell reload-shell; then
-        step done && say "Jelly is updated" "the bar restarted"
-    else
-        step done && say "Jelly is updated" "the bar starts anew at the next log in"
-    fi
-    ;;
-*) step done && say "Jelly is updated" ;;
-esac
+if replaced jelly; then
+    step done && say "Jelly is updated" "restart Jelly to finish: on the island, or Settings, About"
+elif ! replaced jelly-shell; then
+    step done && say "Jelly is updated"
+elif tell reload-shell; then
+    step done && say "Jelly is updated" "the bar restarted"
+else
+    step done && say "Jelly is updated" "the bar starts anew at the next log in"
+fi

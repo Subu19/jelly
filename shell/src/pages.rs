@@ -162,6 +162,9 @@ pub enum Tail {
     Switch(bool),
     /// A tail, and a button after it that opens the details.
     More(Box<Tail>, Act),
+    /// How far work is, in percent: a thin bar, or a turning ring while
+    /// that is not known.
+    Progress(Option<u8>),
 }
 
 /// What the details of a Wi-Fi or Bluetooth panel are about.
@@ -1060,7 +1063,12 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 (_, true) => "Update",
                 _ => "",
             };
-            lines.push(row("Update Jelly", update.words(), Tail::Text(button.into()), act));
+            // While it runs, the same progress as on the island and the bar.
+            let tail = match update.running() {
+                true => Tail::Progress(update.percent()),
+                false => Tail::Text(button.into()),
+            };
+            lines.push(row("Update Jelly", update.words(), tail, act));
             let log = crate::update::log_path().filter(|_| matches!(update, Update::Failed(_)));
             if let Some(log) = log {
                 let open = Act::Run(format!("xdg-open '{}'", log.display()));
@@ -2065,7 +2073,8 @@ mod tests {
         let row =
             lines.iter().find(|l| matches!(l, Line::Row { title, .. } if title == "Update Jelly"));
         assert!(
-            matches!(row, Some(Line::Row { act: None, about, .. }) if about.contains("3 of 9"))
+            matches!(row, Some(Line::Row { act: None, about, tail: Tail::Progress(Some(33)), .. })
+                if about.contains("33%"))
         );
         // Installed, with a new compositor: the row restarts Jelly.
         let lines =

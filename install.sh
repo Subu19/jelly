@@ -4,6 +4,7 @@
 #
 #   ./install.sh            build and install
 #   ./install.sh build      only build, into target/release
+#                           (build compositor, build shell: one of them)
 #   ./install.sh remove     take it out again. Your settings stay.
 set -eu
 cd "$(dirname "$0")"
@@ -20,7 +21,8 @@ ananicy=/etc/ananicy.d/jelly.rules
 [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; exit 1; }
 
 build() {
-    cargo build --release -p jelly
+    [ "${1:-}" = shell ] || cargo build --release -p jelly
+    [ "${1:-}" != compositor ] || return 0
     # The shell needs Rust 1.100.1 or later. A private one may be in target/.
     own=$PWD/target/toolchain/bin
     if [ -x "$own/cargo" ]; then
@@ -35,7 +37,7 @@ build() {
 
 case "${1:-install}" in
 build)
-    build
+    build "${2:-}"
     ;;
 install)
     build
@@ -102,7 +104,7 @@ remove)
     systemctl --user daemon-reload || true
     ;;
 *)
-    sed -n '2,7p' "$0"
+    sed -n '2,8p' "$0"
     exit 1
     ;;
 esac
