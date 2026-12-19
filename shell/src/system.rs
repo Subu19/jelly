@@ -26,8 +26,12 @@ pub struct System {
     pub volume: Option<(f32, bool)>,
     /// By name, and the one in use.
     pub profiles: Vec<(String, bool)>,
-    /// 0 to 1, and muted.
+    /// 0 to 1 (2 boosted), and muted.
     pub mic: Option<(f32, bool)>,
+    /// The microphone in use, by its node name: what its boost is kept by.
+    pub mic_key: Option<String>,
+    /// It may go up to 200%.
+    pub boost: bool,
     /// Apps playing sound now.
     pub streams: Vec<Stream>,
     /// The screen, 0 to 1.
@@ -36,28 +40,37 @@ pub struct System {
     pub battery_left: Option<String>,
 }
 
-/// An app playing sound.
+/// An app playing sound: all its streams as one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stream {
-    pub id: u32,
+    /// Its streams, as `pactl` numbers them.
+    pub ids: Vec<u32>,
     pub name: String,
     /// 0 to 1.
     pub level: f32,
     pub muted: bool,
 }
 
-/// `pactl -f json list sink-inputs`.
+/// `pactl -f json list sink-inputs`: the apps playing, by name, each once.
 pub fn streams(json: &str) -> Vec<Stream> {
     let Ok(serde_json::Value::Array(all)) = serde_json::from_str(json) else { return Vec::new() };
     let read = |v: &serde_json::Value| -> Option<Stream> {
         let props = &v["properties"];
-        // Loopbacks and virtual cables are not apps.
-        if props["node.virtual"] == "true" {
+        let says = |key: &str| props[key].as_str().filter(|said| !said.is_empty());
+        // Loopbacks and virtual cables are not apps, nor is Jelly hearing
+        // itself, nor a stream on pause.
+        let ours = [says("application.name"), says("application.process.binary")]
+            .into_iter()
+            .flatten()
+            .any(|name| name.starts_with("jelly"));
+        if props["node.virtual"] == "true" || ours || v["corked"] == true {
             return None;
         }
-        let name = ["application.name", "media.name", "node.name"]
+        // "Playback Stream" is what many apps call every stream: the app's
+        // own name first.
+        let name = ["application.name", "application.process.binary", "media.name", "node.name"]
             .iter()
-            .find_map(|key| props[key].as_str().filter(|name| !name.is_empty()))?;
+            .find_map(|key| says(key))?;
         let channels = v["volume"].as_object()?;
         let percent: Vec<f32> = channels
             .values()
@@ -65,9 +78,52 @@ pub fn streams(json: &str) -> Vec<Stream> {
             .collect();
         let level = percent.iter().copied().fold(0.0, f32::max) / 100.0;
         let muted = v["mute"].as_bool().unwrap_or(false);
-        Some(Stream { id: v["index"].as_u64()? as u32, name: name.to_string(), level, muted })
+        let ids = vec![v["index"].as_u64()? as u32];
+        Some(Stream { ids, name: name.to_string(), level, muted })
     };
-    all.iter().filter_map(read).collect()
+    let mut apps: Vec<Stream> = Vec::new();
+    for stream in all.iter().filter_map(read) {
+        match apps.iter_mut().find(|app| app.name == stream.name) {
+            Some(app) => {
+                app.ids.extend(stream.ids);
+                app.level = app.level.max(stream.level);
+                app.muted &= stream.muted;
+            }
+            None => apps.push(stream),
+        }
+    }
+    apps
+}
+
+/// What is kept of each microphone, by its node name, in Jelly's state:
+/// boosted or not, and its level then.
+pub type Mics = std::collections::BTreeMap<String, (bool, f32)>;
+
+fn mics_path() -> Option<std::path::PathBuf> {
+    crate::state_path("mics.json")
+}
+
+pub fn read_mics() -> Mics {
+    let text = mics_path().and_then(|path| std::fs::read_to_string(path).ok());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// Keeps `mic` boosted or not, at `level`.
+pub fn keep_mic(mic: &str, boost: bool, level: f32) {
+    let mut mics = read_mics();
+    mics.insert(mic.to_string(), (boost, level));
+    let Some(path) = mics_path() else { return };
+    let _ = path.parent().map(std::fs::create_dir_all);
+    if let Ok(text) = serde_json::to_string(&mics) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// The level to put a boosted microphone back to, if it is not there: it
+/// came back, or became the one in use, and PipeWire put it at 100%.
+pub fn mic_again(mics: &Mics, mic: &str, now: f32) -> Option<f32> {
+    let (boost, level) = *mics.get(mic)?;
+    (boost && (level - now).abs() > 0.01).then_some(level)
 }
 
 /// Hours and minutes from what is left and how fast it goes.
@@ -179,7 +235,7 @@ pub fn refresh(tell: Teller) {
 fn read(tell: Teller, trouble: Option<String>) {
     {
         let status = output("wpctl", &["status"]).unwrap_or_default();
-        let system = System {
+        let mut system = System {
             loaded: true,
             sinks: sinks(&status),
             sources: sources(&status),
@@ -191,13 +247,29 @@ fn read(tell: Teller, trouble: Option<String>) {
                 .unwrap_or_default(),
             mic: output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"])
                 .and_then(|t| volume(&t)),
+            mic_key: output("pactl", &["get-default-source"])
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty()),
             streams: output("pactl", &["-f", "json", "list", "sink-inputs"])
                 .map(|t| streams(&t))
                 .unwrap_or_default(),
             brightness: output("brightnessctl", &["-m"])
                 .and_then(|t| crate::device::brightness(&t)),
             battery_left: battery_left(),
+            boost: false,
         };
+        if let Some(key) = &system.mic_key {
+            let mics = read_mics();
+            system.boost = mics.get(key).is_some_and(|(boost, _)| *boost);
+            let now = system.mic.map_or(1.0, |(level, _)| level);
+            if let Some(level) = mic_again(&mics, key, now) {
+                let percent = format!("{:.0}%", level * 100.0);
+                let args = ["set-volume", "-l", "2.0", "@DEFAULT_AUDIO_SOURCE@", &percent];
+                if output("wpctl", &args).is_some() {
+                    system.mic = system.mic.map(|(_, muted)| (level, muted));
+                }
+            }
+        }
         let _ = tell.unbounded_send(News::System(system));
     }
 }
@@ -294,8 +366,51 @@ Video
           {"index":1321,"mute":true,"volume":{"front-left":{"value_percent":"40%"},"front-right":{"value_percent":"55%"}},
             "properties":{"application.name":"Firefox","media.name":"Video"}}]"#;
         let found = streams(json);
-        assert_eq!(found, [Stream { id: 1321, name: "Firefox".into(), level: 0.55, muted: true }]);
+        let firefox = Stream { ids: vec![1321], name: "Firefox".into(), level: 0.55, muted: true };
+        assert_eq!(found, [firefox]);
         assert!(streams("not json").is_empty());
+    }
+
+    #[test]
+    fn apps_are_named_and_counted_once() {
+        let stream = |index: u32, props: &str, extra: &str| {
+            let volume = r#"{"front-left":{"value_percent":"50%"}}"#;
+            format!(
+                r#"{{"index":{index},"mute":false,"volume":{volume},"properties":{{{props}}}{extra}}}"#
+            )
+        };
+        let json = format!(
+            "[{},{},{},{},{}]",
+            stream(
+                1,
+                r#""application.process.binary":"discord","media.name":"Playback Stream""#,
+                ""
+            ),
+            stream(
+                2,
+                r#""application.process.binary":"discord","media.name":"Playback Stream""#,
+                ""
+            ),
+            stream(3, r#""application.name":"jelly-shell","media.name":"Playback Stream""#, ""),
+            stream(4, r#""application.name":"Spotify","media.name":"Song""#, r#","corked":true"#),
+            stream(5, r#""media.name":"Playback Stream""#, ""),
+        );
+        let names: Vec<_> = streams(&json).into_iter().map(|s| (s.name, s.ids)).collect();
+        let want = [("discord".to_string(), vec![1, 2]), ("Playback Stream".to_string(), vec![5])];
+        assert_eq!(names, want, "one row per app, none of ours or paused");
+    }
+
+    #[test]
+    fn a_boosted_mic_is_put_back_only_when_it_is_not_there() {
+        let mut mics = Mics::new();
+        mics.insert("usb-mic".into(), (true, 1.6));
+        mics.insert("plain".into(), (false, 0.5));
+        assert_eq!(mic_again(&mics, "usb-mic", 1.0), Some(1.6), "back at 100%: put back");
+        assert_eq!(mic_again(&mics, "usb-mic", 1.6), None, "already there: not fought");
+        assert_eq!(mic_again(&mics, "plain", 1.0), None, "not boosted: left alone");
+        assert_eq!(mic_again(&mics, "new", 1.0), None);
+        let text = serde_json::to_string(&mics).unwrap();
+        assert_eq!(serde_json::from_str::<Mics>(&text).unwrap(), mics, "kept as it was");
     }
 
     #[test]

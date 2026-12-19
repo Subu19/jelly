@@ -77,6 +77,11 @@ pub fn watch_microphone(tell: Teller) {
         use std::io::BufRead;
         for line in std::io::BufReader::new(lines).lines() {
             let Ok(line) = line else { break };
+            // A microphone that comes, or another one in use, gets its
+            // boost back (`system::mic_again`).
+            if line.contains("'new' on source") || line.contains("on server") {
+                crate::system::refresh(tell.clone());
+            }
             if !line.contains("source-output") {
                 continue;
             }

@@ -121,6 +121,8 @@ pub struct Win {
     pub haze: Id,
     /// What it showed last, for fading out.
     pub last: Vec<Still>,
+    /// The shell's own: it grows out of the island and goes back into it.
+    pub ours: bool,
 }
 
 impl Win {

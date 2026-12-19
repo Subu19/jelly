@@ -14,6 +14,7 @@ use jelly_core::{
     blob::GlassShape,
     centre::Centre,
     desktop::OutputId,
+    dwindle::WindowId,
     geom::Rect,
     goo::Goo,
     ipc::{
@@ -29,7 +30,7 @@ use smithay::{
         input::{InputTime, KeyState},
         renderer::element::Id,
     },
-    desktop::{LayerSurface, layer_map_for_output},
+    desktop::{LayerSurface, Window, layer_map_for_output},
     input::keyboard::{KeyboardTarget, Keycode, ModifiersState},
     reexports::{
         calloop::{
@@ -87,6 +88,9 @@ pub struct Island {
     pub ghost: Option<(Point<i32, Physical>, Vec<Still>)>,
     /// The open panel poured out of the status icons, and goes back there.
     from_icons: bool,
+    /// The blob beside the pill it hangs under, as last seen: the status
+    /// icons or the tray. Closed, it goes back into that one.
+    mouth: Option<Rect>,
     drops: Vec<(LayerSurface, Pane)>,
     /// The drops still joined to the pill; tearing off shakes it.
     joined: Vec<LayerSurface>,
@@ -137,6 +141,19 @@ fn jumps(was: Rect, to: Rect) -> bool {
     let ([ax, ay], [bx, by]) = (was.center(), to.center());
     let along = (ay - by).abs() < 0.5 && (was.w - to.w).abs() < 0.5;
     (ax - bx).hypot(ay - by) > JUMP && !along
+}
+
+/// The blob beside the pill a panel pours out of: the one whose right edge
+/// it hangs under, the status icons or the tray beside them. Not the one
+/// whose middle is nearer: a wide Wi-Fi panel is nearer the tray's.
+fn mouth(panel: Option<Rect>, icons: Option<Rect>, tray: Option<Rect>) -> Option<Rect> {
+    match (icons, tray, panel) {
+        (Some(icons), Some(tray), Some(place)) => {
+            let away = |r: Rect| (r.x + r.w - (place.x + place.w)).abs();
+            Some(if away(tray) < away(icons) { tray } else { icons })
+        }
+        (icons, tray, _) => icons.or(tray),
+    }
 }
 
 impl Island {
@@ -638,6 +655,37 @@ impl Jelly {
         client.is_some_and(|c| c.get_data::<ClientState>().is_some_and(|data| data.shell))
     }
 
+    /// The shell's own window (Settings, Files…): it grows out of the island
+    /// and goes back into it. Anyone else's opens and closes as windows do.
+    pub fn shells_own(&self, window: &Window) -> bool {
+        let client = window.toplevel().and_then(|t| t.wl_surface().client());
+        let shell = client.is_some_and(|c| c.get_data::<ClientState>().is_some_and(|d| d.shell));
+        // A session under test has no shell: its own windows stand in.
+        shell || self.options.test && names(window).0.starts_with("jelly-")
+    }
+
+    /// Where the shell's window `id` grows out of and goes back into: the
+    /// master while it is down in the middle of the window's monitor, else
+    /// the pill, which stretches after it.
+    pub fn sprout(&mut self, id: WindowId) -> Option<(Rect, f32)> {
+        if !self.animates() {
+            return None;
+        }
+        let here = self.desktop.placements().into_iter().find(|p| p.window == id);
+        let output = here.map(|p| p.output).or_else(|| self.desktop.current_output())?;
+        let island = self.islands.get_mut(&output)?;
+        let shape = match island.centre.master().filter(|_| island.centre.place().is_some()) {
+            Some(master) => master,
+            None if island.pane.shown() => {
+                island.pane.tug([0.0, 1.0]);
+                island.pane.shape()
+            }
+            None => return None,
+        };
+        let ([x, y], [w, h]) = (shape.center, shape.half);
+        Some((Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h }, shape.radius))
+    }
+
     /// How much of a surface shows while the glass below it is on its way.
     pub fn island_text(&self, output: OutputId, layer: &LayerSurface) -> f32 {
         let Some(island) = self.islands.get(&output).filter(|_| self.is_shell(layer)) else {
@@ -698,6 +746,7 @@ impl Jelly {
                     jelly,
                     ghost: None,
                     from_icons: false,
+                    mouth: None,
                     knobs,
                     knob_panes,
                     id: Id::new(),
@@ -731,17 +780,8 @@ impl Jelly {
                 Rect { x, y, w: side, h: side }
             });
             let status = find(&|name| name.starts_with(STATUS));
-            // A panel pours out of the icons it hangs under: the status
-            // icons, or the tray beside them.
             let tray = find(&|name| name.starts_with(TRAY));
-            let status = match (status, tray, panel) {
-                (Some(icons), Some(tray), Some(place)) => {
-                    let [px, py] = place.center();
-                    let away = |r: Rect| (r.center()[0] - px).hypot(r.center()[1] - py);
-                    Some(if away(tray) < away(icons) { tray } else { icons })
-                }
-                (icons, tray, _) => icons.or(tray),
-            };
+            let status = mouth(panel, status, tray);
             // It stays down while a panel is open: one master, never two.
             // A notice does not call it up: one of its drops flies up instead.
             let busy = pill.is_some_and(|pill| pill.h > BUSY);
@@ -806,6 +846,7 @@ impl Jelly {
                     if !(centred && down) {
                         island.centre.take(island.panel.blob());
                     }
+                    island.mouth = status;
                     // Same top, and the side it hangs from: it only changed size.
                     let was = island.panel_at.filter(|_| island.panel.shown());
                     let in_place = was.is_some_and(|was| {
@@ -821,7 +862,11 @@ impl Jelly {
                 }
                 None => {
                     island.steady = false;
-                    let (to, radius) = source(island.centre.held(), island.from_icons);
+                    let held = island.centre.held();
+                    let (to, radius) = match island.mouth.filter(|_| island.from_icons && !held) {
+                        Some(icons) => (icons, icons.h / 2.0),
+                        None => source(held, island.from_icons),
+                    };
                     island.panel.swallow(to, radius);
                 }
             }
@@ -1167,5 +1212,19 @@ mod tests {
         assert!(!jumps(part(0.0), part(200.0)), "a choice slides along its row");
         let wider = Rect { w: 140.0, ..part(200.0) };
         assert!(jumps(part(0.0), wider), "another choice: there at once");
+    }
+
+    /// As on the owner's screen: Discord's tray left of the status icons.
+    #[test]
+    fn a_panel_pours_out_of_the_blob_it_hangs_under() {
+        let icons = Rect { x: 2305.0, y: 6.0, w: 240.0, h: 36.0 };
+        let tray = Rect { x: 2225.0, y: 6.0, w: 68.0, h: 36.0 };
+        // Wi-Fi: wide, its right edge under the icons', its middle nearer the tray's.
+        let wifi = Rect { x: 2120.0, y: 56.0, w: 428.0, h: 420.0 };
+        assert_eq!(mouth(Some(wifi), Some(icons), Some(tray)), Some(icons));
+        // The tray's own drop hangs under the tray.
+        let drop = Rect { x: 1993.0, y: 56.0, w: 300.0, h: 120.0 };
+        assert_eq!(mouth(Some(drop), Some(icons), Some(tray)), Some(tray));
+        assert_eq!(mouth(None, None, Some(tray)), Some(tray));
     }
 }

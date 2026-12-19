@@ -30,7 +30,7 @@ use crate::{
     pages::{self, Act, Detail, Do, Glance, Line, Output, Pick, Slide, Tail, Typing, World},
     radio::{Answer, Field, Job, Question, Radios, Scan},
     settings::{self, Doc},
-    system::System,
+    system::{self, System},
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_LARGE, ICON_SMALL, LABEL,
         PANEL_INSET, S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, pane,
@@ -50,6 +50,12 @@ const TILE: (f32, f32) = (136.0, 84.0);
 const ARRANGE_H: f32 = 200.0;
 /// A panel's tallest.
 const PANEL_MOST: f32 = 620.0;
+/// Sound's: its apps and microphone show whole, Boost too, without a scroll.
+const SOUND_MOST: f32 = 780.0;
+
+fn most(panel: Panel) -> f32 {
+    if panel == Panel::Sound { SOUND_MOST } else { PANEL_MOST }
+}
 
 /// About how tall a line is drawn, for a panel's first size; once drawn,
 /// the panel is as tall as what it holds.
@@ -80,7 +86,7 @@ pub fn height(line: &Line) -> f32 {
 pub fn size(panel: Panel, lines: &[Line]) -> (f32, f32) {
     let width = if panel == Panel::Notices { 380.0 } else { 350.0 };
     let tall: f32 = lines.iter().map(height).sum();
-    (width, (tall + 2.0 * PAD).clamp(100.0, PANEL_MOST))
+    (width, (tall + 2.0 * PAD).clamp(100.0, most(panel)))
 }
 
 /// How far the rows are scrolled once the line from `top` to `bottom` must
@@ -427,7 +433,8 @@ impl ControlView {
         if self.panel == Panel::Wifi || on("Wi-Fi") {
             self.model.read(cx).look();
         }
-        self.listen(on("Sound") && self.sample.is_none(), cx);
+        let sound = on("Sound") || self.panel == Panel::Sound;
+        self.listen(sound && self.sample.is_none(), cx);
     }
 
     /// Hears the microphone, or stops.
@@ -676,6 +683,16 @@ impl ControlView {
                 cx.notify();
             }),
             Act::Change(command) => self.model.update(cx, |model, _| model.change(command)),
+            Act::Boost(on) => self.model.update(cx, |model, _| {
+                let level = model.system.mic.map_or(1.0, |(level, _)| level);
+                // Off, it comes down to 100% at most.
+                let level = if on { level } else { level.min(1.0) };
+                if let Some(mic) = &model.system.mic_key {
+                    system::keep_mic(mic, on, level);
+                }
+                let percent = (level * 100.0).round();
+                model.change(format!("wpctl set-volume -l 2.0 @DEFAULT_AUDIO_SOURCE@ {percent}%"));
+            }),
             Act::Quiet => self.model.update(cx, |model, cx| {
                 model.set_quiet(!model.quiet);
                 let text = if model.quiet { "do not disturb" } else { "notices on" };
@@ -909,8 +926,20 @@ impl ControlView {
         let percent = (level * 100.0).round() as u32;
         let command = match to {
             Slide::Volume => format!("wpctl set-volume @DEFAULT_AUDIO_SINK@ {percent}%"),
-            Slide::Mic => format!("wpctl set-volume @DEFAULT_AUDIO_SOURCE@ {percent}%"),
-            Slide::Stream(id) => format!("pactl set-sink-input-volume {id} {percent}%"),
+            Slide::Mic(false) => format!("wpctl set-volume @DEFAULT_AUDIO_SOURCE@ {percent}%"),
+            // Boosted, the slider's end is 200%, and the level is kept for
+            // this microphone, to be put back when it comes again.
+            Slide::Mic(true) => {
+                if let Some(mic) = self.model.read(cx).system.mic_key.clone() {
+                    system::keep_mic(&mic, true, level * 2.0);
+                }
+                format!("wpctl set-volume -l 2.0 @DEFAULT_AUDIO_SOURCE@ {}%", percent * 2)
+            }
+            // One slider for all of an app's streams.
+            Slide::Stream(ids) => {
+                let one = |id: &u32| format!("pactl set-sink-input-volume {id} {percent}%");
+                ids.iter().map(one).collect::<Vec<_>>().join("; ")
+            }
             Slide::Device(id) => format!("wpctl set-volume {id} {percent}%"),
             // Never quite dark: a black screen looks broken.
             Slide::Brightness => format!("brightnessctl -q set {}%", percent.max(2)),
@@ -1025,7 +1054,7 @@ impl ControlView {
                 let command = format!("wpctl set-mute {id} toggle");
                 self.model.update(cx, |model, _| model.change(command));
             }
-            Line::Slider { to: Slide::Mic, .. } => {
+            Line::Slider { to: Slide::Mic(_), .. } => {
                 let command = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle".to_string();
                 self.model.update(cx, |model, _| model.change(command));
             }
@@ -1411,13 +1440,21 @@ impl ControlView {
         if let Some(colour) = colour {
             slider = slider.colour(colour);
         }
+        // A boosted microphone's slider: a mark where 100% is, the rest is
+        // louder than the microphone itself.
+        let boosted = matches!(to, Slide::Mic(true)).then(|| {
+            let mark = div().absolute().left(relative(0.5)).top(relative(0.5)).mt(px(7.0));
+            mark.w(px(2.0)).h(px(6.0)).rounded_full().bg(quiet())
+        });
         div()
             .id(("wheel", at))
+            .relative()
             .flex_1()
             .min_w(px(120.0))
             .flex()
             .items_center()
             .child(slider)
+            .children(boosted)
             .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height());
                 let by = f32::from(delta.y - delta.x) / 400.0;
@@ -1513,7 +1550,7 @@ impl ControlView {
                                 .id(("mute", at))
                                 .flex_none()
                                 .when(
-                                    matches!(to, Slide::Volume | Slide::Mic | Slide::Device(_)),
+                                    matches!(to, Slide::Volume | Slide::Mic(_) | Slide::Device(_)),
                                     |b| {
                                         b.cursor_pointer()
                                             .role(Role::Button)
@@ -2158,7 +2195,11 @@ impl ControlView {
                                     .text_size(px(CAPTION))
                                     .text_color(quiet())
                                     .truncate()
-                                    .child(output.about.clone()),
+                                    // Kept when empty, so the names line up.
+                                    .child(match output.about.is_empty() {
+                                        true => "\u{a0}".to_string(),
+                                        false => output.about.clone(),
+                                    }),
                             ),
                     )
                     .on_click(cx.listener(move |view, _, window, cx| {
@@ -2835,8 +2876,11 @@ impl Render for ControlView {
         if !self.window {
             let (width, about) = size(self.panel, &lines);
             let drawn = self.content.get();
-            let tall =
-                if drawn > 0.0 { (drawn + 2.0 * PAD).clamp(100.0, PANEL_MOST) } else { about };
+            let tall = if drawn > 0.0 {
+                (drawn + 2.0 * PAD).clamp(100.0, most(self.panel))
+            } else {
+                about
+            };
             if (width, tall) != self.size {
                 self.size = (width, tall);
                 window.resize(Size::new(px(width), px(tall)));

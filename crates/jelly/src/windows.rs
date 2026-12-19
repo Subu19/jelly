@@ -165,6 +165,10 @@ impl Jelly {
         self.next_id += 1;
         let id = WindowId(self.next_id);
         self.desktop.open(self.describe(&window, id));
+        let ours = self.shells_own(&window);
+        if ours && let Some((from, radius)) = self.sprout(id) {
+            self.stage.grow_from(id, from, radius);
+        }
         self.put_back(id, &crate::ipc::names(&window).0);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.float_plans.retain(|(known, _)| Some(known) != surface.as_ref());
@@ -186,6 +190,7 @@ impl Jelly {
             backdrop,
             haze,
             last,
+            ours,
         });
         self.refresh();
     }
@@ -193,11 +198,13 @@ impl Jelly {
     pub fn window_gone(&mut self, surface: &WlSurface) {
         let Some(at) = self.windows.iter().position(|win| win.surface() == surface) else { return };
         let win = self.windows.remove(at);
+        // Read while the desktop still knows on which monitor it was.
+        let into = if win.ours { self.sprout(win.id) } else { None };
         self.desktop.close(win.id);
-        if self.stage.close(win.id) {
+        if self.stage.close(win.id, into) {
             let (title, size) = (title_of(&win.window), win.window.geometry().size);
-            let Win { id, strip, halo, last: parts, .. } = win;
-            self.ghosts.push(Ghost { id, title, size, parts, strip, halo });
+            let Win { id, strip, halo, backdrop, haze, last: parts, .. } = win;
+            self.ghosts.push(Ghost { id, title, size, parts, strip, halo, backdrop, haze });
         }
         self.refresh();
         self.restart_if_closed();

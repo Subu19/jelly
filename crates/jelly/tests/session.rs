@@ -1229,6 +1229,41 @@ fn windows_move_and_fade_in_time() {
     assert_eq!(s.screenshot().at(x + w - 60, y + h / 2), RED, "the other took the space");
 }
 
+/// The shell's own windows (Settings, Files) grow down out of the island,
+/// their content coming once the glass is mostly there, and go back up
+/// into it; anyone else's open where they go.
+#[test]
+fn the_shells_own_window_grows_out_of_the_island_and_back() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(2000);
+    let wall = s.screenshot();
+    let window = app.prepare("files");
+    app.toplevel(window).set_app_id("jelly-files".into());
+    app.show(&mut s, window, "files");
+    let [x, y, w, h] = s.window("files").rect.unwrap();
+    let (middle, low) = ((x + w / 2, y + h / 2), (x + w / 2, y + h - 30));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(30);
+    let early = s.screenshot();
+    assert_eq!(early.at(low.0, low.1), wall.at(low.0, low.1), "it starts up at the island");
+    assert_ne!(early.at(middle.0, middle.1), RED, "its content waits for its glass");
+    s.step(2000);
+    assert_eq!(s.screenshot().at(middle.0, middle.1), RED, "and then it is all there");
+    app.close(window);
+    wait(&mut [&mut app], || s.windows().is_empty());
+    idle(&mut [&mut app], Duration::from_millis(30));
+    s.step(60);
+    let going = s.screenshot();
+    assert_eq!(going.at(low.0, low.1), wall.at(low.0, low.1), "it goes up, not out where it was");
+    s.step(2000);
+    assert_eq!(s.screenshot().at(middle.0, middle.1), wall.at(middle.0, middle.1), "gone");
+}
+
 #[test]
 fn a_dead_app_fades_out_too() {
     let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
@@ -4627,6 +4662,144 @@ fn typing_never_leaves_a_button_down_and_can_be_turned_off() {
     s.device(1_020, true, Button { code: LEFT, pressed: false });
     idle(&mut [&mut app], Duration::from_millis(50));
     assert_eq!(app.data.pointer_buttons, [(LEFT, true), (LEFT, false)]);
+}
+
+/// Frames of the shell's own things growing out of their blob and going
+/// back, for a person to look at: Settings out of the island, a quick panel
+/// out of the status icons, at 0, 10, 30, 60 and 100% of opening and closing,
+/// and each quick panel at rest, in both tones. Saved to `JELLY_GROW_OUT`
+/// (else `/tmp/jelly-grow`):
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_growing -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_growing() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::env::var_os("JELLY_GROW_OUT").unwrap_or("/tmp/jelly-grow".into());
+    let out = std::path::PathBuf::from(out);
+    std::fs::create_dir_all(&out).unwrap();
+    let wall = std::env::temp_dir().join(format!("jelly-grow-{}.png", std::process::id()));
+    let paint = |x: u32, y: u32| image::Rgb([(40 + x / 14) as u8, (70 + y / 9) as u8, 150]);
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    for tone in ["dark", "light"] {
+        let conf = std::env::temp_dir().join(format!("jelly-grow-bus-{}", std::process::id()));
+        std::fs::write(&conf, BUS).unwrap();
+        let mut bus = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", conf.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok();
+        let address = bus.as_mut().and_then(|bus| {
+            let mut line = String::new();
+            BufReader::new(bus.stdout.take()?).read_line(&mut line).ok()?;
+            Some(line.trim().to_string())
+        });
+        let address = address.unwrap_or_else(|| "unix:path=/nonexistent".into());
+        let xdg =
+            std::env::temp_dir().join(format!("jelly-grow-xdg-{tone}-{}", std::process::id()));
+        std::fs::create_dir_all(&xdg).unwrap();
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", address.as_str()),
+            ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+            ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+            ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+            ("JELLY_TEST_WORLD", "1"),
+        ];
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
+        let Some(mut s) = Session::start_with(&config, &["--manual-time"], &env) else { return };
+        let save = |s: &mut Session, what: &str| {
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
+        // Steps to each share of `whole` ms and takes a picture there.
+        let film = |s: &mut Session, what: &str, whole: u64| {
+            let mut was = 0;
+            for share in [0, 10, 30, 60, 100] {
+                let at = whole * share / 100;
+                s.step(at - was);
+                was = at;
+                save(s, &format!("{what}-{share}"));
+            }
+            s.step(2000);
+        };
+        let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
+        // The shell is up and the island at rest.
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(100));
+            s.step(100);
+        }
+        let started = Instant::now();
+        s.act("settings");
+        while !has(&mut s, "jelly-settings") {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Settings\n{}", s.log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Its first picture is in.
+        std::thread::sleep(Duration::from_millis(400));
+        film(&mut s, "settings-open", 450);
+        s.act("close");
+        while has(&mut s, "jelly-settings") {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        film(&mut s, "settings-close", 300);
+        for panel in ["wifi", "bluetooth", "sound", "power", "notices"] {
+            s.act(panel);
+            std::thread::sleep(Duration::from_millis(700));
+            if panel == "wifi" {
+                film(&mut s, "wifi-open", 450);
+            } else {
+                s.step(2000);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            s.step(16);
+            save(&mut s, panel);
+            s.press("escape");
+            std::thread::sleep(Duration::from_millis(300));
+            if panel == "wifi" {
+                film(&mut s, "wifi-close", 300);
+            }
+            s.step(2000);
+        }
+        // The tray's own blob, the second piece of glass from the right on
+        // the bar: its drop pours out of it and goes back in.
+        let bar = s.screenshot();
+        let glass = |x: u32| {
+            let wall = paint(x, 22).0;
+            let seen = bar.at(x as i32, 22);
+            (0..3).any(|c| (i32::from(seen[c]) - i32::from(wall[c])).abs() > 20)
+        };
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for x in (900..1596).rev().filter(|x| glass(*x)) {
+            match runs.last_mut() {
+                Some((from, _)) if *from == x + 1 => *from = x,
+                _ => runs.push((x, x)),
+            }
+        }
+        runs.retain(|(from, to)| to - from > 16);
+        let (from, to) = *runs.get(1).expect("a tray beside the status icons");
+        s.pointer(((from + to) / 2) as i32, 22);
+        s.button(LEFT, true);
+        s.button(LEFT, false);
+        std::thread::sleep(Duration::from_millis(700));
+        film(&mut s, "tray-open", 450);
+        s.step(16);
+        save(&mut s, "tray");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(300));
+        film(&mut s, "tray-close", 300);
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(s);
+        if let Some(mut bus) = bus {
+            let _ = bus.kill();
+            let _ = bus.wait();
+        }
+    }
 }
 
 /// Frames of a tap on the gallery's tabs, a switch flipped and a slider

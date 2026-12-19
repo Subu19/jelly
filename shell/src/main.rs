@@ -1595,7 +1595,11 @@ fn main() {
     device::watch(tell.clone());
     device::watch_microphone(tell.clone());
     media::watch(tell.clone());
-    tray::watch(tell.clone());
+    // A test's made-up world has made-up apps in the tray.
+    match std::env::var_os("JELLY_TEST").and(std::env::var_os("JELLY_TEST_WORLD")) {
+        Some(_) => drop(tell.unbounded_send(News::Tray(tray::sample()))),
+        None => tray::watch(tell.clone()),
+    }
     let keeper = copies::watch(tell.clone());
     let bus = notices::serve(tell.clone());
     // Held for as long as the shell runs.

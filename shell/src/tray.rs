@@ -302,6 +302,19 @@ fn serve_watcher() -> zbus::Result<Connection> {
     Ok(bus)
 }
 
+/// Apps for a test's pictures: they are on no bus, so clicks do nothing.
+pub fn sample() -> Vec<Item> {
+    let app = |title: &str| Item {
+        name: format!("test.{title}"),
+        path: ITEM_PATH.into(),
+        title: title.into(),
+        icon: None,
+        menu: Some("/MenuBar".into()),
+        only_menu: false,
+    };
+    ["Discord", "Steam", "Syncthing", "Nextcloud"].map(app).into()
+}
+
 pub fn watch(tell: Teller) {
     std::thread::spawn(move || {
         if let Err(error) = listen(&tell) {
