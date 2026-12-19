@@ -11,9 +11,10 @@ One island, and everything grows out of it. Glass is only for what floats; conte
 From the bottom up:
 
 1. **Wallpaper.**
-2. **Content: solid.** Settings pages, the Files list, dialog bodies, notification text. The window is `#17191d`; cards on it are `#202329`. Long text is never put on glass.
-3. **Controls: glass.** Sidebars, toolbars, menus, the launcher. The sidebar is an inset pane of glass inside the window, 10 px from its edges.
-4. **Island: liquid glass.** The pill at the top (or the centre blob), and anything still in the middle of growing out of it.
+2. **Window body: frosted glass.** Settings, Files and dialogs: the wallpaper, heavily blurred and darkened (about 72% dark tint), so its colour comes through and it never reads as a flat grey box.
+3. **Content cards: solid.** Rows of words sit on near-solid cards (`#202329` at about 92%) so they stay readable over any wallpaper. Long text is never on clear glass.
+4. **Controls: jelly glass.** Sidebars, toolbars, menus and the launcher are clear glass with a lit rim (bright on top, faint on the sides) that bends what's behind it at its edges. The sidebar is an inset pane inside the window, 10 px from its edges.
+5. **Island: jelly glass**, the clearest and most alive layer: the pill (or the centre blob), and anything still growing out of it.
 
 Rules:
 - No glass on glass. What sits on glass uses a fill (`rgba(255,255,255,.07)`), not more glass.
