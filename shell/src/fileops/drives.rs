@@ -128,9 +128,9 @@ fn drive(
         let cancel = gio::Cancellable::new();
         if !root.has_uri_scheme("file") {
             let late = cancel.clone();
-            // cost: a query has no deadline of its own; one sleeping thread
-            // per network drive asked, for 3 s, only while drives are read.
+            // A query has no deadline of its own.
             std::thread::spawn(move || {
+                // cost: one thread per network drive asked, 3 s, while drives are read.
                 std::thread::sleep(std::time::Duration::from_secs(3));
                 late.cancel();
             });

@@ -395,6 +395,7 @@ pub fn serve(tell: Teller, requests: Requests) {
                     }
                     Err((again, error)) if again && attempt + 1 < AGENT_TRIES => {
                         log::debug!("not the password dialog yet: {error}");
+                        // cost: every 500 ms for at most a minute, while the old shell lets go.
                         std::thread::sleep(std::time::Duration::from_millis(500));
                     }
                     Err((_, error)) => {

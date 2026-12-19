@@ -85,8 +85,8 @@ pub fn start(jelly: &mut Jelly) {
         let mut wait = std::time::Duration::from_secs(1);
         while let Err(error) = listen(&tell) {
             warn!("will not lock before sleep until logind answers again: {error}");
-            // cost: no event says the system bus or logind is back; one try
-            // after 1 s, doubling to a minute, only while there is none.
+            // No event says the system bus or logind is back.
+            // cost: one try after 1 s, doubling to a minute, only while there is none.
             std::thread::sleep(wait);
             wait = (wait * 2).min(std::time::Duration::from_secs(60));
         }

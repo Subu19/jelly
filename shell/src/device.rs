@@ -118,8 +118,8 @@ pub fn sound_events(mut fresh: impl FnMut() -> bool, mut heard: impl FnMut(&str)
         if started.elapsed() > Duration::from_secs(60) {
             wait = Duration::from_secs(1);
         }
-        // cost: no event says the sound server is back; one try after 1 s,
-        // doubling to a minute, only while there is none to listen to.
+        // No event says the sound server is back.
+        // cost: one try after 1 s, doubling to a minute, only while there is none.
         std::thread::sleep(wait);
         wait = (wait * 2).min(Duration::from_secs(60));
     }
