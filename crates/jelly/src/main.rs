@@ -166,7 +166,7 @@ fn run(options: Options) -> Res<()> {
     let mut event_loop = EventLoop::<Jelly>::try_new()?;
     let session = if options.tty { Some(tty::session()?) } else { None };
     let mut jelly = Jelly::new(&event_loop, options.clone(), config, "seat0")?;
-    jelly.theme_apps();
+    jelly.theme_apps_now();
     if options.heartbeat {
         // Without the supervisor nobody would notice a hang.
         set_parent_process_death_signal(Some(Signal::TERM))?;
@@ -214,6 +214,8 @@ fn run(options: Options) -> Res<()> {
 /// monitor among others does not end the session.
 fn start_heartbeat(jelly: &mut Jelly) -> Res<()> {
     let source = Timer::immediate();
+    // cost: the supervisor's only sign of life from us; once a second, for as
+    // long as Jelly runs, a single byte. It is how a hang gets noticed.
     let added = jelly.handle.insert_source(source, |_, _, jelly| {
         if jelly.screens.is_empty() || !jelly.screens.iter().all(Screen::is_stuck) {
             let mut out = std::io::stdout();
@@ -223,6 +225,8 @@ fn start_heartbeat(jelly: &mut Jelly) -> Res<()> {
     });
     added.map_err(|error| error.error)?;
     // Night light comes and goes with the clock.
+    // cost: no event for the time of day; once a minute, one comparison, and
+    // nothing sent unless the warmth changes.
     let added = jelly.handle.insert_source(Timer::immediate(), |_, _, jelly| {
         jelly.update_night(false);
         TimeoutAction::ToDuration(Duration::from_secs(60))

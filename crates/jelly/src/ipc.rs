@@ -243,14 +243,16 @@ impl Jelly {
                 Reply::Ok
             }
             Request::Beat(beat) => {
-                let mut woke = false;
-                for island in self.islands.values_mut() {
-                    woke |= island.centre.hear(beat);
+                // Only worth a frame where the master shows, or wakes.
+                let loud = beat.iter().any(|b| *b > 0.0);
+                let mut moved = Vec::new();
+                for (id, island) in self.islands.iter_mut() {
+                    if island.centre.hear(beat) || loud && island.centre.shown() {
+                        moved.push(*id);
+                    }
                 }
-                // Only worth a frame where the master shows.
-                let shown = self.islands.values().any(|island| island.centre.shown());
-                if woke || shown && beat.iter().any(|b| *b > 0.0) {
-                    self.queue_redraw();
+                if !moved.is_empty() {
+                    self.queue_redraw_where(|screen| moved.contains(&screen));
                 }
                 Reply::Ok
             }

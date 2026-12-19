@@ -38,8 +38,15 @@ pub struct Labels {
 }
 
 impl Labels {
-    pub fn new() -> Labels {
-        Labels { loading: Some(std::thread::spawn(FontSystem::new)), ..Labels::default() }
+    /// `ready` is called on the loading thread once the fonts are found, so
+    /// the screens can draw the labels left out until then.
+    pub fn new(ready: impl FnOnce() + Send + 'static) -> Labels {
+        let loading = std::thread::spawn(move || {
+            let fonts = FontSystem::new();
+            ready();
+            fonts
+        });
+        Labels { loading: Some(loading), ..Labels::default() }
     }
 
     /// Draws one line of text, cut off at `max_width`. Sizes are in logical
@@ -59,8 +66,9 @@ impl Labels {
         if let Some(label) = self.cached.get(&key) {
             return Some(label.clone());
         }
-        if let Some(loading) = self.loading.take() {
-            self.fonts = loading.join().ok();
+        // Never waits for the fonts on the loop: no label until they are found.
+        if self.loading.as_ref().is_some_and(|loading| loading.is_finished()) {
+            self.fonts = self.loading.take().and_then(|loading| loading.join().ok());
         }
         let fonts = self.fonts.as_mut()?;
         let size = px * scale;
@@ -123,7 +131,11 @@ mod tests {
 
     #[test]
     fn labels_fit_and_are_reused() {
-        let mut labels = Labels::new();
+        let mut labels = Labels::new(|| {});
+        while labels.loading.as_ref().is_some_and(|l| !l.is_finished()) {
+            // cost: a test, waiting for the fonts once.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let mut get = |text: &str, max| labels.get(text, 13.0, [255; 3], max, 1.0);
         assert!(get("", 100).is_none());
         assert!(get("\n\t", 100).is_none());

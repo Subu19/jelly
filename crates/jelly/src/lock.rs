@@ -216,12 +216,16 @@ impl Jelly {
         lock.minute.take().inspect(|timer| self.handle.remove(*timer));
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let rest = Duration::from_secs(60 - now.as_secs() % 60);
+        // cost: one wake a minute while locked and the screens are on.
         let timer = self.handle.insert_source(Timer::from_duration(rest), |_, _, jelly| {
             if let Some(lock) = &mut jelly.lock {
                 lock.minute = None;
             }
-            jelly.queue_redraw();
-            jelly.next_minute();
+            // Dark: nobody reads the clock; `user_active` starts it again.
+            if !jelly.dark {
+                jelly.queue_redraw();
+                jelly.next_minute();
+            }
             TimeoutAction::Drop
         });
         if let Some(lock) = &mut self.lock {
@@ -374,6 +378,9 @@ impl Jelly {
         info!("turning the screens on");
         self.backend.light_up();
         self.queue_redraw();
+        // Both rest while the screens are off.
+        self.next_minute();
+        self.watch_idle();
         true
     }
 
@@ -407,11 +414,18 @@ impl Jelly {
         if dark_after.is_some_and(|after| passed >= after) && !self.dark {
             self.go_dark();
         }
+        // Dark, and locked if it ever locks: nothing more to do until
+        // someone comes back, and `user_active` looks again then.
+        if self.dark && (lock_after.is_none() || self.lock.is_some()) {
+            return;
+        }
         let next = [dark_after, lock_after].into_iter().flatten();
         let next = next.filter(|after| *after > passed).min().map(|after| after - passed);
         // With everything done, it is still good to look now and then.
         let next = next.or(dark_after.or(lock_after));
         let Some(next) = next else { return };
+        // cost: no event for "nobody did anything for this long"; one wake
+        // when the next thing is due, none once dark and locked.
         let timer = Timer::from_duration(next.max(Duration::from_millis(50)));
         let added = self.handle.insert_source(timer, |_, _, jelly| {
             jelly.idle_timer = None;

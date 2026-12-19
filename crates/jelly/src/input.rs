@@ -752,6 +752,7 @@ impl Jelly {
         if self.capture_crossed(self.pointer.current_location(), to) {
             return self.pointer.clone().frame(self);
         }
+        let before = self.pointer.current_location();
         let location = self.clamp_to_screens(to);
         self.hot_corner(location);
         let found = self.under(location);
@@ -773,7 +774,15 @@ impl Jelly {
         pointer.frame(self);
         self.update_constraint();
         self.drag_moved();
-        self.queue_redraw();
+        // The screen the pointer left and the one it is on; all of them while
+        // something is dragged, which may be drawn on any.
+        let was = self.screen_at(before).map(|s| s.id);
+        let now = self.screen_at(location).map(|s| s.id);
+        if self.drag.is_some() || self.drag_icon.is_some() || now.is_none() {
+            self.queue_redraw();
+        } else {
+            self.queue_redraw_where(|screen| Some(screen) == was || Some(screen) == now);
+        }
     }
 
     fn on_motion<B: InputBackend>(&mut self, event: &B::PointerMotionEvent) {
