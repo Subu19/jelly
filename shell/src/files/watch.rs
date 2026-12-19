@@ -161,6 +161,7 @@ mod tests {
         watch.setter(Vec::new())();
         while heard.try_recv().is_ok() {}
         std::fs::write(dir.join("other"), "").unwrap();
+        // cost: a test, waiting to hear nothing.
         std::thread::sleep(Duration::from_millis(300));
         assert!(heard.try_recv().is_err());
         // The window goes: its thread wakes at once and ends, closing the line.
@@ -168,6 +169,7 @@ mod tests {
         let started = Instant::now();
         while !matches!(heard.try_next(), Ok(None)) {
             assert!(started.elapsed() < Duration::from_secs(1), "the thread is still there");
+            // cost: a test, for at most a second.
             std::thread::sleep(Duration::from_millis(10));
         }
         std::fs::remove_dir_all(&dir).unwrap();
