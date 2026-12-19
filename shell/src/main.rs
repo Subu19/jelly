@@ -887,8 +887,8 @@ impl Model {
             layer: Layer::Overlay,
             keys: true,
             room: None,
-            anchor: Anchor::empty(),
-            side: 12.0,
+            anchor: self.dialog_anchor(),
+            side: 0.0,
         };
         let asked = (message, heading, answers);
         let mine = cookie.clone();
@@ -908,7 +908,7 @@ impl Model {
     }
 
     /// An app wants to share the screen: the chooser, on the panel's glass
-    /// in the middle, holding the keys.
+    /// under the island, holding the keys.
     fn choose_share(&mut self, choosing: share::Choosing, cx: &mut Context<Self>) {
         let model = cx.entity();
         let view = move |window: &mut Window, cx: &mut Context<share::ShareView>| {
@@ -917,7 +917,14 @@ impl Model {
         self.open_dialog(share::SIZE, view, cx);
     }
 
-    /// A portal dialog: on the panel's glass in the middle, holding the keys.
+    /// Where a dialog hangs: just under the pill, which it grows out of, or
+    /// over the master in the middle of an empty workspace.
+    fn dialog_anchor(&self) -> Anchor {
+        let bare = self.state.monitors.iter().any(|m| m.focused && m.bare);
+        if bare { Anchor::empty() } else { Anchor::TOP }
+    }
+
+    /// A portal dialog: on the panel's glass under the island, holding the keys.
     fn open_dialog<V: Render + 'static>(
         &mut self,
         size: (f32, f32),
@@ -938,11 +945,11 @@ impl Model {
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
             size,
-            below: 0.0,
+            below: TOP + PILL_HEIGHT + 14.0,
             layer: Layer::Overlay,
             keys: true,
             room: None,
-            anchor: Anchor::empty(),
+            anchor: self.dialog_anchor(),
             side: 0.0,
         };
         open(surface, cx, view, move |window, cx| {
@@ -952,8 +959,11 @@ impl Model {
     }
 
     fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        // A panel asked for puts the password dialog away.
+        // A panel asked for puts the dialogs away: they hang where it would.
         if let Some(window) = self.ask.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+        if let Some(window) = self.share.take() {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         self.showing = Some(panel);

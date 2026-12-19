@@ -100,19 +100,19 @@ fn power(system: &System) -> Vec<Item> {
             "power-saver" => "Power saver".to_string(),
             name => name[..1].to_uppercase() + &name[1..],
         };
-        let about = if *active { "in use" } else { "" };
+        let about = if *active { "In use" } else { "" };
         let glyph = if *active { icons::CHARGE } else { icons::SUN };
         item(glyph, &title, about, Do::Change(format!("powerprofilesctl set {name}")))
     });
     profiles
         .chain([
-            item(icons::FOLDER, "Files", "your folders and files", Do::Files),
-            item(icons::SETTINGS, "Settings", "look, Wi-Fi, sound, display", Do::Settings),
+            item(icons::FOLDER, "Files", "Your folders and files", Do::Files),
+            item(icons::SETTINGS, "Settings", "Look, Wi-Fi, sound, display", Do::Settings),
             item(icons::LOCK, "Lock", "", Do::Lock),
-            item(icons::SLEEP, "Sleep", "suspend", run("systemctl suspend")),
-            item(icons::LEAVE, "Log out", "quit Jelly", Do::LogOut),
-            item(icons::RESTART, "Restart", "reboot", run("systemctl reboot")),
-            item(icons::POWER, "Shut down", "power off", run("systemctl poweroff")),
+            item(icons::SLEEP, "Sleep", "Suspend", run("systemctl suspend")),
+            item(icons::LEAVE, "Log out", "Quit Jelly", Do::LogOut),
+            item(icons::RESTART, "Restart", "Reboot", run("systemctl reboot")),
+            item(icons::POWER, "Shut down", "Power off", run("systemctl poweroff")),
         ])
         .collect()
 }
@@ -192,7 +192,7 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
                             [one] => one.clone(),
                             _ => format!("{} files", names.len()),
                         };
-                        let how = if files.cut { "cut" } else { "copied" };
+                        let how = if files.cut { "Cut" } else { "Copied" };
                         let picture = Picture::Icon(icons::FOLDER);
                         let item = Item { picture, title, about: format!("{how} · {when}"), does };
                         (item, format!("files {}", names.join(" ")), 0)
@@ -223,7 +223,7 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
     let run = |command: &str| Item {
         picture: Picture::Icon(icons::RUN),
         title: command.into(),
-        about: "run".into(),
+        about: "Run a command".into(),
         does: Do::Run(command.into()),
     };
     if let Some(command) = typed.strip_prefix('>') {
@@ -266,14 +266,14 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
                 Item {
                     picture: picture(app),
                     title: app.name.clone(),
-                    about: format!("● open · {}", line(name)),
+                    about: format!("Open · {}", line(name)),
                     does: Do::Focus(window.id, Some(app.clone())),
                 }
             }
             None => Item {
                 picture: Picture::Icon(icons::WINDOW),
                 title: line(name),
-                about: "● open".into(),
+                about: "Open".into(),
                 does: Do::Focus(window.id, None),
             },
         };
@@ -296,7 +296,7 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
         let item = Item {
             picture: Picture::Icon(icons::SUM),
             title: result.clone(),
-            about: "copy".into(),
+            about: "Copy the answer".into(),
             does: Do::Copy(Copy::Text(result)),
         };
         items.insert(0, item);
@@ -430,11 +430,11 @@ mod tests {
     fn an_open_app_comes_before_starting_it() {
         let top = |typed, open: &[(&str, &str)]| rows(typed, open)[0].clone();
         let open = [("zen", "GitHub")];
-        assert_eq!(top("browser", &open), ("Zen Browser".into(), "● open · GitHub".into()));
+        assert_eq!(top("browser", &open), ("Zen Browser".into(), "Open · GitHub".into()));
         assert_eq!(rows("browser", &open)[1].0, "Zen Browser", "then the app itself");
         assert_eq!(rows("browser", &open)[1].1, "");
         assert_eq!(rows("browser", &[]).len(), 1, "nothing open: the launch row alone");
-        assert_eq!(top("zen", &[("zen-browser", "x")]).1, "● open · x", "exact name");
+        assert_eq!(top("zen", &[("zen-browser", "x")]).1, "Open · x", "exact name");
         assert_eq!(top("zen", &[]).1, "");
     }
 
@@ -443,7 +443,7 @@ mod tests {
         // A prefix of Webcam outranks a keyword match on the open browser.
         let found = rows("web", &[("zen", "GitHub")]);
         assert_eq!(found[0].0, "Webcam");
-        assert_eq!(found[1].1, "● open · GitHub");
+        assert_eq!(found[1].1, "Open · GitHub");
     }
 
     #[test]
@@ -452,8 +452,8 @@ mod tests {
         assert_eq!(
             two[..3],
             [
-                ("Terminal".into(), "● open · one".into()),
-                ("Terminal".into(), "● open · two".into()),
+                ("Terminal".into(), "Open · one".into()),
+                ("Terminal".into(), "Open · two".into()),
                 ("Terminal".into(), "".into()),
             ]
         );
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn windows_of_no_app_are_still_found() {
-        assert_eq!(rows("odd", &[("odd-tool", "scratch")])[0], ("scratch".into(), "● open".into()));
+        assert_eq!(rows("odd", &[("odd-tool", "scratch")])[0], ("scratch".into(), "Open".into()));
     }
 
     #[test]

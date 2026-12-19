@@ -1212,6 +1212,142 @@ pub fn sidebar_item(
     }
 }
 
+/// Use for: one of a list to choose from (the launcher's results, the apps
+/// to open something with, the tray): a 32 px picture, a name and a quiet
+/// line under it. The chosen one rides the raised pill, as in the sidebar.
+/// Anything at the end goes on with `.child`.
+pub fn pick_row(
+    id: impl Into<ElementId>,
+    picture: impl IntoElement,
+    title: impl Into<SharedString>,
+    explain: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let (title, explain) = (title.into(), explain.into());
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(div().truncate().text_size(px(BODY)).text_color(ink()).child(title.clone()))
+        .when(!explain.is_empty(), |words| {
+            words.child(div().truncate().text_size(px(CAPTION)).text_color(quiet()).child(explain))
+        });
+    let el = div()
+        .id(id.into())
+        .relative()
+        .flex_none()
+        .h(px(PICK_ROW))
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .px(px(10.0))
+        .rounded(px(ROW_HIGHLIGHT_RADIUS))
+        .cursor_pointer()
+        .role(Role::ListBoxOption)
+        .aria_selected(chosen)
+        .aria_label(title)
+        .child(
+            div().flex_none().size(px(32.0)).flex().items_center().justify_center().child(picture),
+        )
+        .child(words);
+    raised(el, chosen)
+}
+
+/// How tall a [`pick_row`] is.
+pub const PICK_ROW: f32 = 48.0;
+
+/// The chosen thing's raised pill: white in the light, glass in the dark;
+/// the others only light up under the pointer.
+pub fn raised(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
+    match (chosen, light()) {
+        (true, true) => el.bg(gpui::white()).shadow(vec![
+            BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.08)).blur_radius(px(8.0)),
+        ]),
+        (true, false) => glass(el).bg(gpui::white().opacity(0.16)),
+        (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
+    }
+}
+
+/// Use for: a small quiet word beside something, a key ("Alt 2") or a
+/// count. A fill, never a border.
+pub fn chip(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .h(px(22.0))
+        .px(px(S2))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(well())
+        .text_size(px(CAPTION))
+        .font_features(tabular())
+        .text_color(quiet())
+        .child(text.into())
+}
+
+/// Use for: a line the keys type into right now (the launcher's search, a
+/// password): a [`search_field`]'s capsule, taller, with a caret after the
+/// words. `glyph` leads it; the view owns the typing.
+pub fn typing_field(
+    id: impl Into<ElementId>,
+    glyph: Option<&'static [u8]>,
+    text: impl Into<SharedString>,
+    placeholder: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let (text, placeholder) = (text.into(), placeholder.into());
+    let caret = div().flex_none().w(px(2.0)).h(px(20.0)).rounded(px(1.0)).bg(theme::accent());
+    let words = if text.is_empty() {
+        div().flex().items_center().gap(px(2.0)).child(caret).child(
+            div().flex_1().min_w_0().truncate().text_color(quiet()).child(placeholder.clone()),
+        )
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+            .child(div().min_w_0().truncate().text_color(ink()).child(text))
+            .child(caret)
+    };
+    let fill = if light() { gpui::white().opacity(0.75) } else { well() };
+    div()
+        .id(id.into())
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .h(px(44.0))
+        .px(px(S4))
+        .rounded_full()
+        .bg(fill)
+        .text_size(px(theme::HEADLINE))
+        .aria_label(placeholder)
+        .cursor_text()
+        .when_some(glyph, |el, glyph| el.child(icon(glyph, ICON, quiet())))
+        .child(words.flex_1().min_w_0())
+}
+
+/// Use for: the top of a dialog: its title (semibold 16) and one or two
+/// lines of what it is about, quiet.
+pub fn dialog_head(title: impl Into<SharedString>, explain: impl Into<SharedString>) -> Div {
+    let explain = explain.into();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(S1))
+        .child(
+            div()
+                .text_size(px(HERO))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ink())
+                .child(title.into()),
+        )
+        .when(!explain.is_empty(), |head| {
+            head.child(div().text_size(px(LABEL)).text_color(quiet()).child(explain))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

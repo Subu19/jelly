@@ -14,20 +14,18 @@ use jelly_core::ipc::{CastTarget, Request, thumbnail_dir};
 use crate::{
     Model, apps,
     theme::{
-        BODY, CAPTION, CARD_RADIUS, HEADLINE, ICON_LARGE, ICON_SMALL, LABEL, PANEL_ROW_RADIUS, S1,
-        S2, S3, S4, S6, chosen, color, icon, icons, ink, lit, nested, pressed, quiet, well,
+        BODY, CARD_RADIUS, HEADLINE, ICON_LARGE, ICON_SMALL, LABEL, S1, S2, S3, S4, S6, icon,
+        icons, ink, quiet, well,
     },
+    ui,
 };
 
 pub const SIZE: (f32, f32) = (720.0, 540.0);
 /// Three in a row, sixteen by nine.
 const CARD: (f32, f32) = (208.0, 117.0);
 const COLUMNS: usize = 3;
-/// Corners of a card; the picture inside sits within its border and gap,
-/// so its corners are that much smaller and both curves run together.
+/// Corners of a picture.
 const OUTER: f32 = CARD_RADIUS;
-const BORDER: f32 = 2.0;
-const GAP: f32 = 2.0;
 /// The pictures the compositor draws, this wide: sharp on the card.
 const PICTURE: u32 = 416;
 /// How often the pictures are drawn again: alive, but cheap.
@@ -264,26 +262,35 @@ impl ShareView {
         &self,
         at: usize,
         choice: &Choice,
-        accent: gpui::Hsla,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let here = at == self.chosen;
         let picture = self.pictures.get(&choice.key).cloned();
-        let inner = nested(OUTER, BORDER + GAP);
         let shot = div()
-            .size_full()
-            .rounded(px(inner))
-            .overflow_hidden()
+            .relative()
+            .h(px(CARD.1))
+            .rounded(px(OUTER))
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.25))
-            .map(|shot| match picture {
-                Some(picture) => {
-                    shot.child(img(picture).size_full().object_fit(ObjectFit::Contain))
-                }
-                None => shot.child(icon(icons::PICTURE, 2.0 * ICON_SMALL, quiet())),
-            });
+            .bg(well())
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(OUTER))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .map(|shot| match picture {
+                        Some(picture) => {
+                            shot.child(img(picture).size_full().object_fit(ObjectFit::Contain))
+                        }
+                        None => shot.child(icon(icons::PICTURE, 2.0 * ICON_SMALL, quiet())),
+                    }),
+            )
+            // The chosen one is ringed in the accent, like the keys' place.
+            .when(here, |shot| shot.child(ui::ring(OUTER)));
         let badge = match &choice.icon {
             Some(path) => img(path.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
             None => {
@@ -302,21 +309,15 @@ impl ShareView {
             .flex_col()
             .gap(px(S2))
             .cursor_pointer()
-            .child(
-                div()
-                    .h(px(CARD.1))
-                    .p(px(GAP))
-                    .rounded(px(OUTER))
-                    .border(px(BORDER))
-                    .border_color(if here { accent } else { gpui::transparent_black() })
-                    .hover(|b| b.border_color(ink().opacity(0.5)))
-                    .child(shot),
-            )
+            .role(gpui::Role::ListBoxOption)
+            .aria_selected(here)
+            .aria_label(choice.name.clone())
+            .child(shot)
             .child(
                 div().px(px(S1)).flex().items_center().gap(px(S2)).child(badge).child(
                     div()
                         .truncate()
-                        .text_size(px(CAPTION))
+                        .text_size(px(LABEL))
                         .text_color(if here { ink() } else { quiet() })
                         .child(choice.name.clone()),
                 ),
@@ -332,76 +333,48 @@ impl ShareView {
     }
 }
 
-/// A capsule button, filled when it is the one Enter presses.
-fn button(
-    id: &'static str,
-    words: impl Into<SharedString>,
-    fill: Option<gpui::Hsla>,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(32.0))
-        .px(px(S4))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .cursor_pointer()
-        .text_size(px(LABEL))
-        .map(|b| match fill {
-            // As the picker's accept button.
-            Some(fill) => b
-                .bg(fill.opacity(0.75))
-                .hover(move |b| b.bg(fill.opacity(0.9)))
-                .active(move |b| b.bg(fill))
-                .font_weight(gpui::FontWeight::SEMIBOLD),
-            None => b.bg(well()).hover(|b| b.bg(lit())).active(|b| b.bg(pressed())),
-        })
-        .child(words.into())
+/// Cancel, and the main action on the right when there is something to do
+/// it to: Esc and Return do the same.
+fn buttons(cancel: impl IntoElement, main: Option<gpui::Stateful<gpui::Div>>) -> impl IntoElement {
+    div().flex().justify_end().gap(px(S3)).child(cancel).children(main)
 }
 
 impl Render for ShareView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = color(self.model.read(cx).state.accent);
         let choices = self.choices(cx);
         self.chosen = self.chosen.min(choices.len().saturating_sub(1));
-        let mut tabs = div().flex().gap(px(S1)).p(px(S1)).rounded_full().bg(well());
-        for (at, kind) in self.kinds.iter().enumerate() {
-            let on = at == self.kind;
-            let words = match kind {
-                Kind::Screens => "Screens",
-                Kind::Windows => "Windows",
-            };
-            tabs = tabs.child(
-                div()
-                    .id(("kind", at))
-                    .h(px(28.0))
-                    .px(px(S4))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .text_size(px(LABEL))
-                    .text_color(if on { ink() } else { quiet() })
-                    .when(on, |b| b.bg(chosen(accent)))
-                    .when(!on, |b| b.hover(|b| b.bg(lit())))
-                    .child(words)
-                    .on_click(cx.listener(move |view, _, _, cx| view.turn(at, cx))),
-            );
-        }
-        let mut grid = div().flex().flex_wrap().gap(px(S3));
+        let names = self.kinds.iter().map(|kind| match kind {
+            Kind::Screens => "Screens",
+            Kind::Windows => "Windows",
+        });
+        let kinds = ui::choice("kinds", names, self.kind)
+            .on_change(cx.listener(|view, at: &usize, _, cx| view.turn(*at, cx)));
+        let mut grid = div().flex().flex_wrap().gap(px(S4)).p(px(S1));
         for (at, choice) in choices.iter().enumerate() {
-            grid = grid.child(self.card(at, choice, accent, cx));
+            grid = grid.child(self.card(at, choice, cx));
         }
-        let empty = choices.is_empty().then(|| {
+        let ready = !choices.is_empty();
+        let empty = (!ready).then(|| {
+            let words = match self.kinds[self.kind] {
+                Kind::Screens => "No screen to share. Is a monitor plugged in?",
+                Kind::Windows => "No window to share. Open the window you want to show first",
+            };
             div()
                 .size_full()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(px(S3))
                 .text_color(quiet())
-                .child("Nothing to share here")
+                .child(icon(icons::WINDOW, 28.0, quiet()))
+                .child(words)
         });
-        let ready = !choices.is_empty();
+        let said = format!("{} will see what you choose", self.app);
+        let share = ui::primary_button("go", "Share")
+            .on_click(cx.listener(|view, _, window, cx| view.finish(true, window, cx)));
+        let cancel = ui::button("cancel", "Cancel")
+            .on_click(cx.listener(|view, _, window, cx| view.finish(false, window, cx)));
         div()
             .font_family(crate::theme::font())
             .track_focus(&self.focus)
@@ -411,31 +384,16 @@ impl Render for ShareView {
             .flex_col()
             .gap(px(S4))
             .p(px(S6))
+            .text_size(px(BODY))
             .text_color(ink())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(S1))
-                            .child(
-                                div()
-                                    .text_size(px(HEADLINE))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Share your screen"),
-                            )
-                            .child(div().text_size(px(LABEL)).text_color(quiet()).child(
-                                SharedString::from(format!(
-                                    "{} will see what you choose",
-                                    self.app
-                                )),
-                            )),
-                    )
-                    .when(self.kinds.len() > 1, |row| row.child(tabs)),
+                    .gap(px(S4))
+                    .child(ui::dialog_head("Share your screen", said))
+                    .when(self.kinds.len() > 1, |row| row.child(kinds)),
             )
             .child(
                 div()
@@ -446,25 +404,7 @@ impl Render for ShareView {
                     .children(empty)
                     .when(ready, |b| b.child(grid)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(CAPTION))
-                            .text_color(quiet())
-                            .child("Arrows choose · Tab screens or windows · Enter shares · Esc"),
-                    )
-                    .child(button("cancel", "Cancel", None).on_click(
-                        cx.listener(|view, _, window, cx| view.finish(false, window, cx)),
-                    ))
-                    .child(button("go", "Share", ready.then_some(accent)).on_click(
-                        cx.listener(|view, _, window, cx| view.finish(true, window, cx)),
-                    )),
-            )
+            .child(buttons(cancel, ready.then_some(share)))
     }
 }
 
@@ -506,7 +446,6 @@ pub fn consent_size(asked: &Asked) -> (f32, f32) {
 
 /// Allow or Deny, Enter or Esc. Closing it any other way denies.
 pub struct ConsentView {
-    model: Entity<Model>,
     title: SharedString,
     said: SharedString,
     body: Option<SharedString>,
@@ -550,7 +489,6 @@ impl ConsentView {
             }
         };
         ConsentView {
-            model,
             title: title.into(),
             said: said.into(),
             body: body.map(Into::into),
@@ -592,7 +530,6 @@ fn face(name: &SharedString, picture: Option<PathBuf>) -> gpui::AnyElement {
 
 impl Render for ConsentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = color(self.model.read(cx).state.accent);
         let who = self.who.clone().map(|(name, picture)| {
             div().flex().items_center().gap(px(S3)).child(face(&name, picture)).child(
                 div().text_size(px(BODY)).font_weight(gpui::FontWeight::SEMIBOLD).child(name),
@@ -602,6 +539,10 @@ impl Render for ConsentView {
             .body
             .clone()
             .map(|body| div().text_size(px(LABEL)).text_color(quiet()).child(body));
+        let deny = ui::button("deny", self.deny.clone())
+            .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
+        let allow = ui::primary_button("allow", self.grant.clone())
+            .on_click(cx.listener(|view, _, window, _| view.finish(true, window)));
         div()
             .font_family(crate::theme::font())
             .track_focus(&self.focus)
@@ -623,46 +564,15 @@ impl Render for ConsentView {
                     .flex()
                     .flex_col()
                     .gap(px(S4))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(S1))
-                            .child(
-                                div()
-                                    .text_size(px(HEADLINE))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(self.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(LABEL))
-                                    .text_color(quiet())
-                                    .child(self.said.clone()),
-                            ),
-                    )
+                    .child(ui::dialog_head(self.title.clone(), self.said.clone()))
                     .children(who)
                     .children(body),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(S3))
-                    .child(
-                        button("deny", self.deny.clone(), None)
-                            .on_click(cx.listener(|view, _, window, _| view.finish(false, window))),
-                    )
-                    .child(
-                        button("allow", self.grant.clone(), Some(accent))
-                            .on_click(cx.listener(|view, _, window, _| view.finish(true, window))),
-                    ),
-            )
+            .child(buttons(deny, Some(allow)))
     }
 }
 
 pub const OPEN_WITH_SIZE: (f32, f32) = (440.0, 420.0);
-const ROW: f32 = 40.0;
 
 /// An app asks which app should open something: the portal starts the one
 /// chosen.
@@ -705,7 +615,6 @@ fn rows(choices: &[String], last: Option<&str>, apps: &[apps::AppEntry]) -> (Vec
 }
 
 pub struct OpenWithView {
-    model: Entity<Model>,
     said: SharedString,
     rows: Vec<Row>,
     chosen: usize,
@@ -727,7 +636,7 @@ impl OpenWithView {
             None => format!("{} asks which app to use", app_name(&model, &opening.app, cx)),
         };
         let (rows, chosen) = rows(&opening.choices, opening.last.as_deref(), &model.read(cx).apps);
-        OpenWithView { model, said: said.into(), rows, chosen, answer: Some(opening.answer), focus }
+        OpenWithView { said: said.into(), rows, chosen, answer: Some(opening.answer), focus }
     }
 
     /// Opens with the one chosen, or cancels, and closes.
@@ -759,50 +668,45 @@ impl OpenWithView {
 
 impl Render for OpenWithView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = color(self.model.read(cx).state.accent);
-        let mut list = div().flex().flex_col().gap(px(S1));
+        let mut list = div().flex().flex_col();
         for (at, row) in self.rows.iter().enumerate() {
             let here = at == self.chosen;
             let badge = match &row.icon {
-                Some(path) => img(path.clone()).size(px(ICON_LARGE)).flex_none().into_any_element(),
+                Some(path) => img(path.clone()).size(px(32.0)).flex_none().into_any_element(),
                 None => icon(icons::WINDOW, ICON_LARGE, quiet()).into_any_element(),
             };
-            list = list.child(
-                div()
-                    .id(("app", at))
-                    .h(px(ROW))
-                    .flex_none()
-                    .px(px(S3))
-                    .flex()
-                    .items_center()
-                    .gap(px(S3))
-                    .rounded(px(PANEL_ROW_RADIUS))
-                    .cursor_pointer()
-                    .text_size(px(BODY))
-                    .when(here, |r| r.bg(chosen(accent)))
-                    .when(!here, |r| r.hover(|r| r.bg(lit())))
-                    .child(badge)
-                    .child(div().truncate().child(row.name.clone()))
-                    .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+            list =
+                list.child(ui::pick_row(("app", at), badge, row.name.clone(), "", here).on_click(
+                    cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                         view.chosen = at;
                         // A second click opens, like Enter.
                         if event.click_count() > 1 {
                             return view.finish(true, window);
                         }
                         cx.notify();
-                    })),
-            );
+                    }),
+                ));
         }
         let ready = !self.rows.is_empty();
+        // Nothing to choose: say what to do, and no Open that cannot open.
         let empty = (!ready).then(|| {
             div()
                 .size_full()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(px(S3))
+                .text_size(px(BODY))
                 .text_color(quiet())
-                .child("No app can open this")
+                .child(icon(icons::WINDOW, 28.0, quiet()))
+                .child("No app here can open this.")
+                .child("Install one that can, then try again.")
         });
+        let cancel = ui::button("cancel", "Cancel")
+            .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
+        let open = ui::primary_button("open", "Open")
+            .on_click(cx.listener(|view, _, window, _| view.finish(true, window)));
         div()
             .font_family(crate::theme::font())
             .track_focus(&self.focus)
@@ -813,25 +717,7 @@ impl Render for OpenWithView {
             .gap(px(S4))
             .p(px(S6))
             .text_color(ink())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(S1))
-                    .child(
-                        div()
-                            .text_size(px(HEADLINE))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Open with"),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(LABEL))
-                            .text_color(quiet())
-                            .child(self.said.clone()),
-                    ),
-            )
+            .child(ui::dialog_head("Open with", self.said.clone()))
             .child(
                 div()
                     .id("apps")
@@ -841,20 +727,7 @@ impl Render for OpenWithView {
                     .children(empty)
                     .when(ready, |b| b.child(list)),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(S3))
-                    .child(
-                        button("cancel", "Cancel", None)
-                            .on_click(cx.listener(|view, _, window, _| view.finish(false, window))),
-                    )
-                    .child(
-                        button("open", "Open", ready.then_some(accent))
-                            .on_click(cx.listener(|view, _, window, _| view.finish(true, window))),
-                    ),
-            )
+            .child(buttons(cancel, ready.then_some(open)))
     }
 }
 

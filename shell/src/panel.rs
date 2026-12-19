@@ -2,8 +2,8 @@
 //! in and a list.
 
 use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, ObjectFit, SharedString, Size, Subscription,
-    Window, div, img, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, ObjectFit, SharedString, Size,
+    Subscription, Window, div, img, prelude::*, px,
 };
 use jelly_core::{
     desktop::Action,
@@ -14,13 +14,19 @@ use crate::{
     Model,
     find::{self, Do, Item, Picture, Sources},
     theme::{
-        CAPTION, HEADLINE, ICON_LARGE, LABEL, LARGE, PANEL_INSET, PANEL_ROW_RADIUS, S1, S3, S4,
-        chosen, color, icon, icons, ink, nested, pressed, quiet, well,
+        BODY, CAPTION, CARD_RADIUS, ICON_LARGE, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, S1, S2, S3,
+        icon, icons, ink, nested, quiet,
     },
+    ui::{self, PICK_ROW},
 };
 
 const ROWS: usize = 8;
-const ROW: f32 = 46.0;
+/// The search line, and the gap under it.
+const FIELD: f32 = 44.0 + S2;
+/// Emoji are a grid, this many across and down.
+const COLUMNS: usize = 10;
+const GRID_ROWS: usize = 6;
+const CELL: f32 = 56.0;
 
 /// What was copied gets a preview beside the list.
 const PREVIEW: f32 = 380.0;
@@ -28,7 +34,7 @@ const PREVIEW: f32 = 380.0;
 /// A list of any length, and for copies a preview beside it.
 pub fn size(panel: Panel) -> (f32, f32) {
     let wide = if panel == Panel::Clipboard { 640.0 + PREVIEW } else { 640.0 };
-    (wide, 64.0 + ROWS as f32 * ROW + 48.0)
+    (wide, 2.0 * PANEL_INSET + FIELD + ROWS as f32 * PICK_ROW)
 }
 
 pub struct PanelView {
@@ -91,9 +97,23 @@ impl PanelView {
         }
     }
 
+    /// How many sit side by side: a grid of emoji, else one.
+    fn across(&self) -> usize {
+        if self.panel == Panel::Emoji { COLUMNS } else { 1 }
+    }
+
+    /// How many show at once.
+    fn page(&self) -> usize {
+        if self.panel == Panel::Emoji { COLUMNS * GRID_ROWS } else { ROWS }
+    }
+
     fn choose(&mut self, at: usize) {
+        let (across, lines) = (self.across(), self.page() / self.across());
         self.chosen = at.min(self.items.len().saturating_sub(1));
-        self.top = self.top.clamp((self.chosen + 1).saturating_sub(ROWS), self.chosen);
+        // Whole lines scroll, so the chosen one is always on show.
+        let line = self.chosen / across;
+        let top = (self.top / across).clamp((line + 1).saturating_sub(lines), line);
+        self.top = top * across;
     }
 
     fn change(&mut self, typed: String, cx: &mut Context<Self>) {
@@ -109,6 +129,7 @@ impl PanelView {
         let held = event.keystroke.modifiers;
         let count = self.items.len();
         let next = |by: usize| (self.chosen + by) % count.max(1);
+        let (across, page, last) = (self.across(), self.page(), count.saturating_sub(1));
         match key {
             "escape" => return window.remove_window(),
             "enter" | "return" => return self.run(self.chosen, held.shift, window, cx),
@@ -127,12 +148,17 @@ impl PanelView {
                     });
                 }
             }
+            // In the grid of emoji the arrows go by line and stop at the ends.
+            "down" if across > 1 => self.choose((self.chosen + across).min(last)),
+            "up" if across > 1 => self.choose(self.chosen.saturating_sub(across)),
+            "right" if across > 1 => self.choose((self.chosen + 1).min(last)),
+            "left" if across > 1 => self.choose(self.chosen.saturating_sub(1)),
             "down" => self.choose(next(1)),
             "up" => self.choose(next(count.max(1) - 1)),
             "tab" if held.shift => self.choose(next(count.max(1) - 1)),
             "tab" => self.choose(next(1)),
-            "pagedown" => self.choose(self.chosen + ROWS),
-            "pageup" => self.choose(self.chosen.saturating_sub(ROWS)),
+            "pagedown" => self.choose(self.chosen + page),
+            "pageup" => self.choose(self.chosen.saturating_sub(page)),
             "j" | "n" if held.control => self.choose(next(1)),
             "k" | "p" if held.control => self.choose(next(count.max(1) - 1)),
             "u" if held.control => self.change(String::new(), cx),
@@ -204,77 +230,77 @@ impl PanelView {
         window.remove_window();
     }
 
-    fn row(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let accent = color(self.model.read(cx).state.accent);
-        let here = at == self.chosen;
-        let picture = div().size(px(28.0)).flex().flex_none().items_center().justify_center();
-        let picture = match &item.picture {
+    fn picture(item: &Item, here: bool) -> AnyElement {
+        match &item.picture {
             Picture::Icon(data) => {
-                picture.child(icon(data, ICON_LARGE, if here { accent } else { quiet() }))
+                icon(data, ICON_LARGE, if here { ink() } else { quiet() }).into_any_element()
             }
-            Picture::File(path) => picture.child(img(path.clone()).size(px(28.0))),
+            Picture::File(path) => img(path.clone()).size(px(32.0)).into_any_element(),
             Picture::Text(text) => {
-                picture.text_size(px(22.0)).child(SharedString::from(text.clone()))
+                div().text_size(px(22.0)).child(SharedString::from(text.clone())).into_any_element()
             }
-            Picture::Image(image) => picture.child(
-                img(image.clone()).size(px(28.0)).rounded(px(S1)).object_fit(ObjectFit::Cover),
-            ),
-        };
-        let nth = at - self.top + 1;
-        div()
-            .id(("row", at))
-            .h(px(ROW))
+            Picture::Image(image) => img(image.clone())
+                .size(px(32.0))
+                .rounded(px(S1))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+        }
+    }
+
+    /// Follows the pointer, and runs on a click.
+    fn pointed<E: InteractiveElement + StatefulInteractiveElement>(
+        el: E,
+        at: usize,
+        cx: &mut Context<Self>,
+    ) -> E {
+        el.on_mouse_move(cx.listener(move |view, _, _, cx| {
+            if view.chosen != at {
+                view.chosen = at;
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(move |view, _, window, cx| view.run(at, false, window, cx)))
+    }
+
+    fn row(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let here = at == self.chosen;
+        // The key that runs it: Enter for the chosen one, Alt and its place for the rest.
+        let key = if here { "Enter".to_string() } else { format!("Alt {}", at - self.top + 1) };
+        let row = ui::pick_row(
+            ("row", at),
+            Self::picture(item, here),
+            item.title.clone(),
+            item.about.clone(),
+            here,
+        );
+        Self::pointed(row.child(ui::chip(key)), at, cx)
+    }
+
+    /// An emoji in the grid; its name shows under the grid when chosen.
+    fn cell(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let here = at == self.chosen;
+        let cell = div()
+            .id(("emoji", at))
+            .size(px(CELL))
+            .flex_none()
             .flex()
             .items_center()
-            .gap(px(S3))
-            .px(px(S3))
+            .justify_center()
             .rounded(px(PANEL_ROW_RADIUS))
-            .when(here, |row| row.bg(chosen(accent)))
             .cursor_pointer()
-            .active(|row| row.bg(pressed()))
-            .child(picture)
-            .child(
-                div().flex_1().min_w_0().truncate().child(SharedString::from(item.title.clone())),
-            )
-            .child(
-                div()
-                    .max_w(px(220.0))
-                    .truncate()
-                    .text_size(px(LABEL))
-                    .text_color(quiet())
-                    .child(SharedString::from(item.about.clone())),
-            )
-            .child(
-                div()
-                    .w(px(38.0))
-                    .text_right()
-                    .text_size(px(CAPTION))
-                    .text_color(quiet())
-                    .child(if here { "Enter".into() } else { format!("Alt {nth}") }),
-            )
-            .on_mouse_move(cx.listener(move |view, _, _, cx| {
-                if view.chosen != at {
-                    view.chosen = at;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |view, _, window, cx| view.run(at, false, window, cx)))
+            .aria_label(SharedString::from(item.title.clone()))
+            .text_size(px(28.0))
+            .child(Self::picture(item, here));
+        Self::pointed(ui::raised(cell, here), at, cx)
     }
 }
 
 impl PanelView {
     /// The chosen copy, whole: the text as it was, or the picture.
     fn preview(&self) -> impl IntoElement + use<> {
-        let pane = div()
-            .w(px(PREVIEW - S3))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(S3))
-            .p(px(S3))
-            .rounded(px(PANEL_ROW_RADIUS))
-            .bg(well())
-            .overflow_hidden();
+        // Long words on a card, never on the clear glass.
+        let pane =
+            ui::card().w(px(PREVIEW - S3)).flex_none().gap(px(S3)).p(px(S3)).overflow_hidden();
         let Some(item) = self.items.get(self.chosen) else { return pane };
         let Do::Copy(copy) = &item.does else { return pane };
         let (body, about) = match copy {
@@ -305,7 +331,7 @@ impl PanelView {
                 let body = div().flex_1().min_h_0().flex().items_center().justify_center().child(
                     img(picture.clone())
                         .size_full()
-                        .rounded(px(nested(PANEL_ROW_RADIUS, S3)))
+                        .rounded(px(nested(CARD_RADIUS, S3)))
                         .object_fit(ObjectFit::Contain),
                 );
                 (body, about)
@@ -346,48 +372,60 @@ fn kilobytes(bytes: usize) -> String {
 
 impl Render for PanelView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.read(cx);
-        let accent = color(model.state.accent);
-        let (sign, ask, hint) = match self.panel {
-            Panel::Launcher => (
-                icons::FIND,
-                "apps, windows, sums",
-                "> run a command    : emoji    6*7 sums    Shift+Enter: new window of an open app",
-            ),
-            Panel::Clipboard => (
-                icons::COPY,
-                "copied before",
-                "Enter copies it again      Delete forgets it      Shift+Delete forgets all",
-            ),
-            Panel::Emoji => (icons::FIND, "emoji", "Enter copies it, then paste"),
+        let (sign, ask) = match self.panel {
+            Panel::Launcher => (icons::FIND, "Type to search apps, windows, sums"),
+            Panel::Clipboard => (icons::COPY, "Search what you copied"),
+            Panel::Emoji => (icons::FIND, "Search emoji"),
             // The rest are switches and sliders, in controls.rs.
-            _ => (icons::FIND, "", ""),
+            _ => (icons::FIND, ""),
         };
-        let (ask, hint): (SharedString, SharedString) = (ask.into(), hint.into());
-        let shown_text = self.typed.clone();
-        let typed = if self.typed.is_empty() {
-            div().text_color(quiet()).child(ask)
-        } else {
-            div().truncate().child(SharedString::from(shown_text))
-        };
-        let cursor = div().w(px(2.0)).h(px(22.0)).rounded(px(1.0)).bg(accent);
-        // Its icon over the rows' pictures, its words over their names.
-        let line = div().h(px(52.0)).flex().items_center().gap(px(S4)).px(px(S4));
-        let line = line.text_size(px(LARGE)).child(icon(sign, ICON_LARGE, accent));
-        let line = if self.typed.is_empty() {
-            line.child(cursor).child(typed)
-        } else {
-            line.child(
-                div().flex().min_w_0().items_center().gap(px(2.0)).child(typed).child(cursor),
-            )
-        };
+        let field = ui::typing_field("find", Some(sign), self.typed.clone(), ask);
         let shown: Vec<(usize, Item)> =
-            self.items.iter().cloned().enumerate().skip(self.top).take(ROWS).collect();
-        let rows: Vec<_> = shown.iter().map(|(at, item)| self.row(*at, item, cx)).collect();
-        let nothing = rows.is_empty().then(|| {
-            let words = if self.typed.is_empty() { "nothing here yet" } else { "nothing found" };
-            div().px(px(S4)).py(px(S3)).text_color(quiet()).child(words)
+            self.items.iter().cloned().enumerate().skip(self.top).take(self.page()).collect();
+        // What to do when there is nothing: never a bare "nothing found".
+        let typed = !self.typed.trim().is_empty();
+        let nothing = shown.is_empty().then(|| {
+            let words = match self.panel {
+                Panel::Launcher if typed => "Type a command after > to run it",
+                Panel::Launcher => ask,
+                Panel::Clipboard if typed => "Nothing you copied has these words",
+                Panel::Clipboard => "Nothing copied yet. What you copy shows up here",
+                _ => "No emoji by that name. Try another word, like smile or heart",
+            };
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(S3))
+                .text_size(px(BODY))
+                .text_color(quiet())
+                .child(icon(sign, 28.0, quiet()))
+                .child(words)
         });
+        let list = if self.panel == Panel::Emoji {
+            let name = self.items.get(self.chosen).map(|item| item.title.clone());
+            let mut grid = div().flex().flex_wrap().w(px(COLUMNS as f32 * CELL));
+            for (at, item) in &shown {
+                grid = grid.child(self.cell(*at, item, cx));
+            }
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(S2))
+                .child(grid)
+                .children(name.map(|name| {
+                    div().text_size(px(LABEL)).text_color(quiet()).child(SharedString::from(name))
+                }))
+        } else {
+            let rows: Vec<_> = shown.iter().map(|(at, item)| self.row(*at, item, cx)).collect();
+            div().flex_1().min_w_0().flex().flex_col().children(rows)
+        };
+        let list = if nothing.is_some() { div().flex_1().children(nothing) } else { list };
         div()
             .font_family(crate::theme::font())
             .track_focus(&self.focus)
@@ -395,29 +433,19 @@ impl Render for PanelView {
             .size_full()
             .flex()
             .flex_col()
+            .gap(px(S2))
             .p(px(PANEL_INSET))
-            .text_size(px(HEADLINE))
+            .text_size(px(BODY))
             .text_color(ink())
-            .child(line)
+            .child(field)
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
                     .gap(px(S3))
-                    .child(
-                        div().flex_1().min_w_0().flex().flex_col().children(rows).children(nothing),
-                    )
+                    .child(list)
                     .children((self.panel == Panel::Clipboard).then(|| self.preview())),
-            )
-            .child(
-                div()
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .px(px(S4))
-                    .text_size(px(CAPTION))
-                    .text_color(quiet())
-                    .child(hint),
             )
     }
 }
