@@ -1,0 +1,109 @@
+#!/bin/sh
+# Checks a change with the least work that still covers it.
+#
+#   dev/check                 what the files changed since origin/main need
+#   dev/check session <name>  one session test of the compositor
+#   dev/check full            everything, with clippy: once per landing
+#   dev/check selftest        checks the sleep rule itself
+#
+# DRY=1 prints the commands instead of running them. BASE names another
+# branch to compare with. Builds only on Linux.
+set -eu
+cd "$(dirname "$0")/.."
+base=${BASE:-origin/main}
+
+run() {
+    echo "+ $*"
+    [ -n "${DRY:-}" ] || "$@"
+}
+in_shell() {
+    echo "+ (shell) $*"
+    [ -n "${DRY:-}" ] || (cd shell && "$@")
+}
+
+# Law 3: an added sleep or repeating timer says what it costs, on its line
+# or the added line above. Reads a diff made with -U0; prints offenders.
+unexplained() {
+    awk '
+        /^\+\+\+ / { file = substr($0, 7); next }
+        /^@@/ { above = ""; next }
+        /^\+/ {
+            if ($0 ~ /thread::sleep|Timer::after|Timer::interval|tokio::time::(sleep|interval)/ \
+                && $0 !~ /cost:/ && above !~ /cost:/ && file !~ /tests?(\/|\.rs)/)
+                print file ": " substr($0, 2)
+            above = $0
+        }
+    '
+}
+
+case "${1:-}" in
+selftest)
+    out=$(printf '%s\n' '+++ b/shell/src/a.rs' '@@ -1 +1,5 @@' \
+        '+    // cost: no signal for this; every 2 s while the panel is open' \
+        '+    std::thread::sleep(TWO);' '+    let x = 1;' \
+        '+    std::thread::sleep(BAD);' '+++ b/shell/src/fileops/tests.rs' '@@ -1 +1 @@' \
+        '+    std::thread::sleep(IN_A_TEST);' | unexplained)
+    [ "$out" = "shell/src/a.rs:     std::thread::sleep(BAD);" ] || { echo "selftest failed: $out" >&2; exit 1; }
+    echo "ok"
+    exit 0
+    ;;
+session)
+    run cargo test --locked -p jelly --test session -- "${2:?which test}"
+    exit 0
+    ;;
+full)
+    run cargo fmt --all --check
+    in_shell cargo fmt --check
+    run cargo clippy --locked --workspace --all-targets -- -D warnings
+    run cargo test --locked --workspace
+    in_shell cargo test --locked
+    exit 0
+    ;;
+"") ;;
+*)
+    sed -n '2,10p' "$0"
+    exit 1
+    ;;
+esac
+
+changed=$(git diff --name-only "$base"...HEAD; git diff --name-only HEAD; git ls-files -o --exclude-standard)
+bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | unexplained)
+if [ -n "$bad" ]; then
+    echo "A sleep or timer without a '// cost:' comment (CLAUDE.md, law 3):" >&2
+    echo "$bad" >&2
+    exit 1
+fi
+
+has() { echo "$changed" | grep -qE "$1"; }
+
+for script in install.sh dev/check dist/needs dist/jelly-update; do
+    ! has "^$script\$" || run sh -n "$script"
+done
+if has '^crates/|^Cargo\.'; then run cargo fmt --all --check; fi
+if has '^shell/'; then in_shell cargo fmt --check; fi
+
+# The core has no graphics: its tests are quick and are the real check.
+# Both programs are built on it, so both must still compile.
+core=
+if has '^crates/jelly-core/|^Cargo\.'; then
+    core=1
+    run cargo test --locked -p jelly-core
+fi
+if has '^crates/jelly-glass/'; then run cargo test --locked -p jelly-glass; fi
+if [ -n "$core" ] || has '^crates/jelly(-glass)?/'; then
+    run cargo check --locked -p jelly --all-targets
+fi
+if has '^crates/jelly/'; then
+    echo "The compositor changed: also run the session test that covers it, dev/check session <name>."
+fi
+if has '^shell/'; then
+    # Only the tests of the modules that changed: shell/src/audio.rs is audio::
+    mods=$(echo "$changed" | sed -n 's|^shell/src/\([a-z_]*\).*|\1::|p' | sort -u | tr '\n' ' ')
+    # main.rs is the crate's root: its tests have no module name. Run all.
+    case " $mods" in *" main:: "*) mods= ;; esac
+    # shellcheck disable=SC2086
+    in_shell cargo test --locked -- $mods
+elif [ -n "$core" ]; then
+    in_shell cargo check --locked --all-targets
+fi
+echo "dev/check: passed"
