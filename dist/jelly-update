@@ -99,12 +99,18 @@ cmp -s dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal || p
 cmp -s dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf || portals_changed=1
 if [ -t 0 ]; then ask=sudo; else ask=pkexec; fi
 got=0
-$ask sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 || got=$?
+if [ "$ask" = pkexec ]; then
+    # Its own session and no input: with no password dialog to answer,
+    # pkexec cannot fall back to a terminal and freeze; it says so instead.
+    setsid -w pkexec sh -eu -c "$copy" sh "$repo" </dev/null >>"$log" 2>&1 || got=$?
+else
+    sudo sh -eu -c "$copy" sh "$repo" >>"$log" 2>&1 || got=$?
+fi
 case $got in
 0) ;;
 # What pkexec says: the dialog was dismissed, or the password refused.
 126) fail "no password was given" ;;
-127) fail "the password was not accepted" ;;
+127) fail "the password was not accepted, or no password dialog could open" ;;
 *) fail "it could not be installed" ;;
 esac
 git rev-parse HEAD >"$dir/installed"
