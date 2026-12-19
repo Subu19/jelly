@@ -721,7 +721,13 @@ impl Jelly {
             // It stays down while a panel is open: one master, never two.
             // A pill grown for a notice calls it up; it goes down after.
             let busy = pill.is_some_and(|pill| pill.h > BUSY);
+            let was_down = island.centre.shown();
             island.centre.set((bare && !busy).then_some(middle), island.home, jelly);
+            // One master: it goes down as the pill's glass, which goes with it
+            // at once rather than fading behind it.
+            if !was_down && island.pane.shown() && island.centre.leave_with(island.pane.blob()) {
+                island.pane.vanish();
+            }
             island.centre.liven(self.config.visualizer.amount());
             // Without motion it is where it goes at once, so the pill must
             // know now whether the master is home.

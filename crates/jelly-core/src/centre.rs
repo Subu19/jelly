@@ -163,6 +163,16 @@ impl Centre {
         self.place = place;
     }
 
+    /// It leaves home as the pill's own glass, motion and all: a fresh blob
+    /// narrower than a wide pill would show the pill's ends behind it as two
+    /// masters. True if it took it.
+    pub fn leave_with(&mut self, glass: Blob) -> bool {
+        let Some(place) = self.place.filter(|_| self.shown && !self.held) else { return false };
+        self.master = glass;
+        self.master.retarget(place, place.w / 2.0);
+        true
+    }
+
     /// Something happened: it wakes up. True if it was asleep, so it needs
     /// a frame to start moving again.
     pub fn poke(&mut self) -> bool {
@@ -482,6 +492,24 @@ mod tests {
         assert!((x - 1280.0).abs() < 3.0 && (y - 720.0).abs() < 3.0, "lands: {x} {y}");
         assert_eq!(centre.text(), 1.0);
         assert_eq!(centre.shapes().len(), 1 + DROPS);
+    }
+
+    /// A pill wider than the master leaves no pill behind: the master is its
+    /// glass, from where it was, not a new blob inside it.
+    #[test]
+    fn it_leaves_as_a_wide_pills_own_glass() {
+        let wide = Rect { x: 1100.0, y: 6.0, w: 360.0, h: 34.0 };
+        let mut centre = Centre::new();
+        centre.set(Some(MIDDLE), wide, 1.0);
+        assert!(centre.leave_with(Blob::new(wide, 17.0, 1.0)));
+        let first = centre.shapes()[0];
+        assert_eq!(first.center, wide.center());
+        assert!((first.half[0] - 180.0).abs() < 0.5, "as wide as the pill: {:?}", first.half);
+        run(&mut centre, 3.0);
+        let [x, y] = centre.shapes()[0].center;
+        assert!((x - 1280.0).abs() < 3.0 && (y - 720.0).abs() < 3.0, "lands: {x} {y}");
+        centre.hold();
+        assert!(!centre.leave_with(Blob::new(wide, 17.0, 1.0)), "not while a panel holds it");
     }
 
     #[test]
