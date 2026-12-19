@@ -155,7 +155,7 @@ pub fn streams(
         // An app named only by its program ("java") says less than its window;
         // "Firefox" for program "firefox" is a real name.
         let own = says("application.name")
-            .filter(|name| !generic(name) && program.is_none_or(|program| name != program));
+            .filter(|name| !generic(name) && program.is_none_or(|program| *name != program));
         let window = match own {
             Some(_) => None,
             None => {
