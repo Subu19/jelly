@@ -1,8 +1,9 @@
 //! Files: a window of its own, on Jelly's glass. Finder's calm and
-//! Explorer's reach: a sidebar of places, a toolbar with history, a path
-//! you can click or type and a search, the folder as a grid, a details list
-//! or columns, a preview beside it and Quick Look on Space; tabs and a
-//! split. Everything that touches the disk runs off the UI thread and every
+//! Explorer's reach: a sidebar of places, a toolbar with history, the
+//! folder's name (click it for the way up, Ctrl+L to type a path) and a
+//! search, the folder as a grid (in date groups when sorted by date), a
+//! details list or columns, a preview beside it and Quick Look on Space;
+//! tabs and a split. Everything that touches the disk runs off the UI thread and every
 //! view builds only what is on screen, so a folder of fifty thousand is as
 //! quick as one of five.
 
@@ -26,16 +27,15 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
-    Context, FocusHandle, Hsla, KeyDownEvent, Pixels, Point, ScrollStrategy,
-    UniformListScrollHandle, Window, prelude::*,
+    Context, FocusHandle, Hsla, KeyDownEvent, ListAlignment, ListOffset, ListState, Pixels, Point,
+    ScrollStrategy, UniformListScrollHandle, Window, prelude::*, px,
 };
 use jelly_core::desktop::Action;
 
 use self::{
-    icons::Theme,
     model::{
-        AHEAD, Folder, Grid, History, Line, Mode, Selection, Source, count_text, jump,
-        letter_moves, quote, resolve,
+        AHEAD, Folder, Grid, History, Line, Mode, Selection, Shelves, Sort, Source, count_text,
+        jump, letter_moves, quote, resolve,
     },
     places::{Dirs, ICON_SIZES, Place, Prefs, View, favourites},
     preview::DragView,
@@ -57,9 +57,16 @@ pub const APP_ID: &str = "jelly-files";
 pub const SIZE: (f32, f32) = (1100.0, 680.0);
 /// Rows Page Up and Page Down move.
 const PAGE: usize = 12;
-pub const SIDEBAR: f32 = 196.0;
+/// `ui::sidebar`'s width.
+pub const SIDEBAR: f32 = 236.0;
 pub const PREVIEW: f32 = 290.0;
-pub const ROW: f32 = 30.0;
+/// A row of the list.
+pub const ROW: f32 = 36.0;
+/// A date group's heading in the grid.
+pub const HEAD: f32 = 56.0;
+/// The window's edge to the sidebar, and the sidebar to the content.
+pub const INSET: f32 = 10.0;
+pub const GUTTER: f32 = 22.0;
 
 /// Which of a pane's folders an answer is for: the one shown, or in the
 /// columns view the one above it or the one chosen inside it.
@@ -76,6 +83,11 @@ pub struct Pane {
     history: History,
     sel: Selection,
     scroll: UniformListScrollHandle,
+    /// The grid, whose lines are of two heights (headings and rows), and
+    /// what its lines were last laid out as: how many, how many headings,
+    /// how tall a row.
+    shelf: ListState,
+    shelf_key: std::cell::Cell<(usize, usize, u32)>,
     free: Option<u64>,
     /// The filesystem the folder is on, for what a drop does.
     dev: u64,
@@ -92,6 +104,8 @@ impl Pane {
             history: History::default(),
             sel: Selection::default(),
             scroll: UniformListScrollHandle::new(),
+            shelf: ListState::new(0, ListAlignment::Top, px(300.0)),
+            shelf_key: Default::default(),
             free: None,
             dev: 0,
             above: Folder::new(PathBuf::new()),
@@ -189,6 +203,10 @@ enum MenuOn {
     /// A file chooser's filters, and one of its app's questions.
     Filters,
     Choice(usize),
+    /// The toolbar's "…": everything not worth a button of its own.
+    More,
+    /// The folders on the way here, from the title.
+    Way,
 }
 
 struct Menu {
@@ -254,7 +272,9 @@ pub struct FilesView {
     drives: Vec<Drive>,
     prefs: Prefs,
     places: Vec<Place>,
-    theme: Arc<Theme>,
+    /// What each folder on screen holds, counted in the background; `None`
+    /// while it is being counted.
+    counts: HashMap<PathBuf, Option<usize>>,
     apps: Arc<Vec<AppEntry>>,
     tabs: Vec<Tab>,
     tab: usize,
@@ -357,7 +377,7 @@ impl FilesView {
             accent: color(accent),
             prefs: Prefs::default(),
             places: Vec::new(),
-            theme: Arc::default(),
+            counts: HashMap::new(),
             apps: Arc::default(),
             mode: Mode::Browse,
             answer: None,
@@ -387,7 +407,7 @@ impl FilesView {
             watched: Vec::new(),
             stale: HashSet::new(),
             pointer: Point::default(),
-            last_width: SIZE.0 - SIDEBAR - 24.0,
+            last_width: SIZE.0 - SIDEBAR - 2.0 * (INSET + GUTTER),
             resized: false,
             archiver: false,
             after: None,
@@ -400,27 +420,26 @@ impl FilesView {
         view
     }
 
-    /// The places, the icon theme, the apps and what was remembered, all
+    /// The places, the apps and what was remembered, all
     /// read in the background; the window shows at once without them.
     fn load_everything(&mut self, cx: &mut Context<Self>) {
         let dirs = self.dirs.clone();
         let work = cx.background_executor().spawn(async move {
             let prefs = Prefs::load(&dirs.prefs());
             let places = favourites(&dirs.config, &dirs.home);
-            let theme = Theme::load(&share_dirs(&dirs));
             let apps = crate::apps::load();
             let paths = std::env::var_os("PATH").unwrap_or_default();
             let archiver = std::env::split_paths(&paths).any(|d| d.join("bsdtar").exists());
-            (prefs, places, theme, apps, archiver)
+            (prefs, places, apps, archiver)
         });
         cx.spawn(async move |view, cx| {
-            let (prefs, places, theme, apps, archiver) = work.await;
+            let (prefs, places, apps, archiver) = work.await;
             let _ = view.update(cx, |view, cx| {
                 let changed = prefs.hidden != view.prefs.hidden
                     || prefs.sort != view.prefs.sort
                     || prefs.rev != view.prefs.rev;
                 (view.prefs, view.archiver) = (prefs, archiver);
-                (view.places, view.theme, view.apps) = (places, Arc::new(theme), Arc::new(apps));
+                (view.places, view.apps) = (places, Arc::new(apps));
                 if changed {
                     view.rearrange_all(cx);
                 }
@@ -525,7 +544,6 @@ impl FilesView {
         cx.spawn(async move |view, cx| {
             let (done, dev) = work.await;
             let _ = view.update(cx, |view, cx| {
-                let cols = view.cols();
                 let Some(p) = view.pane_by_id(pane) else { return };
                 if p.folder(which).done(done) {
                     if which == Which::Main {
@@ -536,8 +554,12 @@ impl FilesView {
                                 f.order.iter().map(|&i| f.entries[i].name.as_str()).collect();
                             p.sel.keep_only(|name| shown.contains(name));
                         }
-                        let row = p.folder.chosen / cols;
-                        p.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                        let chosen = p.folder.chosen;
+                        if let Some(p) =
+                            view.tabs.iter().flat_map(|t| &t.panes).find(|p| p.id == pane)
+                        {
+                            view.reveal(p, chosen, false);
+                        }
                         view.choose_after(pane, cx);
                     } else if which == Which::Above {
                         p.above_scroll.scroll_to_item(p.above.chosen, ScrollStrategy::Center);
@@ -550,17 +572,103 @@ impl FilesView {
         cx.notify();
     }
 
-    /// The list row an item is on: in the grid, rows hold several.
-    fn scroll_row(&self, item: usize) -> usize {
-        item / self.cols()
+    /// The grid groups by date when sorted by date.
+    fn grouped(&self) -> bool {
+        self.prefs.view == View::Grid && self.prefs.sort == Sort::Date
     }
 
-    /// Items on a row: the grid's columns, else one.
-    fn cols(&self) -> usize {
-        match self.prefs.view {
-            View::Grid => self.grid(self.last_width).cols,
-            _ => 1,
+    /// How a pane's items lie: the grid's rows and headings, else a list
+    /// of one column.
+    fn shelves(&self, p: &Pane) -> Shelves {
+        let f = &p.folder;
+        let count = f.order.len();
+        if self.prefs.view != View::Grid {
+            return Shelves::new(count, 1, None);
         }
+        let day = |i: usize| f.entries[f.order[i]].day;
+        let group: Option<&dyn Fn(usize) -> u16> = self.grouped().then_some(&day);
+        Shelves::new(count, self.grid(self.last_width).cols, group)
+    }
+
+    /// Scrolls a pane so an item is in sight: to the middle, or as little
+    /// as it takes.
+    fn reveal(&self, p: &Pane, item: usize, middle: bool) {
+        let how = if middle { ScrollStrategy::Center } else { ScrollStrategy::Nearest };
+        if self.prefs.view != View::Grid {
+            return p.scroll.scroll_to_item(item, how);
+        }
+        let shelves = self.shelves(p);
+        let row = self.grid(self.last_width).cell_h;
+        self.sync_shelf(p, &shelves);
+        let line = shelves.line_of(item);
+        // A row just under its heading brings the heading along.
+        let first = match line {
+            1.. if matches!(shelves.lines[line - 1], model::Shelf::Head { .. }) => line - 1,
+            _ => line,
+        };
+        let (top, bottom) = (shelves.top(first, HEAD, row), shelves.top(line + 1, HEAD, row));
+        let seen = f32::from(p.shelf.viewport_bounds().size.height);
+        let now = self.shelf_scrolled(p, &shelves);
+        // Not laid out yet, the grid's height is unknown: the item goes on top.
+        let to = if middle && seen > 0.0 {
+            (top + bottom - seen) / 2.0
+        } else if middle || top < now {
+            top
+        } else if bottom > now + seen && seen > 0.0 {
+            bottom - seen
+        } else {
+            return;
+        };
+        p.shelf.scroll_to(shelves.offset_at(to.max(0.0), HEAD, row));
+    }
+
+    /// How far the grid is scrolled down.
+    fn shelf_scrolled(&self, p: &Pane, shelves: &Shelves) -> f32 {
+        let top = p.shelf.logical_scroll_top();
+        let row = self.grid(self.last_width).cell_h;
+        shelves.top(top.item_ix, HEAD, row) + f32::from(top.offset_in_item)
+    }
+
+    /// Tells the grid's list how many lines there are now, keeping its
+    /// place, when they changed.
+    fn sync_shelf(&self, p: &Pane, shelves: &Shelves) {
+        let heads = shelves.lines.iter().filter(|l| matches!(l, model::Shelf::Head { .. })).count();
+        let key = (shelves.lines.len(), heads, self.grid(self.last_width).cell_h as u32);
+        if p.shelf_key.get() == key {
+            return;
+        }
+        p.shelf_key.set(key);
+        let top = p.shelf.logical_scroll_top();
+        p.shelf.reset(key.0);
+        let item_ix = top.item_ix.min(key.0.saturating_sub(1));
+        p.shelf.scroll_to(ListOffset { item_ix, ..top });
+    }
+
+    /// What a folder holds, counted once in the background.
+    fn want_count(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<usize> {
+        if let Some(count) = self.counts.get(&path) {
+            return *count;
+        }
+        if self.counts.len() > 2000 {
+            self.counts.clear();
+        }
+        self.counts.insert(path.clone(), None);
+        let dir = path.clone();
+        let work = cx.background_executor().spawn(async move {
+            let shown = |e: &std::fs::DirEntry| !e.file_name().to_string_lossy().starts_with('.');
+            std::fs::read_dir(&dir).map(|d| d.flatten().filter(shown).count()).ok()
+        });
+        cx.spawn(async move |view, cx| {
+            let count = work.await;
+            let _ = view.update(cx, |view, cx| {
+                if count.is_some() {
+                    view.counts.insert(path, count);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        None
     }
 
     fn rearrange_all(&mut self, cx: &mut Context<Self>) {
@@ -629,7 +737,10 @@ impl FilesView {
         pane.free = None;
         let job = pane.folder.go_to(dir, source, keep);
         pane.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        pane.shelf.scroll_to(ListOffset::default());
         let id = pane.id;
+        // What folders hold is counted afresh wherever it goes.
+        self.counts.clear();
         self.ask(id, Which::Main, job, cx);
         self.went(window, cx);
     }
@@ -701,6 +812,8 @@ impl FilesView {
 
     /// Reads every pane showing `dir` again.
     fn reread(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        // A change may have been inside a folder shown: count them again.
+        self.counts.clear();
         let mut jobs = Vec::new();
         for pane in self.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
             let id = pane.id;
@@ -809,7 +922,6 @@ impl FilesView {
             return;
         }
         let row = row.min(count - 1);
-        let scroll_row = self.scroll_row(row);
         let pane = self.pane_mut();
         pane.folder.chosen = row;
         let folder = &pane.folder;
@@ -818,7 +930,7 @@ impl FilesView {
         } else if !ctrl {
             pane.sel.only(row, &folder.at(row).name);
         }
-        pane.scroll.scroll_to_item(scroll_row, ScrollStrategy::Nearest);
+        self.reveal(self.pane(), row, false);
         cx.notify();
     }
 
@@ -1341,8 +1453,7 @@ impl FilesView {
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.prefs.view = view;
         self.save_prefs(cx);
-        let row = self.scroll_row(self.pane().folder.chosen);
-        self.pane().scroll.scroll_to_item(row, ScrollStrategy::Center);
+        self.reveal(self.pane(), self.pane().folder.chosen, true);
         cx.notify();
     }
 
@@ -1456,15 +1567,10 @@ impl FilesView {
         let at = self.pane().folder.chosen;
         let ahead_going = !self.ahead.0.is_empty() && self.ahead.1.elapsed() < AHEAD;
         let grid = self.prefs.view == View::Grid;
-        let cols = if grid { self.grid(self.last_width).cols } else { 1 };
+        let shelves = self.shelves(self.pane());
+        let cols = shelves.cols;
         let shift = held.shift;
-        let step = |dx: isize, dy: isize| -> usize {
-            if grid {
-                Grid { cols, cell_w: 1.0, cell_h: 1.0 }.step(at, count, dx, dy)
-            } else {
-                (at as isize + dy).clamp(0, count.saturating_sub(1) as isize) as usize
-            }
-        };
+        let step = |dx: isize, dy: isize| shelves.step(at, dx, dy);
         let moves =
             |letter: &str| typed == Some(letter) && letter_moves(letter, shift, ahead_going);
         match key {
@@ -1826,11 +1932,12 @@ impl FilesView {
     // Widths.
 
     fn content_width(&self, window: &Window) -> f32 {
-        let mut width = f32::from(window.viewport_size().width) - SIDEBAR - 24.0;
-        if self.prefs.preview {
-            width -= PREVIEW;
+        let mut width = f32::from(window.viewport_size().width) - SIDEBAR - 2.0 * (INSET + GUTTER);
+        if self.prefs.preview && self.prefs.view != View::Columns {
+            width -= PREVIEW + crate::theme::S3;
         }
-        width / self.tabs[self.tab].panes.len() as f32
+        let panes = self.tabs[self.tab].panes.len() as f32;
+        (width - crate::theme::S3 * (panes - 1.0)) / panes
     }
 
     fn grid(&self, width: f32) -> Grid {
@@ -1854,15 +1961,6 @@ pub fn drop_copies(ctrl: bool, shift: bool, from: Option<u64>, into: u64) -> boo
     } else {
         from.is_none_or(|from| from != into)
     }
-}
-
-/// Where icon themes live.
-fn share_dirs(dirs: &Dirs) -> Vec<PathBuf> {
-    let shared = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty());
-    let shared = shared.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    let mut all = vec![dirs.data.clone()];
-    all.extend(std::env::split_paths(&shared));
-    all
 }
 
 impl Render for FilesView {

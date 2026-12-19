@@ -1,22 +1,27 @@
-//! The folder itself: as an icon grid, a details list or columns. Each is
-//! a `uniform_list`, so only the rows on screen are ever built.
+//! The folder itself: as an icon grid (in date groups when sorted by
+//! date), a details list or columns. Each builds only the lines on screen:
+//! the grid is a `list` of rows and headings, the others `uniform_list`s.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, DragMoveEvent, ExternalDragPayload, ExternalPaths,
-    FileDragPaths, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, SharedString, Stateful,
-    UniformListScrollHandle, div, prelude::*, px, uniform_list,
+    FileDragPaths, FontWeight, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, SharedString,
+    Stateful, UniformListScrollHandle, div, img, list, prelude::*, px, uniform_list,
 };
 
 use super::{
-    DragView, Dragged, Field, FilesView, MenuOn, ROW, Resize, View,
-    chrome::{line_view, picture},
-    icons::fallback,
-    model::{Entry, Folder, Kind},
+    DragView, Dragged, Field, FilesView, HEAD, MenuOn, ROW, Resize, View,
+    chrome::line_view,
+    icons::{file_art, folder_art, folder_colour, glyph as g},
+    model::{Entry, Folder, Kind, Shelf, Shelves, count_text, day_word},
 };
-use crate::theme::{
-    CAPTION, LABEL, PANE_RADIUS, ROW_RADIUS, S1, S2, chosen, focus_ring, ink, lit, nested, quiet,
+use crate::{
+    theme::{
+        self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, LARGE, ROW_HIGHLIGHT_RADIUS, S1, S2, S3,
+        Tone, accent_text, chosen, ink, lit, quiet,
+    },
+    ui,
 };
 
 /// Which of a pane's lists a row is drawn for.
@@ -41,12 +46,11 @@ impl FilesView {
         let body: AnyElement = match note {
             Some(note) => note,
             None => match self.prefs.view {
-                View::Grid => self.grid_view(at, cx),
-                View::List => self.list_view(at, cx),
+                View::Grid => self.grid_view(at, active, cx),
+                View::List => self.list_view(at, active, cx),
                 View::Columns => self.columns_view(at, cx),
             },
         };
-        let band = active.then(|| self.band_view()).flatten();
         let ext = into.clone();
         div()
             .id(("pane", id as usize))
@@ -56,11 +60,10 @@ impl FilesView {
             .h_full()
             .flex()
             .flex_col()
-            .rounded(px(PANE_RADIUS))
+            .rounded(px(CARD_RADIUS))
             .when(split && active, |b| b.border_1().border_color(accent.opacity(0.45)))
             .when(split && !active, |b| b.border_1().border_color(gpui::transparent_black()))
             .child(body)
-            .children(band)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -109,27 +112,44 @@ impl FilesView {
             .into_any_element()
     }
 
-    /// Never a blank pane: reading, a problem, empty, or nothing found.
+    /// Never a blank pane: reading, a problem, empty, or nothing found,
+    /// each saying what to do.
     fn empty_note(&self, folder: &Folder) -> Option<AnyElement> {
         if !folder.order.is_empty() {
             return None;
         }
-        let (title, words) = if let Some(trouble) = &folder.trouble {
-            ("Can't open this folder", trouble.clone())
+        let (glyph, title, words) = if let Some(trouble) = &folder.trouble {
+            (g::FOLDER, "Can't open this folder".to_string(), trouble.clone())
         } else if folder.reading {
-            ("", String::new())
+            return Some(div().flex_1().into_any_element());
         } else if folder.searching {
-            ("Searching…", "Results show as they are found.".into())
+            (g::FIND, "Searching…".into(), "What is found shows here as it is found.".into())
         } else if let Some(query) = &folder.search {
-            ("Nothing found", format!("No name below here holds “{query}”."))
+            (
+                g::FIND,
+                format!("No results for “{query}”"),
+                "Check the spelling, or search from a folder further up.".into(),
+            )
         } else if !folder.filter.is_empty() {
-            ("Nothing matches", format!("No name here holds “{}”. Esc shows all.", folder.filter))
+            (
+                g::FIND,
+                format!("Nothing here is called “{}”", folder.filter),
+                "Press Enter to look in the folders inside too, or Esc to see everything.".into(),
+            )
         } else if folder.trash() {
-            ("The trash is empty", "What you delete waits here until it is emptied.".into())
+            (
+                g::TRASH,
+                "The trash is empty".into(),
+                "What you delete waits here until you empty it.".into(),
+            )
         } else if folder.listed() {
-            ("Nothing recent", "Files you open show up here.".into())
+            (g::RECENT, "Nothing recent yet".into(), "Files you open show up here.".into())
         } else {
-            ("Empty folder", "Drop files here, or make a new folder with Ctrl+Shift+N.".into())
+            (
+                g::FOLDER,
+                "This folder is empty".into(),
+                "Drop files here, or make a new folder with Ctrl+Shift+N.".into(),
+            )
         };
         Some(
             div()
@@ -138,47 +158,64 @@ impl FilesView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(6.0))
-                .child(div().text_size(px(16.0)).text_color(ink()).child(title))
-                .child(div().text_size(px(13.0)).text_color(quiet()).child(words))
+                .gap(px(S2))
+                .pb(px(40.0))
+                .child(ui::icon_tile(glyph, theme::color(theme::SLATE), 44.0).mb(px(S2)))
+                .child(
+                    div()
+                        .text_size(px(HERO))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink())
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .max_w(px(440.0))
+                        .text_center()
+                        .text_size(px(LABEL))
+                        .text_color(quiet())
+                        .child(words),
+                )
                 .into_any_element(),
         )
     }
 
-    /// The picture for an entry at a size, asking for a thumbnail when it
-    /// is a picture.
-    fn entry_picture(
+    /// The picture for an entry at a size: Jelly's folder in its colour,
+    /// the picture itself for a picture, else a sheet in its kind's colour.
+    pub(super) fn entry_art(
         &mut self,
-        dir: &std::path::Path,
+        dir: &Path,
         entry: &Entry,
         size: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if entry.dir {
+            return folder_art(size, folder_colour(entry.shown())).into_any_element();
+        }
         let path = dir.join(&entry.name);
         let source = match entry.kind {
-            Kind::Image if entry.name.to_lowercase().ends_with(".svg") && size >= 32.0 => {
-                Some(path)
-            }
-            Kind::Image if size >= 32.0 => {
-                self.want_thumb(path, cx).or_else(|| self.theme_icon(dir, entry, size))
-            }
-            _ => self.theme_icon(dir, entry, size),
+            Kind::Image if size < 32.0 => None,
+            Kind::Image if entry.name.to_lowercase().ends_with(".svg") => Some(path),
+            Kind::Image => self.want_thumb(path, cx),
+            _ => None,
         };
-        picture(source, fallback(entry.kind), size)
-    }
-
-    fn theme_icon(&self, dir: &std::path::Path, entry: &Entry, size: f32) -> Option<PathBuf> {
-        let special = entry.dir.then(|| self.special(&dir.join(&entry.name))).flatten();
-        self.theme.find(&entry.name, entry.dir, entry.kind, special, size > 24.0)
-    }
-
-    /// The theme's own folder pictures for the person's folders.
-    fn special(&self, path: &std::path::Path) -> Option<&'static str> {
-        if path == self.dirs.home {
-            return Some("user-home");
+        match source {
+            Some(source) => div()
+                .flex_none()
+                .size(px(size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(source)
+                        .w(px(size))
+                        .h(px(size * 0.82))
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .rounded(px((size * 0.07).max(3.0))),
+                )
+                .into_any_element(),
+            None => file_art(size, entry.shown(), entry.kind).into_any_element(),
         }
-        let place = self.places.iter().find(|p| p.path == path)?;
-        Some(place.theme)
     }
 
     /// What every item answers: press to select, double click to open,
@@ -189,7 +226,7 @@ impl FilesView {
         pane: usize,
         row: usize,
         entry: &Entry,
-        dir: &std::path::Path,
+        dir: &Path,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let accent = self.accent;
@@ -280,22 +317,30 @@ impl FilesView {
         })
     }
 
-    /// The name, or the field renaming it.
+    /// The name, or the field renaming it. Under an icon it takes two
+    /// lines and then gives way at the end, never in the middle.
     fn name_view(&self, entry: &Entry, center: bool) -> AnyElement {
         if let Some(Field::Rename(name, line)) = &self.field
             && *name == entry.name
         {
             return line_view(line, self.accent)
                 .px(px(S1))
-                .rounded(px(nested(ROW_RADIUS, 2.0)))
-                .bg(crate::theme::card_fill())
+                .rounded(px(6.0))
+                .bg(theme::card_fill())
                 .border_1()
                 .border_color(self.accent)
                 .into_any_element();
         }
         let name = SharedString::from(entry.shown().to_string());
         if center {
-            div().w_full().text_center().line_clamp(2).child(name).into_any_element()
+            div()
+                .w_full()
+                .text_center()
+                .line_height(px(17.0))
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(name)
+                .into_any_element()
         } else {
             div().flex_1().min_w_0().truncate().child(name).into_any_element()
         }
@@ -303,111 +348,180 @@ impl FilesView {
 
     // The grid.
 
-    fn grid_view(&mut self, pane: usize, cx: &mut Context<Self>) -> AnyElement {
-        let width = self.last_width;
-        let grid = self.grid(width);
-        let (id, count, scroll) = {
-            let p = &self.tabs[self.tab].panes[pane];
-            (p.id, p.folder.order.len(), p.scroll.clone())
-        };
+    fn grid_view(&mut self, pane: usize, active: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = &self.tabs[self.tab].panes[pane];
+        let shelves = self.shelves(p);
+        self.sync_shelf(p, &shelves);
+        let state = p.shelf.clone();
+        let band = active.then(|| self.band_view(self.shelf_scrolled(p, &shelves))).flatten();
         let tab = self.tab;
-        uniform_list(
-            ("grid", id as usize),
-            grid.rows(count),
-            cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
-                range.map(|row| view.grid_row(tab, pane, row, cx)).collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&scroll)
-        .flex_1()
-        .into_any_element()
+        let lines = cx.processor(move |view, line: usize, _, cx| {
+            view.grid_line(tab, pane, &shelves, line, cx)
+        });
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(list(state, lines).size_full())
+            .children(band)
+            .into_any_element()
     }
 
-    fn grid_row(
+    fn grid_line(
         &mut self,
         tab: usize,
         pane: usize,
-        row: usize,
+        shelves: &Shelves,
+        line: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let grid = self.grid(self.last_width);
-        let icon = self.prefs.icon;
-        let mut line = div().flex().h(px(grid.cell_h));
-        let Some(p) = self.tabs.get(tab).and_then(|t| t.panes.get(pane)) else {
-            return line.into_any_element();
+        let (start, end) = match shelves.lines.get(line) {
+            Some(&Shelf::Row { start, end }) => (start, end),
+            Some(&Shelf::Head { first, count }) => return self.heading(tab, pane, first, count),
+            None => return div().into_any_element(),
         };
-        let folder_dir = p.folder.dir.clone();
-        let count = p.folder.order.len();
-        for item in row * grid.cols..((row + 1) * grid.cols).min(count) {
-            let p = &self.tabs[tab].panes[pane];
+        let icon = self.prefs.icon;
+        let mut row = div().flex().h(px(grid.cell_h));
+        for item in start..end {
+            let Some(p) = self.tabs.get(tab).and_then(|t| t.panes.get(pane)) else { break };
+            let dir = p.folder.dir.clone();
             let entry = p.folder.at(item).clone();
             let selected = p.sel.has(&entry.name);
             let cursor = item == p.folder.chosen && self.tabs[tab].active == pane;
-            let accent = self.accent;
-            let picture = self.entry_picture(&folder_dir, &entry, icon, cx);
-            // The keys' ring is always there, clear when not, so nothing
-            // inside moves when it comes.
-            let tile = focus_ring(div(), cursor && !selected, accent)
+            let picture = self.entry_art(&dir, &entry, icon, cx);
+            let (caption, accented) = self.caption(&dir, &entry, cx);
+            let tile = div()
                 .id(("item", item))
-                .w(px(grid.cell_w - 8.0))
-                .h(px(grid.cell_h - 6.0))
+                .relative()
+                .w(px(grid.cell_w - 12.0))
+                .h(px(grid.cell_h - 10.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(S1))
-                .pt(px(6.0))
-                .px(px(2.0))
-                .rounded(px(ROW_RADIUS))
-                .text_size(px(CAPTION))
+                .pt(px(S2))
+                .px(px(6.0))
+                .rounded(px(CARD_RADIUS))
+                .text_size(px(LABEL))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
-                .when(selected, |b| b.bg(chosen(accent)))
-                .when(!selected, |b| b.hover(|b| b.bg(lit())))
                 .child(picture)
-                .child(self.name_view(&entry, true));
-            let tile = self.item_events(tile, pane, item, &entry, &folder_dir, cx);
-            line = line.child(
+                .child(div().mt(px(6.0)).w_full().child(self.name_view(&entry, true)))
+                .child(
+                    div()
+                        .w_full()
+                        .text_center()
+                        .truncate()
+                        .text_size(px(CAPTION))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(if accented { accent_text(self.accent) } else { quiet() })
+                        .child(caption),
+                )
+                .when(cursor && !selected, |b| b.child(ui::ring(CARD_RADIUS)));
+            let tile = ui::raised(tile, selected);
+            let tile = self.item_events(tile, pane, item, &entry, &dir, cx);
+            row = row.child(
                 div()
                     .w(px(grid.cell_w))
                     .h(px(grid.cell_h))
                     .flex()
+                    .items_center()
                     .justify_center()
-                    .pt(px(3.0))
                     .child(tile),
             );
         }
-        line.into_any_element()
+        row.into_any_element()
+    }
+
+    /// A date group's heading: its name large, how many it holds beside it.
+    fn heading(&self, tab: usize, pane: usize, first: usize, count: usize) -> AnyElement {
+        let Some(p) = self.tabs.get(tab).and_then(|t| t.panes.get(pane)) else {
+            return div().into_any_element();
+        };
+        let year = chrono::Datelike::year(&chrono::Local::now());
+        let words = day_word(p.folder.at(first).day, year);
+        div()
+            .h(px(HEAD))
+            .flex()
+            .items_end()
+            .gap(px(10.0))
+            .px(px(S2))
+            .pb(px(S3))
+            .child(
+                div()
+                    .text_size(px(LARGE))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ink())
+                    .child(words),
+            )
+            .child(
+                div().pb(px(2.0)).text_size(px(LABEL)).text_color(quiet()).child(count_text(count)),
+            )
+            .into_any_element()
+    }
+
+    /// The quiet line under an item: what a folder holds (in the accent),
+    /// a file's size.
+    fn caption(
+        &mut self,
+        dir: &Path,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> (SharedString, bool) {
+        if !entry.dir {
+            return (entry.size_text.clone(), false);
+        }
+        match self.want_count(dir.join(&entry.name), cx) {
+            Some(count) => (count_text(count).into(), true),
+            None => (SharedString::default(), true),
+        }
     }
 
     // The details list.
 
-    fn list_view(&mut self, pane: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn list_view(&mut self, pane: usize, active: bool, cx: &mut Context<Self>) -> AnyElement {
         let (id, count, scroll, searching) = {
             let p = &self.tabs[self.tab].panes[pane];
             let many = p.folder.search.is_some() || p.folder.listed();
             (p.id, p.folder.order.len(), p.scroll.clone(), many)
         };
+        let scrolled = -f32::from(scroll.0.borrow().base_handle.offset().y);
+        let band = active.then(|| self.band_view(scrolled)).flatten();
         let tab = self.tab;
-        div()
+        ui::card()
             .flex_1()
             .min_h_0()
-            .flex()
-            .flex_col()
+            .p(px(S1))
             .child(self.list_head(searching, cx))
             .child(
-                uniform_list(
-                    ("list", id as usize),
-                    count,
-                    cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|row| view.list_row(tab, pane, row, cx)).collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&scroll)
-                .flex_1(),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        uniform_list(
+                            ("list", id as usize),
+                            count,
+                            cx.processor(move |view, range: std::ops::Range<usize>, _, cx| {
+                                range
+                                    .map(|row| view.list_row(tab, pane, row, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&scroll)
+                        .flex_1()
+                        // Room for the keys' ring round a row.
+                        .px(px(3.0))
+                        .pt(px(3.0)),
+                    )
+                    .children(band),
             )
             .into_any_element()
     }
 
-    /// Name, size, modified and kind: click one to sort by it, again to
+    /// Name, kind, size and modified: click one to sort by it, again to
     /// turn the order round; drag a column's left edge to size it.
     fn list_head(&mut self, within: bool, cx: &mut Context<Self>) -> AnyElement {
         use super::model::Sort;
@@ -416,20 +530,25 @@ impl FilesView {
             .id("list-head")
             // A press here sorts or sizes; it never starts a rubber band.
             .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.pressed_item = true))
-            .h(px(28.0))
+            .h(px(32.0))
             .flex_none()
             .flex()
             .items_center()
-            .px(px(12.0))
+            .px(px(S3))
+            .mb(px(2.0))
+            .border_b_1()
+            .border_color(theme::rule())
             .text_size(px(CAPTION))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(quiet());
+        // Each column with the width it keeps in the settings.
         let names = [
-            (Sort::Name, if within { "Name · where" } else { "Name" }),
-            (Sort::Size, "Size"),
-            (Sort::Date, "Modified"),
-            (Sort::Kind, "Kind"),
+            (0, Sort::Name, if within { "Name · where" } else { "Name" }),
+            (3, Sort::Kind, "Kind"),
+            (1, Sort::Size, "Size"),
+            (2, Sort::Date, "Modified"),
         ];
-        for (col, (by, words)) in names.into_iter().enumerate() {
+        for (col, by, words) in names {
             let arrow = match (sort == by, rev) {
                 (false, _) => "",
                 (true, false) => " ↓",
@@ -443,7 +562,7 @@ impl FilesView {
                 .cursor_pointer()
                 .hover(|b| b.text_color(ink()))
                 .when(sort == by, |b| b.text_color(ink()))
-                .when(col == 0, |b| b.flex_1().min_w_0().pl(px(26.0)))
+                .when(col == 0, |b| b.flex_1().min_w_0().pl(px(30.0)))
                 .when(col > 0, |b| b.w(px(widths[col])).flex_none().pl(px(10.0)))
                 .when(col == 1, |b| b.justify_end().pr(px(10.0)))
                 .relative()
@@ -497,7 +616,11 @@ impl FilesView {
         let widths = self.prefs.widths;
         let accent = self.accent;
         let many = p.folder.search.is_some() || p.folder.listed();
-        let picture = self.entry_picture(&dir, &entry, 18.0, cx);
+        let picture = self.entry_art(&dir, &entry, 22.0, cx);
+        let size = match entry.dir {
+            true => self.caption(&dir, &entry, cx).0,
+            false => entry.size_text.clone(),
+        };
         let small = |w: f32| {
             div()
                 .w(px(w))
@@ -512,7 +635,7 @@ impl FilesView {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(S2))
             .child(picture)
             .child(self.name_view(&entry, false))
             .children(entry.within().filter(|_| many).map(|w| {
@@ -524,24 +647,24 @@ impl FilesView {
                     .text_color(quiet())
                     .child(SharedString::from(w.to_string()))
             }));
-        // Under the head's words: 12 px, of which the ring takes 2.
-        let el = focus_ring(div(), cursor && !selected, accent)
+        let el = div()
             .id(("row", row))
+            .relative()
+            .w_full()
             .h(px(ROW))
             .flex()
             .items_center()
-            .px(px(10.0))
-            .rounded(px(ROW_RADIUS))
+            .px(px(S2))
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
+            .text_size(px(BODY))
             .text_color(ink())
             .when(selected, |b| b.bg(chosen(accent)))
-            .when(!selected && row % 2 == 1, |b| b.bg(gpui::white().opacity(0.02)))
             .when(!selected, |b| b.hover(|b| b.bg(lit())))
+            .when(cursor && !selected, |b| b.child(ui::ring(ROW_HIGHLIGHT_RADIUS - 3.0)))
             .child(name)
-            .child(
-                small(widths[1]).flex().justify_end().pr(px(10.0)).child(entry.size_text.clone()),
-            )
-            .child(small(widths[2]).child(entry.date_text.clone()))
-            .child(small(widths[3]).child(entry.kind_text.clone()));
+            .child(small(widths[3]).child(entry.kind_text.clone()))
+            .child(small(widths[1]).flex().justify_end().pr(px(10.0)).child(size))
+            .child(small(widths[2]).child(entry.date_text.clone()));
         self.item_events(el, pane, row, &entry, &dir, cx).into_any_element()
     }
 
@@ -553,15 +676,10 @@ impl FilesView {
         let (id, scroll, above_scroll) = (p.id, p.scroll.clone(), p.above_scroll.clone());
         let chosen_dir = p.folder.entry().is_some_and(|e| e.dir);
         let above = !p.above.dir.as_os_str().is_empty() && p.folder.dir.parent().is_some();
-        let column = |el: AnyElement| {
-            div().flex_1().min_w_0().h_full().flex().flex_col().rounded(px(PANE_RADIUS)).child(el)
-        };
-        let mut row = div().flex_1().min_h_0().flex().gap(px(S1));
+        let column = |el: AnyElement| ui::card().flex_1().min_w_0().h_full().child(el);
+        let mut row = div().flex_1().min_h_0().flex().gap(px(S2));
         if above {
-            row = row.child(
-                column(self.column(pane, Part::Above, id, above_scroll, cx))
-                    .bg(gpui::black().opacity(0.12)),
-            );
+            row = row.child(column(self.column(pane, Part::Above, id, above_scroll, cx)));
         }
         row = row.child(column(self.column(pane, Part::Main, id, scroll, cx)));
         let last = if chosen_dir {
@@ -570,7 +688,7 @@ impl FilesView {
         } else {
             self.preview_pane(0.0, cx)
         };
-        row.child(column(last).bg(gpui::black().opacity(0.12))).into_any_element()
+        row.child(column(last)).into_any_element()
     }
 
     fn column(
@@ -591,9 +709,9 @@ impl FilesView {
             let words = if folder.reading {
                 ""
             } else if folder.trouble.is_some() {
-                "Can't open"
+                "Can't open this folder"
             } else {
-                "Empty"
+                "Nothing in here"
             };
             return div()
                 .p(px(14.0))
@@ -617,7 +735,7 @@ impl FilesView {
         )
         .track_scroll(&scroll)
         .flex_1()
-        .p(px(4.0))
+        .p(px(S1))
         .into_any_element()
     }
 
@@ -639,18 +757,19 @@ impl FilesView {
         let (dir, entry) = (folder.dir.clone(), folder.at(row).clone());
         let here = part == Part::Above && row == folder.chosen;
         let accent = self.accent;
-        let picture = self.entry_picture(&dir, &entry, 16.0, cx);
+        let picture = self.entry_art(&dir, &entry, 18.0, cx);
         let path = dir.join(&entry.name);
         let (is_dir, parent) = (entry.dir, dir.clone());
         let name = entry.name.clone();
         div()
             .id((if part == Part::Above { "above" } else { "inside" }, row))
-            .h(px(ROW - 2.0))
+            .w_full()
+            .h(px(ROW - 4.0))
             .flex()
             .items_center()
             .gap(px(S2))
-            .px(px(10.0))
-            .rounded(px(ROW_RADIUS))
+            .px(px(S2))
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .text_size(px(LABEL))
             .text_color(if here { ink() } else { quiet() })
             .when(here, |b| b.bg(chosen(accent)))
@@ -664,9 +783,7 @@ impl FilesView {
                     .truncate()
                     .child(SharedString::from(entry.shown().to_string())),
             )
-            .when(is_dir, |b| {
-                b.child(crate::theme::icon(super::icons::glyph::FORWARD, 12.0, quiet()))
-            })
+            .when(is_dir, |b| b.child(theme::icon(g::FORWARD, 12.0, quiet())))
             .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.pressed_item = true))
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.focus_pane(pane);
@@ -699,23 +816,24 @@ impl FilesView {
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
         let accent = self.accent;
-        let picture = self.entry_picture(&dir, &entry, 16.0, cx);
-        let el = focus_ring(div(), cursor && !selected, accent)
+        let picture = self.entry_art(&dir, &entry, 18.0, cx);
+        let el = div()
             .id(("row", row))
-            .h(px(ROW - 2.0))
+            .relative()
+            .w_full()
+            .h(px(ROW - 4.0))
             .flex()
             .items_center()
             .gap(px(S2))
             .px(px(S2))
-            .rounded(px(ROW_RADIUS))
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .text_size(px(LABEL))
             .when(selected, |b| b.bg(chosen(accent)))
             .when(!selected, |b| b.hover(|b| b.bg(lit())))
+            .when(cursor && !selected, |b| b.child(ui::ring(ROW_HIGHLIGHT_RADIUS - 3.0)))
             .child(picture)
             .child(self.name_view(&entry, false))
-            .when(entry.dir, |b| {
-                b.child(crate::theme::icon(super::icons::glyph::FORWARD, 12.0, quiet()))
-            });
+            .when(entry.dir, |b| b.child(theme::icon(g::FORWARD, 12.0, quiet())));
         self.item_events(el, pane, row, &entry, &dir, cx).into_any_element()
     }
 

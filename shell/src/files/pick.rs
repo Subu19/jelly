@@ -16,7 +16,7 @@ use super::{
     chrome::{Act, Item},
     model::{Line, Mode},
 };
-use crate::theme::{LABEL, S1, S2, S3, ink, lit, pressed, quiet, well};
+use crate::theme::{LABEL, S2, S3, lit, pressed, quiet, well};
 
 /// Its own app id, so the compositor floats it at its size.
 pub const APP_ID: &str = "jelly-files-picker";
@@ -531,23 +531,22 @@ impl FilesView {
     pub(super) fn pick_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.asked()?;
         let accent = self.accent;
+        // A choice that opens a menu: a glass capsule, as `ui::button` is.
         let pill = |id: SharedString| {
-            div()
-                .id(id)
-                .h(px(32.0))
+            crate::ui::glass(div().id(id))
+                .h(px(40.0))
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(S2))
-                .px(px(S3))
+                .px(px(16.0))
                 .rounded_full()
                 .cursor_pointer()
                 .text_size(px(LABEL))
-                .bg(well())
                 .hover(|b| b.bg(lit()))
                 .active(|b| b.bg(pressed()))
         };
-        let mut bar = div().h(px(44.0)).flex_none().flex().items_center().gap(px(S2)).px(px(S1));
+        let mut bar = div().h(px(52.0)).flex_none().flex().items_center().gap(px(S2)).pb(px(S2));
         if ask.save.is_some() {
             let typing = matches!(self.field, Some(Field::Name));
             bar =
@@ -555,23 +554,22 @@ impl FilesView {
             bar = bar.child(
                 div()
                     .id("pick-name")
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .max_w(px(380.0))
-                    .h(px(32.0))
+                    .h(px(36.0))
                     .flex()
                     .items_center()
-                    .px(px(S3))
+                    .px(px(S3 + 2.0))
                     .rounded_full()
                     .cursor_text()
-                    .bg(well())
-                    .border_1()
-                    .border_color(if typing {
-                        accent.opacity(0.7)
-                    } else {
-                        gpui::transparent_black()
+                    .bg(match crate::theme::tone() {
+                        crate::theme::Tone::Light => gpui::white().opacity(0.75),
+                        crate::theme::Tone::Dark => well(),
                     })
                     .child(name_view(&self.name, typing, accent))
+                    .when(typing, |b| b.child(crate::ui::ring(18.0)))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.field = Some(Field::Name);
                         cx.notify();
@@ -619,17 +617,11 @@ impl FilesView {
             bar = bar.child(el);
         }
         bar = bar.child(
-            pill("pick-cancel".into())
-                .child("Cancel")
+            crate::ui::button("pick-cancel", "Cancel")
                 .on_click(cx.listener(|view, _, window, _| view.pick_cancel(window))),
         );
         bar = bar.child(
-            pill("pick-accept".into())
-                .text_color(ink())
-                .bg(accent.opacity(0.75))
-                .hover(move |b| b.bg(accent.opacity(0.9)))
-                .active(move |b| b.bg(accent))
-                .child(ask.accept_word())
+            crate::ui::primary_button("pick-accept", ask.accept_word())
                 .on_click(cx.listener(|view, _, window, cx| view.pick_accept(true, window, cx))),
         );
         Some(bar.into_any_element())

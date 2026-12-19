@@ -3998,3 +3998,246 @@ fn pictures_of_the_panels() {
         }
     }
 }
+
+/// Pictures of Files in both tones, for a person to look at: a folder of
+/// downloads in date groups, by name, as a list, an empty folder and a
+/// search that found nothing, saved to `/tmp/jelly-files-pics/`. Needs a
+/// built `jelly-shell` in `JELLY_TEST_SHELL`:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_files -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_files() {
+    use std::time::SystemTime;
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-files-pics");
+    std::fs::create_dir_all(&out).unwrap();
+    let days = |n: u64| SystemTime::now() - Duration::from_secs(n * 86_400 + 60);
+    let touch = |path: &std::path::Path, n: u64| {
+        let file = std::fs::File::open(path).unwrap();
+        file.set_modified(days(n)).unwrap();
+    };
+    for tone in ["light", "dark"] {
+        // A soft wallpaper, as the mockups have: light sky or a deep blue.
+        let wall =
+            std::env::temp_dir().join(format!("jelly-files-{tone}-{}.png", std::process::id()));
+        let paint = |x: u32, y: u32| {
+            let (fx, fy) = (x as f32 / 1600.0, y as f32 / 900.0);
+            let rgb = match tone {
+                "light" => [170.0 + 60.0 * fx, 195.0 + 30.0 * fy, 225.0 - 40.0 * fx * fy],
+                _ => [20.0 + 40.0 * fx, 30.0 + 30.0 * fy, 60.0 + 50.0 * (1.0 - fx)],
+            };
+            image::Rgb(rgb.map(|v| v as u8))
+        };
+        image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+        // A bus of its own, for the file chooser's portal; nothing of the
+        // live session hears it.
+        let conf =
+            std::env::temp_dir().join(format!("jelly-files-bus-{}.conf", std::process::id()));
+        std::fs::write(&conf, BUS).unwrap();
+        let mut bus = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", conf.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .ok();
+        let address = bus.as_mut().and_then(|bus| {
+            let mut line = String::new();
+            BufReader::new(bus.stdout.take()?).read_line(&mut line).ok()?;
+            Some(line.trim().to_string())
+        });
+        let address = address.unwrap_or_else(|| "unix:path=/nonexistent".into());
+        let xdg =
+            std::env::temp_dir().join(format!("jelly-files-xdg-{tone}-{}", std::process::id()));
+        std::fs::create_dir_all(&xdg).unwrap();
+        let xdg = xdg.to_str().unwrap();
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", address.as_str()),
+            ("XDG_CACHE_HOME", xdg),
+            ("XDG_DATA_HOME", xdg),
+            ("XDG_STATE_HOME", xdg),
+        ];
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        // A week of downloads.
+        let down = s.dir.join("Downloads");
+        let folders = [("geist-font", 6, 0), ("PulseBoard", 12, 0), ("Wallpapers", 24, 1)];
+        let folders = folders.into_iter().chain([("Receipts", 48, 3), ("Empty", 0, 9)]);
+        let mut made = Vec::new();
+        for (name, holds, age) in folders {
+            let dir = down.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for at in 0..holds {
+                std::fs::write(dir.join(format!("{at}.txt")), "x").unwrap();
+            }
+            made.push((dir, age));
+        }
+        let files = [
+            ("Invoice-0412.pdf", 218_000, 0),
+            ("budget.xlsx", 44_000, 1),
+            ("jelly-0.9.zip", 12_000_000, 1),
+            ("notes.txt", 2_000, 3),
+            ("A very long name for a report that never seems to end, final (2).docx", 90_000, 9),
+            ("song.flac", 31_000_000, 9),
+        ];
+        for (name, size, age) in files {
+            let path = down.join(name);
+            std::fs::File::create(&path).unwrap().set_len(size).unwrap();
+            made.push((path, age));
+        }
+        let lake = |x: u32, y: u32| {
+            let (fx, fy) = (x as f32 / 600.0, y as f32 / 400.0);
+            let water = fy > 0.55;
+            let rgb = if water {
+                [60.0, 110.0 + 40.0 * fx, 140.0]
+            } else {
+                [150.0 + 80.0 * fy, 190.0, 230.0]
+            };
+            image::Rgb(rgb.map(|v: f32| v as u8))
+        };
+        image::RgbImage::from_fn(600, 400, lake).save(down.join("lake.png")).unwrap();
+        made.push((down.join("lake.png"), 1));
+        for (path, age) in &made {
+            touch(path, *age);
+        }
+        touch(&down, 0);
+        let config_dir = s.dir.join(".config/jelly");
+        let prefs = |view: &str, sort: &str| {
+            let dir = &config_dir;
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("files.toml"), format!("view = '{view}'\nsort = '{sort}'\n"))
+                .unwrap();
+        };
+        let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
+        let shoot = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(900));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
+        // Opens Files afresh in Downloads, typed ahead to and opened.
+        let open = |s: &mut Session| {
+            let started = Instant::now();
+            while !has(s, "jelly-files") {
+                assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+                s.act("files");
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            for key in ["shift+d", "o", "w"] {
+                s.press(key);
+            }
+            s.press("return");
+        };
+        let close = |s: &mut Session| {
+            s.act("close");
+            let started = Instant::now();
+            while has(s, "jelly-files") {
+                assert!(started.elapsed() < Duration::from_secs(10), "Files stays\n{}", s.log());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        for (view, sort, what) in
+            [("grid", "date", "date"), ("grid", "name", "name"), ("list", "date", "list")]
+        {
+            prefs(view, sort);
+            open(&mut s);
+            shoot(&mut s, &format!("files-{what}"));
+            if what == "date" {
+                // Down past the window's foot: the grid follows the keys.
+                for _ in 0..3 {
+                    s.press("down");
+                }
+                shoot(&mut s, "files-date-down");
+            }
+            if what == "name" {
+                // An item chosen with the pointer, and the toolbar's "…".
+                for (x, y) in [(758, 290), (1298, 174)] {
+                    s.pointer(x, y);
+                    std::thread::sleep(Duration::from_millis(100));
+                    s.button(LEFT, true);
+                    s.button(LEFT, false);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                shoot(&mut s, "files-more");
+                s.press("escape");
+                s.press("ctrl+i");
+                shoot(&mut s, "files-preview");
+                s.press("ctrl+i");
+                // Every overlay and view the keys reach.
+                for (keys, what) in
+                    [("space", "look"), ("alt+return", "props"), ("shift+/", "keys")]
+                {
+                    s.press(keys);
+                    shoot(&mut s, &format!("files-{what}"));
+                    s.press("escape");
+                }
+                s.press("ctrl+l");
+                shoot(&mut s, "files-path");
+                s.press("escape");
+                s.press("ctrl+t");
+                s.press("ctrl+3");
+                shoot(&mut s, "files-columns");
+                s.press("ctrl+w");
+                s.press("ctrl+1");
+            }
+            if what == "list" {
+                // Nothing found, then an empty folder.
+                s.press("ctrl+f");
+                for key in ["z", "q", "x"] {
+                    s.press(key);
+                }
+                shoot(&mut s, "files-nothing");
+                s.press("escape");
+                std::thread::sleep(Duration::from_millis(400));
+                for key in ["shift+e", "m", "p"] {
+                    s.press(key);
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                s.press("return");
+                shoot(&mut s, "files-empty");
+            }
+            close(&mut s);
+        }
+        // The file chooser, asked as an app would: saving, then opening.
+        let choosers = [
+            ("save", vec!["SaveFile", "osssa{sv}", "/r/1", "org.example.Mail", "", "Save report"]),
+            ("open", vec!["OpenFile", "osssa{sv}", "/r/2", "org.example.Mail", "", "Attach"]),
+        ];
+        for (what, mut args) in choosers {
+            args.extend(match what {
+                "save" => vec!["1", "current_name", "s", "Quarterly report.txt"],
+                _ => vec!["0"],
+            });
+            let asking = Command::new("busctl")
+                .arg(format!("--address={address}"))
+                .args(["--timeout=20", "call", "org.freedesktop.impl.portal.desktop.jelly"])
+                .args([
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.impl.portal.FileChooser",
+                ])
+                .args(&args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok();
+            std::thread::sleep(Duration::from_millis(1500));
+            shoot(&mut s, &format!("files-{what}"));
+            s.press("escape");
+            if let Some(mut asking) = asking {
+                let _ = asking.wait();
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(s);
+        if let Some(mut bus) = bus {
+            let _ = bus.kill();
+            let _ = bus.wait();
+        }
+    }
+}
