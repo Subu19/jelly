@@ -1983,7 +1983,7 @@ fn pictures_of_the_shell() {
                     "Quarterly report.txt",
                 ])
                 .collect::<Vec<_>>(),
-            "enter",
+            "return",
         );
         assert!(opened.contains("\"choice\" s \"Alacritty\""), "{opened}");
         let args = ["ChooseApplication", "ossasa{sv}", "/r/1", "org.example.Mail", "", "0", "0"];
@@ -2006,12 +2006,12 @@ fn pictures_of_the_shell() {
             "s",
             "_Don't Allow",
         ];
-        let granted = ask("access", "Access", &camera, "enter");
+        let granted = ask("access", "Access", &camera, "return");
         assert!(granted.starts_with("ua{sv} 0"), "{granted}");
         let reason = "Allows your name to be included with recipes you share with your friends.";
         let args = ["GetUserInformation", "ossa{sv}", "/r/1", "org.example.Recipes", ""];
         let args: Vec<_> = args.into_iter().chain(["1", "reason", "s", reason]).collect();
-        let account = ask("account", "Account", &args, "enter");
+        let account = ask("account", "Account", &args, "return");
         assert!(account.contains("\"name\" s"), "{account}");
         let sent = Command::new("busctl")
             .arg(format!("--address={address}"))
