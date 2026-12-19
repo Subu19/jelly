@@ -677,12 +677,15 @@ mod tests {
                 }
                 "Update" => {
                     let (settings,): (Settings,) = call.body().deserialize().unwrap();
-                    saved.lock().unwrap().insert(at_path, settings);
+                    saved.lock().unwrap().insert(at_path.clone(), settings);
+                    fake.signal(&at_path, CONNECTION, "Updated", &());
                     fake.ok(call, &());
                 }
                 "Delete" => {
                     saved.lock().unwrap().remove(&at_path);
                     fake.remove(&at_path);
+                    let gone = ObjectPath::try_from(at_path.as_str()).unwrap();
+                    fake.signal(SETTINGS_PATH, SETTINGS, "ConnectionRemoved", &(gone,));
                     fake.ok(call, &());
                 }
                 "AddAndActivateConnection" => {
@@ -692,6 +695,8 @@ mod tests {
                     let conn = format!("{SETTINGS_PATH}/{n}");
                     saved.lock().unwrap().insert(conn.clone(), settings);
                     fake.put(&conn, CONNECTION, vec![("Unsaved", v(false))]);
+                    let added = ObjectPath::try_from(conn.as_str()).unwrap();
+                    fake.signal(SETTINGS_PATH, SETTINGS, "NewConnection", &(added,));
                     activate(fake, &saved, call, &conn, ap_path.as_str(), true);
                 }
                 "ActivateConnection" => {
