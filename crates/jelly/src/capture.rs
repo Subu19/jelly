@@ -118,17 +118,6 @@ pub fn pixels<E: RenderElement<GlesRenderer>>(
     painter.pixels(renderer, (w, h), scale, elements, format)
 }
 
-/// Draws `elements` into GPU memory another program reads.
-pub fn draw_into<E: RenderElement<GlesRenderer>>(
-    renderer: &mut GlesRenderer,
-    dmabuf: &mut Dmabuf,
-    (w, h): (i32, i32),
-    scale: f64,
-    elements: &[E],
-) -> Res<()> {
-    Painter::default().draw_into(renderer, dmabuf, 0, (w, h), scale, elements)
-}
-
 /// What draws the frames of one share or capture, kept between them: the
 /// damage tracker, which also holds each glass element's backdrop, and the
 /// texture shared memory is read back from. Fresh ones for every frame
