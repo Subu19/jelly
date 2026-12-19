@@ -66,6 +66,7 @@ install)
         # ananicy (CachyOS) runs the login screen, and so every session, at
         # nice 16: this puts the compositor first again.
         [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
+        sh dist/needs
     ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy"
     # What jelly-update compares the repository with.
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly

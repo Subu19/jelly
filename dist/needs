@@ -1,0 +1,39 @@
+#!/bin/sh
+# Installs what Jelly needs from the system and is missing. Run as root by
+# install.sh and jelly-update, in the step that already has the password.
+# Never fatal: Jelly itself installs either way, and says what is missing.
+set -u
+
+# Each with what it is for. Names as Arch has them.
+needs='
+xdg-desktop-portal xdg-desktop-portal-gtk
+gvfs gvfs-mtp gvfs-smb
+xdg-utils
+polkit
+networkmanager
+bluez
+wireplumber
+libpulse
+brightnessctl
+power-profiles-daemon
+xwayland-satellite
+'
+# The portals; what Jelly does not answer itself, GTK's portal does.
+# gvfs: drives, phones and network shares in Files.
+# xdg-utils: the default app for folders. polkit: the password dialog.
+# networkmanager, bluez: Wi-Fi and Bluetooth. wireplumber (wpctl), libpulse
+# (pactl, parec): sound and the music. brightnessctl, power-profiles-daemon:
+# the screen and power settings. xwayland-satellite: X11 apps.
+
+if ! command -v pacman >/dev/null; then
+    echo "Not Arch: install these, or what your system calls them:" $needs
+    exit 0
+fi
+# pacman -T names what no installed package gives, under any name.
+# shellcheck disable=SC2086
+missing=$(pacman -T $needs) || true
+[ -n "$missing" ] || exit 0
+echo "Installing what Jelly needs:" $missing
+# shellcheck disable=SC2086
+pacman -S --needed --noconfirm $missing || echo "Could not install:" $missing
+exit 0

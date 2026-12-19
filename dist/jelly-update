@@ -91,7 +91,9 @@ done
 # New portals and apps come with an update too, not only programs.
 install -Dm644 dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf
 install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal
-install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop'
+install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop
+# And what Jelly newly needs from the system.
+sh dist/needs'
 portals_changed=
 cmp -s dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal || portals_changed=1
 cmp -s dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf || portals_changed=1
