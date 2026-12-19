@@ -326,16 +326,20 @@ fn serve_on(bus: Builder, tell: Teller, helper: PathBuf) -> zbus::Result<Connect
     bus.serve_at(PATH, Agent { tell, helper })?.build()
 }
 
-/// Becomes the session's agent, or starts another one if it cannot.
-pub fn serve(tell: Teller, requests: &Requests) -> Option<Connection> {
-    let start = || {
+/// Becomes the session's agent, or starts another one if it cannot. A new
+/// shell starts next to the old one, which is still the agent until it
+/// ends: so a refused registration is tried again until the old one lets
+/// go, or the session would be left with no password dialog at all.
+pub fn serve(tell: Teller, requests: Requests) {
+    let start = move || {
         // Older polkit checks passwords only with a setuid program.
         if !Path::new(HELPER).exists() {
-            return Err(zbus::Error::Failure(format!("{HELPER} is missing")));
+            return Err((false, zbus::Error::Failure(format!("{HELPER} is missing"))));
         }
         let session = std::env::var("XDG_SESSION_ID")
-            .map_err(|_| zbus::Error::Failure("no XDG_SESSION_ID".into()))?;
-        let bus = serve_on(Builder::system()?, tell, HELPER.into())?;
+            .map_err(|_| (false, zbus::Error::Failure("no XDG_SESSION_ID".into())))?;
+        let bus = serve_on(Builder::system().map_err(|e| (true, e))?, tell.clone(), HELPER.into())
+            .map_err(|e| (true, e))?;
         let subject = ("unix-session", HashMap::from([("session-id", Value::from(session))]));
         let locale = std::env::var("LANG").unwrap_or_else(|_| "C".into());
         bus.call_method(
@@ -344,18 +348,42 @@ pub fn serve(tell: Teller, requests: &Requests) -> Option<Connection> {
             Some("org.freedesktop.PolicyKit1.Authority"),
             "RegisterAuthenticationAgent",
             &(subject, locale, PATH),
-        )?;
-        zbus::Result::Ok(bus)
+        )
+        .map_err(|e| (true, e))?;
+        Ok(bus)
     };
-    start()
-        .inspect_err(|error| {
-            log::warn!("Jelly is not the password dialog: {error}");
-            if let Some(other) = OTHERS.iter().find(|path| Path::new(path).is_file()) {
-                requests.act(Action::Spawn(other.to_string()));
+    std::thread::spawn(move || {
+        // The old shell ends once the new one has drawn: well within this.
+        for attempt in 0..AGENT_TRIES {
+            match start() {
+                Ok(bus) => {
+                    if attempt > 0 {
+                        log::info!("Jelly is the password dialog again");
+                    }
+                    // The agent lives as long as its bus connection.
+                    let _held = bus;
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                Err((again, error)) if again && attempt + 1 < AGENT_TRIES => {
+                    log::debug!("not the password dialog yet: {error}");
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                Err((_, error)) => {
+                    log::warn!("Jelly is not the password dialog: {error}");
+                    if let Some(other) = OTHERS.iter().find(|path| Path::new(path).is_file()) {
+                        requests.act(Action::Spawn(other.to_string()));
+                    }
+                    return;
+                }
             }
-        })
-        .ok()
+        }
+    });
 }
+
+/// Half-second tries: a minute for the old shell to let go.
+const AGENT_TRIES: u32 = 120;
 
 /// The dialog, on the panel's glass, holding the keys.
 pub struct AskView {

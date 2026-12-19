@@ -1651,8 +1651,8 @@ fn main() {
             sleep(600);
         });
     }
-    let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();
     if !testing {
+        polkit::serve(tell.clone(), requests.clone());
         keyring::serve(tell.clone());
     }
     let _file_manager = files::bus::serve(tell.clone());
