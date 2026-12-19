@@ -16,6 +16,7 @@ mod fakebus;
 mod fileops;
 mod files;
 mod find;
+mod keyring;
 mod known;
 mod link;
 mod media;
@@ -795,12 +796,12 @@ impl Model {
         open.filter(|open| open.alive(cx)).and(showing)
     }
 
-    /// polkit wants a password: Jelly's dialog, on the panel's glass, in
+    /// polkit or gnome-keyring wants a password: Jelly's dialog, on the panel's glass, in
     /// place of the panel. Esc, Super+W, a click away or another panel
     /// close it, and the request is cancelled.
     fn ask_password(&mut self, cookie: String, asking: polkit::Asking, cx: &mut Context<Self>) {
         let alive = self.ask.filter(|window| window.update(cx, |_, _, _| ()).is_ok());
-        let polkit::Asking::Open { message, user, answers } = asking else {
+        let polkit::Asking::Open { message, heading, answers } = asking else {
             let closing = matches!(asking, polkit::Asking::Close);
             let heard = alive.map(|window| {
                 window.update(cx, |view, window, cx| {
@@ -836,7 +837,7 @@ impl Model {
             anchor: Anchor::empty(),
             side: 12.0,
         };
-        let asked = (message, user, answers);
+        let asked = (message, heading, answers);
         let mine = cookie.clone();
         let view = move |window: &mut Window, cx: &mut Context<polkit::AskView>| {
             polkit::AskView::new(mine, asked, window, cx)
@@ -1426,6 +1427,9 @@ fn main() {
         log::warn!("a test: not the password dialog, and no Wi-Fi or Bluetooth");
     }
     let _agent = (!testing).then(|| polkit::serve(tell.clone(), &requests)).flatten();
+    if !testing {
+        keyring::serve(tell.clone());
+    }
     let _file_manager = files::bus::serve(tell.clone());
     let engine = fileops::Engine::new(fileops::World::real());
     std::thread::spawn({

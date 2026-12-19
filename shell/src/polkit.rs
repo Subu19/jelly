@@ -72,6 +72,10 @@ impl Secret {
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 impl Drop for Secret {
@@ -89,7 +93,7 @@ pub enum Asking {
     /// away, so does `answers`, and the request is cancelled.
     Open {
         message: String,
-        user: Option<String>,
+        heading: String,
         answers: Sender<Secret>,
     },
     /// Something to say, like a wrong password; then it may be typed again.
@@ -213,7 +217,11 @@ fn authenticate(
         let _ = tell.unbounded_send(News::Ask(cookie.to_string(), asking));
     };
     let (answers, typed) = channel();
-    say(Asking::Open { message, user: shown, answers });
+    let heading = match shown {
+        Some(user) => format!("Enter the password of {user}"),
+        None => "Enter your password".into(),
+    };
+    say(Asking::Open { message, heading, answers });
     // The dialog went away before a password: PAM never hears of it.
     while let Ok(password) = typed.recv() {
         let talked = UnixStream::connect(helper)
@@ -341,7 +349,7 @@ pub fn serve(tell: Teller, requests: &Requests) -> Option<Connection> {
 pub struct AskView {
     pub cookie: String,
     message: String,
-    user: Option<String>,
+    heading: String,
     typed: Secret,
     /// Letters typed, for the dots.
     count: usize,
@@ -355,14 +363,14 @@ pub struct AskView {
 impl AskView {
     pub fn new(
         cookie: String,
-        (message, user, answers): (String, Option<String>, Sender<Secret>),
+        (message, heading, answers): (String, String, Sender<Secret>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let (typed, count, checking, note) = (Secret::new(), 0, false, None);
-        AskView { cookie, message, user, typed, count, checking, note, answers, focus }
+        AskView { cookie, message, heading, typed, count, checking, note, answers, focus }
     }
 
     pub fn hear(&mut self, asking: Asking, window: &mut Window, cx: &mut Context<Self>) {
@@ -414,10 +422,6 @@ impl Render for AskView {
             _ if self.count == 0 => "Password".into(),
             _ => "•".repeat(self.count).into(),
         };
-        let who = match &self.user {
-            Some(user) => format!("Enter the password of {user}"),
-            None => "Enter your password".into(),
-        };
         let note = self.note.clone().unwrap_or_else(|| "Enter to go on, Esc to cancel".into());
         div()
             .track_focus(&self.focus)
@@ -436,7 +440,7 @@ impl Render for AskView {
                     .text_size(px(HEADLINE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(icon(icons::LOCK, ICON_LARGE, ink()))
-                    .child(SharedString::from(who)),
+                    .child(SharedString::from(self.heading.clone())),
             )
             .child(
                 div()
@@ -460,7 +464,7 @@ impl Render for AskView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{os::unix::net::UnixListener, process::Stdio, thread::JoinHandle};
 
     use futures::{StreamExt, channel::mpsc::unbounded, executor::block_on};
@@ -509,7 +513,7 @@ mod tests {
         (path, played)
     }
 
-    fn typed(text: &str) -> Secret {
+    pub(crate) fn typed(text: &str) -> Secret {
         let mut secret = Secret::new();
         secret.push(text);
         secret
@@ -656,10 +660,11 @@ mod tests {
             let (polkit, name) = (polkit.clone(), name.clone());
             move || begin(&polkit, &name, "c1")
         });
-        let Some(News::Ask(_, Asking::Open { answers, user, .. })) = block_on(news.next()) else {
+        let Some(News::Ask(_, Asking::Open { answers, heading, .. })) = block_on(news.next())
+        else {
             panic!("no dialog")
         };
-        assert_eq!(user, None, "it asks for the user's own password");
+        assert_eq!(heading, "Enter your password", "it asks for the user's own password");
         answers.send(typed("right")).unwrap();
         assert!(matches!(block_on(news.next()), Some(News::Ask(_, Asking::Close))));
         assert!(right.join().unwrap().is_ok());
