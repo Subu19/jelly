@@ -40,7 +40,7 @@ build)
 install)
     build
     # The updater builds from this very repository.
-    sed "s|@REPO@|'$PWD'|" dist/jelly-update > target/jelly-update
+    sed "s|^repo=@REPO@$|repo='$PWD'|" dist/jelly-update > target/jelly-update
     # What is new, read before the copy changes it.
     changed=
     for program in jelly jelly-shell; do
