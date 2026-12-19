@@ -151,7 +151,7 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `view_switch(id, [(icon, name)], chosen)` | a few ways of showing the same thing, in a toolbar (Files' icons, list, columns); 40 px like the buttons beside it |
 | `button(id, label)` | a plain action (Cancel) |
 | `primary_button(id, label)` | the one main action in view |
-| `round_button(id, icon, name)` | an action shown as an icon; squashes when pressed |
+| `round_button(id, icon, name)` | an action shown as an icon; its glass swells under the pointer and squashes, springing back, when pressed |
 | `big_value(text, unit, size)` | the number a card is about, tabular |
 | `dial(id, value, caption)` `.on_change .size` | an amount as a 270° arc (volume) |
 | `meter(levels, colour, height)` | a live level, as bars |
