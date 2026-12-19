@@ -12,8 +12,8 @@ use std::{
 
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseMoveEvent, ObjectFit, Pixels, Role, ScrollEvent, ScrollHandle, SharedString, Size,
-    Subscription, Window, canvas, div, img, point, prelude::*, px, relative,
+    MouseMoveEvent, ObjectFit, Pixels, Role, ScrollHandle, SharedString, Size, Subscription,
+    Window, canvas, div, img, point, prelude::*, px, relative,
 };
 use jelly_core::{
     desktop::Action,
@@ -1417,7 +1417,8 @@ impl ControlView {
             .into_any_element()
     }
 
-    /// The slider of line `at`: dragged, wheeled, or moved by the keys.
+    /// The slider of line `at`: dragged or moved by the keys. Not by the
+    /// wheel: scrolling the page must never change a setting.
     fn slider(
         &self,
         at: usize,
@@ -1427,7 +1428,7 @@ impl ControlView {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (drag, wheel) = (to.clone(), to.clone());
+        let drag = to.clone();
         let colour = matches!(to, Slide::Brightness).then(|| color(theme::HONEY));
         let mut slider = ui::slider(("slider", at), level).name(name).focused(focused).on_change(
             cx.listener(move |view, level: &f32, _, cx| {
@@ -1447,7 +1448,6 @@ impl ControlView {
             mark.w(px(2.0)).h(px(6.0)).rounded_full().bg(quiet())
         });
         div()
-            .id(("wheel", at))
             .relative()
             .flex_1()
             .min_w(px(120.0))
@@ -1455,13 +1455,6 @@ impl ControlView {
             .items_center()
             .child(slider)
             .children(boosted)
-            .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height());
-                let by = f32::from(delta.y - delta.x) / 400.0;
-                if let Some(Line::Slider { level, .. }) = view.lines(cx).get(at) {
-                    view.slide(at, &wheel, level + by, cx);
-                }
-            }))
             .into_any_element()
     }
 
