@@ -526,15 +526,16 @@ mod tests {
         fn about_to_show(&self, _id: i32) -> bool {
             false
         }
+        #[allow(clippy::type_complexity)]
         fn get_layout(
             &self,
             parent: i32,
             _depth: i32,
             _names: Vec<String>,
-        ) -> (u32, Structure<'static>) {
+        ) -> (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>)) {
+            let owned = |value: Value<'static>| OwnedValue::try_from(value).unwrap();
             let quit = node(9, vec![("label", Value::from("_Quit"))], vec![]);
-            let Value::Structure(root) = node(parent, vec![], vec![quit]) else { unreachable!() };
-            (1, root)
+            (1, (parent, HashMap::new(), vec![owned(quit)]))
         }
     }
 
