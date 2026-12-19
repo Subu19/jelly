@@ -22,6 +22,7 @@ mod keyring;
 mod known;
 mod link;
 mod media;
+mod mic;
 mod netman;
 mod notices;
 mod pages;

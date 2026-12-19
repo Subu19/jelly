@@ -17,6 +17,7 @@ libpulse
 brightnessctl
 power-profiles-daemon
 xwayland-satellite
+deepfilternet-ladspa lsp-plugins-lv2
 '
 # The portals; what Jelly does not answer itself, GTK's portal does.
 # gvfs: drives, phones and network shares in Files.
@@ -24,6 +25,8 @@ xwayland-satellite
 # networkmanager, bluez: Wi-Fi and Bluetooth. wireplumber (wpctl), libpulse
 # (pactl, parec): sound and the music. brightnessctl, power-profiles-daemon:
 # the screen and power settings. xwayland-satellite: X11 apps.
+# deepfilternet-ladspa, lsp-plugins-lv2: the studio mic's noise removal and
+# voice chain.
 
 if ! command -v pacman >/dev/null; then
     echo "Not Arch: install these, or what your system calls them:" $needs

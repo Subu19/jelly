@@ -27,6 +27,7 @@ use crate::{
     displays::{self, Frame, Side},
     known::{self, Known},
     link::News,
+    mic::{self, Tier},
     pages::{self, Act, Detail, Do, Glance, Line, Output, Pick, Slide, Tail, Typing, World},
     radio::{Answer, Field, Job, Question, Radios, Scan},
     settings::{self, Doc},
@@ -50,8 +51,9 @@ const TILE: (f32, f32) = (136.0, 84.0);
 const ARRANGE_H: f32 = 200.0;
 /// A panel's tallest.
 const PANEL_MOST: f32 = 620.0;
-/// Sound's: its apps and microphone show whole, Boost too, without a scroll.
-const SOUND_MOST: f32 = 780.0;
+/// Sound's: its apps and microphone show whole, Boost and the studio mic
+/// too, without a scroll.
+const SOUND_MOST: f32 = 920.0;
 
 fn most(panel: Panel) -> f32 {
     if panel == Panel::Sound { SOUND_MOST } else { PANEL_MOST }
@@ -168,9 +170,13 @@ pub struct ControlView {
     sample: Option<(Radios, System, Option<Battery>)>,
     /// Whom the Overview greets.
     name: String,
-    /// The microphone, heard while the Sound page shows, and its last levels.
-    ears: Option<Ears>,
+    /// The microphone, heard while the Sound page shows, and its last levels;
+    /// with the studio mic on, what others hear too. Heard from which
+    /// microphone, and whether cleaned.
+    ears: Vec<Ears>,
     heard: VecDeque<f32>,
+    heard_out: VecDeque<f32>,
+    listening: Option<(String, bool)>,
     about: Vec<(String, String)>,
     size: (f32, f32),
     focus: FocusHandle,
@@ -216,6 +222,8 @@ impl ControlView {
                 view.prune(cx);
             }
             view.follow_question(cx);
+            // Another microphone, or the studio mic on or off.
+            view.listen(view.listening.is_some(), cx);
             cx.notify();
         });
         let own = panel == Panel::Settings;
@@ -260,8 +268,10 @@ impl ControlView {
             content: Rc::default(),
             sample,
             name,
-            ears: None,
+            ears: Vec::new(),
             heard: VecDeque::new(),
+            heard_out: VecDeque::new(),
+            listening: None,
             about: Vec::new(),
             size: (0.0, 0.0),
             focus,
@@ -437,27 +447,42 @@ impl ControlView {
         self.listen(sound && self.sample.is_none(), cx);
     }
 
-    /// Hears the microphone, or stops.
+    /// Hears the microphone in use, and what others hear while the studio
+    /// mic is on; or stops.
     fn listen(&mut self, on: bool, cx: &mut Context<Self>) {
-        if on == self.ears.is_some() {
+        let want = on.then(|| {
+            let system = &self.model.read(cx).system;
+            // By its own name: the default source goes through the filter.
+            let mic = system.mic_key.clone().unwrap_or_else(|| "@DEFAULT_SOURCE@".into());
+            (mic, system.tier != Tier::Off)
+        });
+        if want == self.listening {
             return;
         }
+        self.ears.clear();
         self.heard.clear();
-        if !on {
-            self.ears = None;
-            return;
+        self.heard_out.clear();
+        self.listening = want.clone();
+        let Some((mic, cleaned)) = want else { return };
+        self.ears.extend(self.hear(&mic, false, cx));
+        if cleaned {
+            self.ears.extend(self.hear(mic::NODE, true, cx));
         }
+    }
+
+    /// `parec` from one source, its levels into `heard`, or `heard_out`
+    /// when it is what others hear.
+    fn hear(&self, device: &str, cleaned: bool, cx: &mut Context<Self>) -> Option<Ears> {
         let child = std::process::Command::new("parec")
-            .args(["--device=@DEFAULT_SOURCE@", "--format=s16le", "--rate=11025"])
+            .arg(format!("--device={device}"))
+            .args(["--format=s16le", "--rate=11025"])
             .args(["--channels=1", "--latency-msec=60", "--raw", "--client-name=jelly"])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn();
-        let Ok(mut child) = child.inspect_err(|e| log::warn!("cannot hear the microphone: {e}"))
-        else {
-            return;
-        };
-        let Some(mut out) = child.stdout.take() else { return };
+        let mut child =
+            child.inspect_err(|e| log::warn!("cannot hear the microphone: {e}")).ok()?;
+        let mut out = child.stdout.take()?;
         let (tell, mut levels) = futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
             use std::io::Read;
@@ -477,9 +502,10 @@ impl ControlView {
             use futures::StreamExt;
             while let Some(level) = levels.next().await {
                 let heard = view.update(cx, |view, cx| {
-                    view.heard.push_back(level);
-                    while view.heard.len() > HEARD {
-                        view.heard.pop_front();
+                    let heard = if cleaned { &mut view.heard_out } else { &mut view.heard };
+                    heard.push_back(level);
+                    while heard.len() > HEARD {
+                        heard.pop_front();
                     }
                     cx.notify();
                 });
@@ -489,7 +515,7 @@ impl ControlView {
             }
         })
         .detach();
-        self.ears = Some(Ears(child));
+        Some(Ears(child))
     }
 
     /// `look_for_radios` once the model is free: `show` and `turn_to` run
@@ -692,6 +718,15 @@ impl ControlView {
                 }
                 let percent = (level * 100.0).round();
                 model.change(format!("wpctl set-volume -l 2.0 @DEFAULT_AUDIO_SOURCE@ {percent}%"));
+            }),
+            Act::Echo(on) => self.model.update(cx, |model, cx| {
+                if let Some(mic) = &model.system.mic_key {
+                    system::keep(mic, |kept| kept.echo = on);
+                }
+                // Shown at once; starting the filter may take a moment.
+                model.system.echo = on;
+                model.refresh_for(pages::page("Sound"), cx);
+                cx.notify();
             }),
             Act::Quiet => self.model.update(cx, |model, cx| {
                 model.set_quiet(!model.quiet);
@@ -996,6 +1031,15 @@ impl ControlView {
                 let Some(switch) = list.get(chosen).copied() else { return };
                 self.save(|doc| doc.set_switch(switch), cx);
             }
+            Pick::Studio => self.model.update(cx, |model, cx| {
+                let Some(tier) = Tier::ALL.get(chosen).copied() else { return };
+                if let Some(mic) = &model.system.mic_key {
+                    system::keep(mic, |kept| kept.tier = tier);
+                }
+                model.system.tier = tier;
+                model.refresh_for(pages::page("Sound"), cx);
+                cx.notify();
+            }),
         }
         cx.notify();
     }
@@ -1704,10 +1748,11 @@ impl ControlView {
                 .child(text.clone())
                 .into_any_element(),
             Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
-            Tail::Meter => {
+            Tail::Meter | Tail::Heard => {
+                let heard = if *tail == Tail::Heard { &self.heard_out } else { &self.heard };
                 let mut levels: Vec<f32> = match &self.sample {
                     Some(_) => vec![0.3, 0.5, 0.75, 0.9, 0.6, 0.45, 0.2],
-                    None => self.heard.iter().copied().collect(),
+                    None => heard.iter().copied().collect(),
                 };
                 // The newest on the right; quiet dots until it hears.
                 while levels.len() < HEARD {

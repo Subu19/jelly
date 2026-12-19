@@ -6,6 +6,7 @@ use crate::{
     device::Battery,
     displays::{self, Displays, Tile},
     known::{KINDS, Known},
+    mic::{self, Tier},
     notices::Notice,
     radio::{Field, Job, OTHER, Question, Radios, Security},
     settings::Doc,
@@ -31,6 +32,8 @@ pub enum Act {
     /// Lets the microphone in use go louder than 100%, or not, and keeps
     /// that for it.
     Boost(bool),
+    /// Echo cancelling for the microphone in use, on or off, kept for it.
+    Echo(bool),
     /// A program to start; the panel closes.
     Run(String),
     Quiet,
@@ -137,6 +140,8 @@ pub enum Pick {
     Scale(Vec<f64>),
     /// How the chosen monitor is turned.
     Rotation,
+    /// What the studio mic does to the microphone in use, kept for it.
+    Studio,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,6 +151,8 @@ pub enum Tail {
     Bars(u8, bool),
     /// The microphone's level as it is heard now; the view listens.
     Meter,
+    /// The same after the studio mic: what others hear.
+    Heard,
     Check,
     Text(String),
     Switch(bool),
@@ -1442,13 +1449,14 @@ fn sound_settings(system: &System) -> Vec<Line> {
                 ends: ["Quiet", if boost { "200%" } else { "Loud" }],
             });
             lines.push(self::boost(system));
-            let about = "Records three seconds and plays them back";
-            lines.push(row(
-                "Test the microphone",
-                about,
-                Tail::None,
-                Some(Act::Change(TEST_MIC.into())),
-            ));
+            lines.extend(studio(system, label_line("Voice")));
+            let about = match system.tier {
+                Tier::Off => "Records five seconds and plays them back",
+                _ => "Records five seconds, then plays them as they were and as others hear them",
+            };
+            let mic = system.mic_key.as_deref().unwrap_or("@DEFAULT_SOURCE@");
+            let test = mic::test_command(mic, system.tier != Tier::Off);
+            lines.push(row("Test the microphone", about, Tail::None, Some(Act::Change(test))));
         }
     }
     lines.extend(apps(system));
@@ -1489,6 +1497,37 @@ fn microphone(system: &System) -> Vec<Line> {
         level(icon, shown, Slide::Mic(system.boost)),
         boost(system),
     ]
+    .into_iter()
+    .chain(studio(system, label("Voice")))
+    .collect()
+}
+
+/// The studio mic for the microphone in use: Off, Clear voice or Studio,
+/// what others hear while it is on, and echo cancelling. Without its
+/// plugins, what to install.
+fn studio(system: &System, heading: Line) -> Vec<Line> {
+    if !system.studio {
+        return vec![Line::Note(format!("Install {} for a clearer voice", mic::PACKAGES))];
+    }
+    let mut lines = vec![
+        heading,
+        Line::Choice {
+            options: Tier::ALL.iter().map(|tier| tier.label().to_string()).collect(),
+            chosen: Tier::ALL.iter().position(|tier| *tier == system.tier).unwrap_or(0),
+            to: Pick::Studio,
+        },
+    ];
+    if system.tier != Tier::Off {
+        lines.push(row("What others hear", "Your voice, cleaned", Tail::Heard, None));
+    }
+    let act = Some(Act::Echo(!system.echo));
+    lines.push(row(
+        "Echo cancel",
+        "Using speakers, not headphones",
+        Tail::Switch(system.echo),
+        act,
+    ));
+    lines
 }
 
 /// "Boost": the microphone in use may go up to 200%.
@@ -1499,8 +1538,6 @@ fn boost(system: &System) -> Line {
 
 const TEST_SOUND: &str = "pw-play /usr/share/sounds/freedesktop/stereo/audio-test-signal.oga \
     || pw-play /usr/share/sounds/freedesktop/stereo/bell.oga";
-const TEST_MIC: &str = "f=${XDG_RUNTIME_DIR:-/tmp}/jelly-mic.wav; \
-    timeout 3 pw-record \"$f\"; pw-play \"$f\"; rm -f \"$f\"";
 
 /// The desktop file of Jelly's Files.
 const FILES_ID: &str = "jelly-files.desktop";
@@ -1720,6 +1757,8 @@ pub fn sample() -> (Radios, System, Option<Battery>) {
         mic: Some((1.4, false)),
         mic_key: Some("alsa_input.usb-mic".into()),
         boost: true,
+        tier: Tier::Studio,
+        studio: true,
         streams: vec![
             Stream { ids: vec![7], name: "Firefox".into(), level: 1.0, muted: false },
             Stream { ids: vec![8, 9], name: "Spotify".into(), level: 0.7, muted: false },
@@ -2280,6 +2319,37 @@ mod tests {
         assert_eq!(short("Built-in Audio Analog Stereo"), "Built-in");
         assert_eq!(short("HDMI Monitor"), "HDMI");
         assert_eq!(short("USB Mic"), "USB Mic");
+    }
+
+    #[test]
+    fn the_studio_mic_shows_in_the_panel_and_the_page() {
+        let (_, system, _) = sample();
+        for lines in [sound(&system), sound_settings(&system)] {
+            let choice = lines.iter().find_map(|l| match l {
+                Line::Choice { options, chosen, to: Pick::Studio } => Some((options, *chosen)),
+                _ => None,
+            });
+            assert_eq!(
+                choice,
+                Some((&vec!["Off".into(), "Clear voice".into(), "Studio".into()], 2))
+            );
+            assert!(lines.iter().any(|l| matches!(l, Line::Row { tail: Tail::Heard, .. })));
+            assert!(
+                lines.iter().any(|l| matches!(l, Line::Row { act: Some(Act::Echo(true)), .. }))
+            );
+        }
+        let off = System { tier: Tier::Off, ..system.clone() };
+        let lines = sound_settings(&off);
+        assert!(
+            !lines.iter().any(|l| matches!(l, Line::Row { tail: Tail::Heard, .. })),
+            "nothing to hear"
+        );
+        let missing = System { studio: false, ..system };
+        let lines = sound(&missing);
+        assert!(!lines.iter().any(|l| matches!(l, Line::Choice { to: Pick::Studio, .. })));
+        assert!(
+            lines.iter().any(|l| matches!(l, Line::Note(n) if n.contains("deepfilternet-ladspa")))
+        );
     }
 
     #[test]
