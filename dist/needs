@@ -25,6 +25,9 @@ deepfilternet-ladspa lsp-plugins-lv2
 # networkmanager, bluez: Wi-Fi and Bluetooth. wireplumber (wpctl), libpulse
 # (pactl, parec): sound and the music. brightnessctl, power-profiles-daemon:
 # the screen and power settings. xwayland-satellite: X11 apps.
+# alacritty: the terminal Super+Enter opens. inter-font: the shell's type.
+# pipewire, pipewire-pulse, playerctl: sound and the music controls.
+# gnome-keyring: apps staying signed in.
 # deepfilternet-ladspa, lsp-plugins-lv2: the studio mic's noise removal and
 # voice chain.
 

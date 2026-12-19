@@ -16,7 +16,15 @@ and lock screen of its own.
 
 ## Start
 
-**To build it** you need Rust 1.100.1 or later ([rustup](https://rustup.rs)
+**On Arch**, and what is built on it (CachyOS, EndeavourOS), one line does everything: the packages, Rust, the build and the install.
+
+```sh
+sudo pacman -S --needed git && git clone https://github.com/Subu19/jelly && ./jelly/install.sh
+```
+
+Keep the folder: `jelly-update` and Settings › About update from it.
+
+**Elsewhere, to build it** you need Rust 1.100.1 or later ([rustup](https://rustup.rs)
 picks it up from `rust-toolchain.toml`) and the development files of a few
 libraries:
 

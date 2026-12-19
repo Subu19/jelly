@@ -19,7 +19,27 @@ ananicy=/etc/ananicy.d/jelly.rules
 
 [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; exit 1; }
 
+# What a new machine lacks to build at all. Arch only; elsewhere the README
+# names the packages.
+tools() {
+    command -v pacman >/dev/null || return 0
+    build='base-devel git seatd libinput libdrm mesa libdisplay-info libxkbcommon wayland pam fontconfig freetype2'
+    command -v cargo >/dev/null || build="$build rustup"
+    # shellcheck disable=SC2086
+    missing=$(pacman -T $build) || true
+    if [ -n "$missing" ]; then
+        echo "Installing what the build needs:" $missing
+        # shellcheck disable=SC2086
+        sudo pacman -S --needed --noconfirm $missing
+    fi
+    # A new rustup has no toolchain yet; ours is named in rust-toolchain.toml.
+    if command -v rustup >/dev/null && ! cargo --version >/dev/null 2>&1; then
+        rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal
+    fi
+}
+
 build() {
+    tools
     cargo build --release -p jelly
     # The shell needs Rust 1.100.1 or later. A private one may be in target/.
     own=$PWD/target/toolchain/bin
@@ -82,6 +102,8 @@ install)
     done
     if [ -z "$running" ]; then
         echo "Done. Log out and pick Jelly on the login screen."
+        systemctl is-enabled display-manager.service >/dev/null 2>&1 ||
+            echo "There is no login screen here: log in on a text console and run: exec jelly session"
     else
         case "$changed " in
         *" jelly "*) echo "Done. Restart Jelly to finish: on the island, or Settings, About." ;;
