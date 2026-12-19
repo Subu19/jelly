@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings, Sound</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif}
+.card{background:#202329;border-radius:14px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 16px;box-sizing:border-box}
+.row+.row{border-top:1px solid rgba(255,255,255,.06)}
+.t{font-size:14px;color:#ecf0ee}.s{font-size:12px;color:#9aa6a8;margin-top:2px}
+.sec{font-size:13px;font-weight:600;color:#c4cdce;margin:24px 0 8px 4px}
+.sw{width:42px;height:26px;border-radius:13px;background:#f2a65a;position:relative;border:0;padding:0;flex:none}
+.sw::after{content:'';position:absolute;top:2px;left:18px;width:22px;height:22px;border-radius:11px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.off{background:#3a3e46}.off::after{left:2px}
+.tile{width:24px;height:24px;border-radius:7px;display:flex;align-items:center;justify-content:center;flex:none}
+.nav{display:flex;align-items:center;gap:10px;height:34px;padding:0 8px;border-radius:9px;font-size:14px;color:#dfe5e4}
+input[type=range]{accent-color:#f2a65a;flex:1}
+</style>
+</helmet>
+<div style="width:1280px;height:1080px;position:relative;background:linear-gradient(160deg,#2a2350 0%,#1b1d33 45%,#123036 100%);overflow:hidden">
+  <div style="position:absolute;top:8px;left:565px;width:150px;height:34px;border-radius:17px;background:rgba(20,22,26,.92);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;color:#ecf0ee;font-size:14px;font-variant-numeric:tabular-nums">15:30</div>
+  <div style="position:absolute;top:60px;left:80px;width:1120px;height:990px;border-radius:26px;background:#17191d;box-shadow:0 30px 80px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.08);display:flex;overflow:hidden">
+    <nav aria-label="Settings pages" style="margin:10px;width:236px;flex:none;border-radius:18px;background:rgba(255,255,255,.055);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);padding:12px 10px;box-sizing:border-box;display:flex;flex-direction:column;gap:2px">
+      <label style="display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;margin-bottom:10px;border-radius:10px;background:rgba(255,255,255,.07);color:#9aa6a8;font-size:14px">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14zM20 20l-4-4"/></svg>
+        <input aria-label="Search settings" placeholder="Search" style="background:none;border:0;outline:0;color:#ecf0ee;font:inherit;width:150px">
+      </label>
+      <sc-for list="{{pages}}" as="p" hint-placeholder-count="12">
+        <a href="#" class="nav" style="text-decoration:none;background:{{p.bg}}">
+          <span class="tile" style="background:{{p.color}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{p.d}}"/></svg></span>
+          {{p.name}}
+        </a>
+      </sc-for>
+    </nav>
+    <main style="flex:1;padding:26px 36px 26px 26px;box-sizing:border-box;min-width:0">
+      <h1 style="margin:0;font-size:24px;font-weight:600;color:#ecf0ee">Sound</h1>
+
+      <div class="sec">Play sound on</div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px">
+        <sc-for list="{{outs}}" as="o" hint-placeholder-count="3">
+          <button style="height:112px;border-radius:14px;border:0;background:#202329;box-shadow:{{o.ring}};padding:16px;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;text-align:left;font:inherit;cursor:pointer">
+            <span style="display:flex;justify-content:space-between;width:100%">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="{{o.ink}}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{o.d}}"/></svg>
+              <sc-if value="{{o.on}}" hint-placeholder-val="{{true}}"><span style="width:20px;height:20px;border-radius:10px;background:#f2a65a;display:flex;align-items:center;justify-content:center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#17191d" stroke-width="3.5" stroke-linecap="round" aria-label="In use" role="img"><path d="M5 12l5 5 9-10"/></svg></span></sc-if>
+            </span>
+            <span><span class="t" style="display:block">{{o.name}}</span><span class="s" style="display:block">{{o.about}}</span></span>
+          </button>
+        </sc-for>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <div class="row" style="min-height:60px;gap:14px">
+          <label for="vol" class="t" style="width:120px">Volume</label>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9aa6a8" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/></svg>
+          <input id="vol" type="range" value="62">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9aa6a8" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zM16 8.5a5 5 0 0 1 0 7M19 6a9 9 0 0 1 0 12"/></svg>
+          <span class="s" style="margin:0;width:36px;text-align:right;font-variant-numeric:tabular-nums">62%</span>
+        </div>
+        <div class="row"><div style="flex:1"><div class="t">Sound when the volume changes</div></div><button class="sw" aria-pressed="true" aria-label="Sound when the volume changes"></button></div>
+      </div>
+
+      <div class="sec">Listen with</div>
+      <div class="card">
+        <div class="row" style="min-height:60px;gap:14px">
+          <span class="tile" style="width:32px;height:32px;border-radius:9px;background:#2c3037"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ecf0ee" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 3h6v10a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+          <div style="flex:1"><div class="t">Built-in microphone</div><div class="s">The only one connected</div></div>
+          <div role="img" aria-label="Input level" style="display:flex;gap:3px;align-items:center">
+            <sc-for list="{{level}}" as="b" hint-placeholder-count="14"><span style="width:5px;height:14px;border-radius:2px;background:{{b}}"></span></sc-for>
+          </div>
+        </div>
+        <div class="row" style="min-height:60px;gap:14px">
+          <label for="mic" class="t" style="width:120px">Input volume</label>
+          <input id="mic" type="range" value="74">
+          <span class="s" style="margin:0;width:36px;text-align:right;font-variant-numeric:tabular-nums">74%</span>
+        </div>
+      </div>
+
+      <div class="sec">Apps playing now</div>
+      <div class="card">
+        <sc-for list="{{apps}}" as="a" hint-placeholder-count="2">
+          <div class="row" style="min-height:60px;gap:14px;border-top:{{a.line}}">
+            <span class="tile" style="width:32px;height:32px;border-radius:9px;background:{{a.c}};color:#fff;font-size:15px;font-weight:600">{{a.letter}}</span>
+            <label for="{{a.id}}" style="width:160px"><div class="t">{{a.name}}</div><div class="s">{{a.what}}</div></label>
+            <input id="{{a.id}}" type="range" value="{{a.v}}">
+            <span class="s" style="margin:0;width:36px;text-align:right;font-variant-numeric:tabular-nums">{{a.v}}%</span>
+          </div>
+        </sc-for>
+      </div>
+    </main>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":1080}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const P = [
+      ['Appearance', '#8e6cf0', 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16zM12 4v16'],
+      ['Wi-Fi', '#0a84ff', 'M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01'],
+      ['Bluetooth', '#0a84ff', 'M7 7l10 10-5 4V3l5 4L7 17'],
+      ['Sound', '#ff375f', 'M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7'],
+      ['Displays', '#30b0c7', 'M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 20h8M12 16v4'],
+      ['Keyboard and mouse', '#8e8e93', 'M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10'],
+      ['Power', '#34c759', 'M13 2L4 14h7l-1 8 9-12h-7z'],
+      ['Default apps', '#ff9f0a', 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z'],
+      ['Date and time', '#8e8e93', 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 7v5l3 2'],
+      ['Shortcuts', '#5e5ce6', 'M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z'],
+      ['Notifications', '#ff453a', 'M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0'],
+      ['About', '#8e8e93', 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM12 11v6M12 7.5v.01'],
+    ];
+    const active = this.props.active ?? 'Sound';
+    const pages = P.map(([name, color, d]) => ({ name, color, d, bg: name === active ? 'rgba(242,166,90,.18)' : 'transparent' }));
+    const ring = '0 0 0 2px #202329,0 0 0 4px #f2a65a';
+    const looks = [
+      { name: 'Liquid', about: 'Glass that bends the light', pill: 'background:rgba(255,255,255,.18);box-shadow:inset 0 0 0 1px rgba(255,255,255,.45)', win: 'background:rgba(30,32,38,.92);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)' },
+      { name: 'Solid', about: 'Calm, no see-through', pill: 'background:#15171b', win: 'background:#1d2025' },
+      { name: 'Minimal', about: 'Just the words', pill: 'background:transparent;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)', win: 'background:#1d2025' },
+    ].map((l, i) => ({ ...l, ring: i === 0 ? ring : 'none', weight: i === 0 ? 600 : 400 }));
+    const accents = [['Orange', '#f2a65a'], ['Pink', '#ff6b8a'], ['Purple', '#b57cf2'], ['Blue', '#4c9bff'], ['Teal', '#4fd1c5'], ['Green', '#6fcf6a'], ['Yellow', '#e8c450'], ['Graphite', '#c9ced3']]
+      .map(([name, c], i) => ({ name, c, ring: i === 0 ? '0 0 0 2px #202329,0 0 0 4px #f2a65a' : 'none' }));
+    const outs = [
+      ['Speakers', 'Built in', 'M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7', false],
+      ['AirPods Pro', 'Bluetooth · 80% battery', 'M4 13v-1a8 8 0 0 1 16 0v1M4 13h3v6H5a1 1 0 0 1-1-1zM20 13h-3v6h2a1 1 0 0 0 1-1z', true],
+      ['Monitor', 'HDMI', 'M5 4h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 20h8M12 16v4', false],
+    ].map(([name, about, d, on]) => ({ name, about, d, on, ring: on ? 'inset 0 0 0 2px #f2a65a' : 'none', ink: on ? '#f2a65a' : '#c4cdce' }));
+    const level = Array.from({ length: 14 }, (_, i) => (i < 8 ? '#6fcf6a' : 'rgba(255,255,255,.12)'));
+    const apps = [['Firefox', 'A video in a tab', '#ff7139', 'F', 100], ['Spotify', 'Midnight City · M83', '#1db954', 'S', 70]]
+      .map(([name, what, c, letter, v], i) => ({ name, what, c, letter, v, id: 'app' + i, line: i ? '1px solid rgba(255,255,255,.06)' : '0' }));
+    return { pages, looks, accents, outs, level, apps };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+# Jelly design rules
+
+Every surface in Jelly follows these. Mockups live in `docs/design/mockups/` (open the `.html` in a browser, or look at the `.png`). Tokens live in `shell/src/theme.rs` and `crates/jelly-core/src/theme.rs`; this page says how to use them.
+
+## The idea
+
+One island, and everything grows out of it. Glass is only for what floats; content sits on calm, solid surfaces. Show the thing itself, not a sentence about it.
+
+## 1. Layers and materials
+
+From the bottom up:
+
+1. **Wallpaper.**
+2. **Content: solid.** Settings pages, the Files list, dialog bodies, notification text. The window is `#17191d`; cards on it are `#202329`. Long text is never put on glass.
+3. **Controls: glass.** Sidebars, toolbars, menus, the launcher. The sidebar is an inset pane of glass inside the window, 10 px from its edges.
+4. **Island: liquid glass.** The pill at the top (or the centre blob), and anything still in the middle of growing out of it.
+
+Rules:
+- No glass on glass. What sits on glass uses a fill (`rgba(255,255,255,.07)`), not more glass.
+- Group with layout and cards, not borders. A card has a fill and no border; rows inside it are split by a 1 px rule at 6% white.
+- Only the Liquid look bends the light. Solid and Minimal draw the same shapes, flat.
+
+## 2. Everything comes from the island
+
+- Panels, Settings, Files, dialogs, alerts and the launcher all grow out of the pill and shrink back into it. Nothing just appears in the middle of the screen.
+- One at a time: opening another one morphs the open one into it; it doesn't stack a second one on top. The only exception is an alert raised by something already open.
+- An app's own windows are not ours: they tile as usual. This applies to everything the shell draws.
+- With the island in centre mode, things grow out of the centre blob, and one of its drops can carry a notice up (as notices do now).
+
+## 3. Motion
+
+| What | How |
+|---|---|
+| Open, grow out of the island | spring, 0.45 s, bounce 0.25 |
+| Close, shrink back | spring, 0.3 s, bounce 0 |
+| Content fading in | 0.2 s, after the shape is mostly there (about 45%) |
+| Hover, press | 0.12 s |
+| Wobble | only the glass outline wobbles, never text or icons |
+
+- Every motion can be interrupted and reversed from where it is.
+- Reduce motion: shapes snap into place, content still fades.
+- No bounce on content, no elastic easing on anything but the glass.
+
+## 4. Layout
+
+- **Settings-style windows:** glass sidebar on the left (236 px), content on the right with a page title, then sections. Each section is a small heading and one card.
+- **Rows:** 52 px tall (64 with a slider). Title at the left, with an optional one-line explanation under it. One control at the right end: a switch, a value, a button or a chevron. A row that opens something ends in a chevron.
+- **Hero row:** a page about one thing (Wi-Fi, Bluetooth) starts with a big row, a 44 px icon tile, its name, its state in words ("Connected to Home") and the main switch.
+- **Show, don't describe.** Choices you can picture are pictures: looks as small previews, wallpapers as thumbnails, outputs as tiles, signal as bars, levels as meters. Sliders say what their ends mean ("Calm, Wobbly"), not a raw number.
+- **Empty states** say what to do: "No speakers found. Plug in headphones or turn on Bluetooth", never a bare "No output found".
+- No keyboard hint footer: keyboard use is still fully supported, just not written along the bottom.
+
+## 5. Shapes
+
+- Corners nest: the inner radius is the outer radius minus the gap (`theme::nested`). Window 26, sidebar 18, card 14, row highlight 10.
+- Buttons, switches, search fields and chips are capsules.
+- Icon tiles are rounded squares, 24 px in the sidebar and 32 to 44 px in hero rows.
+
+## 6. Type
+
+Inter (the system sans) throughout.
+
+| Use | Size | Weight | Colour |
+|---|---|---|---|
+| Page title | 24 | semibold | ink |
+| Hero row | 16 | semibold | ink |
+| Section heading | 13 | semibold | `#c4cdce` |
+| Row title, body | 14 | regular | ink `#ecf0ee` |
+| Explanation, caption | 12 | regular | quiet `#9aa6a8` |
+
+- Numbers that change (time, percent, timers) are tabular.
+- An explanation is one line; if it needs two, the row is doing too much.
+- Sentence case everywhere. No ALL CAPS labels.
+
+## 7. Colour
+
+- **Accent** (the user's choice, orange by default) marks the one main thing: the chosen item, switches that are on, the primary button. Never more than one accent button in view.
+- **Meanings, never decoration:** red `#ff453a` for recording and danger, orange `#ff9f0a` for the microphone, blue `#0a84ff` for remote control, green for live levels.
+- **Sidebar icon tiles** carry each page's colour, and that's the only place colour is used for identity.
+- Never: gradients on UI, glow, neon, coloured text on coloured fills, emoji as icons, a border plus a fill on the same chip.
+
+## 8. Icons
+
+- One stroke set (`theme::icons`), 2 px stroke, rounded caps. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
+- An icon-only button always has a name for screen readers.
+
+## 9. Dialogs and alerts
+
+- A dialog grows out of the island and sits just below it, not in the middle of the screen.
+- Title (semibold 16), one or two lines of explanation, at most three buttons. The main one is on the right and uses the accent; Cancel sits next to it. A destructive action is red text, never a red fill.
+- Esc cancels and Return does the main action.
+- Alerts are rare: if it's just information, it's a notification, not an alert.
+
+## 10. Checklist for a new surface
+
+- Is it glass because it floats, or solid because it holds content?
+- Does it grow out of the island?
+- Could a picture, tile or meter replace a sentence?
+- One control per row, one accent action in view?
+- Do the corners nest? Are numbers tabular? Is the empty state helpful?
