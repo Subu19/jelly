@@ -28,6 +28,9 @@ pub enum Act {
     Unnamed,
     /// A command that changes something; then everything is read again.
     Change(String),
+    /// Lets the microphone in use go louder than 100%, or not, and keeps
+    /// that for it.
+    Boost(bool),
     /// A program to start; the panel closes.
     Run(String),
     Quiet,
@@ -104,8 +107,10 @@ pub enum Typing {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
-    Mic,
-    Stream(u32),
+    /// The microphone in use; boosted, it goes to 200%.
+    Mic(bool),
+    /// An app, all its streams.
+    Stream(Vec<u32>),
     /// One output or input, by its PipeWire id.
     Device(u32),
     Brightness,
@@ -682,19 +687,8 @@ pub fn sound(system: &System) -> Vec<Line> {
     if system.volume.is_none() && system.sinks.is_empty() {
         lines.push(Line::Note(NO_SPEAKERS.into()));
     }
-    if !system.streams.is_empty() || system.mic.is_some() {
-        lines.push(Line::Sep);
-    }
-    for stream in &system.streams {
-        lines.push(label(&stream.name));
-        let icon = if stream.muted { icons::MUTED } else { icons::SPEAKER };
-        lines.push(level(icon, stream.level, Slide::Stream(stream.id)));
-    }
-    if let Some((volume, muted)) = system.mic {
-        lines.push(label(if muted { "Microphone · muted" } else { "Microphone" }));
-        let icon = if muted { icons::MIC_OFF } else { icons::MIC };
-        lines.push(level(icon, volume, Slide::Mic));
-    }
+    lines.extend(apps(system));
+    lines.extend(microphone(system));
     lines.push(Line::Sep);
     lines.push(row("Sound settings", "", Tail::None, Some(Act::Settings(page("Sound")))));
     lines
@@ -1433,12 +1427,15 @@ fn sound_settings(system: &System) -> Vec<Line> {
             };
             lines.push(Line::Label(words));
             let icon = if muted { icons::MIC_OFF } else { icons::MIC };
+            // Boosted, the slider holds 0 to 200%.
+            let boost = system.boost;
             lines.push(Line::Slider {
                 icon,
-                level: volume,
-                to: Slide::Device(source.id),
-                ends: ["Quiet", "Loud"],
+                level: if boost { volume / 2.0 } else { volume },
+                to: Slide::Mic(boost),
+                ends: ["Quiet", if boost { "200%" } else { "Loud" }],
             });
+            lines.push(self::boost(system));
             let about = "Records three seconds and plays them back";
             lines.push(row(
                 "Test the microphone",
@@ -1448,20 +1445,52 @@ fn sound_settings(system: &System) -> Vec<Line> {
             ));
         }
     }
+    lines.extend(apps(system));
+    lines
+}
+
+/// The apps playing, each once by its own name, under "Apps"; nothing
+/// while none plays.
+fn apps(system: &System) -> Vec<Line> {
+    let mut lines = Vec::new();
     if !system.streams.is_empty() {
-        lines.push(label_line("Apps playing now"));
+        lines.push(Line::Sep);
+        lines.push(label("Apps"));
     }
     for stream in &system.streams {
-        lines.push(label_line(&stream.name));
+        lines.push(label(&stream.name));
         let icon = if stream.muted { icons::MUTED } else { icons::SPEAKER };
-        lines.push(Line::Slider {
-            icon,
-            level: stream.level,
-            to: Slide::Stream(stream.id),
-            ends: ["", ""],
-        });
+        lines.push(level(icon, stream.level, Slide::Stream(stream.ids.clone())));
     }
     lines
+}
+
+/// The microphone in use, apart from the apps: its name and live level,
+/// its volume (the icon mutes it) and its boost.
+fn microphone(system: &System) -> Vec<Line> {
+    let Some((volume, muted)) = system.mic else { return Vec::new() };
+    let name = system.sources.iter().find(|s| s.default).map_or("Microphone", |s| &s.name);
+    let state = match (muted, system.boost) {
+        (true, _) => "Muted".to_string(),
+        (false, true) => format!("{:.0}% · boosted", volume * 100.0),
+        (false, false) => format!("{:.0}%", volume * 100.0),
+    };
+    let icon = if muted { icons::MIC_OFF } else { icons::MIC };
+    // Boosted, the slider holds 0 to 200%.
+    let shown = if system.boost { volume / 2.0 } else { volume };
+    vec![
+        Line::Sep,
+        label("Microphone"),
+        row(name, &state, Tail::Meter, None),
+        level(icon, shown, Slide::Mic(system.boost)),
+        boost(system),
+    ]
+}
+
+/// "Boost": the microphone in use may go up to 200%.
+fn boost(system: &System) -> Line {
+    let act = Some(Act::Boost(!system.boost));
+    row("Boost", "Louder mic · up to 200%", Tail::Switch(system.boost), act)
 }
 
 const TEST_SOUND: &str = "pw-play /usr/share/sounds/freedesktop/stereo/audio-test-signal.oga \
@@ -1683,10 +1712,13 @@ pub fn sample() -> (Radios, System, Option<Battery>) {
         ],
         sources: vec![sink(51, "Built-in microphone", true, Some((0.74, false)))],
         volume: Some((0.62, false)),
-        mic: Some((0.74, false)),
+        // Boosted: up to 200%.
+        mic: Some((1.4, false)),
+        mic_key: Some("alsa_input.usb-mic".into()),
+        boost: true,
         streams: vec![
-            Stream { id: 7, name: "Firefox".into(), level: 1.0, muted: false },
-            Stream { id: 8, name: "Spotify".into(), level: 0.7, muted: false },
+            Stream { ids: vec![7], name: "Firefox".into(), level: 1.0, muted: false },
+            Stream { ids: vec![8, 9], name: "Spotify".into(), level: 0.7, muted: false },
         ],
         profiles: vec![
             ("power-saver".into(), false),
@@ -1860,7 +1892,12 @@ mod tests {
             sinks: vec![Sink { id: 67, name: "Speakers".into(), default: true, volume: None }],
             volume: Some((0.45, false)),
             mic: Some((0.3, true)),
-            streams: vec![Stream { id: 9, name: "Firefox".into(), level: 0.8, muted: false }],
+            streams: vec![Stream {
+                ids: vec![9],
+                name: "Firefox".into(),
+                level: 0.8,
+                muted: false,
+            }],
             ..Default::default()
         };
         let lines = sound(&system);
@@ -1868,8 +1905,9 @@ mod tests {
             .iter()
             .filter_map(|l| if let Line::Slider { to, .. } = l { Some(to) } else { None })
             .collect();
-        assert_eq!(sliders, [&Slide::Volume, &Slide::Stream(9), &Slide::Mic]);
-        assert!(lines.contains(&Line::Label("Microphone · muted".into())));
+        assert_eq!(sliders, [&Slide::Volume, &Slide::Stream(vec![9]), &Slide::Mic(false)]);
+        assert!(lines.contains(&Line::Label("Apps".into())));
+        assert!(lines.iter().any(|l| matches!(l, Line::Row { tail: Tail::Switch(false), .. })));
         let tiles =
             lines.iter().find_map(|l| if let Line::Outputs(o) = l { Some(o) } else { None });
         assert!(tiles.is_some_and(|o| o.len() == 1 && o[0].chosen), "outputs as tiles: {lines:?}");
