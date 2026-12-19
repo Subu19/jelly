@@ -33,7 +33,7 @@ use crate::{
 /// Longer texts are not worth a place in the list.
 const MOST_TEXT: u64 = 100_000;
 /// A large screenshot fits, a raw photo does not.
-const MOST_PICTURE: u64 = 40_000_000;
+pub(crate) const MOST_PICTURE: u64 = 40_000_000;
 /// How many copies are remembered, and of them how many pictures.
 pub const COPIES: usize = 50;
 pub const PICTURES: usize = 12;
@@ -70,7 +70,7 @@ impl Copy {
     }
 
     /// What to send when an app asks for it as `kind`.
-    fn bytes(&self, kind: &str) -> Cow<'_, [u8]> {
+    pub(crate) fn bytes(&self, kind: &str) -> Cow<'_, [u8]> {
         match self {
             Copy::Text(text) => text.as_bytes().into(),
             Copy::Image { picture, .. } => picture.bytes.as_slice().into(),
@@ -78,7 +78,7 @@ impl Copy {
         }
     }
 
-    fn offers(&self) -> Vec<&str> {
+    pub(crate) fn offers(&self) -> Vec<&str> {
         match self {
             Copy::Text(_) => TEXT_OFFERS.to_vec(),
             Copy::Image { kind, .. } => vec![kind.as_str()],
@@ -139,7 +139,7 @@ pub fn remember(list: &mut Vec<(Copy, SystemTime)>, copy: Copy, at: SystemTime) 
 
 /// Which of the offered kinds to read: text before pictures. Secrets and
 /// what we offered ourselves are left alone.
-fn pick(kinds: &[String]) -> Option<&'static str> {
+pub(crate) fn pick(kinds: &[String]) -> Option<&'static str> {
     if kinds.iter().any(|kind| kind == SECRET || kind == OURS) {
         return None;
     }
@@ -163,6 +163,16 @@ fn format(kind: &str) -> gpui::ImageFormat {
         "image/bmp" => gpui::ImageFormat::Bmp,
         _ => gpui::ImageFormat::Png,
     }
+}
+
+/// A copy of what was read as `kind`, one of those `pick` chooses.
+pub(crate) fn from_bytes(kind: &str, bytes: Vec<u8>) -> Option<Copy> {
+    if KINDS.contains(&kind) {
+        let text = String::from_utf8(bytes).ok()?;
+        return (!text.trim().is_empty()).then_some(Copy::Text(text));
+    }
+    let picture = Arc::new(gpui::Image::from_bytes(format(kind), bytes));
+    Some(Copy::Image { picture, kind: kind.into() })
 }
 
 struct Watcher {
@@ -276,14 +286,8 @@ impl Watcher {
             return Some(Copy::Files(files));
         }
         let kind = pick(kinds)?;
-        let text = KINDS.contains(&kind);
-        let bytes = self.receive(connection, kind, if text { MOST_TEXT } else { MOST_PICTURE })?;
-        if text {
-            let text = String::from_utf8(bytes).ok()?;
-            return (!text.trim().is_empty()).then_some(Copy::Text(text));
-        }
-        let picture = Arc::new(gpui::Image::from_bytes(format(kind), bytes));
-        Some(Copy::Image { picture, kind: kind.into() })
+        let most = if KINDS.contains(&kind) { MOST_TEXT } else { MOST_PICTURE };
+        from_bytes(kind, self.receive(connection, kind, most)?)
     }
 
     /// Puts a copy on the clipboard, offered by us.
