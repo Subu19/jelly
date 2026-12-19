@@ -683,7 +683,7 @@ impl Model {
     /// The tray's own drop, just left of the status icons, on monitors whose
     /// status icons are up, and only while apps are in it. Surfaces cannot
     /// move, so one is opened afresh when the icons beside it change width.
-    fn keep_trays(&mut self, cx: &mut Context<Self>) {
+    pub fn keep_trays(&mut self, cx: &mut Context<Self>) {
         let mut wanted = HashMap::new();
         for monitor in &self.state.monitors {
             let status = self.statuses.get(&monitor.name).copied().flatten();
