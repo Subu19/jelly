@@ -1671,7 +1671,12 @@ fn plain(text: &str) -> String {
 /// found there. A label finds the control under it.
 pub fn search<'a>(pages: impl Iterator<Item = (&'a str, Vec<Line>)>, query: &str) -> Vec<Line> {
     let query = plain(query);
-    let hit = |text: &str| plain(text).contains(&query);
+    // At the start of a word: "lid" finds the lid, not "slide".
+    let hit = |text: &str| {
+        let text = plain(text);
+        text.match_indices(&query)
+            .any(|(at, _)| text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric()))
+    };
     let mut found = Vec::new();
     for (name, lines) in pages {
         let mut here = Vec::new();
