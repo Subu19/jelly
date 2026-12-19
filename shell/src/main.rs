@@ -27,6 +27,7 @@ mod pill;
 mod polkit;
 mod portal;
 mod radio;
+mod remote;
 mod settings;
 mod share;
 mod shot;
@@ -107,8 +108,12 @@ pub struct Model {
     /// What apps see of the screen now, and the handle that stops it.
     pub shared: Vec<jelly_core::ipc::CastTarget>,
     pub sharing: portal::Sharing,
-    /// The screen sharing chooser, and whether it is on its way.
-    share: Option<WindowHandle<share::ShareView>>,
+    /// Some app takes or sends keys and pointer, and the handle that stops it.
+    pub inputs_on: bool,
+    pub inputs: remote::Inputs,
+    /// The screen sharing chooser or an input consent, and whether it is on
+    /// its way.
+    share: Option<gpui::AnyWindowHandle>,
     share_opens: bool,
     used: HashMap<String, u32>,
     pub requests: Requests,
@@ -338,6 +343,15 @@ impl Model {
             News::Listening(on) => self.listening = on,
             News::Choose(choosing) => return self.choose_share(choosing, cx),
             News::Sharing(shown) => self.shared = shown,
+            News::Consent(consenting) => {
+                let model = cx.entity();
+                let view = move |window: &mut Window, cx: &mut Context<share::ConsentView>| {
+                    share::ConsentView::new(model, consenting, window, cx)
+                };
+                return self.open_dialog(share::CONSENT_SIZE, view, cx);
+            }
+            News::Inputs(on) => self.inputs_on = on,
+            News::Captured(captured) => return self.inputs.captured(captured),
             News::Radio(heard) => {
                 let asks = matches!(heard, radio::Heard::Ask(_));
                 if let Some(job) = self.radio_watch.heard(heard) {
@@ -759,7 +773,21 @@ impl Model {
     /// An app wants to share the screen: the chooser, on the panel's glass
     /// in the middle, holding the keys.
     fn choose_share(&mut self, choosing: share::Choosing, cx: &mut Context<Self>) {
-        // shortcut: one chooser at a time; an app asking while it is up is
+        let model = cx.entity();
+        let view = move |window: &mut Window, cx: &mut Context<share::ShareView>| {
+            share::ShareView::new(model, choosing, window, cx)
+        };
+        self.open_dialog(share::SIZE, view, cx);
+    }
+
+    /// A portal dialog: on the panel's glass in the middle, holding the keys.
+    fn open_dialog<V: Render + 'static>(
+        &mut self,
+        size: (f32, f32),
+        view: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        // shortcut: one dialog at a time; an app asking while it is up is
         // told no. Queue them if two apps ever ask at once.
         let up = self.share.is_some_and(|window| window.update(cx, |_, _, _| ()).is_ok());
         if up || self.share_opens {
@@ -775,7 +803,7 @@ impl Model {
         let model = cx.entity();
         let surface = Surface {
             name: jelly_core::ipc::PANEL,
-            size: share::SIZE,
+            size,
             below: 0.0,
             layer: Layer::Overlay,
             keys: true,
@@ -783,14 +811,9 @@ impl Model {
             anchor: Anchor::empty(),
             side: 0.0,
         };
-        let view = {
-            let model = model.clone();
-            move |window: &mut Window, cx: &mut Context<share::ShareView>| {
-                share::ShareView::new(model, choosing, window, cx)
-            }
-        };
         open(surface, cx, view, move |window, cx| {
-            model.update(cx, |model, _| (model.share, model.share_opens) = (Some(window), false));
+            let window = Some(window.into());
+            model.update(cx, |model, _| (model.share, model.share_opens) = (window, false));
         });
     }
 
@@ -1273,6 +1296,7 @@ fn main() {
     let (_portal, sharing) = portal::serve(requests.clone(), tell.clone());
     let _screen_saver = awake::serve(requests.clone());
     chooser::serve(_portal.as_ref(), tell.clone());
+    let inputs = remote::serve(_portal.as_ref(), requests.clone(), tell.clone());
     // A shell started by tests stays off the real system: its password asks,
     // unanswered, would count as wrong passwords and lock the owner out.
     let testing = std::env::var_os("JELLY_TEST").is_some();
@@ -1318,6 +1342,8 @@ fn main() {
             listening: false,
             shared: Vec::new(),
             sharing,
+            inputs_on: false,
+            inputs,
             share: None,
             share_opens: false,
             used,

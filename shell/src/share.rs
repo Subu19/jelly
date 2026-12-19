@@ -94,6 +94,17 @@ fn load_all() -> HashMap<String, Arc<RenderImage>> {
     pngs.filter_map(|path| Some((path.file_stem()?.to_str()?.to_string(), load(&path)?))).collect()
 }
 
+/// What the user calls the app of this id.
+fn app_name<V>(model: &Entity<Model>, id: &str, cx: &Context<V>) -> String {
+    let apps = &model.read(cx).apps;
+    let owner = apps.iter().filter_map(|a| Some((apps::owns(a, id)?, a)));
+    let owner = owner.min_by_key(|(how, _)| *how).map(|(_, app)| app.name.clone());
+    owner.unwrap_or_else(|| match id {
+        "" => "An app".into(),
+        id => id.rsplit('.').next().unwrap_or(id).to_string(),
+    })
+}
+
 /// The arrow keys over a grid of `count`: where the choice goes.
 fn step(chosen: usize, count: usize, key: &str) -> usize {
     let last = count.saturating_sub(1);
@@ -128,15 +139,7 @@ impl ShareView {
         if kinds.is_empty() {
             kinds.push(Kind::Screens);
         }
-        let app = {
-            let apps = &model.read(cx).apps;
-            let owner = apps.iter().filter_map(|a| Some((apps::owns(a, &choosing.app)?, a)));
-            let owner = owner.min_by_key(|(how, _)| *how).map(|(_, app)| app.name.clone());
-            owner.unwrap_or_else(|| match choosing.app.as_str() {
-                "" => "An app".into(),
-                id => id.rsplit('.').next().unwrap_or(id).to_string(),
-            })
-        };
+        let app = app_name(&model, &choosing.app, cx);
         let requests = model.read(cx).requests.clone();
         let refresh = cx.spawn_in(window, async move |view, cx| {
             loop {
@@ -460,6 +463,97 @@ impl Render for ShareView {
                     .child(button("go", "Share", ready.then_some(accent)).on_click(
                         cx.listener(|view, _, window, cx| view.finish(true, window, cx)),
                     )),
+            )
+    }
+}
+
+pub const CONSENT_SIZE: (f32, f32) = (460.0, 200.0);
+
+/// An app asks to take or send keys and pointer: Allow or Deny, Enter or
+/// Esc. Closing it any other way denies.
+pub struct ConsentView {
+    model: Entity<Model>,
+    app: SharedString,
+    capture: bool,
+    answer: Option<oneshot::Sender<bool>>,
+    focus: FocusHandle,
+}
+
+impl ConsentView {
+    pub fn new(
+        model: Entity<Model>,
+        asked: crate::remote::Consenting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let app = app_name(&model, &asked.app, cx).into();
+        ConsentView { model, app, capture: asked.capture, answer: Some(asked.answer), focus }
+    }
+
+    fn finish(&mut self, allow: bool, window: &mut Window) {
+        if let Some(answer) = self.answer.take() {
+            let _ = answer.send(allow);
+        }
+        window.remove_window();
+    }
+}
+
+impl Render for ConsentView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = color(self.model.read(cx).state.accent);
+        let (title, said) = if self.capture {
+            ("Share your keyboard and mouse", "wants to use them on another computer")
+        } else {
+            ("Allow control of this computer", "wants to control your keyboard and mouse")
+        };
+        div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, _| {
+                match event.keystroke.key.as_str() {
+                    "escape" => view.finish(false, window),
+                    "enter" | "return" => view.finish(true, window),
+                    _ => {}
+                }
+            }))
+            .size_full()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .p(px(S6))
+            .text_color(ink())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(S1))
+                    .child(
+                        div()
+                            .text_size(px(HEADLINE))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(LABEL))
+                            .text_color(quiet())
+                            .child(SharedString::from(format!("{} {said}", self.app))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(S3))
+                    .child(
+                        button("deny", "Deny", None)
+                            .on_click(cx.listener(|view, _, window, _| view.finish(false, window))),
+                    )
+                    .child(
+                        button("allow", "Allow", Some(accent))
+                            .on_click(cx.listener(|view, _, window, _| view.finish(true, window))),
+                    ),
             )
     }
 }

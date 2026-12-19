@@ -63,6 +63,12 @@ pub enum News {
     Choose(crate::share::Choosing),
     /// What is shared now, by every app.
     Sharing(Vec<jelly_core::ipc::CastTarget>),
+    /// An app asks to take or send keys and pointer: the user allows or not.
+    Consent(crate::remote::Consenting),
+    /// Some app takes or sends keys and pointer now.
+    Inputs(bool),
+    /// The compositor began or ended an input capture.
+    Captured(Option<jelly_core::ipc::Captured>),
 }
 
 pub type Teller = UnboundedSender<News>;
@@ -113,6 +119,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                     text: if on { "caps lock on" } else { "caps lock off" }.into(),
                 }),
                 Ok(Ok(Event::OutputsKept(kept))) => News::OutputsKept(kept),
+                Ok(Ok(Event::Capture(captured))) => News::Captured(captured),
                 // About restarting Jelly, so in the update's place.
                 Ok(Ok(Event::Notice(title, body))) => News::Notice(Notice {
                     id: crate::update::NOTICE,

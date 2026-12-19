@@ -140,6 +140,9 @@ impl Jelly {
         } else if self.user_active() || self.lock.is_some() {
             return;
         }
+        if self.capture_input(&event) {
+            return;
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 self.on_key(event.key_code(), event.state(), Event::time(&event));
@@ -725,6 +728,10 @@ impl Jelly {
     }
 
     pub fn move_pointer(&mut self, to: Point<f64, Logical>, time: InputTime) {
+        // Past a barrier of Deskflow's: it has the pointer now.
+        if self.capture_crossed(self.pointer.current_location(), to) {
+            return self.pointer.clone().frame(self);
+        }
         let location = self.clamp_to_screens(to);
         self.hot_corner(location);
         let found = self.under(location);

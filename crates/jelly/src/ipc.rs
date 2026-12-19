@@ -129,6 +129,23 @@ fn take_lines(
                     }
                 }
             }
+            // Where input goes is for the portal, which asked the user.
+            Ok(Request::Capture(_) | Request::CaptureRelease(_))
+                if !jelly.options.test && !jelly.is_shell_process(stream) =>
+            {
+                Reply::Error("only Jelly's shell captures input".into())
+            }
+            Ok(Request::Capture(barriers)) => {
+                jelly.set_barriers(barriers);
+                Reply::Ok
+            }
+            Ok(Request::CaptureRelease(at)) => {
+                jelly.end_capture();
+                if let Some([x, y]) = at {
+                    jelly.move_pointer((x, y).into(), InputTime::now());
+                }
+                Reply::Ok
+            }
             Ok(request) => jelly.answer(request),
             Err(error) => Reply::Error(error.to_string()),
         };

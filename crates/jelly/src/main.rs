@@ -6,6 +6,7 @@ mod blur;
 mod capture;
 mod cast;
 mod cursor;
+mod eis;
 mod environment;
 mod handlers;
 mod input;
@@ -185,6 +186,7 @@ fn run(options: Options) -> Res<()> {
     }
     wall::start(&mut jelly)?;
     let _socket = ipc::listen(&mut jelly)?;
+    let _eis = eis::listen(&mut jelly)?;
     if let Err(error) = watch_config(&mut jelly) {
         info!("changes to the config need a restart: {error}");
     }

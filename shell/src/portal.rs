@@ -261,7 +261,7 @@ fn stream_properties(target: &CastTarget, info: &CastInfo) -> HashMap<String, Ow
 }
 
 /// Asks the compositor once and waits for the answer.
-fn ask(request: &Request) -> Result<(UnixStream, Reply), String> {
+pub(crate) fn ask(request: &Request) -> Result<(UnixStream, Reply), String> {
     let mut link = crate::link::connect().map_err(|error| error.to_string())?;
     link.set_read_timeout(Some(Duration::from_secs(5))).map_err(|error| error.to_string())?;
     let line = serde_json::to_string(request).map_err(|error| error.to_string())? + "\n";

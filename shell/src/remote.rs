@@ -1,0 +1,531 @@
+//! Keyboard and mouse across computers, as Deskflow does it: the input
+//! capture portal lets an app take this computer's keys and pointer once the
+//! pointer leaves a screen edge, and the remote desktop portal lets an app
+//! control this computer. Either way the user is asked first, once per app
+//! while the shell runs, and the input goes by libei straight between the
+//! app and the compositor. The pill shows a chip meanwhile, which stops it.
+
+use std::{
+    collections::{HashMap, HashSet},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex},
+};
+
+use futures::channel::oneshot;
+use jelly_core::ipc::{Barrier, Captured, Reply, Request, eis_path};
+use zbus::{
+    blocking::Connection,
+    fdo, interface,
+    zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value},
+};
+
+use crate::link::{News, Requests, Teller};
+
+const PATH: &str = "/org/freedesktop/portal/desktop";
+const CAPTURE: &str = "org.freedesktop.impl.portal.InputCapture";
+const DONE: u32 = 0;
+const CANCELLED: u32 = 1;
+const FAILED: u32 = 2;
+/// Devices, as both portals count them.
+const KEYBOARD: u32 = 1;
+const POINTER: u32 = 2;
+
+/// An app asks to take or send keys and pointer: the user allows or not.
+pub struct Consenting {
+    pub app: String,
+    /// Takes this computer's input (`true`), or controls it.
+    pub capture: bool,
+    /// Dropping it says no.
+    pub answer: oneshot::Sender<bool>,
+}
+
+#[derive(Default)]
+struct Session {
+    capture: bool,
+    app: String,
+    devices: u32,
+    started: bool,
+    /// The connections handed to the app: closing them cuts it off.
+    links: Vec<UnixStream>,
+    zones: Vec<[i32; 4]>,
+    zone_set: u32,
+    barriers: Vec<Barrier>,
+    enabled: bool,
+}
+
+#[derive(Default)]
+struct Inner {
+    sessions: HashMap<String, Session>,
+    /// Apps the user allowed while the shell runs: by app id and whether to
+    /// capture.
+    allowed: HashSet<(String, bool)>,
+    /// The capture that is on now, and the number of its last activation.
+    capturing: Option<String>,
+    activation: u32,
+}
+
+/// Every session of both portals. Shared with the pill, whose chip stops
+/// them all.
+#[derive(Clone)]
+pub struct Inputs {
+    inner: Arc<Mutex<Inner>>,
+    requests: Requests,
+    tell: Teller,
+    bus: Option<Connection>,
+}
+
+impl Inputs {
+    /// Cuts every app off. Their sessions close as the apps notice.
+    pub fn stop_all(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        for session in inner.sessions.values_mut() {
+            session.links.drain(..).for_each(|link| drop(link.shutdown(Shutdown::Both)));
+            session.enabled = false;
+        }
+        inner.capturing = None;
+        drop(inner);
+        self.requests.send(Request::Capture(Vec::new()));
+        self.told();
+    }
+
+    /// The compositor began or ended a capture: the app hears of it.
+    pub fn captured(&self, captured: Option<Captured>) {
+        let (Some(bus), mut inner) = (&self.bus, self.inner.lock().unwrap()) else { return };
+        let Some(key) = inner.capturing.clone() else { return };
+        let Ok(path) = ObjectPath::try_from(key.as_str()) else { return };
+        let mut options: HashMap<&str, Value> = HashMap::new();
+        let signal = match captured {
+            Some(Captured { barrier, at, activation }) => {
+                inner.activation = activation;
+                options.insert("barrier_id", barrier.into());
+                options.insert("cursor_position", (at[0], at[1]).into());
+                "Activated"
+            }
+            None => "Deactivated",
+        };
+        options.insert("activation_id", inner.activation.into());
+        drop(inner);
+        let _ = bus.emit_signal(None::<&str>, PATH, CAPTURE, signal, &(path, options));
+    }
+
+    fn told(&self) {
+        let on = self.inner.lock().unwrap().sessions.values().any(|s| !s.links.is_empty());
+        let _ = self.tell.unbounded_send(News::Inputs(on));
+    }
+
+    /// Asks the user, unless they allowed this app already.
+    async fn ask(&self, app: &str, capture: bool) -> bool {
+        let key = (app.to_string(), capture);
+        if self.inner.lock().unwrap().allowed.contains(&key) {
+            return true;
+        }
+        let (answer, heard) = oneshot::channel();
+        let consenting = Consenting { app: app.to_string(), capture, answer };
+        let _ = self.tell.unbounded_send(News::Consent(consenting));
+        let allowed = heard.await.unwrap_or(false);
+        // Apps without an id are told apart by nothing: they ask every time.
+        if allowed && !app.is_empty() {
+            self.inner.lock().unwrap().allowed.insert(key);
+        }
+        allowed
+    }
+
+    /// Puts up the session object and remembers it.
+    async fn open(&self, key: &str, session: Session, server: &zbus::ObjectServer) -> bool {
+        let object = InputSession { key: key.to_string(), inputs: self.clone() };
+        if let Err(error) = server.at(key, object).await {
+            log::warn!("no input session: {error}");
+            return false;
+        }
+        self.inner.lock().unwrap().sessions.insert(key.to_string(), session);
+        true
+    }
+
+    /// A connection to the compositor's libei for the app, if its session
+    /// may have one.
+    fn connect(&self, key: &str, capture: bool) -> fdo::Result<OwnedFd> {
+        let mut inner = self.inner.lock().unwrap();
+        let session = inner.sessions.get_mut(key).filter(|s| s.started && s.capture == capture);
+        let Some(session) = session else {
+            return Err(fdo::Error::AccessDenied("the session is not started".into()));
+        };
+        let display = std::env::var_os("WAYLAND_DISPLAY").unwrap_or_default();
+        let path =
+            eis_path(&display, capture).ok_or(fdo::Error::Failed("no runtime dir".into()))?;
+        let link = UnixStream::connect(path).map_err(|e| fdo::Error::Failed(e.to_string()))?;
+        session.links.push(link.try_clone().map_err(|e| fdo::Error::Failed(e.to_string()))?);
+        drop(inner);
+        self.told();
+        Ok(std::os::fd::OwnedFd::from(link).into())
+    }
+
+    /// Arms the barriers of the capture that is on, or none.
+    fn arm(&self) {
+        let inner = self.inner.lock().unwrap();
+        let session = inner.capturing.as_ref().and_then(|key| inner.sessions.get(key));
+        let barriers = session.filter(|s| s.enabled).map(|s| s.barriers.clone());
+        self.requests.send(Request::Capture(barriers.unwrap_or_default()));
+    }
+}
+
+fn put(results: &mut HashMap<String, OwnedValue>, key: &str, value: Value) {
+    if let Ok(value) = OwnedValue::try_from(value) {
+        results.insert(key.to_string(), value);
+    }
+}
+
+fn number(options: &HashMap<String, OwnedValue>, key: &str) -> Option<u32> {
+    u32::try_from(&**options.get(key)?).ok()
+}
+
+fn tuple<T: TryFrom<Value<'static>>>(value: &OwnedValue) -> Option<T> {
+    T::try_from(Value::from(value.try_clone().ok()?)).ok()
+}
+
+/// The barriers an app asked for, and the ids of those that are refused:
+/// any not on an edge of the zones, or not understood.
+fn check_barriers(
+    asked: &[HashMap<String, OwnedValue>],
+    zones: &[[i32; 4]],
+) -> (Vec<Barrier>, Vec<u32>) {
+    let (mut good, mut failed) = (Vec::new(), Vec::new());
+    for barrier in asked {
+        let Some(id) = number(barrier, "barrier_id") else { continue };
+        let line = barrier.get("position").and_then(tuple::<(i32, i32, i32, i32)>);
+        match line.map(|(x1, y1, x2, y2)| Barrier { id, line: [x1, y1, x2, y2] }) {
+            Some(barrier) if barrier.fits(zones) => good.push(barrier),
+            _ => failed.push(id),
+        }
+    }
+    (good, failed)
+}
+
+/// The monitors that are on, as the portal's zones: `[x, y, w, h]`.
+async fn zones() -> Vec<[i32; 4]> {
+    let (known, heard) = oneshot::channel();
+    std::thread::spawn(move || {
+        let outputs = match crate::portal::ask(&Request::Outputs) {
+            Ok((_, Reply::Outputs(outputs))) => outputs,
+            _ => Vec::new(),
+        };
+        let on = outputs.into_iter().filter(|o| o.details.enabled);
+        let _ = known.send(on.map(|o| o.rect).collect());
+    });
+    heard.await.unwrap_or_default()
+}
+
+/// The session object the portal talks to while one lasts.
+struct InputSession {
+    key: String,
+    inputs: Inputs,
+}
+
+#[interface(name = "org.freedesktop.impl.portal.Session")]
+impl InputSession {
+    async fn close(&self, #[zbus(connection)] bus: &zbus::Connection) {
+        let session = self.inputs.inner.lock().unwrap().sessions.remove(&self.key);
+        for link in session.iter().flat_map(|s| &s.links) {
+            let _ = link.shutdown(Shutdown::Both);
+        }
+        {
+            let mut inner = self.inputs.inner.lock().unwrap();
+            if inner.capturing.as_deref() == Some(self.key.as_str()) {
+                inner.capturing = None;
+            }
+        }
+        self.inputs.arm();
+        self.inputs.told();
+        // Not from inside its own call: the object is busy with it.
+        let (bus, key) = (Connection::from(bus.clone()), self.key.clone());
+        std::thread::spawn(move || bus.object_server().remove::<InputSession, _>(key.as_str()));
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        1
+    }
+}
+
+struct InputCapture(Inputs);
+
+#[interface(name = "org.freedesktop.impl.portal.InputCapture")]
+impl InputCapture {
+    async fn create_session(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        app_id: String,
+        _parent_window: String,
+        options: HashMap<String, OwnedValue>,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let devices = number(&options, "capabilities").unwrap_or(0) & (KEYBOARD | POINTER);
+        if devices == 0 {
+            return (FAILED, HashMap::new());
+        }
+        if !self.0.ask(&app_id, true).await {
+            return (CANCELLED, HashMap::new());
+        }
+        let key = session_handle.to_string();
+        let session =
+            Session { capture: true, app: app_id, devices, started: true, ..Default::default() };
+        if !self.0.open(&key, session, server).await {
+            return (FAILED, HashMap::new());
+        }
+        let mut results = HashMap::new();
+        put(&mut results, "session_id", Value::from(key));
+        put(&mut results, "capabilities", Value::from(devices));
+        (DONE, results)
+    }
+
+    async fn get_zones(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let found = zones().await;
+        let mut inner = self.0.inner.lock().unwrap();
+        let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
+            return (FAILED, HashMap::new());
+        };
+        session.zone_set += 1;
+        session.zones = found;
+        // shortcut: ZonesChanged is never sent; the app finds out when its
+        // barriers no longer fit. Watch the monitors if that bites.
+        let zones: Vec<(u32, u32, i32, i32)> =
+            session.zones.iter().map(|&[x, y, w, h]| (w as u32, h as u32, x, y)).collect();
+        let mut results = HashMap::new();
+        put(&mut results, "zones", Value::from(zones));
+        put(&mut results, "zone_set", Value::from(session.zone_set));
+        (DONE, results)
+    }
+
+    async fn set_pointer_barriers(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _options: HashMap<String, OwnedValue>,
+        barriers: Vec<HashMap<String, OwnedValue>>,
+        zone_set: u32,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let failed = {
+            let mut inner = self.0.inner.lock().unwrap();
+            let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
+                return (FAILED, HashMap::new());
+            };
+            if zone_set != session.zone_set {
+                return (FAILED, HashMap::new());
+            }
+            let (good, failed) = check_barriers(&barriers, &session.zones);
+            session.barriers = good;
+            failed
+        };
+        self.0.arm();
+        let mut results = HashMap::new();
+        put(&mut results, "failed_barriers", Value::from(failed));
+        (DONE, results)
+    }
+
+    async fn enable(
+        &self,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        {
+            let mut inner = self.0.inner.lock().unwrap();
+            let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
+                return (FAILED, HashMap::new());
+            };
+            session.enabled = true;
+            // shortcut: one capture at a time, the last one enabled.
+            inner.capturing = Some(session_handle.to_string());
+        }
+        self.0.arm();
+        (DONE, HashMap::new())
+    }
+
+    async fn disable(
+        &self,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        {
+            let mut inner = self.0.inner.lock().unwrap();
+            let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
+                return (FAILED, HashMap::new());
+            };
+            session.enabled = false;
+        }
+        self.0.arm();
+        (DONE, HashMap::new())
+    }
+
+    async fn release(
+        &self,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let ours =
+            self.0.inner.lock().unwrap().capturing.as_deref() == Some(session_handle.as_str());
+        if !ours {
+            return (FAILED, HashMap::new());
+        }
+        let at = options.get("cursor_position").and_then(tuple::<(f64, f64)>);
+        self.0.requests.send(Request::CaptureRelease(at.map(|(x, y)| [x, y])));
+        (DONE, HashMap::new())
+    }
+
+    #[zbus(name = "ConnectToEIS")]
+    async fn connect_to_eis(
+        &self,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _options: HashMap<String, OwnedValue>,
+    ) -> fdo::Result<OwnedFd> {
+        self.0.connect(session_handle.as_str(), true)
+    }
+
+    #[zbus(property)]
+    fn supported_capabilities(&self) -> u32 {
+        KEYBOARD | POINTER
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        1
+    }
+}
+
+struct RemoteDesktop(Inputs);
+
+#[interface(name = "org.freedesktop.impl.portal.RemoteDesktop")]
+impl RemoteDesktop {
+    async fn create_session(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        app_id: String,
+        _options: HashMap<String, OwnedValue>,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let key = session_handle.to_string();
+        let session = Session { app: app_id, devices: KEYBOARD | POINTER, ..Default::default() };
+        if !self.0.open(&key, session, server).await {
+            return (FAILED, HashMap::new());
+        }
+        let mut results = HashMap::new();
+        put(&mut results, "session_id", Value::from(key));
+        (DONE, results)
+    }
+
+    async fn select_devices(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let mut inner = self.0.inner.lock().unwrap();
+        let Some(session) = inner.sessions.get_mut(session_handle.as_str()) else {
+            return (FAILED, HashMap::new());
+        };
+        session.devices =
+            number(&options, "types").unwrap_or(KEYBOARD | POINTER) & (KEYBOARD | POINTER);
+        (DONE, HashMap::new())
+    }
+
+    async fn start(
+        &self,
+        _handle: OwnedObjectPath,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _parent_window: String,
+        _options: HashMap<String, OwnedValue>,
+    ) -> (u32, HashMap<String, OwnedValue>) {
+        let key = session_handle.to_string();
+        let found =
+            self.0.inner.lock().unwrap().sessions.get(&key).map(|s| (s.app.clone(), s.devices));
+        let Some((app, devices)) = found else { return (FAILED, HashMap::new()) };
+        if !self.0.ask(&app, false).await {
+            return (CANCELLED, HashMap::new());
+        }
+        let mut inner = self.0.inner.lock().unwrap();
+        // The app gave up while the user chose.
+        let Some(session) = inner.sessions.get_mut(&key) else {
+            return (CANCELLED, HashMap::new());
+        };
+        session.started = true;
+        let mut results = HashMap::new();
+        put(&mut results, "devices", Value::from(devices));
+        (DONE, results)
+    }
+
+    #[zbus(name = "ConnectToEIS")]
+    async fn connect_to_eis(
+        &self,
+        session_handle: OwnedObjectPath,
+        _app_id: String,
+        _options: HashMap<String, OwnedValue>,
+    ) -> fdo::Result<OwnedFd> {
+        self.0.connect(session_handle.as_str(), false)
+    }
+
+    #[zbus(property)]
+    fn available_device_types(&self) -> u32 {
+        KEYBOARD | POINTER
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        2
+    }
+}
+
+pub fn serve(bus: Option<&Connection>, requests: Requests, tell: Teller) -> Inputs {
+    let inputs = Inputs { inner: Arc::default(), requests, tell, bus: bus.cloned() };
+    if let Some(bus) = bus {
+        let server = bus.object_server();
+        let served = server
+            .at(PATH, InputCapture(inputs.clone()))
+            .and_then(|_| server.at(PATH, RemoteDesktop(inputs.clone())));
+        if let Err(error) = served {
+            log::warn!("no input capture or remote desktop portal: {error}");
+        }
+    }
+    inputs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn barrier(id: u32, line: (i32, i32, i32, i32)) -> HashMap<String, OwnedValue> {
+        let mut asked = HashMap::new();
+        put(&mut asked, "barrier_id", Value::from(id));
+        put(&mut asked, "position", Value::from(line));
+        asked
+    }
+
+    #[test]
+    fn barriers_off_the_edges_are_refused() {
+        let zones = [[0, 0, 1920, 1080]];
+        let asked = [
+            barrier(1, (1920, 0, 1920, 1079)),
+            barrier(2, (500, 0, 500, 1079)),
+            barrier(3, (0, 0, 0, 1079)),
+        ];
+        let (good, failed) = check_barriers(&asked, &zones);
+        assert_eq!(good.iter().map(|b| b.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(good[0].line, [1920, 0, 1920, 1079]);
+        assert_eq!(failed, [2]);
+        // Without zones asked for first, nothing fits.
+        assert_eq!(check_barriers(&asked, &[]).1, [1, 2, 3]);
+    }
+}
