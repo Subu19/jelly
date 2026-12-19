@@ -14,7 +14,7 @@ Glass comes in named materials, picked by what the thing is for (`pane::style` i
 
 | Material | Used for | Face | Rim |
 |---|---|---|---|
-| **Lens** | the island pill, the centre blob, workspace and status chips | clear (blur 1.2), no tint; a bright wallpaper is dimmed for white text | strongest bend (48 px over a 36 px bevel), prism rim (iris 0.85) |
+| **Lens** | the island pill, the centre blob, workspace and status chips | lightly frosted (blur 6), dark tint 22%, range 0.03–0.55, so the clock stays ≥7:1 | clearer rim (35% of the face's blur), strongest bend (48 px over a 36 px bevel), prism rim (iris 0.85) |
 | **Panel** | launcher, quick menus, notices, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
 | **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
 | **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass | none |

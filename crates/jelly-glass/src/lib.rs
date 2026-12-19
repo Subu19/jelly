@@ -119,9 +119,17 @@ impl GlassStyle {
     }
 
     /// The island's own glass, the pill, the master and its drops: the
-    /// clearest, with the strongest bend.
+    /// strongest bend, a clear rim and a lightly frosted, dimmed middle, so
+    /// the clock reads as on glass and not through a window.
     pub fn lens() -> Self {
-        GlassStyle { iris: 0.85, ..GlassStyle::liquid() }
+        GlassStyle {
+            tint: [0.02, 0.025, 0.04, 0.22],
+            blur: 6.0,
+            rim_blur: 0.35,
+            range: (0.03, 0.55),
+            iris: 0.85,
+            ..GlassStyle::liquid()
+        }
     }
 
     /// Glass that carries words: the launcher, menus, notices. A frosted
