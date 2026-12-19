@@ -607,14 +607,15 @@ impl Render for ShotView {
         let [w, h] = shot.screen;
         // Fades in and out on a spring: at the user's motion speed, and at
         // once with reduced motion.
-        let target = match shot.phase {
+        let phase = shot.phase;
+        let target = match phase {
             Phase::Closing { .. } | Phase::Gone => 0.0,
             _ => 1.0,
         };
         let shown =
             crate::ui::follow_from("shot-shown", 0.0, target, Tuning::SNAP, window, cx).value;
         let shown = shown.clamp(0.0, 1.0);
-        let flash = match shot.phase {
+        let flash = match phase {
             Phase::Closing { taken: true, .. } => shown * 0.55,
             _ => 0.0,
         };

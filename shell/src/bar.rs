@@ -160,13 +160,23 @@ impl StatusView {
     }
 }
 
-/// A round button with an icon, and maybe a few words after it.
+/// A round button with an icon, and maybe a few words after it. Its name
+/// is what screen readers say: the id, in words.
 fn button(
     id: &'static str,
     glyph: &'static [u8],
     words: Option<SharedString>,
 ) -> gpui::Stateful<Div> {
-    let button = div().id(id).h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded_full();
+    let name = match id {
+        "wifi" => "Wi-Fi".to_string(),
+        id => crate::pages::capital(id),
+    };
+    let named = match &words {
+        Some(words) => format!("{name}, {words}"),
+        None => name,
+    };
+    let button = div().id(id).role(Role::Button).aria_label(SharedString::from(named));
+    let button = button.h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded_full();
     let button = button.flex().items_center().justify_center().gap(px(5.0));
     // Lights under the pointer, more under a press.
     let button = button.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed()));
