@@ -37,13 +37,16 @@ pub struct PillView {
     leaving: bool,
     _seen: Subscription,
     _heard: Subscription,
+    _ticks: Subscription,
 }
 
 impl PillView {
     pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
         let heard = cx.observe(&model.read(cx).audio.clone(), |_, _, cx| cx.notify());
-        PillView { model, monitor, hovered: false, leaving: false, _seen: seen, _heard: heard }
+        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
+        let (hovered, leaving) = (false, false);
+        PillView { model, monitor, hovered, leaving, _seen: seen, _heard: heard, _ticks: ticks }
     }
 }
 
@@ -701,12 +704,14 @@ impl Render for PillView {
 pub struct DropView {
     model: Entity<Model>,
     _seen: Subscription,
+    _ticks: Subscription,
 }
 
 impl DropView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        DropView { model, _seen: seen }
+        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
+        DropView { model, _seen: seen, _ticks: ticks }
     }
 
     /// What it needs. 0: nothing to show.

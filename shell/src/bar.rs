@@ -671,13 +671,15 @@ impl Render for TrayView {
 pub struct CentreView {
     model: Entity<Model>,
     _seen: Subscription,
+    _ticks: Subscription,
 }
 
 impl CentreView {
     pub fn new(model: Entity<Model>, _monitor: String, cx: &mut Context<Self>) -> Self {
         // The music shows in the master's glass itself, not here.
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        CentreView { model, _seen: seen }
+        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
+        CentreView { model, _seen: seen, _ticks: ticks }
     }
 }
 

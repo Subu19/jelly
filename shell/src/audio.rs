@@ -3,9 +3,9 @@
 
 use std::{
     io::Read,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -105,21 +105,62 @@ pub fn watch_streams(tell: Teller) {
     });
 }
 
-/// Starts or stops listening. Stopping ends the recorder.
+/// Starts or stops listening. Stopping ends the recorder. Never blocks:
+/// the recorder is started and ended on the listening thread.
 #[derive(Default)]
 pub struct Listener {
-    running: Option<(Child, Arc<AtomicBool>)>,
+    running: Option<Recorder>,
+}
+
+/// The recorder that runs now, shared with its thread, and whether to stop.
+#[derive(Clone, Default)]
+struct Recorder {
+    child: Arc<Mutex<Option<Child>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Recorder {
+    /// Ends it for good; the thread sees `stop` and starts no other.
+    fn end(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            // Reaped off the UI thread.
+            std::thread::spawn(move || child.wait());
+        }
+    }
+
+    /// Replaces the recorder with one this fast; its output, or `None`
+    /// once stopped.
+    fn restart(&self, pace: Pace) -> Option<ChildStdout> {
+        let mut held = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut old) = held.take() {
+            let _ = old.kill();
+            let _ = old.wait();
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut child = record(pace)?;
+        let out = child.stdout.take();
+        *held = Some(child);
+        out
+    }
 }
 
 impl Listener {
     pub fn set(&mut self, on: bool, tell: &Teller) {
         match (on, self.running.is_some()) {
-            (true, false) => self.running = start(tell.clone()),
+            (true, false) => {
+                let recorder = Recorder::default();
+                let (tell, mine) = (tell.clone(), recorder.clone());
+                std::thread::spawn(move || listen(&mine, &tell));
+                self.running = Some(recorder);
+            }
             (false, true) => {
-                if let Some((mut child, stop)) = self.running.take() {
-                    stop.store(true, Ordering::Relaxed);
-                    let _ = child.kill();
-                    let _ = child.wait();
+                if let Some(recorder) = self.running.take() {
+                    recorder.end();
                 }
                 let _ = tell.unbounded_send(News::Audio([0.0; BANDS]));
             }
@@ -130,20 +171,32 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if let Some((mut child, _)) = self.running.take() {
-            let _ = child.kill();
+        if let Some(recorder) = self.running.take() {
+            recorder.end();
         }
     }
 }
 
-fn start(tell: Teller) -> Option<(Child, Arc<AtomicBool>)> {
-    let mut child = Command::new("parec")
+/// How often the recorder hands over what it heard: about 30 times a
+/// second while there is sound to show, twice a second while it is quiet.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pace {
+    Bars,
+    Quiet,
+}
+
+fn record(pace: Pace) -> Option<Child> {
+    let latency = match pace {
+        Pace::Bars => "--latency-msec=30",
+        Pace::Quiet => "--latency-msec=500",
+    };
+    Command::new("parec")
         .args([
             "--device=@DEFAULT_MONITOR@",
             "--format=s16le",
             "--rate=11025",
             "--channels=1",
-            "--latency-msec=30",
+            latency,
             "--raw",
             "--client-name=jelly",
         ])
@@ -151,37 +204,72 @@ fn start(tell: Teller) -> Option<(Child, Arc<AtomicBool>)> {
         .stderr(Stdio::null())
         .spawn()
         .inspect_err(|error| log::warn!("cannot listen to the music: {error}"))
-        .ok()?;
-    let mut out = child.stdout.take()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = stop.clone();
-    std::thread::spawn(move || {
-        let (mut bytes, mut levels, mut quiet) = (vec![0u8; CHUNK * 2], [0.0; BANDS], 0);
-        while !stopped.load(Ordering::Relaxed) && out.read_exact(&mut bytes).is_ok() {
+        .ok()
+}
+
+/// What to do with a chunk: in quiet, only whether it is quiet still; the
+/// bands are worked out only while they are shown.
+fn next_pace(pace: Pace, quiet: &mut usize, samples: &[i16]) -> Pace {
+    match pace {
+        Pace::Quiet if loud(samples) => {
+            *quiet = 0;
+            Pace::Bars
+        }
+        Pace::Quiet => Pace::Quiet,
+        Pace::Bars if hushed(quiet, &bands(samples)) => Pace::Quiet,
+        Pace::Bars => Pace::Bars,
+    }
+}
+
+/// Sound enough to show: the cheap test the quiet pace makes. Well above
+/// what the bands call quiet, so faint noise does not toggle the pace.
+fn loud(samples: &[i16]) -> bool {
+    let most = 328; // 1 % of full scale
+    samples.iter().any(|s| i32::from(*s).abs() > most)
+}
+
+/// Listens until stopped: bars while there is sound, a slow, cheap
+/// recorder after 2 s of quiet, back to bars at the first sound.
+fn listen(recorder: &Recorder, tell: &Teller) {
+    let (mut pace, mut quiet, mut levels) = (Pace::Bars, 0, [0.0; BANDS]);
+    let mut bytes = vec![0u8; CHUNK * 2];
+    'recorders: while let Some(mut out) = recorder.restart(pace) {
+        while out.read_exact(&mut bytes).is_ok() {
+            if recorder.stop.load(Ordering::Relaxed) {
+                return;
+            }
             let samples: Vec<i16> =
                 bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-            let raw = bands(&samples);
-            // Silence a while: still once, then nothing is sent at all.
-            if hushed(&mut quiet, &raw) {
-                if levels != [0.0; BANDS] {
+            let then = pace;
+            pace = next_pace(pace, &mut quiet, &samples);
+            if pace != then {
+                if pace == Pace::Quiet && levels != [0.0; BANDS] {
                     levels = [0.0; BANDS];
                     if tell.unbounded_send(News::Audio(levels)).is_err() {
-                        return;
+                        return recorder.end();
                     }
                 }
+                continue 'recorders;
+            }
+            if pace == Pace::Quiet {
                 continue;
             }
-            let new = smooth(&levels, &raw);
+            let new = smooth(&levels, &bands(&samples));
             // Only when it changes enough to see.
             if new.iter().zip(&levels).any(|(a, b)| (a - b).abs() > 0.01) {
                 levels = new;
                 if tell.unbounded_send(News::Audio(levels)).is_err() {
-                    return;
+                    return recorder.end();
                 }
             }
         }
-    });
-    Some((child, stop))
+        // The recorder ended by itself (the sound server went away).
+        if recorder.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        log::warn!("the music recorder stopped");
+        return recorder.end();
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +282,22 @@ mod tests {
                 ((2.0 * std::f32::consts::PI * pitch * i as f32 / RATE).sin() * 16000.0) as i16
             })
             .collect()
+    }
+
+    #[test]
+    fn quiet_slows_the_recorder_and_the_first_sound_brings_the_bars_back() {
+        let (silence, note) = (vec![0i16; CHUNK], tone(440.0));
+        let mut quiet = 0;
+        let mut pace = Pace::Bars;
+        for _ in 0..HUSH - 1 {
+            pace = next_pace(pace, &mut quiet, &silence);
+        }
+        assert_eq!(pace, Pace::Bars, "not yet 2 s");
+        pace = next_pace(pace, &mut quiet, &silence);
+        assert_eq!(pace, Pace::Quiet, "2 s of quiet");
+        assert_eq!(next_pace(pace, &mut quiet, &silence), Pace::Quiet);
+        assert_eq!(next_pace(pace, &mut quiet, &note), Pace::Bars, "a note wakes it");
+        assert_eq!(quiet, 0);
     }
 
     #[test]

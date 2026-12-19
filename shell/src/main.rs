@@ -155,6 +155,8 @@ pub struct Model {
     panel_opens: bool,
     /// What plays, in bands: only the pill and the middle watch it.
     pub audio: Entity<audio::Heard>,
+    /// Ticks each second of a share, for the views that show its time.
+    pub share_clock: Entity<ShareClock>,
     listener: audio::Listener,
     drop_opens: bool,
     /// A second activity beside the grown pill: what plays.
@@ -294,11 +296,23 @@ impl Model {
     }
 
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
+        // What says nothing new redraws nothing: every view watches the model.
+        match &news {
+            News::State(state) if *state == self.state => return,
+            News::Clock(clock) if *clock == *self.clock => return,
+            News::Battery(battery) if Some(*battery) == self.battery => return,
+            News::Tray(items) if *items == self.tray => return,
+            News::System(system) if *system == self.system => return,
+            News::Listening(on) if *on == self.listening => return,
+            News::Inputs(on) if *on == self.inputs_on => return,
+            _ => {}
+        }
         match news {
             News::State(state) => {
                 if theme::set_tone(state.tone, state.accent)
                     | crate::ui::set_lenses(state.lenses)
                     | theme::set_ui(&state.ui)
+                    | theme::set_unseen(state.unseen)
                 {
                     cx.refresh_windows();
                 }
@@ -430,6 +444,9 @@ impl Model {
                     self.start_radio(job);
                 }
                 let radios = self.radio_watch.shown();
+                if radios == self.radios && !asks {
+                    return;
+                }
                 let news = device::joined(&self.radios, &radios);
                 self.radios = radios;
                 // A device asks while nothing shows: the Bluetooth panel
@@ -558,18 +575,23 @@ impl Model {
         });
     }
 
-    /// Starts the timer of a share, and wakes the pill each second until the
-    /// share ends or another begins.
+    /// Starts the timer of a share, and ticks its clock each second until
+    /// the share ends or another begins: only the views showing the time
+    /// hear it, and only while one can be seen.
     fn time_share(&mut self, cx: &mut Context<Self>) {
         let since = Instant::now();
         self.shared_since = Some(since);
         cx.spawn(async move |model, cx| {
             loop {
+                // cost: no event for a second passing; one wake a second while
+                // a share lasts, redrawing only what can be seen.
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let on = model.update(cx, |model, cx| {
                     let on = model.shared_since == Some(since);
-                    if on {
-                        cx.notify();
+                    let seen = !model.state.unseen
+                        && model.state.monitors.iter().any(|monitor| !monitor.covered);
+                    if on && seen {
+                        model.share_clock.update(cx, |_, cx| cx.notify());
                     }
                     on
                 });
@@ -1438,6 +1460,12 @@ impl Model {
     }
 
     /// The pill is covered by a fullscreen window.
+    /// Whether a window of `app_id` can be seen now: on screen, not under
+    /// a fullscreen window, and the screens on and unlocked.
+    pub fn seen(&self, app_id: &str) -> bool {
+        !self.state.unseen && self.state.windows.iter().any(|w| w.app_id == app_id && w.seen())
+    }
+
     pub fn covered(&self) -> bool {
         self.state.monitors.iter().any(|monitor| monitor.focused && monitor.covered)
     }
@@ -1520,6 +1548,9 @@ pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> 
     std::fs::write(&new, bytes)?;
     std::fs::rename(&new, path)
 }
+
+/// What views showing a share's time watch.
+pub struct ShareClock;
 
 pub fn state_path(name: &str) -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
@@ -1716,6 +1747,7 @@ fn main() {
         theme::choose_font(cx);
         let model: Entity<Model> = cx.new(|cx| Model {
             audio: cx.new(|_| audio::Heard::default()),
+            share_clock: cx.new(|_| ShareClock),
             listener: audio::Listener::default(),
             state: State::default(),
             clock: SharedString::default(),

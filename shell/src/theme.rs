@@ -128,6 +128,18 @@ pub fn set_tone(tone: Tone, [r, g, b]: [u8; 3]) -> bool {
     light | (ACCENT.swap(rgb, Ordering::Relaxed) != rgb)
 }
 
+/// Nothing can be seen: screens off, or locked (`State.unseen`).
+static UNSEEN: AtomicBool = AtomicBool::new(false);
+
+/// Takes `State.unseen`; true if it changed and windows need drawing again.
+pub fn set_unseen(unseen: bool) -> bool {
+    UNSEEN.swap(unseen, Ordering::Relaxed) != unseen
+}
+
+pub fn unseen() -> bool {
+    UNSEEN.load(Ordering::Relaxed)
+}
+
 pub fn tone() -> Tone {
     if LIGHT.load(Ordering::Relaxed) { Tone::Light } else { Tone::Dark }
 }
