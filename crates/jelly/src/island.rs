@@ -18,7 +18,7 @@ use jelly_core::{
     geom::Rect,
     goo::Goo,
     ipc::{
-        BUBBLE, CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, TOOLS,
+        BUBBLE, CENTRE, DROP, Event, MonitorState, PANEL, PILL, Panel, STATUS, State, TOOLS, TRAY,
         WORKSPACES, WindowName, is_beside,
     },
     session,
@@ -707,6 +707,17 @@ impl Jelly {
                 Rect { x, y, w: side, h: side }
             });
             let status = find(&|name| name.starts_with(STATUS));
+            // A panel pours out of the icons it hangs under: the status
+            // icons, or the tray beside them.
+            let tray = find(&|name| name.starts_with(TRAY));
+            let status = match (status, tray, panel) {
+                (Some(icons), Some(tray), Some(place)) => {
+                    let [px, py] = place.center();
+                    let away = |r: Rect| (r.center()[0] - px).hypot(r.center()[1] - py);
+                    Some(if away(tray) < away(icons) { tray } else { icons })
+                }
+                (icons, tray, _) => icons.or(tray),
+            };
             // It stays down while a panel is open: one master, never two.
             // A pill grown for a notice calls it up; it goes down after.
             let busy = pill.is_some_and(|pill| pill.h > BUSY);
