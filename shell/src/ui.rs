@@ -1321,6 +1321,12 @@ pub fn typing_field(
         .px(px(S4))
         .rounded_full()
         .bg(fill)
+        // In the light a white field needs its edge, or it melts into the glass.
+        .when(light(), |el| {
+            el.shadow(vec![
+                BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.1)).blur_radius(px(6.0)),
+            ])
+        })
         .text_size(px(theme::HEADLINE))
         .aria_label(placeholder)
         .cursor_text()
