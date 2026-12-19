@@ -357,8 +357,7 @@ impl Render for Gallery {
             .child(side)
             .child(content)
             .child(lenses(move |lenses| {
-                let (lenses, shown) =
-                    lenses.iter().map(|&[x, y, w, h, s]| ([x, y, w, h], s)).unzip();
+                let (lenses, shown) = lenses.iter().map(|&[x, y, w, h, s]| ([x, y, w, h], s)).unzip();
                 requests.send(Request::Lenses { app: APP_ID.into(), lenses, shown })
             }))
     }
