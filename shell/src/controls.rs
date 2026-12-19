@@ -1754,6 +1754,23 @@ impl ControlView {
                 .child(text.clone())
                 .into_any_element(),
             Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
+            Tail::Progress(None) => {
+                ui::progress_ring(None, 18.0, theme::accent()).into_any_element()
+            }
+            Tail::Progress(Some(done)) => div()
+                .flex_none()
+                .w(px(96.0))
+                .h(px(4.0))
+                .rounded_full()
+                .bg(theme::well())
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(f32::from(*done) / 100.0))
+                        .rounded_full()
+                        .bg(theme::accent()),
+                )
+                .into_any_element(),
             Tail::Meter | Tail::Heard => {
                 let heard = if *tail == Tail::Heard { &self.heard_out } else { &self.heard };
                 let mut levels: Vec<f32> = match &self.sample {

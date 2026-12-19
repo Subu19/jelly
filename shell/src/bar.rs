@@ -25,6 +25,8 @@ use crate::{
         remote, rule, tabular,
     },
     tray::{self, Entry, Item},
+    ui,
+    update::Update,
 };
 
 /// Scrolling this far, in pixels, is one step.
@@ -225,10 +227,59 @@ impl Render for StatusView {
                 .on_hover(hover(Panel::Power, Action::Power))
                 .on_scroll(scroll(Adjust::Brighter, Adjust::Darker))
         });
+        // While Jelly updates, a ring that fills with the build; then a
+        // restart to finish, or a red mark when it did not. Seen even after
+        // the island's notice tucked away.
+        let update = &model.update;
+        let mark = match update {
+            _ if update.running() => {
+                let done = update.percent().map(|p| f32::from(p) / 100.0);
+                let label = match update.percent() {
+                    Some(p) => format!("Jelly is updating, {p}%"),
+                    None => format!("Jelly is updating: {}", update.words()),
+                };
+                Some((label, ui::progress_ring(done, 15.0, accent).into_any_element()))
+            }
+            Update::Restart => {
+                let glyph = icon(icons::RESTART, 17.0, crate::theme::accent_text(accent));
+                Some((update.words(), glyph.into_any_element()))
+            }
+            Update::Failed(_) => {
+                let glyph = icon(icons::INFO, 17.0, recording());
+                Some(("Jelly did not update".into(), glyph.into_any_element()))
+            }
+            _ => None,
+        };
+        let restart = matches!(update, Update::Restart);
+        let (about, requests) = (self.model.clone(), model.requests.clone());
+        let mark = mark.map(|(label, glyph)| {
+            div()
+                .id("update")
+                .size(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|b| b.bg(lit()))
+                .active(|b| b.bg(pressed()))
+                .role(Role::Button)
+                .aria_label(SharedString::from(label))
+                .child(glyph)
+                .on_click(move |_, _, cx| {
+                    if restart {
+                        return requests.act(Action::Restart);
+                    }
+                    // How it goes, the reason it failed and its log.
+                    let page = crate::pages::page("About");
+                    about.update(cx, |model, cx| model.open_settings(Some(page), cx));
+                })
+        });
         // Asleep while notices wait quietly.
         let bell = if model.quiet { icons::SLEEP } else { icons::BELL };
         let row = div().h_full().flex().items_center().gap(px(2.0)).px(px(5.0)).text_color(ink());
         let row = row
+            .children(mark)
             .child(
                 button("wifi", icons::WIFI, None)
                     .on_click(act(Action::Wifi))
