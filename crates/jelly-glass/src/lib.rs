@@ -55,6 +55,9 @@ pub struct GlassStyle {
     pub dispersion: f32,
     /// Blur radius of the backdrop.
     pub blur: f32,
+    /// Blur at the outline, as a part of `blur`: low keeps the bend sharp
+    /// on a frosted face, like a thick slab with a ground middle.
+    pub rim_blur: f32,
     /// Brightness that black and white map to.
     pub range: (f32, f32),
     pub saturation: f32,
@@ -94,6 +97,7 @@ impl GlassStyle {
             outer_depth: 5.0,
             dispersion: 0.22,
             blur: 1.2,
+            rim_blur: 0.45,
             range: (0.04, 0.86),
             saturation: 1.5,
             rim: 1.0,
@@ -111,6 +115,100 @@ impl GlassStyle {
             tint: [0.0; 4],
             opacity: 1.0,
             iris: 0.0,
+        }
+    }
+
+    /// The island's own glass, the pill, the master and its drops: the
+    /// strongest bend, a clear rim and a lightly frosted, dimmed middle, so
+    /// the clock reads as on glass and not through a window.
+    pub fn lens() -> Self {
+        GlassStyle {
+            tint: [0.02, 0.025, 0.04, 0.22],
+            blur: 6.0,
+            rim_blur: 0.35,
+            range: (0.03, 0.55),
+            iris: 0.85,
+            ..GlassStyle::liquid()
+        }
+    }
+
+    /// Glass that carries words: the launcher, menus, notices. A frosted
+    /// face dark enough for white text, and a clear rim that bends and
+    /// splits what is behind it.
+    pub fn panel() -> Self {
+        GlassStyle {
+            tint: [0.025, 0.030, 0.050, 0.40],
+            blur: 18.0,
+            rim_blur: 0.03,
+            range: (0.02, 0.58),
+            saturation: 1.45,
+            refraction: 50.0,
+            depth: 34.0,
+            dispersion: 0.25,
+            rim: 0.95,
+            rim_width: 1.2,
+            rim_base: 0.5,
+            inner_glow: 0.12,
+            iris: 0.85,
+            ..GlassStyle::liquid()
+        }
+    }
+
+    /// Glass behind an app: heavy frost so its text stays readable, a soft
+    /// bend at the rim only, and no rim light or shadow, which the frame
+    /// draws.
+    pub fn window() -> Self {
+        GlassStyle {
+            refraction: 14.0,
+            depth: 18.0,
+            outer_refraction: 0.0,
+            dispersion: 0.08,
+            blur: 14.0,
+            range: (0.06, 0.85),
+            saturation: 1.5,
+            // A hairline that catches the light, like the edge of a pane.
+            rim: 0.7,
+            rim_width: 1.0,
+            rim_base: 0.6,
+            iris: 1.0,
+            dark_edge: 0.0,
+            light_spill: 0.0,
+            inner_glow: 0.04,
+            inner_shadow: 0.0,
+            shadow: 0.0,
+            tint: [0.02, 0.025, 0.04, 0.24],
+            ..GlassStyle::liquid()
+        }
+    }
+
+    /// Part way from this glass to `to`, 0 being this one.
+    pub fn mix(self, to: Self, t: f32) -> Self {
+        let m = |a: f32, b: f32| a + (b - a) * t;
+        GlassStyle {
+            refraction: m(self.refraction, to.refraction),
+            depth: m(self.depth, to.depth),
+            outer_refraction: m(self.outer_refraction, to.outer_refraction),
+            outer_depth: m(self.outer_depth, to.outer_depth),
+            dispersion: m(self.dispersion, to.dispersion),
+            blur: m(self.blur, to.blur),
+            rim_blur: m(self.rim_blur, to.rim_blur),
+            range: (m(self.range.0, to.range.0), m(self.range.1, to.range.1)),
+            saturation: m(self.saturation, to.saturation),
+            rim: m(self.rim, to.rim),
+            rim_width: m(self.rim_width, to.rim_width),
+            rim_base: m(self.rim_base, to.rim_base),
+            dark_edge: m(self.dark_edge, to.dark_edge),
+            light_spill: m(self.light_spill, to.light_spill),
+            inner_glow: m(self.inner_glow, to.inner_glow),
+            inner_shadow: m(self.inner_shadow, to.inner_shadow),
+            shadow: m(self.shadow, to.shadow),
+            shadow_radius: m(self.shadow_radius, to.shadow_radius),
+            shadow_y: m(self.shadow_y, to.shadow_y),
+            shadow_tint: m(self.shadow_tint, to.shadow_tint),
+            darkness: m(self.darkness, to.darkness),
+            tint: std::array::from_fn(|i| m(self.tint[i], to.tint[i])),
+            opacity: m(self.opacity, to.opacity),
+            iris: m(self.iris, to.iris),
         }
     }
 
@@ -154,6 +252,7 @@ impl GlassStyle {
             outer_depth: 0.1,
             dispersion: 0.0,
             blur: radius,
+            rim_blur: 0.45,
             range: (0.0, 1.0),
             saturation: 1.0,
             rim: 0.0,

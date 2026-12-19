@@ -8,13 +8,20 @@ One island, and everything grows out of it. Glass is only for what floats; conte
 
 ## 1. Layers and materials
 
-From the bottom up:
+From the bottom up: wallpaper, window bodies, content cards, controls, the island.
 
-1. **Wallpaper.**
-2. **Window body: frosted glass.** Settings, Files and dialogs: the wallpaper, heavily blurred and darkened (about 72% dark tint), so its colour comes through and it never reads as a flat grey box.
-3. **Content cards: solid.** Rows of words sit on near-solid cards (`#202329` at about 92%) so they stay readable over any wallpaper. Long text is never on clear glass.
-4. **Controls: jelly glass.** Sidebars, toolbars, menus and the launcher are clear glass with a lit rim (bright on top, faint on the sides) that bends what's behind it at its edges. The sidebar is an inset pane inside the window, 10 px from its edges.
-5. **Island: jelly glass**, the clearest and most alive layer: the pill (or the centre blob), and anything still growing out of it.
+Glass comes in named materials, picked by what the thing is for (`pane::style` in `crates/jelly/src/pane.rs`, numbers in `GlassStyle::lens/panel/window` in `crates/jelly-glass/src/lib.rs`):
+
+| Material | Used for | Face | Rim |
+|---|---|---|---|
+| **Lens** | the island pill, the centre blob, workspace and status chips | lightly frosted (blur 6), dark tint 22%, range 0.03–0.55, so the clock stays ≥7:1 | clearer rim (35% of the face's blur), strongest bend (48 px over a 36 px bevel), prism rim (iris 0.85) |
+| **Panel** | launcher, quick menus, notices, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
+| **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
+| **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass | none |
+
+The island is one piece of glass: it is a Lens and frosts into a Panel as a panel or notice pours out of it, and back.
+The bevel fits each piece: a small drop gets a smaller curve than the launcher it is fused with.
+Inside a shell window, sidebars and toolbars imitate the Panel rim (lit on top, faint on the sides) in the shell's own drawing.
 
 Rules:
 - No glass on glass. What sits on glass uses a fill (`rgba(255,255,255,.07)`), not more glass.

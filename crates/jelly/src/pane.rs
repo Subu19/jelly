@@ -24,24 +24,24 @@ pub struct Pane {
     going: Option<Rect>,
 }
 
-/// Glass dark enough for white text, whatever is behind it.
-pub fn style(look: Look, scale: f32) -> GlassStyle {
+/// What a piece of glass is for, which decides how it looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Material {
+    /// The island's pill, the master and its drops: clear, strong bend.
+    Lens,
+    /// Carries words: launcher, menus, notices, keys. Frosted face, clear rim.
+    Panel,
+    /// Behind an app that asks for it: frosted, gentle bend.
+    Window,
+}
+
+/// The glass for `material` in `look`. Only Liquid bends the light.
+pub fn style(look: Look, material: Material, scale: f32) -> GlassStyle {
     let style = match look {
-        // Frosted and dark, with a rim that splits the light like a prism.
-        Look::Liquid => GlassStyle {
-            tint: [0.025, 0.030, 0.050, 0.40],
-            blur: 18.0,
-            range: (0.02, 0.58),
-            saturation: 1.45,
-            refraction: 34.0,
-            depth: 26.0,
-            dispersion: 0.30,
-            rim: 0.95,
-            rim_width: 1.2,
-            rim_base: 0.5,
-            inner_glow: 0.12,
-            iris: 0.85,
-            ..GlassStyle::liquid()
+        Look::Liquid => match material {
+            Material::Lens => GlassStyle::lens(),
+            Material::Panel => GlassStyle::panel(),
+            Material::Window => GlassStyle::window(),
         },
         Look::Solid => GlassStyle { tint: [0.055, 0.085, 0.105, 1.0], ..GlassStyle::solid() },
         Look::Minimal => {
@@ -211,7 +211,8 @@ impl Pane {
             return None;
         }
         let shape = on_output(self.blob.shape(), corner, scale);
-        let style = GlassStyle { opacity: self.show.get(), tint, ..style(look, scale) };
+        let style =
+            GlassStyle { opacity: self.show.get(), tint, ..style(look, Material::Panel, scale) };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, Rung::Full))
     }
 
@@ -227,7 +228,7 @@ impl Pane {
             return None;
         }
         let shape = on_output(self.blob.shape(), corner, scale);
-        let style = GlassStyle { opacity: self.show.get(), ..style(look, scale) };
+        let style = GlassStyle { opacity: self.show.get(), ..style(look, Material::Panel, scale) };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, rung))
     }
 }
@@ -247,7 +248,9 @@ pub fn glass(
     };
     let tint = style.tint;
     let values = shapes.iter().flat_map(numbers).chain(tint);
-    let commit = fingerprint(values.chain([fuse, style.opacity, style.shadow]));
+    // The look eases between materials, so the glass changes in place.
+    let look = [style.blur, style.rim_blur, style.refraction, style.iris];
+    let commit = fingerprint(values.chain([fuse, style.opacity, style.shadow]).chain(look));
     GlassElement::new(shaders.glass.clone(), id, commit, shapes, fuse, style, rung)
 }
 
