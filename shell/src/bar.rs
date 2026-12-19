@@ -222,6 +222,48 @@ impl Render for StatusView {
                 .on_hover(hover(Panel::Power, Action::Power))
                 .on_scroll(scroll(Adjust::Brighter, Adjust::Darker))
         });
+        // Asleep while notices wait quietly.
+        let bell = if model.quiet { icons::SLEEP } else { icons::BELL };
+        let row = div().h_full().flex().items_center().gap(px(2.0)).px(px(5.0)).text_color(ink());
+        let row = row
+            .child(
+                button("wifi", icons::WIFI, None)
+                    .on_click(act(Action::Wifi))
+                    .on_hover(hover(Panel::Wifi, Action::Wifi)),
+            )
+            .child(
+                button("bluetooth", icons::BLUETOOTH, None)
+                    .on_click(act(Action::Bluetooth))
+                    .on_hover(hover(Panel::Bluetooth, Action::Bluetooth)),
+            )
+            .child(sound)
+            .children(battery)
+            .child(
+                button("notices", bell, None)
+                    .on_click(act(Action::Notices))
+                    .on_hover(hover(Panel::Notices, Action::Notices)),
+            );
+        fit(row)
+    }
+}
+
+/// The tray in its own drop, left of the status icons: a few of the apps'
+/// icons, the rest in the drop it opens.
+pub struct TrayChip {
+    model: Entity<Model>,
+    _seen: Subscription,
+}
+
+impl TrayChip {
+    pub fn new(model: Entity<Model>, _monitor: String, cx: &mut Context<Self>) -> Self {
+        let seen = cx.observe(&model, |_, _, cx| cx.notify());
+        TrayChip { model, _seen: seen }
+    }
+}
+
+impl Render for TrayChip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
         // Apps in the background: a few of their icons, and the rest in the drop.
         let tray = (!model.tray.is_empty()).then(|| {
             let more = model.tray.len().saturating_sub(TRAY_CHIP);
@@ -244,29 +286,8 @@ impl Render for StatusView {
                 .children(more)
                 .on_click(move |_, _, cx| opens.update(cx, |model, cx| model.open_tray(cx)))
         });
-        // Asleep while notices wait quietly.
-        let bell = if model.quiet { icons::SLEEP } else { icons::BELL };
-        let row = div().h_full().flex().items_center().gap(px(2.0)).px(px(5.0)).text_color(ink());
-        let row = row
-            .children(tray)
-            .child(
-                button("wifi", icons::WIFI, None)
-                    .on_click(act(Action::Wifi))
-                    .on_hover(hover(Panel::Wifi, Action::Wifi)),
-            )
-            .child(
-                button("bluetooth", icons::BLUETOOTH, None)
-                    .on_click(act(Action::Bluetooth))
-                    .on_hover(hover(Panel::Bluetooth, Action::Bluetooth)),
-            )
-            .child(sound)
-            .children(battery)
-            .child(
-                button("notices", bell, None)
-                    .on_click(act(Action::Notices))
-                    .on_hover(hover(Panel::Notices, Action::Notices)),
-            );
-        fit(row)
+        let row = div().h_full().flex().items_center().px(px(3.0)).text_color(ink());
+        fit(row.children(tray))
     }
 }
 

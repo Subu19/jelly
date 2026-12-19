@@ -126,6 +126,8 @@ pub struct Model {
     pills: HashMap<String, Option<WindowHandle<PillView>>>,
     workspaces: HashMap<String, Option<WindowHandle<WorkspacesView>>>,
     statuses: HashMap<String, Option<WindowHandle<StatusView>>>,
+    /// The tray's drop on each monitor, and how far from the edge it was put.
+    trays: HashMap<String, (Option<WindowHandle<bar::TrayChip>>, f32)>,
     centres: HashMap<String, Option<WindowHandle<CentreView>>>,
     panel: Option<Open>,
     /// What the open panel shows.
@@ -368,7 +370,10 @@ impl Model {
             }
             News::Inputs(on) => self.inputs_on = on,
             News::Captured(captured) => return self.inputs.captured(captured),
-            News::Tray(items) => self.tray = items,
+            News::Tray(items) => {
+                self.tray = items;
+                self.keep_trays(cx);
+            }
             News::Radio(heard) => {
                 let asks = matches!(heard, radio::Heard::Ask(_));
                 if let Some(job) = self.radio_watch.heard(heard) {
@@ -553,9 +558,65 @@ impl Model {
         self.keep(cx, |m| &mut m.workspaces, WORKSPACES, left, WorkspacesView::new);
         let right = bar(Anchor::TOP | Anchor::RIGHT, None, 200.0);
         self.keep(cx, |m| &mut m.statuses, STATUS, right, StatusView::new);
+        self.keep_trays(cx);
         // Below the windows, in the middle: seen only when nothing is open.
         let middle = (Anchor::empty(), None, (CENTRE_SIZE, CENTRE_SIZE), Layer::Bottom);
         self.keep(cx, |m| &mut m.centres, CENTRE, middle, CentreView::new);
+    }
+
+    /// The tray's own drop, just left of the status icons, on monitors whose
+    /// status icons are up, and only while apps are in it. Surfaces cannot
+    /// move, so one is opened afresh when the icons beside it change width.
+    fn keep_trays(&mut self, cx: &mut Context<Self>) {
+        let mut wanted = HashMap::new();
+        for monitor in &self.state.monitors {
+            let status = self.statuses.get(&monitor.name).copied().flatten();
+            let width = status.and_then(|window| {
+                window.update(cx, |_, window, _| f32::from(window.viewport_size().width)).ok()
+            });
+            if let Some(width) = width.filter(|_| !self.tray.is_empty()) {
+                // The status icons' own edge gap, their width, and a gap.
+                wanted.insert(monitor.name.clone(), 12.0 + width + 8.0);
+            }
+        }
+        let trays = std::mem::take(&mut self.trays);
+        for (name, (window, side)) in trays {
+            let keep = wanted.get(&name).is_some_and(|want| (want - side).abs() < 1.0);
+            let alive = window.is_none_or(|w| w.update(cx, |_, _, _| ()).is_ok());
+            if keep && alive {
+                self.trays.insert(name, (window, side));
+            } else if let Some(window) = window {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+        for (name, side) in wanted {
+            if self.trays.contains_key(&name) {
+                continue;
+            }
+            self.trays.insert(name.clone(), (None, side));
+            let (model, of) = (cx.entity(), name.clone());
+            let keeper = model.clone();
+            let surface = Surface {
+                name: &format!("{}{name}", jelly_core::ipc::TRAY),
+                size: (60.0, PILL_HEIGHT),
+                below: TOP,
+                layer: Layer::Top,
+                keys: false,
+                room: None,
+                anchor: Anchor::TOP | Anchor::RIGHT,
+                side,
+            };
+            let view = move |_: &mut Window, cx: &mut Context<bar::TrayChip>| {
+                bar::TrayChip::new(model, of, cx)
+            };
+            open(surface, cx, view, move |window, cx| {
+                keeper.update(cx, |model, _| {
+                    if let Some(tray) = model.trays.get_mut(&name) {
+                        tray.0 = Some(window);
+                    }
+                });
+            });
+        }
     }
 
     /// Keeps one surface of a kind for every monitor, and none for monitors
@@ -1412,6 +1473,7 @@ fn main() {
             pills: HashMap::new(),
             workspaces: HashMap::new(),
             statuses: HashMap::new(),
+            trays: HashMap::new(),
             centres: HashMap::new(),
             panel: None,
             panel_anchor: Anchor::TOP,
