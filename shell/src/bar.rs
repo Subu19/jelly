@@ -21,7 +21,8 @@ use crate::{
     notices::Icon,
     theme::{
         BODY, CAPTION, ICON_LARGE, ICON_SMALL, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, PILL_HEIGHT,
-        S1, S2, S3, color, disabled, icon, icons, ink, lit, pressed, quiet, rule,
+        S1, S2, S3, color, disabled, icon, icons, ink, lit, pressed, quiet, recording, remote,
+        rule,
     },
     tray::{self, Entry, Item},
 };
@@ -584,19 +585,41 @@ impl CentreView {
 impl Render for CentreView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
-        let accent = color(model.state.accent);
         let date = chrono::Local::now().format("%A %-d %B").to_string();
         let requests = model.requests.clone();
-        let clock = div()
-            .text_size(px(58.0))
-            .line_height(px(62.0))
-            // Never thin on glass: it would vanish on a busy wallpaper.
-            .font_weight(FontWeight::NORMAL)
-            .child(model.clock.clone());
-        let playing = model.track.as_ref().filter(|track| track.playing).map(|track| {
-            let title = SharedString::from(track.title.clone());
-            div().max_w(px(150.0)).truncate().text_color(accent).child(title)
-        });
+        // Never thin on glass: it would vanish on a busy wallpaper.
+        let clock =
+            crate::pill::number(model.clock.clone()).text_size(px(58.0)).line_height(px(62.0));
+        // The one thing going on, in its own colour, as the pill shows it.
+        let going = if let Some(since) = model.shared_since.filter(|_| !model.shared.is_empty()) {
+            let time = crate::pill::number(crate::pill::elapsed(since.elapsed()));
+            let dot = crate::pill::dot(8.0, recording());
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .text_color(recording())
+                    .child(dot)
+                    .child(time),
+            )
+        } else if model.inputs_on {
+            let keys = icon(icons::KEYBOARD, ICON_SMALL, remote());
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S2))
+                    .text_color(quiet())
+                    .child(keys)
+                    .child("Remote control"),
+            )
+        } else {
+            model.track.as_ref().filter(|track| track.playing).map(|track| {
+                let title = SharedString::from(track.title.clone());
+                div().max_w(px(150.0)).truncate().text_color(quiet()).child(title)
+            })
+        };
         let hint = div().text_size(px(CAPTION)).text_color(quiet()).child("type to search");
         div()
             .id("centre")
@@ -608,9 +631,9 @@ impl Render for CentreView {
             .gap(px(S1))
             .text_color(ink())
             .text_size(px(BODY))
-            .child(clock)
             .child(div().text_color(quiet()).child(SharedString::from(date)))
-            .children(playing)
+            .child(clock)
+            .children(going.map(|going| going.mt(px(S1))))
             .child(hint)
             // A click on it searches too.
             .on_click(move |_, _, _| requests.act(Action::Launcher))

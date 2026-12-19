@@ -42,7 +42,7 @@ mod walls;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::{StreamExt, channel::mpsc::unbounded};
@@ -111,6 +111,8 @@ pub struct Model {
     pub listening: bool,
     /// What apps see of the screen now, and the handle that stops it.
     pub shared: Vec<jelly_core::ipc::CastTarget>,
+    /// When the screen began to be seen, for the pill's timer.
+    pub shared_since: Option<Instant>,
     pub sharing: portal::Sharing,
     /// Some app takes or sends keys and pointer, and the handle that stops it.
     pub inputs_on: bool,
@@ -361,7 +363,14 @@ impl Model {
             News::Apps(apps) => self.apps = apps,
             News::Listening(on) => self.listening = on,
             News::Choose(choosing) => return self.choose_share(choosing, cx),
-            News::Sharing(shown) => self.shared = shown,
+            News::Sharing(shown) => {
+                match (self.shared.is_empty(), shown.is_empty()) {
+                    (true, false) => self.time_share(cx),
+                    (_, true) => self.shared_since = None,
+                    _ => {}
+                }
+                self.shared = shown;
+            }
             News::Consent(consenting) => {
                 let model = cx.entity();
                 let view = move |window: &mut Window, cx: &mut Context<share::ConsentView>| {
@@ -504,6 +513,29 @@ impl Model {
             };
             open(surface, cx, view, |_, _| {});
         });
+    }
+
+    /// Starts the timer of a share, and wakes the pill each second until the
+    /// share ends or another begins.
+    fn time_share(&mut self, cx: &mut Context<Self>) {
+        let since = Instant::now();
+        self.shared_since = Some(since);
+        cx.spawn(async move |model, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let on = model.update(cx, |model, cx| {
+                    let on = model.shared_since == Some(since);
+                    if on {
+                        cx.notify();
+                    }
+                    on
+                });
+                if on != Ok(true) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Music beside the pill while the pill shows a notice: two activities
@@ -1397,6 +1429,9 @@ fn fake_island(what: &str, tell: link::Teller) {
             title: "Midnight City".into(),
             artist: "M83".into(),
             playing: true,
+            art: says("art")
+                .then(|| std::env::var_os("JELLY_TEST_ART").map(PathBuf::from))
+                .flatten(),
         };
         let _ = tell.unbounded_send(News::Track(Some(track)));
     }
@@ -1512,6 +1547,7 @@ fn main() {
             quiet,
             listening: false,
             shared: Vec::new(),
+            shared_since: None,
             sharing,
             inputs_on: false,
             inputs,

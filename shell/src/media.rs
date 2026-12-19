@@ -24,6 +24,8 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub playing: bool,
+    /// Its cover, when the player keeps one on disk.
+    pub art: Option<std::path::PathBuf>,
 }
 
 fn property(bus: &Connection, player: &str, name: &str) -> Option<OwnedValue> {
@@ -40,12 +42,36 @@ fn track(bus: &Connection, player: &str) -> Option<Track> {
         let artists = artists.try_clone().ok()?;
         Vec::<String>::try_from(artists).ok()?.into_iter().next()
     });
+    // shortcut: only covers on disk; fetch http ones if players use them.
+    let art = details.get("mpris:artUrl").and_then(|url| url.downcast_ref::<String>().ok());
+    let art = art.as_deref().and_then(|url| url.strip_prefix("file://")).map(unescape);
     Some(Track {
         player: player.into(),
         title: title.filter(|title| !title.is_empty())?,
         artist: artist.unwrap_or_default(),
         playing: status == "Playing",
+        art: art.map(Into::into),
     })
+}
+
+/// A URL's path as the file's own name: `%20` back to a space.
+fn unescape(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
+    while at < bytes.len() {
+        let hex = bytes.get(at + 1..at + 3).and_then(|hex| std::str::from_utf8(hex).ok());
+        match hex.filter(|_| bytes[at] == b'%').and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The one that plays, else one that is paused.
@@ -113,5 +139,14 @@ pub fn control(what: Adjust, track: &Track) {
     });
     if let Err(error) = call {
         log::warn!("{} did not listen: {error}", track.player);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_cover_url_becomes_its_file() {
+        assert_eq!(super::unescape("/home/a/My%20Song%2B.png"), "/home/a/My Song+.png");
+        assert_eq!(super::unescape("/a/100%"), "/a/100%", "a lone % stays");
     }
 }
