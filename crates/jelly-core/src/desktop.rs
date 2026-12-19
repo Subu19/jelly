@@ -250,6 +250,8 @@ pub struct Desktop {
     remembered: HashMap<String, u8>,
     deck: Stack,
     deck_open: bool,
+    /// The card that covers its monitor while it is in front of the deck.
+    deck_full: Option<WindowId>,
     /// Cards and their dialogs, the last focused one at the end.
     deck_history: Vec<WindowId>,
     next_tile: u64,
@@ -338,6 +340,7 @@ impl Desktop {
             remembered: HashMap::new(),
             deck: Stack::default(),
             deck_open: false,
+            deck_full: None,
             deck_history: Vec::new(),
             next_tile: 0,
         }
@@ -539,6 +542,9 @@ impl Desktop {
     /// Focuses a window wherever it is and brings it into view.
     pub fn focus_window(&mut self, id: WindowId) {
         if let Some(card) = self.card_of(id).filter(|_| self.deck_history.contains(&id)) {
+            if self.deck.top() != Some(card) {
+                self.deck_full = None;
+            }
             self.deck.raise(card);
             to_end(&mut self.deck_history, id);
             self.deck_open = true;
@@ -560,6 +566,14 @@ impl Desktop {
 
     /// For apps that ask for fullscreen themselves. Cards cannot have it.
     pub fn set_fullscreen(&mut self, id: WindowId, on: bool) {
+        if let Some(card) = self.card_of(id) {
+            if on {
+                self.deck_full = Some(card);
+            } else if self.deck_full == Some(card) {
+                self.deck_full = None;
+            }
+            return;
+        }
         let Some(at) = self.workspace_of(id) else { return };
         let ws = &mut self.workspaces[at];
         if on {
@@ -808,6 +822,7 @@ impl Desktop {
         match action {
             Action::Deck if self.deck.is_empty() => false,
             Action::Deck => {
+                self.deck_full = None;
                 match (self.deck_open, self.deck.len()) {
                     (false, _) => self.deck_open = true,
                     (true, 1) => self.deck_open = false,
@@ -843,6 +858,13 @@ impl Desktop {
                 let left_deck = std::mem::take(&mut self.deck_open);
                 self.focus_next() || left_deck
             }
+            Action::Fullscreen if self.deck_open => {
+                let top = self.deck.top();
+                self.deck_full = if self.deck_full == top { None } else { top };
+                true
+            }
+            // The card in front becomes a tile, as a floating window would.
+            Action::Float if self.deck_open => self.deck_move(),
             Action::Move(dir) => self.move_focused(*dir),
             Action::Resize(dir) => self.resize_focused(*dir),
             Action::StackNext | Action::StackPrev => self.flip(*action == Action::StackNext),
@@ -1237,6 +1259,15 @@ impl Desktop {
         let mut add = |window, rect, role| {
             out.push(Placement { window, output: output.id, rect, role });
         };
+        if self.deck_full == Some(top) {
+            add(top, output.area, Role::Fullscreen);
+            for id in &self.deck_history {
+                if *id != top && self.card_of(*id) == Some(top) {
+                    add(*id, self.float_rect(*id, output.usable), Role::Float);
+                }
+            }
+            return out;
+        }
         let rect = self.card_rect(top, output.usable);
         let front = Rect { x: rect.x as f32, y: rect.y as f32, w: rect.w as f32, h: rect.h as f32 };
         let behind: Vec<_> = self.deck.iter().skip(1).take(MAX_EDGES as usize).collect();
@@ -1413,6 +1444,34 @@ mod tests {
         assert!(!d.deck_open());
         assert!(d.deck().is_empty());
         assert_eq!(d.focused(), Some(w(2)));
+    }
+
+    #[test]
+    fn float_key_makes_the_card_in_front_a_tile() {
+        let mut d = desktop(2);
+        d.apply(&Action::DeckMove);
+        d.apply(&Action::Deck);
+        assert!(d.apply(&Action::Float));
+        assert_eq!(place(&d, 2).unwrap().role, Role::Tile);
+        assert!(!d.deck_open() && d.deck().is_empty());
+        assert_eq!(d.focused(), Some(w(2)));
+    }
+
+    #[test]
+    fn the_card_in_front_goes_fullscreen_and_back() {
+        let mut d = decked(2);
+        d.apply(&Action::Deck);
+        assert!(d.apply(&Action::Fullscreen));
+        assert_eq!(place(&d, 1).unwrap().role, Role::Fullscreen);
+        assert_eq!(place(&d, 1).unwrap().rect, FULL);
+        assert!(place(&d, 2).is_none(), "nothing behind it shows");
+        assert_eq!(d.focused(), Some(w(1)));
+        assert!(d.apply(&Action::Fullscreen));
+        assert_eq!(place(&d, 1).unwrap().role, Role::DeckCard);
+        d.apply(&Action::Fullscreen);
+        d.apply(&Action::Deck);
+        assert_eq!(place(&d, 2).unwrap().role, Role::DeckCard, "the next card as a card");
+        assert_eq!(place(&d, 1).unwrap().role, Role::DeckEdge { depth: 1 });
     }
 
     #[test]

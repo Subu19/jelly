@@ -405,11 +405,14 @@ impl Jelly {
             let look = FrameLook { fill: STRIP, alpha: label, ..FrameLook::default() };
             p.frame(&strip, s.rect, s.radius.min(s.rect.h / 2.0), look);
         }
-        if s.above.is_some() && shows.h - s.radius >= 18.0 {
-            // Which card it is, on the part that shows.
-            let middle = s.rect.y + (shows.h - s.radius).min(EDGE as f32) / 2.0;
+        let strip = shows.h - s.radius;
+        if s.above.is_some() && strip >= 14.0 {
+            // Which card it is, on the part that shows, fading in as that
+            // part opens up.
+            let middle = s.rect.y + strip.min(EDGE as f32) / 2.0;
             let width = s.rect.w as i32 - 28;
-            p.text(&title, 13.0, TEXT, (s.rect.x + 14.0, middle), width, s.alpha * 0.9);
+            let alpha = s.alpha * 0.9 * ((strip - 14.0) / 14.0).min(1.0);
+            p.text(&title, 13.0, TEXT, (s.rect.x + 14.0, middle), width, alpha);
         }
         let alpha = s.alpha * s.content;
         if alpha > 0.004 {
@@ -428,7 +431,9 @@ impl Jelly {
                 // where all are small pictures.
                 let shade = match s.above {
                     Some(line) => 0.12 * ((line - s.rect.y) / EDGE as f32).min(3.0) * alpha,
-                    None if s.zoom < 1.0 => 0.0,
+                    // The card in front: its shade goes on from that of the
+                    // one it passed.
+                    None if s.zoom < 1.0 || card => 0.0,
                     None => 0.16 * (1.0 - s.focus) * alpha,
                 };
                 if shade > 0.004 && s.role != Role::Fullscreen {
@@ -599,7 +604,7 @@ impl Jelly {
     ) -> Option<Still> {
         let size: Size<i32, Physical> = p.size.to_f64().to_physical(p.scale).to_i32_round();
         match self.wall.get(p.renderer, &p.shaders.wall, size) {
-            Ok(texture) => Some(Still::new(id, texture, place, true)),
+            Ok(texture) => Some(Still::new(id, texture, place, true).version(self.wall.version)),
             Err(error) => {
                 warn!("no wallpaper: {error}");
                 None
@@ -782,7 +787,7 @@ impl Jelly {
             let more = if self.desktop.deck().len() > 1 { "next card" } else { "put away" };
             let keys = [
                 (Action::Deck, more),
-                (Action::DeckMove, "make it a tile"),
+                (Action::Float, "make it a tile"),
                 (Action::Dismiss, "put away"),
             ];
             return Some(self.keys_line(&keys));

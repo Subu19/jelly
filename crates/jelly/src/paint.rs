@@ -204,6 +204,8 @@ pub struct Still {
     transform: Transform,
     alpha: f32,
     opaque: bool,
+    /// Changes when the texture does, so what it covers is drawn again.
+    commit: CommitCounter,
 }
 
 impl Still {
@@ -215,7 +217,14 @@ impl Still {
     ) -> Still {
         use smithay::backend::renderer::Texture;
         let src = Rectangle::from_size(texture.size().to_f64());
-        Still { id, texture, src, place, transform: Transform::Normal, alpha: 1.0, opaque }
+        let (transform, alpha, commit) = (Transform::Normal, 1.0, CommitCounter::default());
+        Still { id, texture, src, place, transform, alpha, opaque, commit }
+    }
+
+    /// The same place with another picture in it, like a new wallpaper.
+    pub fn version(mut self, version: usize) -> Still {
+        self.commit = CommitCounter::from(version);
+        self
     }
 
     /// What a window shows, relative to `origin`.
@@ -235,6 +244,7 @@ impl Still {
             transform: element.transform(),
             alpha: 1.0,
             opaque: false,
+            commit: CommitCounter::default(),
         })
     }
 
@@ -252,7 +262,7 @@ impl Element for Still {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        CommitCounter::default()
+        self.commit
     }
 
     fn src(&self) -> Rectangle<f64, Buffer> {

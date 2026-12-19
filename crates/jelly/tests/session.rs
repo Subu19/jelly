@@ -339,6 +339,232 @@ fn a_see_through_card_never_shows_the_card_behind_it() {
     }
 }
 
+/// Plain red, green and blue cards in the open deck, over a flat wallpaper,
+/// at rest. Time moves only when told.
+fn deck_of_colors(look: &str) -> Option<(Session, App)> {
+    let wall = std::env::temp_dir().join(format!("jelly-deck-wall-{}.png", std::process::id()));
+    image::RgbImage::from_pixel(1600, 900, image::Rgb([90, 90, 90])).save(&wall).unwrap();
+    let config = format!("look = '{look}'\nwallpaper = '{}'", wall.display());
+    let mut s = Session::start_with(&config, &["--manual-time"], &[])?;
+    let mut app = App::connect(&s);
+    for (index, title) in DECK_COLORS.iter().map(|(t, _)| *t).enumerate() {
+        app.prepare(title);
+        app.set_color(index, DECK_COLORS[index].1);
+        app.show(&mut s, index, title);
+        s.act("deck-move");
+    }
+    s.act("deck");
+    settle(&mut s, &mut app);
+    Some((s, app))
+}
+
+const DECK_COLORS: [(&str, [u8; 3]); 3] =
+    [("red", [220, 30, 30]), ("green", [30, 220, 30]), ("blue", [30, 30, 220])];
+
+fn settle(s: &mut Session, app: &mut App) {
+    idle(&mut [app], Duration::from_millis(60));
+    // Twice: some motion only starts once another has ended.
+    s.step(2000);
+    s.step(2000);
+    idle(&mut [app], Duration::from_millis(60));
+}
+
+/// Where each card shows: its top, left and right, or `None` if hidden or
+/// all but hidden.
+fn card_edges(shot: &common::Picture) -> Vec<Option<[i32; 3]>> {
+    let h = shot.pixels.len() as i32 / 4 / shot.w;
+    let mut edges = vec![None::<[i32; 3]>; DECK_COLORS.len()];
+    let mut seen = [0; DECK_COLORS.len()];
+    for y in (0..h).step_by(2) {
+        for x in (0..shot.w).step_by(2) {
+            let c = shot.at(x, y);
+            let Some(at) = (0..3).find(|&i| c[i] > 120 && (0..3).all(|j| j == i || c[j] < 70))
+            else {
+                continue;
+            };
+            seen[at] += 1;
+            let e = edges[at].get_or_insert([y, x, x]);
+            *e = [e[0].min(y), e[1].min(x), e[2].max(x)];
+        }
+    }
+    // A corner peeping out is not where the card is.
+    edges.into_iter().zip(seen).map(|(e, n)| e.filter(|_| n >= 200)).collect()
+}
+
+/// Takes the frames of 16 ms until `ms` have passed, running `then` once at
+/// `at` ms.
+fn deck_frames(
+    s: &mut Session,
+    app: &mut App,
+    ms: u64,
+    mut then: impl FnMut(&mut Session, u64),
+) -> Vec<common::Picture> {
+    let mut frames = vec![s.screenshot()];
+    for at in (16..=ms).step_by(16) {
+        then(s, at);
+        idle(&mut [app], Duration::from_millis(5));
+        s.step(16);
+        frames.push(s.screenshot());
+    }
+    frames
+}
+
+#[test]
+fn cards_travel_to_their_place_without_a_jump() {
+    let Some((mut s, mut app)) = deck_of_colors("solid") else { return };
+    // The next card, then the next again half way.
+    let frames = deck_frames(&mut s, &mut app, 640, |s, at| {
+        if at == 16 || at == 160 {
+            s.act("deck");
+        }
+    });
+    let edges: Vec<_> = frames.iter().map(card_edges).collect();
+    for card in 0..DECK_COLORS.len() {
+        let (mut last, mut hidden) = (None::<(usize, [i32; 3])>, 0);
+        for (frame, now) in edges.iter().enumerate() {
+            let Some(now) = now[card] else {
+                // Two cards are one picture as they pass; no longer than that.
+                hidden += 1;
+                assert!(hidden <= 3, "{}: hidden at frame {frame}", DECK_COLORS[card].0);
+                continue;
+            };
+            hidden = 0;
+            if let Some((then, was)) = last {
+                let most = (0..3).map(|i| now[i].abs_diff(was[i])).max().unwrap();
+                let frames = (frame - then) as u32;
+                assert!(
+                    most <= 24 * frames,
+                    "{}: jumps {most} px at frame {frame}: {was:?} to {now:?}\n{edges:?}",
+                    DECK_COLORS[card].0
+                );
+            }
+            last = Some((frame, now));
+        }
+    }
+    settle(&mut s, &mut app);
+    let front = s.focused();
+    let card = s.window(&front).rect.unwrap();
+    let rest = card_edges(&s.screenshot());
+    assert!(rest.iter().all(Option::is_some), "all show at rest: {rest:?}");
+    assert!(rest.iter().flatten().all(|e| e[0] < card[1] + 4), "{rest:?} {card:?}");
+}
+
+#[test]
+fn the_float_key_makes_a_card_a_tile() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "tile");
+    app.window(&mut s, "card");
+    s.act("deck-move");
+    s.act("deck");
+    assert_eq!(s.window("card").role, "card");
+    s.press("super+t");
+    assert_eq!(s.focused(), "card");
+    assert_eq!(s.window("card").role, "tile");
+    assert_eq!(s.windows().iter().filter(|w| w.role == "tile").count(), 2, "none in the deck");
+}
+
+#[test]
+fn a_card_goes_fullscreen_and_back() {
+    let mut s = session!("");
+    let mut app = App::open(&mut s, "tile");
+    app.window(&mut s, "card");
+    s.act("deck-move");
+    s.act("deck");
+    s.press("super+f");
+    assert_eq!(s.window("card").role, "fullscreen");
+    wait(&mut [&mut app], || s.window("card").size == [1600, 900]);
+    assert_eq!(s.focused(), "card");
+    s.press("super+f");
+    assert_eq!(s.window("card").role, "card");
+    let card = s.window("card").rect.unwrap();
+    wait(&mut [&mut app], || s.window("card").size == card[2..]);
+}
+
+/// Frame strips of the deck, for the eye: every 16 ms of a switch, a switch
+/// mid-way, opening, closing and a card made a tile. To `JELLY_DECK_OUT`, or
+/// /tmp/jelly-deck.
+#[test]
+#[ignore]
+fn pictures_of_the_deck() {
+    let out = std::env::var("JELLY_DECK_OUT").unwrap_or("/tmp/jelly-deck".into());
+    std::fs::create_dir_all(&out).unwrap();
+    for look in ["solid", "liquid"] {
+        let Some((mut s, mut app)) = deck_of_colors(look) else { return };
+        let plays: [(&str, &[(u64, &str)]); 5] = [
+            ("switch", &[(16, "deck")]),
+            ("switch-twice", &[(16, "deck"), (160, "deck")]),
+            ("close", &[(16, "dismiss")]),
+            ("open", &[(16, "deck")]),
+            ("tile", &[(16, "float")]),
+        ];
+        for (name, acts) in plays {
+            let frames = deck_frames(&mut s, &mut app, 512, |s, at| {
+                for (when, action) in acts {
+                    if *when == at {
+                        s.act(action);
+                    }
+                }
+            });
+            settle(&mut s, &mut app);
+            strip(&frames, &format!("{out}/{look}-{name}.png"));
+        }
+    }
+}
+
+/// Frames side by side, 8 to a row, each a quarter of the screen.
+fn strip(frames: &[common::Picture], path: &str) {
+    let (w, h) = (frames[0].w as u32, frames[0].pixels.len() as u32 / 4 / frames[0].w as u32);
+    let (fw, fh) = (w / 4, h / 4);
+    let rows = frames.len().div_ceil(8) as u32;
+    let mut sheet = image::RgbImage::new(fw * 8, fh * rows);
+    for (n, frame) in frames.iter().enumerate() {
+        let full = image::RgbaImage::from_raw(w, h, frame.pixels.clone()).unwrap();
+        let small = image::imageops::thumbnail(&full, fw, fh);
+        let (x, y) = ((n as u32 % 8) * fw, (n as u32 / 8) * fh);
+        for (px, py, p) in small.enumerate_pixels() {
+            sheet.put_pixel(x + px, y + py, image::Rgb([p[0], p[1], p[2]]));
+        }
+    }
+    sheet.save(path).unwrap();
+}
+
+#[test]
+fn a_new_wallpaper_shows_at_once() {
+    let wall = |name: &str, color| {
+        let path =
+            std::env::temp_dir().join(format!("jelly-new-wall-{name}-{}.png", std::process::id()));
+        image::RgbImage::from_pixel(1600, 900, image::Rgb(color)).save(&path).unwrap();
+        path
+    };
+    let (one, two) = (wall("one", [200, 30, 30]), wall("two", [30, 30, 200]));
+    let mut s = session!(&format!("wallpaper = '{}'", one.display()));
+    let (x, y) = (100, 600);
+    wait(&mut [], || s.screenshot().at(x, y)[0] > 100);
+    let mut call = App::connect(&s);
+    let watcher = call.watch_screen();
+    call.want_picture(&watcher);
+    idle(&mut [&mut call], Duration::from_millis(200));
+    assert_eq!(call.data.shot, Some(true));
+    // As before, so that only the wallpaper changes.
+    let new = s.dir.join("new");
+    let config = format!("look = 'minimal'\ncentre = false\nwallpaper = '{}'", two.display());
+    std::fs::write(&new, config).unwrap();
+    std::fs::rename(new, s.dir.join("config.toml")).unwrap();
+    // Only what changed is copied: without the wallpaper in it, none comes.
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        call.want_picture(&watcher);
+        idle(&mut [&mut call], Duration::from_millis(200));
+        if call.data.shot == Some(true) {
+            seen.push(call.picture(&watcher).at(x, y));
+        }
+        if seen.last().is_some_and(|c| c[2] > 100) {
+            return;
+        }
+    }
+    panic!("the new wallpaper never showed: {seen:?}");
+}
+
 #[test]
 fn a_closed_deck_comes_to_rest() {
     for look in ["liquid", "solid"] {

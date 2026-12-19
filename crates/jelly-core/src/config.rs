@@ -665,7 +665,7 @@ impl Config {
             (&[ResizeMode], "resize"),
             (&[TurnSplit], "side by side, or one above the other"),
             (&[Fullscreen], "fullscreen"),
-            (&[Float], "floating window, or tile"),
+            (&[Float], "floating window, or tile; a card becomes a tile"),
             (&[FocusLayer], "between floating windows and tiles"),
             (&[Workspace(1), Workspace(2), Workspace(3)], "... go to a workspace"),
             (&[SendToWorkspace(1), SendToWorkspace(2), SendToWorkspace(3)], "... send there"),
