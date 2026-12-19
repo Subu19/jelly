@@ -962,6 +962,33 @@ fn plain_typing_reaches_the_app() {
 }
 
 #[test]
+fn caps_lock_is_ctrl_held_and_esc_tapped() {
+    let mut s = session!("[keyboard]\ncaps = \"ctrl-esc\"");
+    let mut app = App::open(&mut s, "one");
+    let (caps, c, ctrl, esc) = (58, code("c"), common::CTRL, 1);
+    s.key(caps, true);
+    s.key(caps, false);
+    s.key(caps, true);
+    s.key(c, true);
+    s.key(c, false);
+    s.key(caps, false);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let expected = [
+        (ctrl, true),
+        (ctrl, false),
+        (esc, true),
+        (esc, false),
+        (ctrl, true),
+        (c, true),
+        (c, false),
+        (ctrl, false),
+    ];
+    assert_eq!(app.data.keys, expected);
+    // xkb's Control, so apps see Ctrl+C.
+    assert!(app.data.modifiers.contains(&4), "{:?}", app.data.modifiers);
+}
+
+#[test]
 fn typed_keys_repeat_and_stop() {
     let mut s = session!("[keyboard]\nrepeat_delay = 100\nrepeat_rate = 50");
     let mut app = App::open(&mut s, "one");

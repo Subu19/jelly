@@ -314,6 +314,8 @@ pub struct Jelly {
     pub asked_panel: Option<jelly_core::ipc::Panel>,
     /// Caps Lock, as the shell was last told.
     pub caps_lock: bool,
+    /// What the Caps Lock key is sent as.
+    pub caps_key: jelly_core::caps::CapsKey,
     /// The pointer is in the hot corner; it must leave before it counts again.
     pub in_corner: bool,
     /// Three or more fingers pinch: the scale so far.
@@ -571,6 +573,7 @@ impl Jelly {
             unanswered: None,
             asked_panel: None,
             caps_lock: false,
+            caps_key: Default::default(),
             in_corner: false,
             pinch: None,
             state_changed: false,

@@ -247,7 +247,17 @@ impl Jelly {
         self.user_active() && state == KeyState::Pressed
     }
 
+    /// A key from any keyboard, with Caps Lock made what the config says.
     pub fn on_key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
+        let (caps, pressed) = (self.config.keyboard.caps, state == KeyState::Pressed);
+        // xkb counts from 8.
+        for (code, pressed) in self.caps_key.key(caps, code.raw().saturating_sub(8), pressed) {
+            let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+            self.key(Keycode::from(code + 8), state, time);
+        }
+    }
+
+    fn key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
         self.take_own_keymap();
         if self.trial_key(code, state == KeyState::Pressed) {
             return;
@@ -409,8 +419,10 @@ impl Jelly {
     pub fn release_keys(&mut self) {
         self.key_repeat.stop();
         let keyboard = self.keyboard.clone();
+        // These are as sent, after Caps Lock was made something else.
+        self.caps_key = Default::default();
         for code in keyboard.pressed_keys() {
-            self.on_key(code, KeyState::Released, InputTime::now());
+            self.key(code, KeyState::Released, InputTime::now());
         }
         self.held.clear();
         // Also those that programs hold down.
@@ -645,6 +657,9 @@ impl Jelly {
         let at = pointer.current_location();
         let at = (at.x as f32, at.y as f32);
         let down = state == ButtonState::Pressed;
+        if down {
+            self.caps_key.click();
+        }
         let mut pressed = false;
         for island in self.islands.values_mut() {
             pressed |= island.press(at, down);
@@ -802,6 +817,7 @@ impl Jelly {
     }
 
     fn on_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        self.caps_key.click();
         let source = event.source();
         let mut frame = AxisFrame::new(Event::time(event)).source(source);
         for axis in [Axis::Horizontal, Axis::Vertical] {
