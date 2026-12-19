@@ -460,7 +460,9 @@ impl Jelly {
         // Without animations only the result shows.
         if self.config.look != Look::Minimal {
             self.stage.set_swipe(Some(swipe));
-            self.refresh();
+            // Touchpads report many times a frame: refreshed once per frame.
+            self.swiped = true;
+            self.queue_redraw();
         }
     }
 

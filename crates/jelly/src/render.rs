@@ -160,7 +160,10 @@ impl Jelly {
     pub fn finish_turn(&mut self) {
         for at in 0..self.screens.len() {
             if !self.dark && self.screens[at].redraw == Redraw::Queued {
-                // Once per frame, however often the mouse reports.
+                // Once per frame, however often the mouse or touchpad reports.
+                if std::mem::take(&mut self.swiped) {
+                    self.refresh();
+                }
                 self.follow_pointer();
                 self.draw(at);
             }
