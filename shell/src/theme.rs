@@ -345,6 +345,8 @@ pub fn choose_font(cx: &App) {
     let chosen = ["Inter", "Noto Sans", "DejaVu Sans"].into_iter().find(|name| has(name));
     let _ = OWN_FONT.set(chosen.unwrap_or(".SystemUIFont").into());
     let _ = INSTALLED.set(installed);
+    // fontconfig is asked once, on a thread, so Settings never waits for it.
+    std::thread::spawn(ask_fontconfig);
 }
 
 fn installed() -> &'static [String] {
@@ -352,24 +354,32 @@ fn installed() -> &'static [String] {
 }
 
 /// Fonts offered instead of Jelly's own, where installed: the system's
-/// sans first. Asked of fontconfig only once Settings shows them.
+/// sans first. Until the thread from [`choose_font`] has asked fontconfig, the ones
+/// offered that are installed: never waits.
 pub fn fonts() -> &'static [String] {
-    FONTS.get_or_init(|| {
-        let has = |name: &str| installed().iter().any(|font| font == name);
-        let system = std::process::Command::new("fc-match")
-            .args(["-f", "%{family[0]}", "sans-serif"])
-            .output()
-            .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .filter(|name| has(name));
-        let mut fonts: Vec<String> = system.into_iter().collect();
-        for name in OFFERED.iter().filter(|name| has(name)) {
-            if !fonts.iter().any(|f| f == name) {
-                fonts.push(name.to_string());
-            }
+    static FOUND: OnceLock<Vec<String>> = OnceLock::new();
+    FONTS.get().unwrap_or_else(|| FOUND.get_or_init(|| offered(None)))
+}
+
+/// The system's sans first, then the ones offered, where installed.
+fn offered(system: Option<String>) -> Vec<String> {
+    let has = |name: &str| installed().iter().any(|font| font == name);
+    let mut fonts: Vec<String> = system.filter(|name| has(name)).into_iter().collect();
+    for name in OFFERED.iter().filter(|name| has(name)) {
+        if !fonts.iter().any(|f| f == name) {
+            fonts.push(name.to_string());
         }
-        fonts
-    })
+    }
+    fonts
+}
+
+fn ask_fontconfig() {
+    let system = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", "sans-serif"])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok());
+    let _ = FONTS.set(offered(system));
 }
 
 /// The typeface every window's root sets, with `.font_family(font())`.
@@ -407,18 +417,6 @@ pub fn color([r, g, b]: [u8; 3]) -> Hsla {
 
 pub fn icon(data: &'static [u8], size: f32, color: Hsla) -> impl IntoElement {
     svg().data(data).size(px(size)).flex_none().text_color(color)
-}
-
-/// Bars that dance to the music: one per band, low to high.
-pub fn meter(levels: [f32; 8], color: Hsla, tall: f32) -> impl IntoElement {
-    use gpui::ParentElement;
-    let mut row = gpui::div().flex().items_center().gap(px(tall / 9.0)).h(px(tall));
-    for level in levels {
-        let height = (tall * (0.18 + 0.82 * level)).max(2.0);
-        row = row
-            .child(gpui::div().w(px(tall / 6.0)).h(px(height)).rounded(px(tall / 12.0)).bg(color));
-    }
-    row
 }
 
 /// Our own icons: round strokes with a wave or a drop wherever one fits.

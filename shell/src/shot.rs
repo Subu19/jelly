@@ -475,6 +475,9 @@ impl Shot {
             cx.background_executor().timer(CLOSES).await;
             let _ = shot.update(cx, |shot, cx| {
                 shot.phase = Phase::Gone;
+                // Some 33 MB at 4K: not kept until the next screenshot.
+                shot.pixels = Vec::new();
+                shot.picture.clone().remove_asset(cx);
                 cx.notify();
             });
         })

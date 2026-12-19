@@ -15,9 +15,9 @@ use crate::{
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
-        alarm, color, faint, icon, icons, ink, meter, quiet, recording, remote, rule, tabular,
-        well,
+        alarm, color, faint, icon, icons, ink, quiet, recording, remote, rule, tabular, well,
     },
+    ui::music_meter,
 };
 
 pub const DROP_WIDTH: f32 = 400.0;
@@ -90,7 +90,7 @@ impl Render for BubbleView {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(meter(levels, accent, 18.0))
+            .child(music_meter(levels, accent, 18.0))
             .on_click(move |_, _, cx| {
                 use jelly_core::desktop::Adjust;
                 toggle.update(cx, |model, _| model.adjust(Adjust::PlayPause));
@@ -455,7 +455,7 @@ fn opened(
             well.flex()
                 .items_center()
                 .justify_center()
-                .child(meter(levels, accent, 20.0))
+                .child(music_meter(levels, accent, 20.0))
                 .into_any_element()
         };
         let words = div()
@@ -471,7 +471,7 @@ fn opened(
             .gap(px(S3))
             .child(app_icon(picture, 52.0, still))
             .child(words)
-            .child(meter(levels, accent, 20.0));
+            .child(music_meter(levels, accent, 20.0));
         return card.child(about);
     }
     let Some(track) = &model.track else { return card };
@@ -488,7 +488,7 @@ fn opened(
         well.flex()
             .items_center()
             .justify_center()
-            .child(meter(levels, accent, 20.0))
+            .child(music_meter(levels, accent, 20.0))
             .into_any_element()
     };
     let words = div()
@@ -504,7 +504,7 @@ fn opened(
         .gap(px(S3))
         .child(art(track, 52.0, still))
         .child(words)
-        .child(meter(levels, accent, 20.0));
+        .child(music_meter(levels, accent, 20.0));
     let buttons = div()
         .flex()
         .justify_center()
@@ -557,13 +557,13 @@ impl PillView {
                 }
                 End::Keyboard => icon(icons::KEYBOARD, ICON_SMALL, remote()).into_any_element(),
                 End::Art => {
-                    let still = move || meter(levels, accent, 16.0).into_any_element();
+                    let still = move || music_meter(levels, accent, 16.0).into_any_element();
                     match track {
                         Some(track) => art(track, 20.0, still),
                         None => app_icon(app.as_ref().and_then(|app| app.1.clone()), 20.0, still),
                     }
                 }
-                End::Meter => meter(levels, accent, 16.0).into_any_element(),
+                End::Meter => music_meter(levels, accent, 16.0).into_any_element(),
                 End::Critical => dot(6.0, recording()).into_any_element(),
                 End::Deck => div()
                     .flex()
