@@ -35,6 +35,10 @@ const PEEK: usize = 64 * 1024;
 /// The first part of a file as text, if it is text: binary has a NUL in
 /// its first bytes.
 pub fn peek_text(path: &Path) -> Option<String> {
+    // A named pipe or a device would hold the thread until written to.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut file = std::fs::File::open(path).ok()?;
     let mut bytes = Vec::with_capacity(PEEK);
     file.by_ref().take(PEEK as u64).read_to_end(&mut bytes).ok()?;
@@ -222,7 +226,7 @@ impl FilesView {
     pub(super) fn peek_chosen(&mut self, cx: &mut Context<Self>) {
         let pane = self.pane();
         let Some(entry) = pane.folder.entry() else { return };
-        let path = pane.folder.dir.join(&entry.name);
+        let path = entry.path_in(&pane.folder.dir);
         if self.peek.as_ref().is_some_and(|(p, _)| *p == path) {
             return;
         }
@@ -287,7 +291,7 @@ impl FilesView {
             return col.child(div().text_color(quiet()).child("Nothing chosen")).into_any_element();
         };
         let dir = pane.folder.dir.clone();
-        let path = dir.join(&entry.name);
+        let path = entry.path_in(&dir);
         // A thumbnail, not the picture: arrowing through photos never
         // keeps a dozen full-size ones in memory.
         let thumb =
@@ -404,7 +408,7 @@ impl FilesView {
     fn look_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = self.pane();
         let entry = pane.folder.entry()?.clone();
-        let path = pane.folder.dir.join(&entry.name);
+        let path = entry.path_in(&pane.folder.dir);
         let pane_dir = pane.folder.dir.clone();
         let size = window.viewport_size();
         let (w, h) = (f32::from(size.width) * 0.82, f32::from(size.height) * 0.84);
@@ -886,6 +890,12 @@ mod tests {
         long.extend("ö".as_bytes());
         std::fs::write(dir.join("c.txt"), &long).unwrap();
         assert_eq!(peek_text(&dir.join("c.txt")).unwrap().len(), PEEK - 1);
+        // A named pipe nobody writes to is passed over, not waited on.
+        let pipe =
+            std::ffi::CString::new(dir.join("p").into_os_string().into_encoded_bytes()).unwrap();
+        // SAFETY: a valid C string, alive for the call.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert!(peek_text(&dir.join("p")).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

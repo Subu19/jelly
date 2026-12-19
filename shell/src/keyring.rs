@@ -40,6 +40,8 @@ const PROMPTER: &str = "org.gnome.keyring.internal.Prompter";
 const CALLBACK: &str = "org.gnome.keyring.internal.Prompter.Callback";
 const FAILED: &str = "org.freedesktop.DBus.Error.Failed";
 const INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
+/// The keyring asks one prompt at a time; more than this queued is a flood.
+const MOST_WAITING: usize = 16;
 
 /// Who asks: a bus name, and the path of its callback object there.
 type Caller = (String, String);
@@ -124,6 +126,9 @@ impl Prompter {
             && header.interface().is_some_and(|interface| interface.as_str() == PROMPTER);
         let member = header.member().map(|member| member.to_string()).unwrap_or_default();
         let Some(sender) = header.sender().map(|sender| sender.to_string()) else { return };
+        if mine && member == "BeginPrompting" && !self.keyring_calls(&sender) {
+            return fail("org.freedesktop.DBus.Error.AccessDenied", "Only the keyring may ask");
+        }
         let mut prompts = self.prompts.lock().unwrap();
         match (mine, member.as_str()) {
             (true, "BeginPrompting") => {
@@ -134,6 +139,9 @@ impl Prompter {
                 let active = prompts.active.as_ref().is_some_and(|prompt| prompt.caller == caller);
                 if active || prompts.waiting.contains(&caller) {
                     return fail(FAILED, "Already begun prompting for this prompt callback");
+                }
+                if prompts.waiting.len() >= MOST_WAITING {
+                    return fail(FAILED, "Too many prompts waiting");
                 }
                 // First the reply, then its PromptReady: see serve_on.
                 let _ = self.bus.reply(&header, &());
@@ -185,6 +193,20 @@ impl Prompter {
             }
             _ => fail("org.freedesktop.DBus.Error.UnknownMethod", "Unknown method"),
         }
+    }
+
+    /// Whether `sender` is the process that owns the keyring: no other
+    /// program may raise the dialog with its own words.
+    fn keyring_calls(&self, sender: &str) -> bool {
+        let Ok(dbus) = DBusProxy::new(&self.bus) else { return false };
+        let pid = |name: &str| {
+            let name = zbus::names::BusName::try_from(name).ok()?;
+            dbus.get_connection_unix_process_id(name).ok()
+        };
+        let Some(caller) = pid(sender) else { return false };
+        ["org.gnome.keyring", "org.freedesktop.secrets"]
+            .iter()
+            .any(|name| pid(name) == Some(caller))
     }
 
     /// A gnome-keyring that went away holds up no one.
@@ -521,6 +543,10 @@ mod tests {
         let (tell, news) = unbounded();
         let connection = bus.connect();
         std::thread::spawn(move || serve_on(connection, tell));
+        // The keyring's name is held in this process, as gnome-keyring holds it.
+        let owner = bus.connect();
+        owner.request_name("org.gnome.keyring").unwrap();
+        std::mem::forget(owner);
         let asker = DBusProxy::new(&bus.connect()).unwrap();
         while !asker.name_has_owner(NAME.try_into().unwrap()).unwrap() {
             std::thread::sleep(Duration::from_millis(20));

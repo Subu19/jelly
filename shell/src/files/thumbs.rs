@@ -59,7 +59,12 @@ pub fn fresh(thumb: &Path, uri: &str, mtime: u64) -> bool {
 
 /// Makes the thumbnail of `source` at `thumb`, through a file beside it.
 pub fn make(source: &Path, thumb: &Path, uri: &str, mtime: u64, large: bool) -> Result<(), String> {
-    let size = std::fs::metadata(source).map_err(|e| e.to_string())?.len();
+    let meta = std::fs::metadata(source).map_err(|e| e.to_string())?;
+    // A named pipe would hold the thread until written to.
+    if !meta.is_file() {
+        return Err("not a file".into());
+    }
+    let size = meta.len();
     if size > MOST {
         return Err("too big to thumbnail".into());
     }

@@ -192,7 +192,7 @@ impl FilesView {
         if entry.dir {
             return folder_art(size, folder_colour(entry.shown())).into_any_element();
         }
-        let path = dir.join(&entry.name);
+        let path = entry.path_in(&dir);
         let source = match entry.kind {
             Kind::Image if size < 32.0 => None,
             Kind::Image if entry.name.to_lowercase().ends_with(".svg") => Some(path),
@@ -231,17 +231,18 @@ impl FilesView {
     ) -> Stateful<Div> {
         let accent = self.accent;
         // Cut and not pasted yet: faded, as everywhere.
-        let el = el.when(self.cut.contains(&dir.join(&entry.name)), |b| b.opacity(0.5));
+        let el = el.when(self.cut.contains(&entry.path_in(&dir)), |b| b.opacity(0.5));
         let pane_id = self.tabs[self.tab].panes[pane].id;
         let dragged = Dragged {
             pane: pane_id,
             name: entry.name.clone(),
+            path: entry.path_in(dir),
             dev: self.tabs[self.tab].panes[pane].dev,
             from: dir.to_path_buf(),
         };
         let weak = cx.entity().downgrade();
         let weak2 = weak.clone();
-        let into = dir.join(&entry.name);
+        let into = entry.path_in(&dir);
         let (ext, folder_dev) = (into.clone(), entry.dev);
         el.on_mouse_down(
             MouseButton::Left,
@@ -320,8 +321,8 @@ impl FilesView {
     /// The name, or the field renaming it. Under an icon it takes two
     /// lines and then gives way at the end, never in the middle.
     fn name_view(&self, entry: &Entry, center: bool) -> AnyElement {
-        if let Some(Field::Rename(name, line)) = &self.field
-            && *name == entry.name
+        if let Some(Field::Rename(real, line)) = &self.field
+            && *real == entry.real
         {
             return line_view(line)
                 .px(sp(S1))
@@ -471,7 +472,7 @@ impl FilesView {
         if !entry.dir {
             return (entry.size_text.clone(), false);
         }
-        match self.want_count(dir.join(&entry.name), cx) {
+        match self.want_count(entry.path_in(&dir), cx) {
             Some(count) => (count_text(count).into(), true),
             None => (SharedString::default(), true),
         }
@@ -758,7 +759,7 @@ impl FilesView {
         let here = part == Part::Above && row == folder.chosen;
         let accent = self.accent;
         let picture = self.entry_art(&dir, &entry, 18.0, cx);
-        let path = dir.join(&entry.name);
+        let path = entry.path_in(&dir);
         let (is_dir, parent) = (entry.dir, dir.clone());
         let name = entry.name.clone();
         div()
@@ -843,7 +844,7 @@ impl FilesView {
         let pane = self.tabs.iter().flat_map(|t| t.panes.iter()).find(|p| p.id == dragged.pane);
         match pane {
             Some(p) if p.folder.dir == dragged.from && p.sel.has(&dragged.name) => p.chosen_paths(),
-            _ => vec![dragged.from.join(&dragged.name)],
+            _ => vec![dragged.path.clone()],
         }
     }
 }

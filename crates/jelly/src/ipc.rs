@@ -147,7 +147,7 @@ fn take_lines(
                 Reply::Ok
             }
             // Glass over a window's controls is the shell's to place.
-            Ok(Request::Lenses { .. })
+            Ok(Request::Lenses { .. } | Request::Knobs(_))
                 if !jelly.options.test && !jelly.is_shell_process(stream) =>
             {
                 Reply::Error("only Jelly's shell places lenses".into())
@@ -180,6 +180,9 @@ pub fn names(window: &Window) -> (String, String) {
     })
 }
 
+/// More than any panel has controls.
+const MOST_KNOBS: usize = 64;
+
 impl Jelly {
     fn answer(&mut self, request: Request) -> Reply {
         let testing = self.options.test;
@@ -187,7 +190,10 @@ impl Jelly {
         if self.lock.is_some()
             && match &request {
                 Request::Action(action) => !harmless(action),
-                request => matches!(request, Request::FocusWindow(_) | Request::Thumbnails(_)),
+                request => matches!(
+                    request,
+                    Request::FocusWindow(_) | Request::Thumbnails(_) | Request::TryOutputs(_)
+                ),
             }
         {
             return Reply::Error("the screen is locked".into());
@@ -198,6 +204,10 @@ impl Jelly {
                 Reply::Ok
             }
             Request::Knobs(knobs) => {
+                // Each is a pane of glass: a real size, and not without end.
+                let fine =
+                    |k: &&[f32; 5]| k.iter().all(|v| v.is_finite()) && k[2] > 0.0 && k[3] > 0.0;
+                let knobs: Vec<_> = knobs.iter().filter(fine).take(MOST_KNOBS).copied().collect();
                 for island in self.islands.values_mut() {
                     island.knobs = knobs.clone();
                 }
@@ -406,7 +416,7 @@ impl Jelly {
         self.windows.iter().map(info).collect()
     }
 
-    fn output_infos(&self) -> Vec<OutputInfo> {
+    pub(crate) fn output_infos(&self) -> Vec<OutputInfo> {
         let info = |screen: &crate::state::Screen| {
             let area = rect(screen.area());
             OutputInfo {

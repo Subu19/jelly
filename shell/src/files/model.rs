@@ -106,6 +106,9 @@ pub struct Entry {
     /// Its name in the folder; for search results and Recent, its path
     /// below the folder shown, which joins onto it all the same.
     pub name: String,
+    /// The same as it really is, which need not be UTF-8: what paths are
+    /// made from, so an action lands on this file and no other.
+    pub real: PathBuf,
     /// The name in lower case, made once per folder for finding and sorting.
     low: String,
     pub dir: bool,
@@ -135,11 +138,17 @@ impl Entry {
         self.name.rsplit_once('/').map(|(within, _)| within)
     }
 
+    /// Where it is, below `dir`.
+    pub fn path_in(&self, dir: &Path) -> PathBuf {
+        dir.join(&self.real)
+    }
+
     pub fn hidden(&self) -> bool {
         self.shown().starts_with('.')
     }
 
-    fn at(path: &Path, name: String, now: DateTime<Local>) -> Entry {
+    fn at(path: &Path, real: PathBuf, now: DateTime<Local>) -> Entry {
+        let name = real.to_string_lossy().into_owned();
         // Follows links, so a link to a folder opens like one; a broken link
         // is still listed.
         let meta = std::fs::metadata(path).or_else(|_| std::fs::symlink_metadata(path)).ok();
@@ -160,6 +169,7 @@ impl Entry {
             kind_text: kind.text(&name).into(),
             day: day_of(modified, now),
             name,
+            real,
             trashed: None,
         }
     }
@@ -171,7 +181,7 @@ pub fn read(dir: &Path) -> std::io::Result<Vec<Entry>> {
     let now = Local::now();
     Ok(std::fs::read_dir(dir)?
         .flatten()
-        .map(|e| Entry::at(&e.path(), e.file_name().to_string_lossy().into_owned(), now))
+        .map(|e| Entry::at(&e.path(), e.file_name().into(), now))
         .collect())
 }
 
@@ -801,8 +811,8 @@ pub fn recent(list: &Path) -> Vec<Entry> {
         if found.len() >= 100 || !seen.insert(path.clone()) || !path.exists() {
             continue;
         }
-        let name = path.to_string_lossy().trim_start_matches('/').to_string();
-        found.push(Entry::at(&path, name, now));
+        let below = path.strip_prefix("/").unwrap_or(&path).to_path_buf();
+        found.push(Entry::at(&path, below, now));
     }
     found
 }
@@ -812,8 +822,8 @@ pub fn recent(list: &Path) -> Vec<Entry> {
 pub fn trashed(items: &[TrashItem]) -> Vec<Entry> {
     let now = Local::now();
     let entries = items.iter().map(|item| {
-        let name = item.original.to_string_lossy().trim_start_matches('/').to_string();
-        let mut entry = Entry::at(&item.file, name, now);
+        let below = item.original.strip_prefix("/").unwrap_or(&item.original).to_path_buf();
+        let mut entry = Entry::at(&item.file, below, now);
         entry.kind_text = format!("Deleted {}", item.deleted.replace('T', " ")).into();
         entry.trashed = Some(Arc::new(item.clone()));
         entry
@@ -875,14 +885,13 @@ impl Search {
                 if !self.hidden && name.starts_with('.') {
                     continue;
                 }
-                let rel = below.join(&name);
+                let rel = below.join(item.file_name());
                 // Never into a link: it may lead back up and around forever.
                 let real_dir = item.file_type().is_ok_and(|t| t.is_dir());
                 if real_dir {
                     todo.push_back(rel.clone());
                 }
                 if name.to_lowercase().contains(&query) {
-                    let rel = rel.to_string_lossy().into_owned();
                     batch.push(Entry::at(&item.path(), rel, now));
                     found += 1;
                     if found >= MOST_FOUND {
@@ -1059,7 +1068,7 @@ impl Folder {
     }
 
     pub fn path(&self) -> Option<PathBuf> {
-        self.entry().map(|e| self.dir.join(&e.name))
+        self.entry().map(|e| e.path_in(&self.dir))
     }
 
     /// Not a folder on disk but a list: Recent or the trash.
@@ -1123,6 +1132,7 @@ pub mod tests {
         Entry {
             low: name.to_lowercase(),
             name: name.into(),
+            real: name.into(),
             dir,
             size,
             modified: Some(modified),
@@ -1504,6 +1514,18 @@ pub mod tests {
         assert!(folder.end_search());
         assert!(folder.found(asked, Vec::new(), true).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_still_leads_to_its_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = scratch("not-utf8");
+        let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        std::fs::write(dir.join(odd), b"x").unwrap();
+        let entries = read(&dir).unwrap();
+        assert_eq!(entries[0].name, "caf\u{fffd}.txt");
+        assert_eq!(entries[0].path_in(&dir), dir.join(odd));
+        assert!(entries[0].path_in(&dir).exists());
     }
 
     #[test]

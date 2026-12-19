@@ -133,7 +133,7 @@ impl Pane {
         // What is in the trash is where the trash keeps it.
         let path = |e: &model::Entry| match &e.trashed {
             Some(item) => (item.file.clone(), e.dir),
-            None => (f.dir.join(&e.name), e.dir),
+            None => (e.path_in(&f.dir), e.dir),
         };
         if self.sel.is_empty() {
             return f.entry().map(path).into_iter().collect();
@@ -163,7 +163,8 @@ enum Field {
     Path(Line),
     Search(Line),
     /// A new name for the entry of this name, in place.
-    Rename(String, Line),
+    /// What is renamed, as `Entry::real`.
+    Rename(PathBuf, Line),
     /// The name to save under, in a file chooser; kept in `FilesView::name`.
     Name,
 }
@@ -229,6 +230,8 @@ struct Band {
 pub struct Dragged {
     pane: u64,
     name: String,
+    /// Where it really is: `name` may not be.
+    path: PathBuf,
     dev: u64,
     from: PathBuf,
 }
@@ -1003,7 +1006,7 @@ impl FilesView {
         if pane.folder.trash() {
             return self.say("Put it back to open it.".into(), false);
         }
-        let path = pane.folder.dir.join(&entry.name);
+        let path = entry.path_in(&pane.folder.dir);
         if entry.dir {
             self.go(path, None, window, cx);
         } else {
@@ -1016,7 +1019,7 @@ impl FilesView {
 
     fn is_dir_shown(&self, path: &Path) -> bool {
         let f = &self.pane().folder;
-        f.order.iter().map(|&i| &f.entries[i]).any(|e| e.dir && f.dir.join(&e.name) == path)
+        f.order.iter().map(|&i| &f.entries[i]).any(|e| e.dir && e.path_in(&f.dir) == path)
     }
 
     /// What opening a file does. A file chooser hands the path back here.
@@ -1050,7 +1053,7 @@ impl FilesView {
     fn terminal_here(&mut self) {
         let pane = self.pane();
         let dir = match pane.folder.entry() {
-            Some(e) if e.dir && pane.sel.len() == 1 => pane.folder.dir.join(&e.name),
+            Some(e) if e.dir && pane.sel.len() == 1 => e.path_in(&pane.folder.dir),
             _ => pane.folder.dir.clone(),
         };
         self.requests.act(Action::Spawn(format!("cd {} && $JELLY_TERMINAL", quote(&dir))));
@@ -1080,6 +1083,12 @@ impl FilesView {
     fn job_news(&mut self, info: JobInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.jobs.retain(|job| job.id != info.id);
         if !info.finished() {
+            // Answered elsewhere (a chooser shares the engine): the question goes.
+            let asked = matches!(&info.state, State::Asking(now)
+                if matches!(&self.overlay, Some(Overlay::Clash(_, shown, _)) if shown.target == now.target));
+            if !asked && matches!(self.overlay, Some(Overlay::Clash(job, ..)) if job == info.id) {
+                self.overlay = None;
+            }
             if let State::Asking(clash) = &info.state
                 && !matches!(self.overlay, Some(Overlay::Clash(..)))
             {
@@ -1141,9 +1150,9 @@ impl FilesView {
 
     /// The answer to a clash; `None` stops the job.
     fn answer(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
-        let Some(Overlay::Clash(job, _, all)) = self.overlay.take() else { return };
+        let Some(Overlay::Clash(job, clash, all)) = self.overlay.take() else { return };
         match choice {
-            Some(choice) => self.engine.answer(job, Answer { choice, all }),
+            Some(choice) => self.engine.answer(job, &clash.target, Answer { choice, all }),
             None => self.engine.cancel(job),
         }
         // Another job may be waiting with a question of its own.
@@ -1365,7 +1374,7 @@ impl FilesView {
         if self.pane().folder.listed() {
             return;
         }
-        let name = entry.name.clone();
+        let name = entry.real.clone();
         let mut line = Line::new(entry.shown());
         // The name without its ending is what one usually changes.
         let stem = line.text.rfind('.').filter(|&at| at > 0 && !entry.dir);
@@ -1378,7 +1387,7 @@ impl FilesView {
         let Some(Field::Rename(name, line)) = self.field.take() else { return };
         let path = self.pane().folder.dir.join(&name);
         let new = line.text.trim().to_string();
-        if !new.is_empty() && Some(new.as_str()) != path.file_name().and_then(|n| n.to_str()) {
+        if !new.is_empty() && new != path.file_name().unwrap_or_default().to_string_lossy() {
             let task = Task::Rename { path, name: new.into() };
             self.start(task, Some(Then::Choose { rename: false }), cx);
         }

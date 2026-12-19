@@ -126,6 +126,11 @@ fn clash(engine: &Engine, id: JobId) -> Clash {
     }
 }
 
+/// Answers whatever the job asks now.
+fn reply(engine: &Engine, id: JobId, answer: Answer) {
+    engine.answer(id, &clash(engine, id).target, answer);
+}
+
 fn answer(choice: Choice, all: bool) -> Answer {
     Answer { choice, all }
 }
@@ -203,13 +208,13 @@ fn clashes_ask_and_each_answer_does_what_it_says() {
     let asked = clash(&engine, id);
     assert_eq!(asked.target, into.join("a.txt"));
     assert_eq!((asked.source_size, asked.target_size), (3, 5));
-    engine.answer(id, answer(Choice::Skip, false));
+    reply(&engine, id, answer(Choice::Skip, false));
     let asked = wait_for(&engine, id, |info| match &info.state {
         State::Asking(clash) => clash.target == into.join("b.txt"),
         _ => false,
     });
     assert!(matches!(asked.state, State::Asking(_)), "asked again: not for all");
-    engine.answer(id, answer(Choice::KeepBoth, false));
+    reply(&engine, id, answer(Choice::KeepBoth, false));
     let info = wait(&engine, id);
     assert_eq!(info.state, State::Done);
     assert_eq!(sandbox.names("home/dst"), ["a.txt", "b (2).txt", "b.txt", "c.txt"]);
@@ -218,7 +223,7 @@ fn clashes_ask_and_each_answer_does_what_it_says() {
     // Replace, for all.
     let id = engine.start(Task::Copy { sources, into: into.clone() });
     clash(&engine, id);
-    engine.answer(id, answer(Choice::Replace, true));
+    reply(&engine, id, answer(Choice::Replace, true));
     assert_eq!(wait(&engine, id).state, State::Done);
     for name in ["a.txt", "b.txt", "c.txt"] {
         assert_eq!(fs::read(into.join(name)).unwrap(), b"new", "{name}");
@@ -237,16 +242,39 @@ fn replacing_a_folder_merges_and_asks_inside() {
     let task = Task::Move { sources: vec![sandbox.at("home/src/f")], into: sandbox.at("home/dst") };
     let id = engine.start(task);
     assert!(clash(&engine, id).target_dir);
-    engine.answer(id, answer(Choice::Replace, false));
+    reply(&engine, id, answer(Choice::Replace, false));
     let same = sandbox.at("home/dst/f/same");
     wait_for(&engine, id, |info| matches!(&info.state, State::Asking(c) if c.target == same));
-    engine.answer(id, answer(Choice::Skip, false));
+    reply(&engine, id, answer(Choice::Skip, false));
     let info = wait(&engine, id);
     assert_eq!(info.state, State::Done);
     assert_eq!(sandbox.names("home/dst/f"), ["only new", "only old", "same"]);
     assert_eq!(fs::read(&same).unwrap(), b"old");
     // The skipped file keeps its folder in place.
     assert_eq!(sandbox.names("home/src/f"), ["same"]);
+}
+
+#[test]
+fn a_stale_answer_is_dropped() {
+    let sandbox = Sandbox::new("stale");
+    for name in ["a.txt", "b.txt"] {
+        sandbox.write(&format!("home/src/{name}"), b"new");
+        sandbox.write(&format!("home/dst/{name}"), b"old");
+    }
+    let engine = sandbox.engine();
+    let sources = vec![sandbox.at("home/src/a.txt"), sandbox.at("home/src/b.txt")];
+    let into = sandbox.at("home/dst");
+    let id = engine.start(Task::Copy { sources, into: into.clone() });
+    let first = clash(&engine, id).target;
+    engine.answer(id, &first, answer(Choice::Skip, false));
+    wait_for(&engine, id, |info| matches!(&info.state, State::Asking(c) if c.target != first));
+    // The other window still shows a.txt: its Replace must not land on b.txt.
+    engine.answer(id, &first, answer(Choice::Replace, false));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(matches!(engine.job(id).unwrap().state, State::Asking(_)), "still asking");
+    reply(&engine, id, answer(Choice::Skip, false));
+    assert_eq!(wait(&engine, id).state, State::Done);
+    assert_eq!(fs::read(into.join("b.txt")).unwrap(), b"old");
 }
 
 #[test]
@@ -461,7 +489,7 @@ fn the_home_trash_follows_the_specification() {
     let sandbox = Sandbox::new("trash-home");
     let world = sandbox.world();
     let a = sandbox.write("home/my docs/a.txt", b"first");
-    let first = trash::trash(&world, &a).unwrap();
+    let first = trash::trash(&world, &a).unwrap().unwrap();
     let trash = sandbox.at("home/.local/share/Trash");
     assert_eq!(first.file, trash.join("files/a.txt"));
     assert_eq!(first.info, trash.join("info/a.txt.trashinfo"));
@@ -474,11 +502,11 @@ fn the_home_trash_follows_the_specification() {
     assert_eq!((date.len(), &date[4..5], &date[10..11]), (19, "-", "T"), "{date}");
     // The same name again gets a name of its own.
     let again = sandbox.write("home/my docs/a.txt", b"second");
-    let second = trash::trash(&world, &again).unwrap();
+    let second = trash::trash(&world, &again).unwrap().unwrap();
     assert_eq!(second.file, trash.join("files/a.txt.2"));
     let odd = sandbox.at("home").join(odd_name());
     fs::write(&odd, b"odd").unwrap();
-    let third = trash::trash(&world, &odd).unwrap();
+    let third = trash::trash(&world, &odd).unwrap().unwrap();
     let listed = trash::list(&world);
     assert_eq!(listed.len(), 3);
     assert!(listed.iter().any(|found| found.original == odd && found.size == 3));
@@ -492,7 +520,7 @@ fn other_disks_use_their_own_trash_and_none_means_the_file_stays() {
     let world = sandbox.world();
     let uid = world.uid;
     let a = sandbox.write("disk/folder/a", b"a");
-    let found = trash::trash(&world, &a).unwrap();
+    let found = trash::trash(&world, &a).unwrap().unwrap();
     let own = sandbox.at(&format!("disk/.Trash-{uid}"));
     assert_eq!(found.file, own.join("files/a"));
     assert!(info_of(&found).contains("\nPath=folder/a\n"), "relative to the disk");
@@ -502,12 +530,12 @@ fn other_disks_use_their_own_trash_and_none_means_the_file_stays() {
     fs::create_dir(&shared).unwrap();
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o1777)).unwrap();
     let b = sandbox.write("disk/b", b"b");
-    let found = trash::trash(&world, &b).unwrap();
+    let found = trash::trash(&world, &b).unwrap().unwrap();
     assert_eq!(found.file, shared.join(format!("{uid}/files/b")));
     // Not sticky: not safe, so not used.
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     let c = sandbox.write("disk/c", b"c");
-    assert_eq!(trash::trash(&world, &c).unwrap().file, own.join("files/c"));
+    assert_eq!(trash::trash(&world, &c).unwrap().unwrap().file, own.join("files/c"));
     // A disk without any trash: the file stays.
     let mut world = sandbox.world();
     world.same_fs = Arc::new(|_, _| false);
@@ -536,7 +564,7 @@ fn restoring_puts_back_and_asks_on_a_clash_and_emptying_empties() {
     sandbox.write("disk/b", b"new b");
     let id = engine.start(Task::Restore(vec![of(&b)]));
     assert_eq!(clash(&engine, id).target, b);
-    engine.answer(id, answer(Choice::KeepBoth, false));
+    reply(&engine, id, answer(Choice::KeepBoth, false));
     wait(&engine, id);
     assert_eq!(fs::read(sandbox.at("disk/b (2)")).unwrap(), b"b");
     assert_eq!(fs::read(&b).unwrap(), b"new b");
@@ -650,14 +678,14 @@ fn a_file_never_replaces_a_folder_even_after_replace_for_all() {
     let engine = sandbox.engine();
     let id = engine.start(Task::Copy { sources: vec![y, x], into: sandbox.at("home/dst") });
     clash(&engine, id);
-    engine.answer(id, answer(Choice::Replace, true));
+    reply(&engine, id, answer(Choice::Replace, true));
     // The folder is still asked about, and Replace keeps both instead.
     let asked = wait_for(&engine, id, |info| match &info.state {
         State::Asking(clash) => clash.target_dir,
         _ => false,
     });
     assert!(matches!(asked.state, State::Asking(_)));
-    engine.answer(id, answer(Choice::Replace, false));
+    reply(&engine, id, answer(Choice::Replace, false));
     assert_eq!(wait(&engine, id).state, State::Done);
     assert_eq!(fs::read(sandbox.at("home/dst/x/keep")).unwrap(), b"keep");
     assert_eq!(fs::read(sandbox.at("home/dst/x (2)")).unwrap(), b"file x");
@@ -766,10 +794,10 @@ fn on_this_machine() {
     let task = Task::Copy { sources: vec![root.join("src/tree")], into: root.join("dst") };
     let id = engine.start(task);
     assert!(clash(&engine, id).target_dir);
-    engine.answer(id, answer(Choice::Replace, false));
+    reply(&engine, id, answer(Choice::Replace, false));
     let a = root.join("dst/tree/a");
     wait_for(&engine, id, |info| matches!(&info.state, State::Asking(c) if c.target == a));
-    engine.answer(id, answer(Choice::KeepBoth, false));
+    reply(&engine, id, answer(Choice::KeepBoth, false));
     let info = wait(&engine, id);
     assert_eq!((info.state, info.failures), (State::Done, vec![]));
     let mut names: Vec<_> = fs::read_dir(root.join("dst/tree")).unwrap().flatten().collect();

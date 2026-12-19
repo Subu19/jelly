@@ -243,7 +243,11 @@ impl Jelly {
     }
 
     /// From the portal: where input is captured from now on.
-    pub fn set_barriers(&mut self, barriers: Vec<Barrier>) {
+    pub fn set_barriers(&mut self, mut barriers: Vec<Barrier>) {
+        // Checked here too, as the portal does: only on a monitor's outer edge.
+        let on = self.output_infos().into_iter().filter(|o| o.details.enabled);
+        let zones: Vec<[i32; 4]> = on.map(|o| o.rect).collect();
+        barriers.retain(|barrier| barrier.fits(&zones));
         if barriers.is_empty() {
             self.end_capture();
         }
