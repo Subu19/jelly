@@ -393,7 +393,11 @@ pub struct Ui {
     pub motion: f32,
     /// Things fade where they would grow, slide or wobble.
     pub reduce_motion: bool,
+    /// Older files: `cards = "frosted"`. Read only through `clear`.
     pub cards: Cards,
+    /// How see-through cards are, 0 solid to 1 clear; unset follows `cards`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_clear: Option<f32>,
 }
 
 impl Default for Ui {
@@ -405,6 +409,7 @@ impl Default for Ui {
             motion: 1.0,
             reduce_motion: false,
             cards: Cards::Solid,
+            card_clear: None,
         }
     }
 }
@@ -414,7 +419,14 @@ impl Ui {
 
     pub fn clamped(self) -> Self {
         let motion = if self.motion.is_nan() { 1.0 } else { self.motion };
-        Ui { motion: motion.clamp(Self::MOTION.0, Self::MOTION.1), ..self }
+        let card_clear = self.card_clear.map(|c| if c.is_nan() { 0.0 } else { c.clamp(0.0, 1.0) });
+        Ui { motion: motion.clamp(Self::MOTION.0, Self::MOTION.1), card_clear, ..self }
+    }
+
+    /// How see-through cards are, 0 solid to 1 clear. An old file that says
+    /// Frosted is a mid value.
+    pub fn clear(&self) -> f32 {
+        self.card_clear.unwrap_or(if self.cards == Cards::Frosted { 0.6 } else { 0.0 })
     }
 }
 
@@ -1335,6 +1347,11 @@ mod tests {
         // A key a newer shell wrote under [ui] costs nothing else.
         let config = parse("[ui]\ncards = \"frosted\"\nfrom_the_future = 1").unwrap();
         assert_eq!(config.ui.cards, Cards::Frosted);
+        assert_eq!(config.ui.clear(), 0.6, "an old Frosted is a mid value");
+        assert_eq!(parse("").unwrap().ui.clear(), 0.0, "solid by default");
+        let config = parse("[ui]\ncards = \"frosted\"\ncard_clear = 0.0").unwrap();
+        assert_eq!(config.ui.clear(), 0.0, "the slider wins over an old key");
+        assert_eq!(parse("[ui]\ncard_clear = 9.0").unwrap().ui.clear(), 1.0);
         let config = parse("[keyboard]\nrepeat_rate = 0\nrepeat_delay = 1").unwrap();
         assert_eq!((config.keyboard.repeat_rate, config.keyboard.repeat_delay), (1, 100));
         let goo =

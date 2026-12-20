@@ -542,16 +542,18 @@ pub fn well() -> Hsla {
 }
 
 /// Where words are: a content card, near solid (design.md, "Solid content"),
-/// or frosted when the user asks, so the window's glass shows through.
+/// or, as the user slides it clear, see-through so the window's glass shows.
 pub fn card_fill() -> Hsla {
-    match FROSTED.load(Ordering::Relaxed) {
-        false => by_tone(Hsla::from(rgb(0x202329)).opacity(0.92), gpui::white().opacity(0.82)),
-        true => by_tone(gpui::white().opacity(0.07), gpui::white().opacity(0.45)),
-    }
+    let solid = by_tone(Hsla::from(rgb(0x202329)).opacity(0.92), gpui::white().opacity(0.82));
+    let clear = by_tone(gpui::white().opacity(0.07), gpui::white().opacity(0.45));
+    let t = f32::from_bits(CLEAR.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+    let (a, b) = (Rgba::from(solid), Rgba::from(clear));
+    let mix = |from: f32, to: f32| from + (to - from) * t;
+    Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: mix(a.a, b.a) }.into()
 }
 
-/// Cards are frosted, not near solid.
-static FROSTED: AtomicBool = AtomicBool::new(false);
+/// How clear cards are: 0 solid to 1 clear, as f32 bits.
+static CLEAR: AtomicU32 = AtomicU32::new(0);
 
 /// The line between groups, and between the rows of a card.
 pub fn rule() -> Hsla {
@@ -720,8 +722,8 @@ pub fn set_ui(ui: &Ui) -> bool {
     let font = Some(ui.font.clone()).filter(|f| installed().contains(f)).map(SharedString::from);
     let changed = TEXT.swap(text, Ordering::Relaxed) != text;
     let changed = SPACE.swap(space, Ordering::Relaxed) != space || changed;
-    let frosted = ui.cards == jelly_core::config::Cards::Frosted;
-    let changed = FROSTED.swap(frosted, Ordering::Relaxed) != frosted || changed;
+    let clear = ui.clear().to_bits();
+    let changed = CLEAR.swap(clear, Ordering::Relaxed) != clear || changed;
     let Ok(mut now) = FONT.write() else { return changed };
     let changed = *now != font || changed;
     *now = font;

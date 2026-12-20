@@ -50,7 +50,6 @@ pub const LIDS: &[&str] = &["suspend", "lock", "off", "nothing"];
 const GLASS_TINTS: &[&str] = &["neutral", "accent", "warm"];
 const TEXT_SIZES: &[&str] = &["smaller", "default", "larger"];
 const DENSITIES: &[&str] = &["compact", "comfortable"];
-const CARDS: &[&str] = &["solid", "frosted"];
 /// How a video wallpaper plays, as `wallpaper_plays` takes it.
 const PLAYS: &[&str] = &["once", "loop"];
 const POINTERS: &[&str] = &["jelly", "system"];
@@ -191,10 +190,10 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 get: |c| Current::Text(format!("{:?}", c.ui.density).to_lowercase()),
             },
             Setting {
-                path: &["ui", "cards"],
+                path: &["ui", "card_clear"],
                 label: "Cards",
-                kind: Kind::Choice(CARDS),
-                get: |c| Current::Text(format!("{:?}", c.ui.cards).to_lowercase()),
+                kind: number(0.0, 1.0, 0.05, false, ""),
+                get: |c| Current::Number(f64::from(c.ui.clear())),
             },
             Setting {
                 path: &["ui", "motion"],
@@ -804,20 +803,20 @@ mod tests {
         assert_eq!(doc.choice("Glass tint"), 0);
         assert_eq!(doc.choice("Text size"), 1, "default");
         assert_eq!(doc.choice("Density"), 1, "comfortable");
-        assert_eq!(doc.choice("Cards"), 0, "solid");
+        assert_eq!(doc.number("Cards"), 0.0, "solid");
         assert!(!doc.on("Reduce motion"));
         assert_eq!(doc.text(), "# mine\ngap = 4\n", "nothing written until changed");
         doc.set_level("Clarity", 1.0).unwrap();
         doc.set_choice("Glass tint", 1).unwrap();
         doc.set_choice("Text size", 2).unwrap();
-        doc.set_choice("Cards", 1).unwrap();
+        doc.set_level("Cards", 1.0).unwrap();
         doc.flip("Reduce motion").unwrap();
         doc.set_font("Cantarell").unwrap();
         let text = doc.text();
         assert!(text.contains("[glass]\nclarity = 2.0\ntint = \"accent\""), "{text}");
         assert!(text.contains("text = \"larger\""), "{text}");
         assert!(text.contains("reduce_motion = true"), "{text}");
-        assert!(text.contains("cards = \"frosted\""), "{text}");
+        assert!(text.contains("card_clear = 1.0"), "{text}");
         assert_eq!(doc.font(), "Cantarell");
         let again = Doc::parse(&text).unwrap();
         assert_eq!((again.shown_by("Clarity"), again.choice("Text size")), ("2".into(), 2));
