@@ -118,6 +118,9 @@ impl FilesView {
                     .child(self.preview_pane(PREVIEW, cx)),
             );
         }
+        // A lens lies over all the window draws: flat while a dialog or the
+        // preview is over them.
+        ui::cover(window, self.overlay.is_some());
         let main = div()
             .flex_1()
             .min_w_0()
@@ -126,10 +129,10 @@ impl FilesView {
             .gap(sp(S3))
             .px(px(GUTTER))
             .pt(sp(S3))
-            .child(self.toolbar(cx))
-            .children((self.tabs.len() > 1).then(|| self.tab_strip(cx)))
+            .child(self.toolbar(window, cx))
+            .children((self.tabs.len() > 1).then(|| self.tab_strip(window, cx)))
             .child(content)
-            .child(self.status(cx))
+            .child(self.status(window, cx))
             .children(self.pick_bar(cx));
         let overlay = self.overlay_view(window, cx);
         div()
@@ -353,7 +356,7 @@ impl FilesView {
     // The toolbar: back and forward, where this is, the search, the view
     // and everything else under "…".
 
-    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = self.pane();
         let (back, forward) = (pane.history.can_back(), pane.history.can_forward());
         let view = match self.prefs.view {
@@ -362,8 +365,6 @@ impl FilesView {
             View::Columns => 2,
         };
         let more = ui::Place::default();
-        // A lens lies over everything in the window: not under a dialog.
-        let more_button = if self.overlay.is_some() { ui::round_button } else { ui::lens_button };
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
             div()
                 .id(id)
@@ -378,7 +379,8 @@ impl FilesView {
                 .when(on, |b| b.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed())))
                 .child(icon(glyph, ICON_SMALL, if on { ink() } else { disabled() }))
         };
-        let history = ui::glass_capsule("history", theme::CONTROL)
+        let history = ui::glass_capsule("history", theme::CONTROL).relative();
+        let history = ui::float(history, None, ui::Material::Control, window)
             .flex_none()
             .px(px(4.0))
             .child(
@@ -397,8 +399,8 @@ impl FilesView {
             .items_center()
             .gap(sp(S3))
             .child(history)
-            .child(self.title(cx))
-            .child(self.search_box(cx))
+            .child(self.title(window, cx))
+            .child(self.search_box(window, cx))
             .child(
                 ui::view_switch(
                     "view",
@@ -410,28 +412,26 @@ impl FilesView {
                     v.set_view(to, cx)
                 })),
             )
-            .child(more_button("more", g::DOTS, "More").child(more.keep()).on_click(cx.listener(
-                move |v, _, window, cx| {
+            .child(ui::lens_button("more", g::DOTS, "More").child(more.keep()).on_click(
+                cx.listener(move |v, _, window, cx| {
                     v.open_menu(MenuOn::More, Some(more.over(g::DOTS)), window, cx)
-                },
-            )))
+                }),
+            ))
     }
 
     /// Where this is, as the page's title; a click shows the way here to
     /// go up it, and Ctrl+L turns it into a field to type a path into,
     /// with Tab filling in folder names.
-    fn title(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn title(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(Field::Path(line)) = &self.field {
-            return div()
-                .relative()
+            let field = div().relative();
+            return ui::float(field, None, ui::Material::Control, window)
                 .flex_1()
                 .min_w_0()
                 .h(px(theme::FIELD_HEIGHT))
                 .flex()
                 .items_center()
                 .px(px(S3 + 2.0))
-                .rounded_full()
-                .bg(theme::field_fill())
                 .text_size(tx(BODY))
                 .child(line_view(line))
                 .child(ui::ring(18.0))
@@ -469,7 +469,7 @@ impl FilesView {
             .into_any_element()
     }
 
-    fn search_box(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn search_box(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = &self.pane().folder;
         let (at, now) = match &self.field {
             Some(Field::Search(line)) => (Some(line.cursor), line.text.clone()),
@@ -483,7 +483,8 @@ impl FilesView {
         } else {
             None
         };
-        ui::search_field_at("search", now, "Search", at, typing)
+        let field = ui::search_field_at("search", now, "Search", at, typing);
+        ui::float(field, None, ui::Material::Control, window)
             .w(px(240.0))
             .flex_none()
             .children(
@@ -492,9 +493,10 @@ impl FilesView {
             .on_click(cx.listener(|view, _, _, cx| view.start_search(cx)))
     }
 
-    fn tab_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = self.accent;
-        let mut strip = div().flex().flex_none().gap(sp(S1)).h(px(34.0));
+        let capsule = div().relative().flex_1().min_w_0().flex().gap(sp(S1)).p(px(2.0));
+        let mut strip = ui::float(capsule, None, ui::Material::Control, window);
         for at in 0..self.tabs.len() {
             let tab = &self.tabs[at];
             let folder = &tab.panes[tab.active].folder;
@@ -509,7 +511,6 @@ impl FilesView {
                 .id(("tab", at))
                 .flex_1()
                 .min_w_0()
-                .max_w(px(220.0))
                 .flex()
                 .items_center()
                 .gap(sp(S2))
@@ -551,8 +552,9 @@ impl FilesView {
                 }));
             strip = strip.child(ui::raised(tab, on));
         }
-        strip.child(
-            ui::round_button("new-tab", g::PLUS, "New tab").size(px(theme::TAB_ROUND)).on_click(
+        let new = ui::lens_button("new-tab", g::PLUS, "New tab").size(px(theme::TAB_ROUND));
+        div().flex().flex_none().items_center().gap(sp(S1)).h(px(34.0)).child(strip).child(
+            new.on_click(
                 cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
             ),
         )
@@ -561,7 +563,7 @@ impl FilesView {
     // The status line: quiet words under the folder, and what is being
     // copied as a chip beside them.
 
-    fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = self.pane();
         let folder = &pane.folder;
         let mut left = super::model::count_text(folder.order.len());
@@ -623,32 +625,37 @@ impl FilesView {
                     .child(icon(glyph, 12.0, ink()))
             };
             let name = if paused { "Go on" } else { "Pause" };
-            right =
-                right.child(
-                    ui::glass_capsule(("job", id as usize), theme::INLINE)
-                        .gap(sp(S2))
-                        .pl(sp(S3))
-                        .pr(sp(S1))
-                        .min_w_0()
-                        .text_color(ink())
-                        .child(div().min_w_0().truncate().child(words))
-                        .child(
-                            div()
-                                .w(px(110.0))
-                                .h(px(4.0))
-                                .flex_none()
-                                .rounded_full()
-                                .bg(faint())
-                                .child(fill.bg(if paused { quiet() } else { self.accent })),
-                        )
-                        .child(small("pause-job", glyph, name).on_click(
-                            cx.listener(move |view, _, _, _| view.engine.pause(id, !paused)),
-                        ))
-                        .child(
-                            small("cancel-job", g::CLOSE, "Stop")
-                                .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
-                        ),
-                );
+            right = right.child(
+                ui::float(
+                    ui::glass_capsule(("job", id as usize), theme::INLINE).relative(),
+                    None,
+                    ui::Material::Control,
+                    window,
+                )
+                .gap(sp(S2))
+                .pl(sp(S3))
+                .pr(sp(S1))
+                .min_w_0()
+                .text_color(ink())
+                .child(div().min_w_0().truncate().child(words))
+                .child(
+                    div()
+                        .w(px(110.0))
+                        .h(px(4.0))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(faint())
+                        .child(fill.bg(if paused { quiet() } else { self.accent })),
+                )
+                .child(
+                    small("pause-job", glyph, name)
+                        .on_click(cx.listener(move |view, _, _, _| view.engine.pause(id, !paused))),
+                )
+                .child(
+                    small("cancel-job", g::CLOSE, "Stop")
+                        .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
+                ),
+            );
         } else if let Some(trouble) = &folder.trouble {
             right = right.child(div().truncate().text_color(alarm()).child(trouble.clone()));
         } else if let Some((words, warn, at)) = &self.note

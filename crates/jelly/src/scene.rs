@@ -533,7 +533,9 @@ impl Jelly {
                 // drew: they bend the track and what shows through it.
                 if frosted && s.above.is_none() {
                     let (sx, sy) = (by.x as f32, by.y as f32);
-                    for lens in lenses.into_iter().flatten() {
+                    // The later lies on the earlier: a chosen pill's on its
+                    // capsule's. The scene is front to back.
+                    for lens in lenses.into_iter().flatten().rev() {
                         let [x, y, w, h] = lens.rect;
                         let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
                         let rect = Rect {
