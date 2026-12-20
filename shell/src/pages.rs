@@ -482,6 +482,24 @@ pub fn wifi(radios: &Radios) -> Vec<Line> {
         let about = if *on { "VPN · connected" } else { "VPN · off" };
         lines.push(row(name, about, Tail::Switch(*on), act));
     }
+    if let Some(hotspot) = &wifi.hotspot {
+        lines.push(label("Hotspot"));
+        let act = Some(Act::Radio(Job::Hotspot(!hotspot.on)));
+        let about = "Share this computer's internet with devices nearby";
+        lines.push(row("Hotspot", about, Tail::Switch(hotspot.on), act));
+        lines.push(Line::Note(
+            if hotspot.shares_wifi {
+                "Shares this computer's internet, Wi-Fi or cable."
+            } else {
+                "Shares a cable's internet. While it is on, this computer's own Wi-Fi is off."
+            }
+            .into(),
+        ));
+        if hotspot.on {
+            lines.push(row("Network name", "", Tail::Text(hotspot.name.clone()), None));
+            lines.push(row("Password", "", Tail::Text(hotspot.password.clone()), None));
+        }
+    }
     lines.push(Line::Sep);
     let airplane = !wifi.on && radios.bluetooth.as_ref().is_none_or(|b| !b.on);
     let act = Some(Act::Radio(Job::Airplane(!airplane)));

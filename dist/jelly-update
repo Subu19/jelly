@@ -187,6 +187,8 @@ install -Dm644 dist/jelly.desktop /usr/share/wayland-sessions/jelly.desktop
 install -Dm644 dist/jelly-locked.desktop /usr/share/wayland-sessions/jelly-locked.desktop
 # The rules of the lock screen build on those of Arch, as in install.sh.
 [ ! -e /etc/pam.d/system-local-login ] || install -Dm644 dist/jelly.pam /etc/pam.d/jelly
+install -Dm755 dist/jelly-hotspot /usr/local/bin/jelly-hotspot
+install -Dm644 dist/jelly-hotspot.rules /etc/udev/rules.d/80-jelly-hotspot.rules
 # And what Jelly newly needs from the system.
 sh dist/needs'
 portals_changed=

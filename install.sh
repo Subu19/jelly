@@ -19,6 +19,8 @@ portal=/usr/share/xdg-desktop-portal/portals/jelly.portal
 # Files, offered for folders. Being offered does not make it the default.
 files=/usr/share/applications/jelly-files.desktop
 ananicy=/etc/ananicy.d/jelly.rules
+# The hotspot gets a second Wi-Fi interface where the card can do both.
+hotspot_rules=/etc/udev/rules.d/80-jelly-hotspot.rules
 
 [ "$(id -u)" -ne 0 ] || { echo "Run this as yourself, not as root." >&2; exit 1; }
 
@@ -80,8 +82,10 @@ install)
         # ananicy (CachyOS) runs the login screen, and so every session, at
         # nice 16: this puts the compositor first again.
         [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
+        install -Dm755 dist/jelly-hotspot /usr/local/bin/jelly-hotspot
+        install -Dm644 dist/jelly-hotspot.rules "$9"
         sh dist/needs
-    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked"
+    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules"
     # What jelly-update compares the repository with.
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
     mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
@@ -112,6 +116,7 @@ install)
     ;;
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
+        /usr/local/bin/jelly-hotspot "$hotspot_rules" \
         "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked"
     systemctl --user daemon-reload || true
     ;;
