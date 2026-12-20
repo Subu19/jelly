@@ -3,9 +3,15 @@
 //! windows grow out of the island, with what is on it coming once the glass
 //! holds it. Other apps' popups are drawn as they are.
 
-use jelly_core::{config::Look, desktop::OutputId, geom::Rect, theme::POPOVER_RADIUS};
-use jelly_glass::{GlassElement, Rung};
+use jelly_core::{
+    config::Look,
+    desktop::OutputId,
+    geom::Rect,
+    theme::{POPOVER_GAP, POPOVER_RADIUS},
+};
+use jelly_glass::{GlassElement, GlassStyle, Rung};
 use smithay::{
+    backend::renderer::element::Id,
     desktop::{PopupKind, PopupManager},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Size},
@@ -13,8 +19,9 @@ use smithay::{
 
 use crate::{
     handlers::has_picture,
+    island::FUSE,
     paint::{Shaders, Still},
-    pane::{Material, Pane, Skin},
+    pane::{Material, Pane, Skin, glass, on_output, style},
     state::{Jelly, area},
 };
 
@@ -22,6 +29,9 @@ pub struct Popover {
     pub surface: WlSurface,
     pub output: OutputId,
     pub pane: Pane,
+    id: Id,
+    /// Glass on the button a poured menu comes out of, there while it is.
+    mouth: Option<Pane>,
     /// What it opened from, which it goes back into.
     anchor: Rect,
     /// Where its content was last drawn and what that was, to fade on its
@@ -59,26 +69,29 @@ fn anchor_radius(anchor: Rect) -> f32 {
 /// Half the height of the tallest control that is round at its ends.
 const ROUND_UP_TO: f32 = 22.0;
 
-/// A menu that opens over its control is that control grown: a right-click's
-/// point is no control, and a menu beside its control leaves it be.
-fn grows_from(from: Rect, to: Rect) -> bool {
+/// A menu whose popup also covers the button that opened it, along its top,
+/// pours out of that button as a panel pours out of the bar: where the menu
+/// itself lies, under the button and [`POPOVER_GAP`]. A right-click's point
+/// is no button.
+fn poured(from: Rect, whole: Rect) -> Option<Rect> {
     // A pixel of slack: the positioner rounds.
-    from.w >= 8.0
-        && from.x >= to.x - 1.0
-        && from.y >= to.y - 1.0
-        && from.x + from.w <= to.x + to.w + 1.0
-        && from.y + from.h <= to.y + to.h + 1.0
+    let within = from.x >= whole.x - 1.0 && from.x + from.w <= whole.x + whole.w + 1.0;
+    let top = from.h + POPOVER_GAP;
+    (from.w >= 8.0 && (from.y - whole.y).abs() <= 1.0 && within && whole.h > top + 8.0)
+        .then(|| Rect { y: whole.y + top, h: whole.h - top, ..whole })
 }
 
-/// How far glass of size `now` is from the control (0) to the menu (1).
-fn grown(now: (f32, f32), from: Rect, to: Rect) -> f32 {
+/// How far glass of size `now` is from the button (0) to the menu (1).
+fn grown(now: [f32; 2], from: Rect, to: Rect) -> f32 {
     let along = |now: f32, a: f32, b: f32| ((now - a) / (b - a).max(1.0)).clamp(0.0, 1.0);
-    (along(now.0, from.w, to.w) + along(now.1, from.h, to.h)) / 2.0
+    (along(now[0], from.w, to.w) + along(now[1], from.h, to.h)) / 2.0
 }
 
 impl Popover {
-    /// Its glass: a menu grown from a control starts as clear as that
-    /// control's and thickens into Panel glass, and clears again going back.
+    /// Its glass. A poured menu is one piece with its button, joined by a
+    /// neck as the bar's blobs are with their panels: clear on the button,
+    /// frosting into Panel glass as the menu grows, and clear again as the
+    /// menu goes back in.
     pub fn glass(
         &self,
         shaders: &Shaders,
@@ -87,12 +100,25 @@ impl Popover {
         corner: Point<i32, Logical>,
         scale: f32,
     ) -> Option<GlassElement> {
-        if !grows_from(self.anchor, self.pane.place()) {
+        let Some(mouth) = self.mouth.as_ref() else {
             return self.pane.glass(shaders, look, rung, corner, scale);
+        };
+        let menu = Some(&self.pane).filter(|pane| pane.shown());
+        let shapes = Some(mouth).filter(|mouth| mouth.shown()).into_iter().chain(menu);
+        let shapes: Vec<_> = shapes.map(|pane| on_output(pane.shape(), corner, scale)).collect();
+        if shapes.is_empty() {
+            return None;
         }
-        let [w, h] = self.pane.size();
-        let t = grown((w, h), self.anchor, self.pane.place());
-        self.pane.glass_between(shaders, look, rung, corner, scale, Material::Control, t)
+        let t = menu.map_or(0.0, |pane| {
+            let [w, h] = pane.shape().half;
+            grown([2.0 * w, 2.0 * h], self.anchor, pane.place())
+        });
+        let opacity = mouth.opacity();
+        let style =
+            style(look, Material::Control, scale).mix(style(look, Material::Panel, scale), t);
+        // The shader fades everything by `opacity` but the shadow.
+        let style = GlassStyle { opacity, shadow: style.shadow * opacity, ..style };
+        Some(glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
     }
 }
 
@@ -123,22 +149,36 @@ impl Jelly {
                 let own = popup.geometry().size;
                 let size = if own.w > 0 && own.h > 0 { own } else { geometry.size };
                 let anchor = (anchor.loc, anchor.size);
-                let (to, from) = places(at + offset, size, geometry.loc, anchor);
+                let (whole, from) = places(at + offset, size, geometry.loc, anchor);
+                let menu = poured(from, whole);
+                let to = menu.unwrap_or(whole);
                 seen.push(xdg.wl_surface().clone());
                 let known = self.popovers.iter_mut().find(|p| p.surface == *xdg.wl_surface());
                 match known {
                     // Moved with its parent, or shown again on its way back.
                     Some(known) if known.gone || known.pane.place() != to => {
                         known.gone = false;
+                        known.anchor = from;
                         known.pane.set(Some(to), POPOVER_RADIUS, jelly);
+                        if let Some(mouth) = &mut known.mouth {
+                            mouth.set(Some(from), anchor_radius(from), jelly);
+                        }
                     }
                     Some(_) => {}
                     None => {
                         let mut pane = Pane::new();
                         pane.start_from(from, anchor_radius(from), jelly);
                         pane.set(Some(to), POPOVER_RADIUS, jelly);
+                        let mut mouth = menu.map(|_| {
+                            let mut mouth = Pane::new();
+                            mouth.fade_in_at(from, anchor_radius(from), jelly);
+                            // What it pours out of stretches after it.
+                            mouth.tug([0.0, 1.0]);
+                            mouth
+                        });
                         if still {
                             pane.settle();
+                            mouth.iter_mut().for_each(Pane::settle);
                         }
                         let surface = xdg.wl_surface().clone();
                         let (output, last, gone) = (place.output, None, false);
@@ -146,6 +186,8 @@ impl Jelly {
                             surface,
                             output,
                             pane,
+                            id: Id::new(),
+                            mouth,
                             anchor: from,
                             last,
                             gone,
@@ -167,9 +209,19 @@ impl Jelly {
 
     /// Moves the popovers' glass on; the monitors where it moved.
     pub fn step_popovers(&mut self, dt: f32) -> Vec<OutputId> {
-        let moved = self.popovers.iter_mut().filter_map(|p| p.pane.step(dt).then_some(p.output));
-        let moved = moved.collect();
-        self.popovers.retain(|p| p.pane.shown());
+        let step = |p: &mut Popover| {
+            let mut moving = p.pane.step(dt);
+            if let Some(mouth) = &mut p.mouth {
+                // The menu is back in its button: the glass on it goes too.
+                if p.gone && !p.pane.shown() {
+                    mouth.set(None, 0.0, 0.0);
+                }
+                moving |= mouth.step(dt);
+            }
+            moving.then_some(p.output)
+        };
+        let moved = self.popovers.iter_mut().filter_map(step).collect();
+        self.popovers.retain(|p| p.pane.shown() || p.mouth.as_ref().is_some_and(Pane::shown));
         moved
     }
 }
@@ -196,14 +248,32 @@ mod tests {
     }
 
     #[test]
-    fn only_a_menu_over_its_control_grows_from_it() {
+    fn a_menu_whose_popup_covers_its_button_pours_out_under_it() {
         let button = Rect { x: 560.0, y: 100.0, w: 40.0, h: 40.0 };
-        let over = Rect { x: 380.0, y: 100.0, w: 220.0, h: 300.0 };
-        assert!(grows_from(button, over));
-        assert!(!grows_from(button, Rect { y: 146.0, ..over }), "hung under it");
-        assert!(!grows_from(Rect { w: 1.0, h: 1.0, ..button }, over), "a right-click");
+        let whole = Rect { x: 380.0, y: 100.0, w: 220.0, h: 346.0 };
+        let menu = poured(button, whole).unwrap();
+        assert_eq!(menu, Rect { y: 146.0, h: 300.0, ..whole });
+        assert!(poured(button, Rect { y: 146.0, ..whole }).is_none(), "hung under it");
+        assert!(poured(Rect { w: 1.0, h: 1.0, ..button }, whole).is_none(), "a right-click");
         assert_eq!(anchor_radius(button), 20.0, "a circle");
-        assert_eq!(grown((40.0, 40.0), button, over), 0.0);
-        assert_eq!(grown((220.0, 300.0), button, over), 1.0);
+        assert_eq!(grown([40.0, 40.0], button, menu), 0.0);
+        assert_eq!(grown([220.0, 300.0], button, menu), 1.0);
+    }
+
+    #[test]
+    fn the_glass_on_the_button_comes_and_goes_softly() {
+        let button = Rect { x: 560.0, y: 100.0, w: 40.0, h: 40.0 };
+        let mut mouth = Pane::new();
+        mouth.fade_in_at(button, 20.0, 1.0);
+        assert_eq!(mouth.opacity(), 0.0, "not there at once");
+        mouth.step(0.03);
+        assert!(mouth.opacity() > 0.0 && mouth.opacity() < 1.0);
+        for _ in 0..400 {
+            mouth.step(0.005);
+        }
+        assert_eq!(mouth.opacity(), 1.0);
+        mouth.set(None, 0.0, 0.0);
+        mouth.step(0.03);
+        assert!(mouth.opacity() < 1.0 && mouth.shown(), "nor gone at once");
     }
 }

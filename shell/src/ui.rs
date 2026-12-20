@@ -1765,8 +1765,10 @@ pub fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pi
 #[derive(Clone, Copy, Debug)]
 pub enum Hang {
     Under(Bounds<Pixels>),
-    /// Over a round button at a toolbar's right end, which becomes the menu.
-    Over(Bounds<Pixels>),
+    /// Poured out of a round button at a toolbar's right end, showing this
+    /// glyph: the popup covers the button too and draws the glyph again on
+    /// the glass the compositor lays there, as the bar's blobs carry theirs.
+    Over(Bounds<Pixels>, &'static [u8]),
     At(gpui::Point<Pixels>),
 }
 
@@ -1786,8 +1788,8 @@ impl Place {
         Hang::Under(self.0.get())
     }
 
-    pub fn over(&self) -> Hang {
-        Hang::Over(self.0.get())
+    pub fn over(&self, glyph: &'static [u8]) -> Hang {
+        Hang::Over(self.0.get(), glyph)
     }
 
     fn under_width(&self) -> Pixels {
@@ -1813,21 +1815,29 @@ pub fn popover(
     cx: &mut App,
 ) -> Open {
     use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
-    let tall = picks.len().max(1) as f32 * POP_LINE + 2.0 * f32::from(sp(S1));
-    // With no glass to turn into the menu, the button stays in sight.
+    use jelly_core::theme::POPOVER_GAP;
+    // Where no glass pours out of the button, the menu hangs under it.
     let hang = match hang {
-        Hang::Over(bounds) if !POPOVER_GLASS.load(std::sync::atomic::Ordering::Relaxed) => {
+        Hang::Over(bounds, _) if !POPOVER_POURS.load(std::sync::atomic::Ordering::Relaxed) => {
             Hang::Under(bounds)
         }
         hang => hang,
     };
     use PopupGravity::{BottomLeft as Leftward, BottomRight as Rightward};
-    let (anchor_rect, anchor, gravity, gap) = match hang {
-        Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0),
-        Hang::Over(bounds) => (bounds, PopupAnchor::TopRight, Leftward, 0.0),
+    let lines = picks.len().max(1) as f32 * POP_LINE + 2.0 * f32::from(sp(S1));
+    // Near a screen's edge it flips, then slides, then shortens and scrolls.
+    let any = Fit::FLIP_X | Fit::FLIP_Y | Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_Y;
+    let (anchor_rect, anchor, gravity, gap, fit, tall, mouth) = match hang {
+        Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0, any, lines, None),
+        // Its popup covers the button, so it only ever shortens.
+        Hang::Over(bounds, glyph) => {
+            let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
+            let mouth = Some((bounds.size, glyph));
+            (bounds, PopupAnchor::TopRight, Leftward, 0.0, Fit::RESIZE_Y, tall, mouth)
+        }
         Hang::At(at) => {
             let point = Bounds::new(at, gpui::size(px(1.0), px(1.0)));
-            (point, PopupAnchor::TopLeft, Rightward, 0.0)
+            (point, PopupAnchor::TopLeft, Rightward, 0.0, any, lines, None)
         }
     };
     let parent = window.window_handle();
@@ -1837,17 +1847,12 @@ pub fn popover(
             gpui::size(px(width), px(tall)),
         ))),
         titlebar: None,
-        // Near a screen's edge it flips, then slides, then shortens and scrolls.
         kind: gpui::WindowKind::AnchoredPopup(PopupOptions {
             parent,
             anchor_rect,
             anchor,
             gravity,
-            constraint_adjustment: Fit::FLIP_X
-                | Fit::FLIP_Y
-                | Fit::SLIDE_X
-                | Fit::SLIDE_Y
-                | Fit::RESIZE_Y,
+            constraint_adjustment: fit,
             offset: point(px(0.0), px(gap)),
             grab: true,
         }),
@@ -1859,8 +1864,7 @@ pub fn popover(
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            let born = std::time::Instant::now();
-            Popover { picks, hover: None, chose, parent, focus, born }
+            Popover { picks, hover: None, chose, parent, focus, mouth }
         })
     });
     let open = Open::default();
@@ -1932,12 +1936,10 @@ pub struct Popover {
     chose: Handler<usize>,
     parent: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
-    born: std::time::Instant,
+    /// The button it pours out of, which its window covers: its size and
+    /// glyph, drawn at the top right.
+    mouth: Option<(gpui::Size<Pixels>, &'static [u8])>,
 }
-
-/// A menu may open under the pointer: a double click on its button must not
-/// choose the line that lands there.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Popover {
     /// A key, its own or handed on by the window it hangs from while that
@@ -1997,7 +1999,9 @@ impl Render for Popover {
                     cx.stop_propagation();
                 }
             }))
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll();
         for (at, pick) in self.picks.iter().enumerate() {
             let line = pick_line(at, pick, self.hover == Some(at)).when(pick.on, |line| {
@@ -2007,15 +2011,30 @@ impl Render for Popover {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |pop, _, window, cx| {
-                    if pop.born.elapsed() > SETTLE {
-                        pop.choose(at, window, cx);
-                    }
-                }))
+                .on_click(cx.listener(move |pop, _, window, cx| pop.choose(at, window, cx)))
             });
             surface = surface.child(line);
         }
-        surface
+        // The button again, on its glass; a press on it or beside it closes.
+        let top = self.mouth.map(|(size, glyph)| {
+            div()
+                .flex_none()
+                .w_full()
+                .h(size.height + px(jelly_core::theme::POPOVER_GAP))
+                .flex()
+                .justify_end()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.remove_window())
+                .child(
+                    div()
+                        .w(size.width)
+                        .h(size.height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(glyph, ICON, ink())),
+                )
+        });
+        div().size_full().flex().flex_col().children(top).child(surface)
     }
 }
 
@@ -2094,6 +2113,13 @@ thread_local! {
 }
 
 static POPOVER_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+static POPOVER_POURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Told by the compositor whether it pours a menu out of its button.
+pub fn set_popover_pours(on: bool) -> bool {
+    POPOVER_POURS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
 
 /// Told by the compositor whether it lays glass behind popovers.
 pub fn set_popover_glass(on: bool) -> bool {
