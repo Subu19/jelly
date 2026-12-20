@@ -169,6 +169,13 @@ impl SpringRect {
     }
 }
 
+/// A knob `w` by `h` on the move: longer the faster it goes, up to `most`
+/// longer at speed 1 and above, and as much thinner as keeps its area.
+pub fn stretched(w: f32, h: f32, speed: f32, most: f32) -> (f32, f32) {
+    let long = w + most * speed.abs().min(1.0);
+    (long, w * h / long)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +300,15 @@ mod tests {
         while r.step(to, Tuning::SNAP, Tuning::BOUNCY, 1.0 / 60.0) {}
         assert_eq!(r.rect(), to);
         assert_eq!(r.velocity(), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_stretched_knob_keeps_its_area_rests_true_and_stops_at_its_limit() {
+        for speed in [-3.0, -0.4, 0.0, 0.25, 1.0, 9.0] {
+            let (w, h) = stretched(34.0, 24.0, speed, 6.0);
+            assert!((w * h - 34.0 * 24.0).abs() < 1e-3, "{speed}: {w} x {h}");
+            assert!((34.0..=40.0).contains(&w), "{speed}: {w}");
+        }
+        assert_eq!(stretched(34.0, 24.0, 0.0, 6.0), (34.0, 24.0), "still is its own size");
     }
 }

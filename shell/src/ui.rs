@@ -740,7 +740,7 @@ impl RenderOnce for Switch {
                 (spring.value, (spring.velocity.abs() / 6.0).min(1.0), g)
             }
         };
-        let (w, h) = (34.0 + 6.0 * stretch, 24.0 - 2.0 * stretch);
+        let (w, h) = jelly_core::spring::stretched(34.0, 24.0, stretch, 6.0);
         let left = 2.0 + at.clamp(0.0, 1.0) * (46.0 - 4.0 - w);
         let off = theme::switch_off();
         let knob = div()
