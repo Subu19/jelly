@@ -175,6 +175,15 @@ fn rect_of(shape: GlassShape) -> Rect {
     Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h }
 }
 
+/// Just inside `rect`: what lies right on glass fuses into a blob a little
+/// bigger than it, which would shrink at once as it goes.
+fn inset(rect: Rect, radius: f32) -> (Rect, f32) {
+    let by = FUSE.min(rect.w / 4.0).min(rect.h / 4.0);
+    let inside =
+        Rect { x: rect.x + by, y: rect.y + by, w: rect.w - 2.0 * by, h: rect.h - 2.0 * by };
+    (inside, (radius - by).max(0.0))
+}
+
 fn mouth(panel: Option<Rect>, icons: Option<Rect>, tray: Option<Rect>) -> Option<Rect> {
     match (icons, tray, panel) {
         (Some(icons), Some(tray), Some(place)) => {
@@ -222,21 +231,22 @@ impl Island {
     /// little bigger than it, which would shrink at once as it goes.
     fn body(&self) -> (Rect, f32) {
         let shape = self.pane.shape();
-        let (rect, radius) = (rect_of(shape), shape.radius.min(shape.half[0]).min(shape.half[1]));
-        let inset = FUSE.min(rect.w / 4.0).min(rect.h / 4.0);
-        let rect = Rect {
-            x: rect.x + inset,
-            y: rect.y + inset,
-            w: rect.w - 2.0 * inset,
-            h: rect.h - 2.0 * inset,
-        };
-        (rect, (radius - inset).max(0.0))
+        inset(rect_of(shape), shape.radius.min(shape.half[0]).min(shape.half[1]))
     }
 
-    /// Where the island's glass is now, for what goes back into it; `None`
-    /// while it shows nowhere.
+    /// Where the island's glass is going, for what goes back into it: the
+    /// two meet on the way, never a detour to where it was. Just inside
+    /// it, as [`Island::body`]. `None` while it shows nowhere.
     pub fn body_now(&self) -> Option<(Rect, f32)> {
-        self.pane.shown().then(|| self.body())
+        if !self.pane.wanted() {
+            return None;
+        }
+        let place = self.pane.place();
+        let radius = match self.centre.down() {
+            true => place.w.min(place.h) / 2.0,
+            false => (place.h / 2.0).min(GROWN_RADIUS),
+        };
+        Some(inset(place, radius))
     }
 
     /// Drawn under the windows: the island is down, or not back on the bar.
@@ -951,8 +961,13 @@ impl Jelly {
                 }
                 None => {
                     island.steady = false;
-                    // Back into what it came out of, following it there.
-                    let (to, radius) = parent_at(island, island.parent);
+                    // Back into what it came out of, to where that is going.
+                    let (to, radius) = match island.parent {
+                        Parent::Body => {
+                            island.body_now().unwrap_or_else(|| parent_at(island, Parent::Body))
+                        }
+                        icons => parent_at(island, icons),
+                    };
                     island.panel.swallow(to, radius);
                 }
             }
