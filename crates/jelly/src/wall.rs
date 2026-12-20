@@ -368,7 +368,10 @@ pub fn start(jelly: &mut Jelly) -> Res<()> {
     let added = jelly.handle.insert_source(msgs, |event, _, jelly| {
         if let Event::Msg(msg) = event {
             jelly.wall.take(msg);
-            jelly.queue_redraw();
+            // Not where a fullscreen window covers it.
+            let covered: Vec<_> =
+                jelly.screens.iter().map(|s| s.id).filter(|id| jelly.hides_panels(*id)).collect();
+            jelly.queue_redraw_where(|id| !covered.contains(&id));
         }
     });
     added.map_err(|error| error.error)?;
@@ -382,7 +385,10 @@ impl Jelly {
         let full = |id: OutputId| {
             self.placements.iter().any(|p| p.output == id && p.role == Role::Fullscreen)
         };
-        let seen = !self.dark && self.lock.is_none() && self.screens.iter().any(|s| !full(s.id));
+        let seen = !self.dark
+            && !self.away()
+            && self.lock.is_none()
+            && self.screens.iter().any(|s| !full(s.id));
         let bare: Vec<_> = self
             .screens
             .iter()
