@@ -142,18 +142,6 @@ pub fn lens_fill(more: f32) -> Hsla {
     white(under_lens() + more)
 }
 
-/// The shadows of a content card.
-pub fn card_shadows() -> Vec<BoxShadow> {
-    if light() {
-        vec![
-            BoxShadow::new(px(0.0), px(1.0), black(0.04)).blur_radius(px(2.0)),
-            BoxShadow::new(px(0.0), px(6.0), black(0.06)).blur_radius(px(18.0)),
-        ]
-    } else {
-        vec![BoxShadow::new(px(0.0), px(1.0), white(0.06)).inset()]
-    }
-}
-
 /// A sidebar's fill, on a window's glass.
 pub fn sidebar_fill() -> Hsla {
     by_tone(white(0.06), white(0.55))
@@ -216,11 +204,6 @@ pub fn bead_shadows() -> Vec<BoxShadow> {
 /// The shadow of a chosen pill, and of a sheet of paper.
 pub fn pill_shadows() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.0), px(1.0), black(0.12)).blur_radius(px(3.0))]
-}
-
-/// The white pill of a view switch.
-pub fn view_pill() -> Hsla {
-    by_tone(white(0.9), white(1.0))
 }
 
 /// The primary button's rim and coloured drop.

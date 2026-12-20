@@ -66,7 +66,7 @@ pub enum Material {
 /// Use for: anything that floats (decision 2 of `docs/glass-system.md`): real
 /// glass where this window has lenses and the compositor draws floats; the
 /// flat shape elsewhere. `radius` `None` is a capsule. `el` must be
-/// `.relative()`.
+/// `.relative()`. It sets the hover style: GPUI panics on a second one.
 pub fn float<E: Styled + ParentElement + InteractiveElement>(
     el: E,
     radius: Option<f32>,
@@ -158,9 +158,9 @@ pub fn card() -> Div {
     solid(div()).flex().flex_col().rounded(px(CARD_RADIUS))
 }
 
-/// A card's fill and shadow on anything.
+/// A rest's one flat fill on anything: no rim, no shadow, never glass.
 fn solid<E: Styled>(el: E) -> E {
-    el.bg(theme::card_fill()).shadow(theme::card_shadows())
+    el.bg(theme::card_fill())
 }
 
 /// Use for: a card of [`row`]s, with a hairline between each two.
@@ -1300,7 +1300,8 @@ impl RenderOnce for Jelly {
         };
         // Under a real lens only a faint fill, lit by the pointer: the lens
         // has its own rim and shadow.
-        let lens = self.look == Look::Lens && lenses_here(window);
+        let floats = matches!(self.look, Look::Round | Look::Capsule) && floats_drawn();
+        let lens = (self.look == Look::Lens || floats) && lenses_here(window);
         let (fill, shadows) = match lens {
             true => (theme::lens_fill(if held { 0.14 } else { 0.08 * lit }), Vec::new()),
             false => (fill, shadows),
