@@ -139,6 +139,7 @@ impl Wall {
     fn play(&mut self) {
         let Some(path) = self.video().cloned() else { return };
         if self.live.player.is_some() || !self.seen {
+            debug!(playing = self.live.player.is_some(), self.seen, "the wallpaper stays");
             return;
         }
         let (Some(poster), Some(sender)) = (self.live.poster.clone(), self.sender.clone()) else {
@@ -176,7 +177,10 @@ impl Wall {
             Msg::Frame(play, pixels) if play == self.live.plays && self.live.player.is_some() => {
                 self.live.pending = Some(pixels);
             }
-            Msg::Ended(play) if play == self.live.plays => self.live.player = None,
+            Msg::Ended(play) if play == self.live.plays => {
+                debug!("the wallpaper has played");
+                self.live.player = None;
+            }
             _ => {}
         }
     }
