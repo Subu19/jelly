@@ -9,7 +9,7 @@ use std::{
 };
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, ClickEvent, Context, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px};
 
 use super::{
     Field, FilesView, MenuOn, Overlay, Which,
@@ -611,10 +611,10 @@ impl FilesView {
                 pill("pick-filter".into())
                     .max_w(px(220.0))
                     .child(div().truncate().child(words))
+                    .child(place.keep())
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_menu(MenuOn::Filters, Some(place.under()), window, cx)
-                    }))
-                    .child(place.keep()),
+                    })),
             );
         }
         for (at, choice) in ask.choices.iter().enumerate() {

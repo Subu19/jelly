@@ -938,7 +938,7 @@ impl Choice {
         let width = longest + 2.0 * f32::from(sp(S3)) + f32::from(sp(S2)) + ICON_SMALL + 8.0;
         let place = Place::default();
         let shown = words.get(chosen).cloned().unwrap_or_default();
-        capsule(self.id)
+        capsule(self.id.clone())
             .h(px(40.0))
             .px(px(16.0))
             .gap(sp(S2))
@@ -960,14 +960,8 @@ impl Choice {
                         .collect();
                     let change = change.clone();
                     let width = width.max(f32::from(place.under_width()));
-                    popover(
-                        place.under(),
-                        width,
-                        picks,
-                        move |at, w, cx| change(at, w, cx),
-                        window,
-                        cx,
-                    );
+                    let chose = move |at: &usize, w: &mut Window, cx: &mut App| change(at, w, cx);
+                    popover(place.under(), width, picks, chose, window, cx);
                 })
             })
             .when(self.focused, |el| el.child(ring(20.0)))
@@ -1801,8 +1795,8 @@ const POP_LINE: f32 = 32.0;
 /// `hang` in `window`, `width` wide, edge to edge the popover, so the
 /// compositor's Panel glass lies behind it. Lit under the pointer, pressed
 /// under a click; arrows, Return and Esc. Esc, a choice or a click outside
-/// closes it. `chose` is told the line chosen, in `window`. None when the
-/// platform cannot open one; a line in the log says why.
+/// closes it. `chose` is told the line chosen, in `window`. When the
+/// platform cannot open one, a line in the log says why.
 pub fn popover(
     hang: Hang,
     width: f32,
@@ -1810,7 +1804,7 @@ pub fn popover(
     chose: impl Fn(&usize, &mut Window, &mut App) + 'static,
     window: &Window,
     cx: &mut App,
-) -> Option<gpui::WindowHandle<Popover>> {
+) -> Open {
     use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
     let tall = picks.len().max(1) as f32 * POP_LINE + 2.0 * f32::from(sp(S1));
     let (anchor_rect, anchor, gap) = match hang {
@@ -1849,7 +1843,44 @@ pub fn popover(
             Popover { picks, hover: None, chose, parent, focus }
         })
     });
-    opened.map_err(|error| log::warn!("could not open a popover: {error}")).ok()
+    let open = Open::default();
+    let filled = open.0.clone();
+    cx.spawn(async move |cx| match opened.await {
+        Ok(pop) if filled.closed.get() => {
+            let _ = pop.update(cx, |_, window, _| window.remove_window());
+        }
+        Ok(pop) => filled.pop.set(Some(pop)),
+        Err(error) => log::warn!("could not open a popover: {error}"),
+    })
+    .detach();
+    open
+}
+
+/// A [`popover`] on its way, then open, until it closes.
+#[derive(Clone, Default)]
+pub struct Open(Rc<Opening>);
+
+#[derive(Default)]
+pub struct Opening {
+    pop: std::cell::Cell<Option<gpui::WindowHandle<Popover>>>,
+    /// Closed before the platform had made it: it goes as soon as it comes.
+    closed: std::cell::Cell<bool>,
+}
+
+impl Open {
+    pub fn close(&self, cx: &mut App) {
+        self.0.closed.set(true);
+        if let Some(pop) = self.0.pop.take() {
+            let _ = pop.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    /// Hands a key to the popover, for a window that kept the keyboard:
+    /// true when it is open and took it.
+    pub fn key(&self, key: &str, cx: &mut App) -> bool {
+        let Some(pop) = self.0.pop.get() else { return false };
+        pop.update(cx, |pop, window, cx| pop.key(key, window, cx)).unwrap_or(false)
+    }
 }
 
 /// An open [`popover`].
@@ -1912,6 +1943,7 @@ impl Render for Popover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut surface = popover_surface()
             .id("popover")
+            .role(Role::Menu)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|pop, event: &gpui::KeyDownEvent, window, cx| {
                 if pop.key(&event.keystroke.key, window, cx) {
@@ -1956,7 +1988,6 @@ fn popover_surface() -> Div {
         .font_family(theme::font())
         .text_size(tx(LABEL))
         .text_color(ink())
-        .role(Role::Menu)
 }
 
 fn pick_line(at: usize, pick: &Pick, lit_now: bool) -> Stateful<Div> {

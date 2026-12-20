@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ExternalPaths, Hsla, MouseButton, MouseDownEvent,
+    AnyElement, App, Context, Div, ExternalPaths, Hsla, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, Stateful,
     Window, div, prelude::*, px,
 };
@@ -18,8 +18,8 @@ use super::{
 use crate::{
     fileops::{State, Task},
     theme::{
-        BODY, CAPTION, HONEY, ICON_SMALL, LABEL, ROW_HIGHLIGHT_RADIUS, S1, S2, S3, S4, SLATE, Tone,
-        alarm, color, disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx, well,
+        BODY, CAPTION, HONEY, ICON_SMALL, LABEL, S1, S2, S3, S4, SLATE, Tone, alarm, color,
+        disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx, well,
     },
     ui,
 };
@@ -708,7 +708,7 @@ impl FilesView {
             }
         };
         let pop = ui::popover(hang, MENU_WIDE, picks, chose, window, cx);
-        self.menu = pop.map(|pop| Menu { hang, on, pop });
+        self.menu = Some(Menu { hang, on, pop });
         cx.notify();
     }
 
@@ -863,13 +863,12 @@ impl FilesView {
     /// A key while a menu is open goes to its popover, when the popover
     /// did not take the keyboard itself. True while one is open.
     pub(super) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some(menu) = &self.menu else { return false };
-        menu.pop.update(cx, |pop, window, cx| pop.key(key, window, cx)).is_ok()
+        self.menu.as_ref().is_some_and(|menu| menu.pop.key(key, cx))
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut App) {
         if let Some(menu) = self.menu.take() {
-            let _ = menu.pop.update(cx, |_, window, _| window.remove_window());
+            menu.pop.close(cx);
         }
     }
 

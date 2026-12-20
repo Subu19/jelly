@@ -213,9 +213,9 @@ enum MenuOn {
 /// The menu last opened: what it is for, where it hangs, and its popover,
 /// gone once it closes.
 struct Menu {
-    hang: ui::Hang,
+    hang: crate::ui::Hang,
     on: MenuOn,
-    pop: gpui::WindowHandle<ui::Popover>,
+    pop: crate::ui::Open,
 }
 
 /// A rubber band being drawn over a pane: its corners in the content's own
