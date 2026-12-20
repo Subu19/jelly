@@ -1374,6 +1374,60 @@ fn the_shells_own_window_grows_out_of_the_island_and_back() {
     assert_eq!(s.screenshot().at(middle.0, middle.1), wall.at(middle.0, middle.1), "gone");
 }
 
+/// A menu of the shell's own window has glass behind it, grown out of
+/// what opened it, and goes back into it; another app's menu is drawn as it
+/// is.
+#[test]
+fn the_shells_own_menus_have_glass_behind_them() {
+    let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    let files = app.prepare("files");
+    app.toplevel(files).set_app_id("jelly-files".into());
+    app.show(&mut s, files, "files");
+    let other = app.window(&mut s, "other");
+    let settle = |s: &mut Session, app: &mut App| {
+        idle(&mut [app], Duration::from_millis(60));
+        s.step(2000);
+        idle(&mut [app], Duration::from_millis(60));
+    };
+    settle(&mut s, &mut app);
+    // A see-through menu 200 by 160, centred on a button at (100, 100).
+    let (button, size) = ((100, 100, 40, 20), (200, 160));
+    let spots = |s: &mut Session, title: &str| {
+        let [x, y, ..] = s.window(title).rect.unwrap();
+        // Its middle, and in it beside the button, where the glass is
+        // only once it has grown.
+        ((x + 120, y + 110), (x + 35, y + 110))
+    };
+    let before = s.screenshot();
+
+    let (middle, _) = spots(&mut s, "other");
+    let menu = app.popup(other, button, size);
+    settle(&mut s, &mut app);
+    assert_eq!(s.screenshot().at(middle.0, middle.1), before.at(middle.0, middle.1), "as it is");
+    app.close(menu);
+    settle(&mut s, &mut app);
+
+    let (middle, side) = spots(&mut s, "files");
+    let menu = app.popup(files, button, size);
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(16);
+    let early = s.screenshot();
+    assert_eq!(early.at(side.0, side.1), before.at(side.0, side.1), "it starts at the button");
+    s.step(2000);
+    let open = s.screenshot();
+    let differs = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 4);
+    for (x, y) in [middle, side] {
+        assert!(differs(open.at(x, y), before.at(x, y)), "glass behind it at {x},{y}");
+    }
+    app.close(menu);
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(2000);
+    assert_eq!(s.screenshot().at(middle.0, middle.1), before.at(middle.0, middle.1), "gone");
+}
+
 #[test]
 fn a_dead_app_fades_out_too() {
     let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {

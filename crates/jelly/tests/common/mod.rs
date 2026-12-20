@@ -51,7 +51,7 @@ use wayland_protocols::wp::{
 };
 use wayland_protocols::xdg::{
     activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
-    shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base},
+    shell::client::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 use wayland_protocols_misc::{
     zwp_input_method_v2::client::{
@@ -371,6 +371,7 @@ pub fn idle(apps: &mut [&mut App], time: Duration) {
 pub struct TestWindow {
     surface: wl_surface::WlSurface,
     xdg: Option<(xdg_surface::XdgSurface, xdg_toplevel::XdgToplevel)>,
+    popup: Option<(xdg_surface::XdgSurface, xdg_popup::XdgPopup)>,
     layer: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
     color: [u8; 3],
     /// How much it covers, like a see-through terminal.
@@ -530,6 +531,7 @@ impl App {
         self.data.windows.push(TestWindow {
             surface,
             xdg,
+            popup: None,
             layer,
             color: [200, 60, 60],
             alpha: 255,
@@ -706,8 +708,38 @@ impl App {
         self.data.keyboard_on.as_ref() == Some(&self.data.windows[index].surface)
     }
 
+    /// A see-through menu of window or menu `parent`, of `size`, centred on
+    /// `anchor` (x, y, w, h from the parent's corner), like a dropdown.
+    pub fn popup(
+        &mut self,
+        parent: usize,
+        anchor: (i32, i32, i32, i32),
+        size: (i32, i32),
+    ) -> usize {
+        let surface = self.data.compositor.create_surface(&self.qh, ());
+        let index = self.data.windows.len();
+        let xdg = self.wm.get_xdg_surface(&surface, &self.qh, index);
+        let positioner = self.wm.create_positioner(&self.qh, ());
+        positioner.set_size(size.0, size.1);
+        positioner.set_anchor_rect(anchor.0, anchor.1, anchor.2, anchor.3);
+        let of = &self.data.windows[parent];
+        let of = of.xdg.as_ref().map(|(xdg, _)| xdg).or(of.popup.as_ref().map(|(xdg, _)| xdg));
+        let popup = xdg.get_popup(of, &positioner, &self.qh, ());
+        positioner.destroy();
+        self.add(surface, None, None);
+        let window = &mut self.data.windows[index];
+        (window.popup, window.own_size, window.see_through) = (Some((xdg, popup)), size, true);
+        window.surface.commit();
+        self.run();
+        index
+    }
+
     pub fn close(&mut self, index: usize) {
         let window = &self.data.windows[index];
+        if let Some((xdg, popup)) = &window.popup {
+            popup.destroy();
+            xdg.destroy();
+        }
         if let Some((xdg, toplevel)) = &window.xdg {
             toplevel.destroy();
             xdg.destroy();
@@ -1262,6 +1294,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Data {
 }
 
 delegate_noop!(Data: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
+delegate_noop!(Data: xdg_positioner::XdgPositioner);
+delegate_noop!(Data: ignore xdg_popup::XdgPopup);
 delegate_noop!(Data: wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager);
 delegate_noop!(Data: wayland_protocols_plasma::blur::client::org_kde_kwin_blur::OrgKdeKwinBlur);
 delegate_noop!(Data: ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1);
