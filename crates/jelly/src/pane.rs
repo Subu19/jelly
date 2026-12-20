@@ -206,6 +206,12 @@ impl Pane {
         self.going = None;
     }
 
+    /// Comes at `at` as it is, out of nothing: glass laid on something drawn.
+    pub fn fade_in_at(&mut self, at: Rect, radius: f32, jelly: f32) {
+        self.start_from(at, radius, jelly);
+        self.show = Fade::new(0.0, 1.0);
+    }
+
     /// Flows back into `home` like a drop, and is gone once there. A new
     /// `home` on the way turns it there, from where it is.
     pub fn swallow(&mut self, home: Rect, radius: f32) {
@@ -347,37 +353,6 @@ impl Pane {
         let shape = on_output(self.blob.shape(), corner, scale);
         let style = GlassStyle { opacity: self.show.get(), ..style(look, Material::Panel, scale) };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, rung))
-    }
-
-    /// Its glass part way, `t`, from `thin` to Panel glass.
-    #[allow(clippy::too_many_arguments)]
-    pub fn glass_between(
-        &self,
-        shaders: &Shaders,
-        look: Skin,
-        rung: Rung,
-        corner: Point<i32, Logical>,
-        scale: f32,
-        thin: Material,
-        t: f32,
-    ) -> Option<GlassElement> {
-        if !self.shown() {
-            return None;
-        }
-        let shape = on_output(self.blob.shape(), corner, scale);
-        let style = style(look, thin, scale).mix(style(look, Material::Panel, scale), t);
-        // Gone by the time it is the size of what it came from, so no rim or
-        // shadow lies on the button until the spring stops and then drops off.
-        let near = (t / 0.35).clamp(0.0, 1.0);
-        let near = near * near * (3.0 - 2.0 * near);
-        let (opacity, shadow) = (self.show.get() * near, style.shadow * near);
-        let style = GlassStyle { opacity, shadow, ..style };
-        Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, rung))
-    }
-
-    /// How wide and tall its glass is now.
-    pub fn size(&self) -> [f32; 2] {
-        self.blob.shape().half.map(|half| half * 2.0)
     }
 }
 

@@ -147,7 +147,7 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `switch(id, on)` `.on_toggle .name .focused` | on or off; the knob stretches as it slides |
 | `slider(id, value)` `.on_change .colour .name .focused` | an amount; the bead turns to squashed glass while dragged |
 | `choice(id, options, chosen)` `.on_change .focused` | one of a few side by side; the pill flows across. More than three words: a pop-up capsule that opens a popover |
-| `popover(hang, width, picks, chose)` | a menu or a list of choices: its own popup surface hanging from its control, or from the pointer for a right-click; `POPOVER_RADIUS` corners and the smoke fill. On Liquid the compositor lays Panel glass behind it and grows it out of the control; hung `Over` a button, the glass starts clear on the button and thickens, so the button becomes the menu |
+| `popover(hang, width, picks, chose)` | a menu or a list of choices: its own popup surface hanging from its control, or from the pointer for a right-click; `POPOVER_RADIUS` corners and the smoke fill. On Liquid the compositor lays Panel glass behind it and grows it out of the control; hung `Over` a button it pours out of that button as a panel does out of a blob on the bar: the button stays, glass comes on it, and the menu flows out under it joined by a neck, with the same springs |
 | `tabs(id, [(icon, name)], chosen)` | a window's few main places, as a tab bar |
 | `view_switch(id, [(icon, name)], chosen)` | a few ways of showing the same thing, in a toolbar (Files' icons, list, columns); 40 px like the buttons beside it |
 | `button(id, label)` | a plain action (Cancel); squashes when pressed and springs back |

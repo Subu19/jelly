@@ -351,6 +351,10 @@ pub struct State {
     /// then carry a solid fill.
     #[serde(default)]
     pub popovers: bool,
+    /// The compositor pours a menu out of its button when the menu's popup
+    /// covers that button. Missing from an older one: menus hang under.
+    #[serde(default)]
+    pub pours: bool,
     /// The visualizer is off: the master in the middle does not move to sound.
     #[serde(default)]
     pub still: bool,

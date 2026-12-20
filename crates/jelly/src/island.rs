@@ -60,7 +60,7 @@ use crate::{
 const PROGRAM: &str = "jelly-shell";
 const MAX_STARTS: usize = 3;
 /// Shapes closer than this flow into each other.
-const FUSE: f32 = 16.0;
+pub(crate) const FUSE: f32 = 16.0;
 /// A pill taller than this has grown to show something.
 const BUSY: f32 = 40.0;
 /// The corners of a grown pill, like the island of a phone.
@@ -1308,6 +1308,7 @@ impl Jelly {
             terminal: self.terminal(),
             lenses: self.config.look == jelly_core::config::Look::Liquid,
             popovers: self.config.look == jelly_core::config::Look::Liquid,
+            pours: self.config.look == jelly_core::config::Look::Liquid,
             still: self.config.visualizer == jelly_core::config::Visualizer::Off,
             unseen: self.dark || self.lock.is_some(),
             ui: self.config.ui.clone(),

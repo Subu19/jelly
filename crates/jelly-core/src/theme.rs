@@ -13,6 +13,9 @@ pub const WINDOW_RADIUS: f32 = 14.0;
 /// a control in one of the shell's windows. Its surface is the popover edge
 /// to edge, and the compositor lays Panel glass behind it at these corners.
 pub const POPOVER_RADIUS: f32 = 18.0;
+/// Between a button and the menu that pours out of it. The menu's popup
+/// covers the button, this and the menu, so the compositor cuts it here.
+pub const POPOVER_GAP: f32 = 6.0;
 /// The master in the middle of an empty workspace.
 pub const CENTRE_SIZE: f32 = 250.0;
 
