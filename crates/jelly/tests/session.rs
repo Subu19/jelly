@@ -5263,3 +5263,49 @@ fn a_video_wallpaper_plays_again_on_a_bare_workspace_and_loops_when_asked() {
     assert!(bare.len() >= 5, "bare again, it plays on: {bare:?}");
     std::fs::remove_dir_all(video.parent().unwrap()).unwrap();
 }
+
+/// The performance gate of `docs/glass-system.md`: what Files draws while
+/// still, and while its view switch's pill moves, from `jelly msg perf`.
+/// `JELLY_TEST_SHELL=… cargo test --test session perf_of_files -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn perf_of_files() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let xdg = std::env::temp_dir().join(format!("jelly-perf-xdg-{}", std::process::id()));
+    std::fs::create_dir_all(&xdg).unwrap();
+    let xdg = xdg.to_str().unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("XDG_CACHE_HOME", xdg),
+        ("XDG_DATA_HOME", xdg),
+        ("XDG_STATE_HOME", xdg),
+    ];
+    let config = "look = 'liquid'\nterminal = 'true'";
+    let Some(mut s) = Session::start_with(config, &[], &env) else { return };
+    let started = Instant::now();
+    while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    let perf = |s: &mut Session| match s.ask(&Request::Perf) {
+        Reply::Perf(perf) => perf,
+        other => panic!("{other:?}"),
+    };
+    let before = perf(&mut s);
+    std::thread::sleep(Duration::from_secs(5));
+    let rest = perf(&mut s);
+    for _ in 0..5 {
+        for keys in ["ctrl+2", "ctrl+3", "ctrl+1"] {
+            s.press(keys);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+    let moved = perf(&mut s);
+    println!("perf before {before:?}");
+    println!("perf after 5 s still {rest:?}");
+    println!("perf after 15 view switches {moved:?}");
+}

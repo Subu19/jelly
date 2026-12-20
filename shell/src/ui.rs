@@ -67,15 +67,21 @@ pub enum Material {
 /// glass where this window has lenses and the compositor draws floats; the
 /// flat shape elsewhere. `radius` `None` is a capsule. `el` must be
 /// `.relative()`.
-pub fn float(el: Div, radius: Option<f32>, material: Material, window: &Window) -> Div {
+pub fn float<E: Styled + ParentElement + InteractiveElement>(
+    el: E,
+    radius: Option<f32>,
+    material: Material,
+    window: &Window,
+) -> E {
     let el = match radius {
         Some(r) => el.rounded(px(r)),
         None => el.rounded_full(),
     };
     if covered(window.window_handle().window_id().as_u64()) || !liquid() {
-        el.bg(theme::glass_fill())
+        el.bg(theme::glass_fill()).shadow(Vec::new())
     } else if floats_drawn() && lenses_here(window) {
-        let el = el.bg(theme::lens_fill(0.0)).hover(|s| s.bg(theme::lens_fill(0.06)));
+        let el = el.bg(theme::lens_fill(0.0)).shadow(Vec::new());
+        let el = el.hover(|s| s.bg(theme::lens_fill(0.06)));
         el.child(lens_spot(1.0, radius, material))
     } else {
         glass(el)
@@ -1294,8 +1300,7 @@ impl RenderOnce for Jelly {
         };
         // Under a real lens only a faint fill, lit by the pointer: the lens
         // has its own rim and shadow.
-        let id = window.window_handle().window_id().as_u64();
-        let lens = self.look == Look::Lens && lenses_here(window) && !covered(id);
+        let lens = self.look == Look::Lens && lenses_here(window);
         let (fill, shadows) = match lens {
             true => (theme::lens_fill(if held { 0.14 } else { 0.08 * lit }), Vec::new()),
             false => (fill, shadows),
@@ -1741,15 +1746,18 @@ impl RenderOnce for ViewSwitch {
         const PART: f32 = 32.0;
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
-        let at = follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx).value;
+        let spring = follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx);
+        let g = glassy(&self.id, stirring(spring, chosen as f32), window, cx);
+        let at = spring.value;
         let pill = div()
             .absolute()
             .top(px(0.0))
             .left(px(at.clamp(0.0, (n - 1) as f32) * PART))
             .size(px(PART))
-            .rounded_full()
-            .bg(theme::view_pill())
-            .shadow(theme::pill_shadows());
+            .rounded_full();
+        // White at rest, a lens on the capsule's glass while it moves.
+        let rest = if light() { 1.0 } else { 0.9 };
+        let pill = turning(pill, g, rest, theme::knob_moving(), theme::pill_shadows(), window);
         let mut parts = div().relative().flex().child(pill);
         for (at_item, (glyph, name)) in self.items.into_iter().enumerate() {
             let here = at_item == chosen;
@@ -1778,10 +1786,8 @@ impl RenderOnce for ViewSwitch {
                     )),
             );
         }
-        glass(
-            div().id(self.id).relative().flex_none().p(px(4.0)).rounded_full().role(Role::TabList),
-        )
-        .child(parts)
+        let capsule = div().id(self.id).relative().flex_none().p(px(4.0)).role(Role::TabList);
+        float(capsule, None, Material::Control, window).child(parts)
     }
 }
 
@@ -2207,7 +2213,7 @@ pub fn liquid() -> bool {
 /// has run. Elsewhere a moving control keeps its drawn glass.
 fn lenses_here(window: &Window) -> bool {
     let id = window.window_handle().window_id().as_u64();
-    lenses_drawn() && SENT.with_borrow(|sent| sent.contains_key(&id))
+    lenses_drawn() && !covered(id) && SENT.with_borrow(|sent| sent.contains_key(&id))
 }
 
 /// Where a control in motion lies, for its real lens, which shows so much
