@@ -68,11 +68,10 @@ float spinner(vec2 p, float r, float w, float t) {
     return ring(p, r, w);
 }
 
-// The plain arrow: a rounded dart, its tip on the hotspot.
+// The plain arrow: a rounded dart with a notch, its tip on the hotspot.
 float arrow(vec2 p) {
-    float body = tri(p, vec2(1.2, 1.7), vec2(1.2, 16.0), vec2(11.8, 11.6)) - 1.5;
-    // A soft notch under it, so it reads as a pointer and not a triangle.
-    return max(body, -(length(p - vec2(8.6, 17.2)) - 3.6));
+    vec2 tip = vec2(1.3, 1.7), notch = vec2(5.6, 12.9);
+    return min(tri(p, tip, vec2(1.7, 17.0), notch), tri(p, tip, notch, vec2(12.2, 12.0))) - 1.4;
 }
 
 // Two heads on a line, along x.
@@ -81,6 +80,13 @@ float double_arrow(vec2 p) {
     vec2 q = vec2(abs(p.x), p.y);
     float head = tri(q, vec2(10.5, 0.0), vec2(5.5, -4.6), vec2(5.5, 4.6)) - 0.9;
     return min(line, head);
+}
+
+// Smaller heads, for four at once.
+float cross_arrow(vec2 p) {
+    float line = seg(p, vec2(-7.0, 0.0), vec2(7.0, 0.0), 1.1);
+    vec2 q = vec2(abs(p.x), p.y);
+    return min(line, tri(q, vec2(10.5, 0.0), vec2(7.0, -3.3), vec2(7.0, 3.3)) - 0.8);
 }
 
 float beam(vec2 p) {
@@ -92,7 +98,7 @@ float beam(vec2 p) {
 
 // A paw: a palm and four fingers, out (grab) or folded in (grabbing).
 float paw(vec2 p, float reach) {
-    float palm = length(p - vec2(0.0, 2.2)) - 6.2;
+    float palm = length(p - vec2(0.0, 2.2)) - (6.2 - 0.8 * (1.0 - reach));
     float d = palm;
     for (int i = 0; i < 4; i++) {
         float a = radians(-63.0 + 42.0 * float(i));
@@ -119,7 +125,7 @@ float kind(float which, vec2 p, float angle, float t) {
     if (k == 0) return arrow(p);
     if (k == 1) return hand(p);
     if (k == 2) return beam(turn(p, angle));
-    if (k == 3) return min(double_arrow(p), double_arrow(turn(p, PI * 0.5)));
+    if (k == 3) return min(cross_arrow(p), cross_arrow(turn(p, PI * 0.5)));
     if (k == 4) return double_arrow(turn(p, angle));
     if (k == 5) {
         vec2 q = abs(p);
@@ -145,7 +151,7 @@ float kind(float which, vec2 p, float angle, float t) {
         return min(arrow(p), lines);
     }
     if (k == 15) return paw(p, 1.0);
-    return paw(p, 0.25);
+    return paw(p, 0.45);
 }
 
 // How much of a kind is in the accent: the hand and the grabbing paw.
