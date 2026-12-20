@@ -1611,6 +1611,7 @@ impl ControlView {
         line: &Line,
         title: Option<&str>,
         focus: Option<usize>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let focused = focus.is_some();
@@ -1792,8 +1793,8 @@ impl ControlView {
                     Some(false) => theme::accent(),
                     None => quiet(),
                 };
-                let pill = ui::glass_capsule(("hello", at), theme::FIELD_HEIGHT)
-                    .relative()
+                let pill = ui::glass_capsule(("hello", at), theme::FIELD_HEIGHT).relative();
+                let pill = ui::float(pill, None, ui::Material::Control, window)
                     .flex_none()
                     .px(sp(S4))
                     .gap(sp(S2))
@@ -1807,11 +1808,7 @@ impl ControlView {
                             .text_color(ink())
                             .child(update.clone()),
                     )
-                    .when(act.is_some(), |pill| {
-                        pill.cursor_pointer()
-                            .hover(|s| s.opacity(0.85))
-                            .on_click(pressing(at, 0, cx))
-                    })
+                    .when(act.is_some(), |pill| pill.cursor_pointer().on_click(pressing(at, 0, cx)))
                     .when(focused, |pill| pill.child(ui::ring(18.0)));
                 div()
                     .flex()
@@ -2650,7 +2647,7 @@ impl ControlView {
 
     /// The page's lines as sections: a label is a heading, the rows under
     /// it share one card, and pictures and tiles stand on their own.
-    fn body(&self, lines: &[Line], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn body(&self, lines: &[Line], window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let stops = Self::stops(lines);
         // On the list of pages, no control on the page is the keys'.
         let focused =
@@ -2694,11 +2691,11 @@ impl ControlView {
                 | Line::Looks(_)
                 | Line::Outputs(_)
                 | Line::Hello { .. } => {
-                    let el = self.draw(at, line, title, focus(at), cx);
+                    let el = self.draw(at, line, title, focus(at), window, cx);
                     page.block(self.placed(at, el))
                 }
                 _ => {
-                    let el = self.draw(at, line, title, focus(at), cx);
+                    let el = self.draw(at, line, title, focus(at), window, cx);
                     page.row(self.placed(at, el))
                 }
             }
@@ -2708,18 +2705,13 @@ impl ControlView {
     }
 
     /// The list of pages, under the search.
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.query.is_empty();
         // Letters typed while the list has the keys search: the caret says so.
         let at = (searching || self.side).then(|| self.query.chars().count());
-        let mut side =
-            ui::sidebar().flex_none().child(div().mb(sp(S2)).child(ui::search_field_at(
-                "find",
-                self.query.clone(),
-                "Search",
-                at,
-                searching,
-            )));
+        let find = ui::search_field_at("find", self.query.clone(), "Search", at, searching);
+        let find = ui::float(find, None, ui::Material::Control, window);
+        let mut side = ui::sidebar().flex_none().child(div().mb(sp(S2)).child(find));
         for (i, (glyph, name, colour)) in pages::PAGES.iter().enumerate() {
             let here = i == self.page && !searching;
             let ringed = here && self.side && self.keyed;
@@ -3051,7 +3043,7 @@ impl Render for ControlView {
                 window.resize(Size::new(px(width), px(tall)));
             }
         }
-        let body = self.body(&lines, cx);
+        let body = self.body(&lines, window, cx);
         let root = div()
             .font_family(theme::font())
             .track_focus(&self.focus)
@@ -3146,7 +3138,7 @@ impl Render for ControlView {
             .p(px(10.0))
             // Smoke over the glass, as in Files, so words read on any wallpaper.
             .bg(smoke())
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(page)
             .child(self.lenses(cx))
     }
