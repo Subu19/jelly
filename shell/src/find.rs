@@ -29,6 +29,15 @@ pub enum Do {
     Change(String),
 }
 
+/// Ends the session or turns the machine off: the first Enter only asks.
+pub fn asks_first(does: &Do) -> bool {
+    match does {
+        Do::LogOut => true,
+        Do::Run(command) => crate::pages::LEAVING.contains(&command.as_str()),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Picture {
     Icon(&'static [u8]),
@@ -310,6 +319,14 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_asks_first_and_the_rest_does_not() {
+        let system = System::default();
+        let asks: Vec<_> = power(&system).into_iter().filter(|i| asks_first(&i.does)).collect();
+        let titles: Vec<_> = asks.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["Log out", "Restart", "Shut down"]);
+    }
 
     fn app(name: &str, keywords: &str) -> AppEntry {
         AppEntry {

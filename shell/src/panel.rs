@@ -45,6 +45,9 @@ pub struct PanelView {
     chosen: usize,
     /// The first row on screen.
     top: usize,
+    /// The row that asks before it ends the session or turns the machine
+    /// off: run once, it waits to be run again.
+    armed: Option<usize>,
     focus: FocusHandle,
     _seen: Subscription,
 }
@@ -61,8 +64,17 @@ impl PanelView {
         // Apps can still be loading, and a notice can come in.
         let seen = cx.observe(&model, |view, _, cx| view.search(cx));
         let (typed, items) = (String::new(), Vec::new());
-        let mut view =
-            PanelView { model, panel, typed, items, chosen: 0, top: 0, focus, _seen: seen };
+        let mut view = PanelView {
+            model,
+            panel,
+            typed,
+            items,
+            chosen: 0,
+            top: 0,
+            armed: None,
+            focus,
+            _seen: seen,
+        };
         view.search(cx);
         view
     }
@@ -118,7 +130,7 @@ impl PanelView {
 
     fn change(&mut self, typed: String, cx: &mut Context<Self>) {
         self.typed = typed;
-        (self.chosen, self.top) = (0, 0);
+        (self.chosen, self.top, self.armed) = (0, 0, None);
         self.search(cx);
         cx.notify();
     }
@@ -196,6 +208,9 @@ impl PanelView {
     /// `fresh` (Shift+Enter) starts a new instance where the row would go to an open window.
     fn run(&mut self, at: usize, fresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut item) = self.items.get(at).cloned() else { return };
+        if find::asks_first(&item.does) && self.armed.replace(at) != Some(at) {
+            return cx.notify();
+        }
         if let (true, Do::Focus(_, Some(app))) = (fresh, &item.does) {
             item.does = Do::Launch(app.clone());
         }
@@ -268,11 +283,15 @@ impl PanelView {
         let here = at == self.chosen;
         // The key that runs it: Enter for the chosen one, Alt and its place for the rest.
         let key = if here { "Enter".to_string() } else { format!("Alt {}", at - self.top + 1) };
+        let about = match self.armed == Some(at) {
+            true => format!("Again to {}", item.title.to_lowercase()),
+            false => item.about.clone(),
+        };
         let row = ui::pick_row(
             ("row", at),
             Self::picture(item, here, 22.0),
             item.title.clone(),
-            item.about.clone(),
+            about,
             here,
         );
         Self::pointed(row.child(ui::chip(key)), at, cx)
