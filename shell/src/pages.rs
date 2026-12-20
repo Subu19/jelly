@@ -954,6 +954,10 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             pictures.extend(world.walls.iter().cloned().map(Some));
             let chosen = pictures.iter().position(|p| p.as_deref() == now);
             lines.push(Line::Pictures { pictures, chosen });
+            if now.is_some_and(jelly_core::config::is_video) {
+                let words = "Live wallpaper · Plays when it comes into sight, or over and over";
+                lines.extend(choose(doc, "Live wallpaper", words, &["Play once", "Loop"]));
+            }
             lines.push(label_line("Colour and motion"));
             lines.push(label_line("Accent colour · Buttons, switches and the chosen row"));
             lines.push(Line::Swatches {
@@ -982,6 +986,8 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(switch(doc, "The master in the middle", "Island in the middle", about));
             let about = "Pointing at the top left corner opens the overview";
             lines.push(switch(doc, "Hot corner", "Hot corner", about));
+            let words = "Pointer · Jelly's drop of glass, or the system's arrow";
+            lines.extend(choose(doc, "Pointer", words, &["Jelly", "System"]));
             lines.extend(customise(doc));
         }
         "Wi-Fi" => lines = own(wifi(world.radios)),
@@ -2138,6 +2144,15 @@ mod tests {
         doc.set_wallpaper(Some(std::path::Path::new("/else/c.jpg"))).unwrap();
         let (all, chosen) = pictures(&doc);
         assert_eq!((all.len(), chosen), (4, Some(1)));
+        let plays = |doc: &Doc| {
+            let lines = settings(page("Appearance"), doc, &world);
+            lines
+                .iter()
+                .any(|l| matches!(l, Line::Choice { to: Pick::Setting("Live wallpaper"), .. }))
+        };
+        assert!(!plays(&doc), "a picture does not play");
+        doc.set_wallpaper(Some(std::path::Path::new("/w/waves.mp4"))).unwrap();
+        assert!(plays(&doc), "a video says how it plays");
     }
 
     #[test]
