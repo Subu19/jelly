@@ -274,8 +274,9 @@ fn picture_of_the_pointer() {
     s.pointer(400, 400);
     s.rest(&mut [&mut call]);
     shoot(&mut call, (400, 400));
+    // On its way it trails behind the dot.
     s.pointer(470, 420);
-    shoot(&mut call, (470, 420));
+    shoot(&mut call, (450, 415));
     s.rest(&mut [&mut call]);
     s.button(0x110, true);
     s.rest(&mut [&mut call]);

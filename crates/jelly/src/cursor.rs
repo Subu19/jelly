@@ -100,7 +100,7 @@ const SQUASH: f32 = 0.2;
 const MOST_STRETCH: f32 = 0.6;
 const FULL_SPEED: f32 = 2400.0;
 /// Trailing the hotspot: a short lag with a little bounce.
-const FOLLOW: Tuning = Tuning { response: 0.14, damping: 0.72 };
+const FOLLOW: Tuning = Tuning { response: 0.1, damping: 0.72 };
 /// Farther than this from the hotspot it was put there (a warp, another
 /// monitor), not moved: it is there at once.
 const JUMP: f32 = 300.0;
