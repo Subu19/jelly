@@ -722,21 +722,34 @@ impl Stage {
     }
 
     /// The glass of the windows on `output` growing out of the island or
-    /// going back into it, as drawn now. One going back goes on to where
-    /// the island is now, `body`, even as that moves.
-    pub fn sprouting(&mut self, output: OutputId, body: Option<(Rect, f32)>) -> Vec<GlassShape> {
+    /// going back into it, as drawn now, on the screen. One going back
+    /// goes on to where the island is now, `body`, even as that moves.
+    /// `area` is the output's: a workspace sliding or zoomed out carries
+    /// its windows' glass with it, as it carries their pictures.
+    pub fn sprouting(
+        &mut self,
+        output: OutputId,
+        area: Rect,
+        body: Option<(Rect, f32)>,
+    ) -> Vec<GlassShape> {
+        let views: Vec<_> = self.actors.iter().map(|a| self.view(output, a.home, area)).collect();
         let mut shapes = Vec::new();
-        for actor in self.actors.iter_mut().filter(|a| a.output == output) {
-            let Some(into) = actor.sprout else { continue };
+        for (actor, view) in self.actors.iter_mut().zip(views) {
+            let Some(into) = actor.sprout.filter(|_| actor.output == output) else { continue };
             if actor.closing {
-                let into = body.unwrap_or(into);
+                // The island is on the screen; the window on its workspace.
+                let into = body.map_or(into, |(rect, radius)| {
+                    let zoom = view.w / area.w;
+                    (back_through(view, area, rect), radius / zoom)
+                });
                 (actor.sprout, actor.target) = (Some(into), into.0);
             }
             if actor.alpha.get() <= 0.004 {
                 continue;
             }
-            let Rect { x, y, w, h } = actor.rect.rect();
-            let radius = actor.radius.value.min(w / 2.0).min(h / 2.0).max(0.0);
+            let zoom = view.w / area.w;
+            let Rect { x, y, w, h } = through(view, area, actor.rect.rect());
+            let radius = (actor.radius.value * zoom).min(w / 2.0).min(h / 2.0).max(0.0);
             let shape = GlassShape {
                 center: [x + w / 2.0, y + h / 2.0],
                 half: [w / 2.0, h / 2.0],

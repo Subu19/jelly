@@ -272,7 +272,10 @@ impl Island {
         // and come out again once it has gone back in.
         let goal = f32::from(u8::from(!self.windows.is_empty()));
         let was = self.frost;
-        self.frost = if goal > was { goal } else { (was - dt * 4.0).max(goal) };
+        self.frost = match goal > was {
+            true => (was + dt * 4.0).min(goal),
+            false => (was - dt * 4.0).max(goal),
+        };
         moving |= self.frost != was;
         let over = self.panel.shown() && self.parent == Parent::Body;
         self.centre.cover(over || !self.windows.is_empty());
@@ -405,7 +408,8 @@ impl Island {
         let up = !self.low;
         let island = (!covered && up).then_some(&self.pane).filter(|pane| pane.shown());
         let notice = (!covered).then_some(&self.notice).filter(|pane| pane.shown());
-        let here = up || self.parent == Parent::Icons;
+        // Over the windows unless it lies on the master down in the middle.
+        let here = up || self.parent == Parent::Icons || !self.centre.down();
         let panel = Some(&self.panel).filter(|pane| pane.shown() && here);
         let opacity = island.into_iter().chain(panel).chain(notice).map(Pane::opacity);
         let opacity = opacity.reduce(f32::max).unwrap_or(1.0);
@@ -523,7 +527,8 @@ impl Island {
             return None;
         }
         let master = self.centre.shapes(self.pane.shape());
-        let panel = Some(&self.panel).filter(|p| p.shown() && self.parent == Parent::Body);
+        let panel = Some(&self.panel)
+            .filter(|p| p.shown() && self.parent == Parent::Body && self.centre.down());
         // The island first, then what came out of it, then its own drops:
         // those go first when there are too many.
         let (first, rest) = master.split_at(master.len().min(1));
@@ -1035,10 +1040,17 @@ impl Jelly {
                     // A notice while it is down: one of its drops flies up
                     // and grows into it, and the master stays.
                     Some(place) => {
-                        if !island.notice.shown()
-                            && let Some(drop) = island.centre.lend(body)
-                        {
-                            island.notice.start_from(rect_of(drop), drop.radius, jelly);
+                        if !island.notice.shown() {
+                            // Already on the pill as the island goes down:
+                            // it stays there as the pill was. Else one of
+                            // the master's drops flies up into it.
+                            let from = match island.low {
+                                false => Some(body),
+                                true => island.centre.lend(body),
+                            };
+                            if let Some(from) = from {
+                                island.notice.start_from(rect_of(from), from.radius, jelly);
+                            }
                         }
                         island.notice.set(Some(place), round, jelly);
                     }
@@ -1061,15 +1073,15 @@ impl Jelly {
             } else {
                 // Back on the bar, a notice still out goes into the pill.
                 island.centre.returned();
+                island.pane.set(pill, round, jelly);
                 if island.notice.shown() {
-                    let (to, radius) = island.body();
+                    let (to, radius) = island.body_now().unwrap_or_else(|| island.body());
                     island.notice.swallow(to, radius);
                 }
-                island.pane.set(pill, round, jelly);
             }
             // A drop that is done goes back into the island, where it is now.
             let back = match island.low {
-                true => island.body(),
+                true => island.body_now().unwrap_or_else(|| island.body()),
                 false => (inside, inside.h / 2.0),
             };
             for (layer, pane) in &mut island.drops {

@@ -293,7 +293,17 @@ impl Jelly {
             // The shell's windows growing out of the island or going back:
             // their glass is the island's, and one going back follows it.
             let (body, low) = (island.body_now(), island.low());
-            island.windows = self.stage.sprouting(*id, body);
+            let area = self.desktop.areas(*id).map(|(area, _)| area);
+            let area = area.map(|a| jelly_core::geom::Rect {
+                x: a.x as f32,
+                y: a.y as f32,
+                w: a.w as f32,
+                h: a.h as f32,
+            });
+            island.windows = match area {
+                Some(area) => self.stage.sprouting(*id, area, body),
+                None => Vec::new(),
+            };
             let moves = island.step(dt, hid.contains(id));
             // Back on the bar or gone down: the pill takes clicks or not.
             let lands = low != island.low();

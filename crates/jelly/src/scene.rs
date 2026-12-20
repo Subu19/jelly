@@ -309,7 +309,9 @@ impl Jelly {
         let shown = self.stage.picture(&self.desktop, id);
         // A window growing out of the island on the bar, or going back, is
         // in front of the island's glass, which is its glass meanwhile.
-        let up = self.islands.get(&id).is_some_and(|island| !island.low());
+        // In the overview the cards draw it, once.
+        let up = self.islands.get(&id).is_some_and(|island| !island.low())
+            && self.stage.overview_shown() == 0.0;
         let in_front = |s: &&jelly_core::stage::Shown| up && s.sprout.is_some();
         for s in shown.iter().filter(in_front) {
             self.add_window(&mut p, s);
