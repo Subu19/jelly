@@ -8,7 +8,6 @@ use gpui::{
     prelude::*, px,
 };
 
-
 use crate::{
     theme::{
         self, CAPTION, HONEY, LEAF, LILAC, MINT, ROSE, S2, S3, S4, S6, SKY, SLATE, Tone, color,
