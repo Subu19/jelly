@@ -417,28 +417,6 @@ fn run(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_play_knows_its_pace_and_slows_into_its_end() {
-        let mp4 = "avg_frame_rate=30000/1001\nnb_frames=300\nduration=10.01\n";
-        assert_eq!(timing(mp4), (30000.0 / 1001.0, Some(300.0)));
-        let webm = "avg_frame_rate=25/1\nnb_frames=N/A\nduration=4.000000\n";
-        assert_eq!(timing(webm), (25.0, Some(100.0)));
-        assert_eq!(timing("avg_frame_rate=0/0\n"), (30.0, None));
-        assert_eq!(timing(""), (30.0, None));
-        // Full speed, then slower every picture, never stopping.
-        let speeds: Vec<_> = (0..=300).map(|at| pace(at as f64, 300.0, 30.0)).collect();
-        assert_eq!(speeds[..255], [1.0; 255]);
-        assert!(speeds.windows(2).all(|w| w[1] <= w[0]));
-        assert_eq!(speeds[300], 0.25);
-        // A short one slows over its second half.
-        assert!(pace(14.0, 30.0, 30.0) == 1.0 && pace(16.0, 30.0, 30.0) < 1.0);
-    }
-}
-
 pub fn start(jelly: &mut Jelly) -> Res<()> {
     // Few at once: a play waits for its pictures to be drawn.
     let (sender, msgs) = sync_channel(2);
@@ -478,5 +456,27 @@ impl Jelly {
         let again = (seen && !wall.seen) || bare.iter().any(|id| !wall.bare.contains(id));
         wall.bare = bare;
         wall.see(seen, again);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_play_knows_its_pace_and_slows_into_its_end() {
+        let mp4 = "avg_frame_rate=30000/1001\nnb_frames=300\nduration=10.01\n";
+        assert_eq!(timing(mp4), (30000.0 / 1001.0, Some(300.0)));
+        let webm = "avg_frame_rate=25/1\nnb_frames=N/A\nduration=4.000000\n";
+        assert_eq!(timing(webm), (25.0, Some(100.0)));
+        assert_eq!(timing("avg_frame_rate=0/0\n"), (30.0, None));
+        assert_eq!(timing(""), (30.0, None));
+        // Full speed, then slower every picture, never stopping.
+        let speeds: Vec<_> = (0..=300).map(|at| pace(at as f64, 300.0, 30.0)).collect();
+        assert_eq!(speeds[..255], [1.0; 255]);
+        assert!(speeds.windows(2).all(|w| w[1] <= w[0]));
+        assert_eq!(speeds[300], 0.25);
+        // A short one slows over its second half.
+        assert!(pace(14.0, 30.0, 30.0) == 1.0 && pace(16.0, 30.0, 30.0) < 1.0);
     }
 }
