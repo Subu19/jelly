@@ -312,7 +312,9 @@ fn run(
     mut show: impl FnMut(Vec<u8>) -> bool,
 ) -> Res<()> {
     let mut command = Command::new("ffmpeg");
-    command.args(["-nostdin", "-loglevel", "error", "-hwaccel", "auto", "-re"]);
+    // Decoded on the processor: GPU decoding (`-hwaccel auto`) hangs on
+    // some drivers, beyond even being stopped.
+    command.args(["-nostdin", "-loglevel", "error", "-re"]);
     if looped {
         command.args(["-stream_loop", "-1"]);
     }
