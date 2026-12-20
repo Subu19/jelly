@@ -288,12 +288,15 @@ pub struct Glass {
     pub bend: f32,
     /// The bright rim and its colour fringes.
     pub shine: f32,
+    /// How strong the glass's tint is, 0 clear to 1 milky; 0.5 is as designed.
+    pub milk: f32,
+    /// The colour the glass leans to.
     pub tint: GlassTint,
 }
 
 impl Default for Glass {
     fn default() -> Self {
-        Glass { clarity: 1.0, bend: 1.0, shine: 1.0, tint: GlassTint::Neutral }
+        Glass { clarity: 1.0, bend: 1.0, shine: 1.0, milk: 0.5, tint: GlassTint::Neutral }
     }
 }
 
@@ -313,6 +316,7 @@ impl Glass {
     pub const CLARITY: (f32, f32) = (0.5, 2.0);
     pub const BEND: (f32, f32) = (0.25, 1.5);
     pub const SHINE: (f32, f32) = (0.0, 1.5);
+    pub const MILK: (f32, f32) = (0.0, 1.0);
 
     pub fn clamped(self) -> Self {
         let within =
@@ -321,6 +325,11 @@ impl Glass {
             clarity: within(self.clarity, Self::CLARITY),
             bend: within(self.bend, Self::BEND),
             shine: within(self.shine, Self::SHINE),
+            milk: if self.milk.is_nan() {
+                0.5
+            } else {
+                self.milk.clamp(Self::MILK.0, Self::MILK.1)
+            },
             tint: self.tint,
         }
     }
@@ -1237,6 +1246,10 @@ mod tests {
         let glass = config.glass;
         assert_eq!((glass.clarity, glass.bend, glass.shine), (2.0, 0.25, 1.0));
         assert_eq!(glass.tint, GlassTint::Accent);
+        assert_eq!(glass.milk, 0.5, "unset is as designed");
+        assert_eq!(parse("[glass]\nmilk = 7.0").unwrap().glass.milk, 1.0);
+        assert_eq!(parse("[glass]\nmilk = -1.0").unwrap().glass.milk, 0.0);
+        assert_eq!(parse("[glass]\nmilk = nan").unwrap().glass.milk, 0.5);
         assert_eq!((config.ui.text, config.ui.density), (TextSize::Larger, Density::Compact));
         assert_eq!((config.ui.motion, config.ui.font.as_str()), (0.5, "Cantarell"));
         assert!(config.ui.reduce_motion);

@@ -19,6 +19,8 @@ pub enum Kind {
         whole: bool,
         unit: &'static str,
         zero: &'static str,
+        /// The slider runs from `max` to `min`: its words read the other way.
+        flip: bool,
     },
     Toggle,
     Color(&'static [&'static str]),
@@ -61,11 +63,19 @@ const ACCENTS: &[&str] =
     &["#f2a65a", "#ef6f8a", "#a98bf0", "#5aa9f2", "#52c7b0", "#7cc46a", "#e3bd4e", "#8b96a3"];
 
 const fn number(min: f64, max: f64, by: f64, whole: bool, unit: &'static str) -> Kind {
-    Kind::Number { min, max, by, whole, unit, zero: "" }
+    Kind::Number { min, max, by, whole, unit, zero: "", flip: false }
 }
 
 const fn minutes() -> Kind {
-    Kind::Number { min: 0.0, max: 120.0, by: 5.0, whole: false, unit: " min", zero: "never" }
+    Kind::Number {
+        min: 0.0,
+        max: 120.0,
+        by: 5.0,
+        whole: false,
+        unit: " min",
+        zero: "never",
+        flip: false,
+    }
 }
 
 /// Headings, each with its settings.
@@ -156,7 +166,16 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
             Setting {
                 path: &["glass", "clarity"],
                 label: "Clarity",
-                kind: number(Glass::CLARITY.0 as f64, Glass::CLARITY.1 as f64, 0.1, false, ""),
+                // Stored as clarity; shown as frost, so the slider runs to soft.
+                kind: Kind::Number {
+                    min: Glass::CLARITY.0 as f64,
+                    max: Glass::CLARITY.1 as f64,
+                    by: 0.1,
+                    whole: false,
+                    unit: "",
+                    zero: "",
+                    flip: true,
+                },
                 get: |c| Current::Number(f64::from(c.glass.clarity)),
             },
             Setting {
@@ -170,6 +189,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Shine",
                 kind: number(Glass::SHINE.0 as f64, Glass::SHINE.1 as f64, 0.1, false, ""),
                 get: |c| Current::Number(f64::from(c.glass.shine)),
+            },
+            Setting {
+                path: &["glass", "milk"],
+                label: "Tint",
+                kind: number(Glass::MILK.0 as f64, Glass::MILK.1 as f64, 0.05, false, ""),
+                get: |c| Current::Number(f64::from(c.glass.milk)),
             },
             Setting {
                 path: &["glass", "tint"],
@@ -444,8 +469,9 @@ impl Doc {
     /// Where a number is between its least and most, 0 to 1.
     pub fn level(&self, label: &str) -> f32 {
         match setting(label).map(|s| &s.kind) {
-            Some(Kind::Number { min, max, .. }) => {
-                ((self.number(label) - min) / (max - min)).clamp(0.0, 1.0) as f32
+            Some(Kind::Number { min, max, flip, .. }) => {
+                let level = ((self.number(label) - min) / (max - min)).clamp(0.0, 1.0) as f32;
+                if *flip { 1.0 - level } else { level }
             }
             _ => 0.0,
         }
@@ -453,10 +479,11 @@ impl Doc {
 
     pub fn set_level(&mut self, label: &str, level: f32) -> Result<(), String> {
         let Some(s) = setting(label) else { return Err(format!("no {label}")) };
-        let Kind::Number { min, max, by, whole, .. } = s.kind else {
+        let Kind::Number { min, max, by, whole, flip, .. } = s.kind else {
             return Err(format!("{label} is not a number"));
         };
-        let raw = min + f64::from(level.clamp(0.0, 1.0)) * (max - min);
+        let level = f64::from(level.clamp(0.0, 1.0));
+        let raw = min + if flip { 1.0 - level } else { level } * (max - min);
         let value = ((raw / by).round() * by).clamp(min, max);
         self.put(s.path, if whole { Value::from(value as i64) } else { Value::from(value) })
     }
@@ -797,6 +824,17 @@ mod tests {
     }
 
     #[test]
+    fn frost_reads_old_clarity_the_other_way_round_and_keeps_the_stored_value() {
+        let soft = Doc::parse("[glass]\nclarity = 0.5\n").unwrap();
+        assert_eq!(soft.level("Clarity"), 1.0, "frosted is the soft end");
+        assert_eq!(soft.number("Clarity"), 0.5, "the file still says clarity");
+        assert_eq!(soft.level("Tint"), 0.5, "tint as designed unless set");
+        let mut doc = Doc::parse("").unwrap();
+        doc.set_level("Clarity", 1.0).unwrap();
+        assert!(doc.text().contains("clarity = 0.5"), "{}", doc.text());
+    }
+
+    #[test]
     fn customise_writes_only_what_changed_and_resets_whole() {
         let mut doc = Doc::parse("# mine\ngap = 4\n").unwrap();
         assert_eq!(doc.shown_by("Clarity"), "1");
@@ -806,7 +844,7 @@ mod tests {
         assert_eq!(doc.number("Cards"), 0.0, "solid");
         assert!(!doc.on("Reduce motion"));
         assert_eq!(doc.text(), "# mine\ngap = 4\n", "nothing written until changed");
-        doc.set_level("Clarity", 1.0).unwrap();
+        doc.set_level("Clarity", 0.0).unwrap(); // the sharp end
         doc.set_choice("Glass tint", 1).unwrap();
         doc.set_choice("Text size", 2).unwrap();
         doc.set_level("Cards", 1.0).unwrap();

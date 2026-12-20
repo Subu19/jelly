@@ -29,7 +29,7 @@ Glass comes in named materials, picked by what the thing is for (`pane::style` i
 | **Panel** | launcher, quick menus, popovers, notices, dialogs, sidebars, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
 | **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
 | **Control** | small floats; a switch's knob, a slider's bead and a chosen pill while touched or moving | clear: blur 0.3, white tint 5–10%, full range, so the track under it shows, bent | bend fitted to a thumb (14 px over 9 px), prism rim, small shadow |
-| **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may choose **Frosted** cards (`ui.cards`): white at 7% dark, white at 45% light, over the window's frost | none |
+| **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may slide cards from solid to clear (`ui.card_clear`, 0 to 1; an old `cards = "frosted"` reads as 0.6): the fill mixes toward white at 7% dark, white at 45% light, over the window's frost | none |
 
 The island is one piece of glass: it is a Lens and frosts into a Panel as a panel or notice pours out of it, and back.
 The bevel fits each piece: a small drop gets a smaller curve than the launcher it is fused with.
@@ -38,14 +38,15 @@ A switch's knob, a slider's bead and a chosen pill are white at rest and turn to
 
 Until the steps of [glass-system.md](glass-system.md) are built: only `lens_button` (the ⋯ of Files) is a float with real glass at rest. Other floats, sidebars and toolbars still draw the Panel's rim in the shell (`ui::glass`), and dialogs still sit on a scrim.
 
-The user can tune the glass in Settings › Appearance › Customise (Liquid only; `[glass]` in the config). The knobs never change one material alone: each is a multiple applied to every material in `pane::style`, so a Lens stays clearer than a Panel and a Panel than a Window, whatever the setting. At their defaults (1.0, neutral) every material is exactly as in the table.
+The user can tune the glass in Settings › Appearance › Glass (Liquid only; `[glass]` in the config). The knobs never change one material alone: each is a multiple applied to every material in `pane::style`, so a Lens stays clearer than a Panel and a Panel than a Window, whatever the setting. At their defaults (1.0, milk 0.5, neutral) every material is exactly as in the table.
 
 | Knob | Range | What it scales |
 |---|---|---|
-| `clarity` | 0.5 (frosted) – 2.0 (clear) | blur: ÷ clarity on the frosted side; on the clear side down to 60% of a material's frost in dark, 75% in light, at the end of the slider, so words keep their contrast. Tint strength a little with it |
+| `clarity` (shown as **Frost**, Sharp to Soft: the slider runs the other way, the file keeps clarity) | 0.5 (frosted) – 2.0 (clear) | blur: ÷ clarity on the frosted side; on the clear side down to 60% of a material's frost in dark, 75% in light, at the end of the slider, so words keep their contrast. Tint strength a little with it |
 | `bend` | 0.25 (flat, still glass) – 1.5 (strong) | refraction and bevel width |
 | `shine` | 0 – 1.5 | rim light, dispersion and the prism rim |
-| `tint` | neutral, accent, warm | moves the tint's colour 25% toward the accent or a warm white; its strength stays |
+| `milk` (shown as **Tint**, Clear to Milky) | 0 – 1, default 0.5 | the strength (alpha) of every material's tint: × 2·milk, so 0.5 changes nothing |
+| `tint` (shown as **Colour**) | neutral, accent, warm | moves the tint's colour 25% toward the accent or a warm white; its strength stays |
 
 Rules:
 - No glass on glass. What sits on glass uses a fill (`theme::lit`, `theme::well`), not more glass.
@@ -149,7 +150,7 @@ Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `r
 - In the shell, colours are functions in `theme.rs` (`ink()`, `quiet()`, `well()`, `card_fill()`…) that read the tone when called. Call them while drawing; never keep what they return.
 - Words on the accent or on a white knob or pill are always dark (`theme::on_accent()`).
 
-**The tokens are user-scalable, never per screen.** Settings › Appearance › Customise holds the glass knobs (§1), text size, font, density, motion and reduce motion, and one "Reset appearance" row. Each scales a token family (type, `S1`–`S6` through `theme::sp`, springs, materials) so every screen changes the same way. Defaults are Jelly as designed; `[glass]` and `[ui]` are written only once changed, and Reset takes them away whole. The island's pill and bar keep their size: the compositor shares their geometry.
+**The tokens are user-scalable, never per screen.** Settings › Appearance is grouped Theme, Glass, Cards, Motion, Windows, Desktop, then text size, density and font, and one "Reset appearance" row. Each scales a token family (type, `S1`–`S6` through `theme::sp`, springs, materials) so every screen changes the same way. Defaults are Jelly as designed; `[glass]` and `[ui]` are written only once changed, and Reset takes them away whole. The island's pill and bar keep their size: the compositor shares their geometry.
 
 ## 11. Components
 

@@ -897,8 +897,9 @@ fn glass(doc: &Doc) -> Vec<Line> {
     }
     let mut lines = vec![label_line("Glass")];
     let words = "Frost · Sharp to soft behind the glass";
-    lines.extend(slider(doc, "Clarity", words, ["Frosted", "Clear"]));
-    let words = "Tint · Leans a little to a colour";
+    lines.extend(slider(doc, "Clarity", words, ["Sharp", "Soft"]));
+    lines.extend(slider(doc, "Tint", "Tint · Clear to milky", ["Clear", "Milky"]));
+    let words = "Colour · What the glass leans to";
     lines.extend(choose(doc, "Glass tint", words, &["Neutral", "Accent", "Warm"]));
     let words = "Bend · How much the edge bends light";
     lines.extend(slider(doc, "Bend", words, ["Flat", "Strong"]));
