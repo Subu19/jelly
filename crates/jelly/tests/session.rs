@@ -4978,35 +4978,50 @@ fn frames_of_lenses() {
     }
 }
 
-/// A video wallpaper plays through once as it comes into sight, eases back
-/// to its first picture and rests there, with nothing left running.
-#[test]
-fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
-    let dir = std::env::temp_dir().join(format!("jelly-live-{}", std::process::id()));
+/// A second of red turning toward cyan, in its own folder: it ends far
+/// from where it began. `None` without ffmpeg.
+fn red_to_cyan(name: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("jelly-live-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let video = dir.join("wall.mp4");
-    // Red turning toward cyan over a second: it ends far from where it began.
     let made = Command::new("ffmpeg")
         .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
         .arg("color=c=red:s=320x180:d=1:r=30,hue=h=t*180")
         .args(["-pix_fmt", "yuv420p"])
         .arg(&video)
         .status();
-    if !made.is_ok_and(|status| status.success()) {
+    if made.is_ok_and(|status| status.success()) {
+        Some(video)
+    } else {
         eprintln!("no ffmpeg: nothing to play");
-        return;
+        None
     }
-    let config = format!("wallpaper = '{}'", video.display());
-    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+}
+
+/// The colours the middle of the screen goes through for a while.
+fn colours(s: &mut Session, apps: &mut [&mut App], for_: Duration) -> Vec<[u8; 3]> {
     let mut seen = Vec::new();
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(4) {
+    while started.elapsed() < for_ {
+        apps.iter_mut().for_each(|app| app.run());
         let at = s.screenshot().at(800, 450);
         if seen.last() != Some(&at) {
             seen.push(at);
         }
         std::thread::sleep(Duration::from_millis(40));
     }
+    seen
+}
+
+/// A video wallpaper plays through once as it comes into sight, eases back
+/// to its first picture and rests there, with nothing left running.
+#[test]
+fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
+    let Some(video) = red_to_cyan("once") else { return };
+    let dir = video.parent().unwrap().to_path_buf();
+    let config = format!("wallpaper = '{}'", video.display());
+    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+    let seen = colours(&mut s, &mut [], Duration::from_secs(4));
     assert!(seen.len() >= 5, "it plays: {seen:?}");
     let rest = *seen.last().unwrap();
     assert!(rest[0] > 200 && rest[1] < 60 && rest[2] < 60, "it rests on red: {seen:?}");
@@ -5018,4 +5033,28 @@ fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
     });
     assert!(!running, "no ffmpeg runs once it rests");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Played once, it plays again when the workspace is bare again; looped,
+/// it goes on playing while it is seen.
+#[test]
+fn a_video_wallpaper_plays_again_on_a_bare_workspace_and_loops_when_asked() {
+    let Some(video) = red_to_cyan("again") else { return };
+    let config = format!("wallpaper = '{}'", video.display());
+    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+    let _ = colours(&mut s, &mut [], Duration::from_secs(4));
+    let mut app = App::open(&mut s, "plain");
+    let window = app.window(&mut s, "w");
+    let _ = colours(&mut s, &mut [&mut app], Duration::from_millis(500));
+    app.close(window);
+    wait(&mut [&mut app], || s.windows().is_empty());
+    let again = colours(&mut s, &mut [&mut app], Duration::from_secs(3));
+    assert!(again.len() >= 5, "it plays again: {again:?}");
+    drop(s);
+    let config = format!("wallpaper = '{}'\nwallpaper_plays = 'loop'", video.display());
+    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+    let _ = colours(&mut s, &mut [], Duration::from_secs(2));
+    let still = colours(&mut s, &mut [], Duration::from_secs(1));
+    assert!(still.len() >= 5, "a loop goes on: {still:?}");
+    std::fs::remove_dir_all(video.parent().unwrap()).unwrap();
 }
