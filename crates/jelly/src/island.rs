@@ -87,6 +87,9 @@ pub struct Island {
     /// The glass of the shell's windows growing out of the island or going
     /// back into it: one with the island's, goo and all.
     pub windows: Vec<GlassShape>,
+    /// How frosted the island is for those windows' glass, 0 to 1: it
+    /// clears slowly once they are back in, never in one frame.
+    frost: f32,
     /// The pill when nothing else is open.
     home: Rect,
     /// A panel is open; it poured out of the pill.
@@ -257,6 +260,10 @@ impl Island {
         }
         // What came out of the master and lies over it: its drops go in,
         // and come out again once it has gone back in.
+        let goal = f32::from(u8::from(!self.windows.is_empty()));
+        let was = self.frost;
+        self.frost = if goal > was { goal } else { (was - dt * 4.0).max(goal) };
+        moving |= self.frost != was;
         let over = self.panel.shown() && self.parent == Parent::Body;
         self.centre.cover(over || !self.windows.is_empty());
         moving |= self.centre.step(dt, travels);
@@ -416,7 +423,7 @@ impl Island {
         // notice with words on it pours out.
         let words = self.panel.shown().then(|| self.panel.opacity());
         // A window's glass while it grows or goes back is frosted, as it is.
-        let words = words.into_iter().chain((up && !self.windows.is_empty()).then_some(1.0));
+        let words = words.into_iter().chain(up.then_some(self.frost));
         let words = words.into_iter().chain(self.drops.iter().map(|(_, pane)| pane.opacity()));
         let words = words.fold(0.0, f32::max);
         let lens = style(look, Material::Lens, scale);
@@ -519,7 +526,7 @@ impl Island {
         // Frosted as the panel's words show, clear again as they go: never
         // a step when the panel has gone back in.
         let words = panel.map_or(0.0, Pane::text);
-        let words = if self.windows.is_empty() { words } else { 1.0 };
+        let words = words.max(self.frost);
         let mut style =
             style(look, Material::Lens, scale).mix(style(look, Material::Panel, scale), words);
         // The music lights it from inside in the accent's colour.
@@ -849,6 +856,7 @@ impl Jelly {
                     low: false,
                     notice: Pane::new(),
                     windows: Vec::new(),
+                    frost: 0.0,
                     knobs,
                     knob_panes,
                     id: Id::new(),

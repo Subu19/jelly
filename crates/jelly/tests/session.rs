@@ -3897,6 +3897,10 @@ fn the_master_flows_into_the_launcher_and_back_without_a_pop() {
 #[test]
 fn a_shell_window_on_an_empty_workspace_comes_out_of_the_master_and_back() {
     let Some((mut s, mut app)) = bare_with_master() else { return };
+    // The shell's pill, where the island goes while the window is open.
+    app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(3000);
     let window = app.prepare("settings");
     app.toplevel(window).set_app_id("jelly-settings".into());
     app.show(&mut s, window, "settings");
