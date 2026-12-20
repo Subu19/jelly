@@ -506,8 +506,9 @@ impl Island {
         let panel = Some(&self.panel).filter(|p| p.shown() && self.parent == Parent::Body);
         // The island first, then what came out of it, then its own drops:
         // those go first when there are too many.
-        let shapes = master.iter().take(1).copied().chain(panel.map(Pane::shape));
-        let shapes = shapes.chain(self.windows.iter().copied()).chain(master.into_iter().skip(1));
+        let (first, rest) = master.split_at(master.len().min(1));
+        let shapes = first.iter().copied().chain(panel.map(Pane::shape));
+        let shapes = shapes.chain(self.windows.iter().copied()).chain(rest.iter().copied());
         let shapes: Vec<_> = shapes
             .take(jelly_glass::MAX_SHAPES)
             .map(|shape| on_output(shape, corner, scale))

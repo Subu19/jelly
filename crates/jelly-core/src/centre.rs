@@ -688,7 +688,7 @@ mod tests {
         loud.hear([1.0; 4]);
         calm.poke();
         let swell =
-            |loud: &Centre, calm: &Centre| loud.shapes()[0].half[0] - calm.shapes()[0].half[0];
+            |loud: &Master, calm: &Master| loud.shapes()[0].half[0] - calm.shapes()[0].half[0];
         // A kick starts it moving at once, but from where it was.
         loud.step(MS);
         calm.step(MS);
@@ -758,7 +758,7 @@ mod tests {
         seconds: f32,
         dt: f32,
         beats: impl Fn(f32) -> [f32; 4],
-        mut look: impl FnMut(&Centre),
+        mut look: impl FnMut(&Master),
     ) {
         // As many steps as `run` takes, so the two can be compared.
         let mut next = 0.0;
