@@ -71,18 +71,24 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let start = || {
+    // Asked for once, as the login screen. After a crash the session may
+    // have been left alone, so it comes back locked whatever was asked.
+    let asked = args.iter().any(|arg| arg == "--locked");
+    let args: Vec<&String> = args.iter().filter(|arg| *arg != "--locked").collect();
+    let start = |locked: bool| {
         Command::new(&program)
             .args(["--tty", "--heartbeat"])
-            .args(args)
+            .args(locked.then_some("--locked"))
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
     };
     let before = Before::remember();
     let (since, mut crashes) = (Instant::now(), Crashes::default());
+    let mut locked = asked;
     loop {
-        let how = match start() {
+        let how = match start(std::mem::take(&mut locked)) {
             Ok(child) => watch(child, LIMIT),
             Err(error) => {
                 error!("could not start: {error}");
@@ -98,6 +104,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             Some(_) if crashes.again(since.elapsed()) => {
                 info!("starting the compositor again after a crash");
+                locked = true;
             }
             Some(how) => {
                 error!("it crashed {MOST_CRASHES} times in a minute, ending the session");

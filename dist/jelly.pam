@@ -1,2 +1,5 @@
 # Checks the password on the lock screen of Jelly.
 auth include system-local-login
+# The same password opens the keyring, so apps stop asking for it after a
+# login without one. Left out where it is not installed.
+-auth optional pam_gnome_keyring.so

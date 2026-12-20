@@ -10,6 +10,8 @@ set -eu
 cd "$(dirname "$0")"
 
 session=/usr/share/wayland-sessions/jelly.desktop
+# For a login manager that starts the session by itself.
+locked=/usr/share/wayland-sessions/jelly-locked.desktop
 pam=/etc/pam.d/jelly
 target=/usr/lib/systemd/user/jelly-session.target
 portals=/usr/share/xdg-desktop-portal/jelly-portals.conf
@@ -67,6 +69,7 @@ install)
             mv -f "$to.new" "$to"
         done
         install -Dm644 dist/jelly.desktop "$1"
+        install -Dm644 dist/jelly-locked.desktop "$8"
         # Our rules build on those of Arch. Elsewhere the lock screen uses
         # the rules for logging in, which are always there.
         [ ! -e /etc/pam.d/system-local-login ] || install -Dm644 dist/jelly.pam "$2"
@@ -78,7 +81,7 @@ install)
         # nice 16: this puts the compositor first again.
         [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
         sh dist/needs
-    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy"
+    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked"
     # What jelly-update compares the repository with.
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
     mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
@@ -109,7 +112,7 @@ install)
     ;;
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
-        "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy"
+        "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked"
     systemctl --user daemon-reload || true
     ;;
 *)

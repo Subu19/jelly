@@ -183,6 +183,10 @@ done
 install -Dm644 dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf
 install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal
 install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop
+install -Dm644 dist/jelly.desktop /usr/share/wayland-sessions/jelly.desktop
+install -Dm644 dist/jelly-locked.desktop /usr/share/wayland-sessions/jelly-locked.desktop
+# The rules of the lock screen build on those of Arch, as in install.sh.
+[ ! -e /etc/pam.d/system-local-login ] || install -Dm644 dist/jelly.pam /etc/pam.d/jelly
 # And what Jelly newly needs from the system.
 sh dist/needs'
 portals_changed=

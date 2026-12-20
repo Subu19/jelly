@@ -66,6 +66,8 @@ Jelly, a tiling Wayland session.
 
   jelly                 in a window, or as a session from a text terminal
   jelly session         as a session, from a text terminal
+  jelly session --locked  the same, behind the lock screen: the login
+                        screen of a session the system starts by itself
   jelly msg WORDS...    talks to the running session, `jelly msg` tells more
 
   --config FILE         instead of ~/.config/jelly/config.toml";
@@ -79,6 +81,8 @@ pub struct Options {
     headless: Option<(i32, i32)>,
     /// Print a byte every second as a sign of life.
     heartbeat: bool,
+    /// Start behind the lock screen.
+    locked: bool,
     /// Run X11 apps even without a display.
     x11: bool,
     /// Accept messages that only make sense in tests.
@@ -101,6 +105,7 @@ fn options(args: &[String]) -> Res<Options> {
             "--config" => options.config = Some(std::path::absolute(value()?)?),
             "--tty" => options.tty = true,
             "--heartbeat" => options.heartbeat = true,
+            "--locked" => options.locked = true,
             "--x11" => options.x11 = true,
             "--test" => options.test = true,
             "--manual-time" => options.manual_time = true,
@@ -176,6 +181,10 @@ fn run(options: Options) -> Res<()> {
         (Some((session, events)), _) => Tty::start(&event_loop, &mut jelly, session, events)?,
         (None, Some(size)) => Headless::start(&mut jelly, size)?,
         (None, None) => Nested::start(&event_loop, &mut jelly)?,
+    }
+    // Before the first picture, so nothing behind it ever shows.
+    if options.locked {
+        jelly.lock();
     }
     if options.tty {
         logind::start(&mut jelly);
