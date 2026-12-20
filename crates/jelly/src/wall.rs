@@ -159,6 +159,7 @@ impl Wall {
             if let Err(error) = ended {
                 warn!("cannot play {}: {error}", path.display());
             }
+            debug!("the wallpaper's play ends");
             let _ = sender.send(Msg::Ended(play));
         });
         self.live.player = Some(Player(stop));
@@ -337,8 +338,10 @@ fn run(
             break false;
         }
     };
+    debug!(finished, "the wallpaper's ffmpeg is done");
     let _ = child.kill();
     let _ = child.wait();
+    debug!("the wallpaper's ffmpeg has ended");
     if finished && !looped {
         // cost: twelve pictures over 0.4 s once a play has ended, then the thread ends.
         for step in 1..=12 {
