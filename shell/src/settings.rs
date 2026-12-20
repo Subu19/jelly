@@ -861,7 +861,10 @@ mod tests {
     #[test]
     fn how_a_video_plays_and_the_pointer_are_written_and_read_back() {
         let mut doc = Doc::parse("").unwrap();
-        assert_eq!((doc.shown_by("Live wallpaper"), doc.shown_by("Pointer")), ("once".into(), "jelly".into()));
+        assert_eq!(
+            (doc.shown_by("Live wallpaper"), doc.shown_by("Pointer")),
+            ("once".into(), "jelly".into())
+        );
         doc.set_choice("Live wallpaper", 1).unwrap();
         doc.set_choice("Pointer", 1).unwrap();
         let text = doc.text();

@@ -332,7 +332,11 @@ impl ControlView {
                 // A video shows once its poster is made: without one there is
                 // nothing to choose it by.
                 let made = &view.model.read(cx).thumbs;
-                view.walls = found.iter().filter(|p| !is_video(p) || made.contains_key(*p)).cloned().collect();
+                view.walls = found
+                    .iter()
+                    .filter(|p| !is_video(p) || made.contains_key(*p))
+                    .cloned()
+                    .collect();
                 cx.notify();
                 // The one in use too, wherever it is.
                 let now = match &view.doc {
@@ -368,7 +372,8 @@ impl ControlView {
                 });
                 let made = futures::future::join_all(made).await;
                 let still = view.update(cx, |view, cx| {
-                    let made: Vec<_> = made.into_iter().filter_map(|(p, t)| Some((p, t?))).collect();
+                    let made: Vec<_> =
+                        made.into_iter().filter_map(|(p, t)| Some((p, t?))).collect();
                     let posters = made.iter().map(|(p, _)| p).filter(|p| is_video(p));
                     let posters = posters.filter(|p| !view.walls.contains(p) && found.contains(p));
                     view.walls.extend(posters.cloned().collect::<Vec<_>>());
@@ -2019,12 +2024,9 @@ impl ControlView {
                     view.choose_wallpaper(cx)
                 })),
         );
-        let from = div()
-            .px(sp(S4))
-            .pb(sp(S3))
-            .text_size(tx(CAPTION))
-            .text_color(quiet())
-            .child("Pictures and videos in ~/Pictures/Wallpapers show here; Add picture takes any other");
+        let from = div().px(sp(S4)).pb(sp(S3)).text_size(tx(CAPTION)).text_color(quiet()).child(
+            "Pictures and videos in ~/Pictures/Wallpapers show here; Add picture takes any other",
+        );
         ui::card()
             .relative()
             .child(grid)

@@ -2146,7 +2146,9 @@ mod tests {
         assert_eq!((all.len(), chosen), (4, Some(1)));
         let plays = |doc: &Doc| {
             let lines = settings(page("Appearance"), doc, &world);
-            lines.iter().any(|l| matches!(l, Line::Choice { to: Pick::Setting("Live wallpaper"), .. }))
+            lines
+                .iter()
+                .any(|l| matches!(l, Line::Choice { to: Pick::Setting("Live wallpaper"), .. }))
         };
         assert!(!plays(&doc), "a picture does not play");
         doc.set_wallpaper(Some(std::path::Path::new("/w/waves.mp4"))).unwrap();
