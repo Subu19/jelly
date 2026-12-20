@@ -5044,9 +5044,8 @@ fn a_video_wallpaper_plays_again_on_a_bare_workspace_and_loops_when_asked() {
     let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
     let _ = colours(&mut s, &mut [], Duration::from_secs(4));
     let mut app = App::open(&mut s, "plain");
-    let window = app.window(&mut s, "w");
     let _ = colours(&mut s, &mut [&mut app], Duration::from_millis(500));
-    app.close(window);
+    app.close(0);
     wait(&mut [&mut app], || s.windows().is_empty());
     let again = colours(&mut s, &mut [&mut app], Duration::from_secs(3));
     assert!(again.len() >= 5, "it plays again: {again:?}");
