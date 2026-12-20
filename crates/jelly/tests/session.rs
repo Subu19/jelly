@@ -5290,6 +5290,8 @@ fn perf_of(action: &str, app: &str, keys: &[&str]) {
         ("XDG_CACHE_HOME", xdg),
         ("XDG_DATA_HOME", xdg),
         ("XDG_STATE_HOME", xdg),
+        // Nothing of the live session hears it.
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
     ];
     let config = "look = 'liquid'\nterminal = 'true'";
     let Some(mut s) = Session::start_with(config, &[], &env) else { return };
@@ -5334,4 +5336,72 @@ fn perf_of_files() {
 #[ignore]
 fn perf_of_settings() {
     perf_of("settings", "jelly-settings", &["j", "j", "k"]);
+}
+
+/// A dialog of Files is poured into a popup of its own: its buttons answer
+/// there, the keys stay with the window, and a click beside it closes it.
+/// `JELLY_TEST_SHELL=… cargo test --test session poured_dialogs -- --ignored`
+#[test]
+#[ignore]
+fn poured_dialogs_answer() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let xdg = std::env::temp_dir().join(format!("jelly-pour-xdg-{}", std::process::id()));
+    std::fs::create_dir_all(&xdg).unwrap();
+    let xdg = xdg.to_str().unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("XDG_CACHE_HOME", xdg),
+        ("XDG_DATA_HOME", xdg),
+        ("XDG_STATE_HOME", xdg),
+        // Nothing of the live session hears it.
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+    ];
+    let config = "look = 'liquid'\nterminal = 'true'";
+    let Some(mut s) = Session::start_with(config, &[], &env) else { return };
+    let doomed = ["zza.txt", "zzb.txt"].map(|name| s.dir.join(name));
+    for file in &doomed {
+        std::fs::write(file, "x").unwrap();
+    }
+    let started = Instant::now();
+    while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    let pause = || std::thread::sleep(Duration::from_millis(900));
+    let ask = |s: &mut Session, name: &str| {
+        std::thread::sleep(Duration::from_millis(1500));
+        for key in name.chars() {
+            s.press(&key.to_string());
+        }
+        s.press("shift+delete");
+        pause();
+    };
+    let click = |s: &mut Session, x, y| {
+        s.pointer(x, y);
+        std::thread::sleep(Duration::from_millis(100));
+        s.button(LEFT, true);
+        s.button(LEFT, false);
+    };
+    // A click on "Delete" in the popup.
+    ask(&mut s, "zza");
+    s.screenshot();
+    std::fs::copy(s.dir.join("shot.png"), "/tmp/jelly-poured.png").unwrap();
+    click(&mut s, 948, 345);
+    pause();
+    assert!(!doomed[0].exists(), "Delete in the popup deleted");
+    // A click beside it closes it, and deletes nothing.
+    ask(&mut s, "zzb");
+    click(&mut s, 800, 700);
+    pause();
+    s.press("return");
+    pause();
+    assert!(doomed[1].exists(), "closed by a click beside it");
+    // The keys stay with the window: Enter answers.
+    ask(&mut s, "zzb");
+    s.press("return");
+    pause();
+    assert!(!doomed[1].exists(), "Enter deleted");
 }

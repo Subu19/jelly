@@ -1835,6 +1835,10 @@ impl Place {
         canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().size_full()
     }
 
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.0.get()
+    }
+
     pub fn under(&self) -> Hang {
         Hang::Under(self.0.get())
     }
@@ -2190,6 +2194,131 @@ pub fn lens_request(app: &str, lenses: &[Lens]) -> jelly_core::ipc::Request {
 /// Told by the compositor whether it pours a menu out of its button.
 pub fn set_popover_pours(on: bool) -> bool {
     POPOVER_POURS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+/// Popups have glass behind them: menus and dialogs pour.
+pub fn popover_glass() -> bool {
+    POPOVER_GLASS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Use for: a dialog's card. Where it pours, the compositor's glass is its
+/// body; elsewhere it is a solid card.
+pub fn dialog_card() -> Div {
+    let el = card().rounded(px(jelly_core::theme::PANEL_RADIUS));
+    match popover_glass() {
+        true => el.bg(gpui::transparent_black()),
+        false => el.bg(theme::float_fill()).shadow_lg(),
+    }
+}
+
+/// A dialog poured out into a popup of its own, until [`Poured::close`].
+pub struct Poured {
+    pub width: f32,
+    open: Rc<(std::cell::Cell<Option<gpui::AnyWindowHandle>>, std::cell::Cell<bool>)>,
+}
+
+impl Poured {
+    pub fn close(&self, cx: &mut App) {
+        self.open.1.set(true);
+        if let Some(window) = self.open.0.take() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+}
+
+/// Use for: a dialog of `owner`'s window, `width` wide, that pours out of
+/// `from` and comes to lie with its corner at `to` (both in the window).
+/// `card` draws it, with `owner`'s listeners. The popup takes no keys: they
+/// stay with the window.
+pub fn pour<V: 'static>(
+    owner: gpui::Entity<V>,
+    from: Bounds<Pixels>,
+    to: gpui::Point<Pixels>,
+    width: f32,
+    card: fn(&mut V, &mut Window, &mut Context<V>) -> Option<gpui::AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Poured {
+    use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+            point(px(0.0), px(0.0)),
+            gpui::size(px(width), px(160.0)),
+        ))),
+        titlebar: None,
+        focus: false,
+        kind: gpui::WindowKind::AnchoredPopup(PopupOptions {
+            parent: window.window_handle(),
+            anchor_rect: from,
+            anchor: PopupAnchor::TopLeft,
+            gravity: PopupGravity::BottomRight,
+            constraint_adjustment: Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_Y,
+            offset: to - from.origin,
+            grab: false,
+        }),
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let poured = Poured { width, open: Default::default() };
+    let open = poured.open.clone();
+    // Not while the owner's window is drawing.
+    window.defer(cx, move |_, cx| {
+        if open.1.get() {
+            return;
+        }
+        let opened = cx.open_window(options, move |_, cx| {
+            cx.new(|cx| {
+                cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+                let card: CardOf = Box::new(move |window, cx| {
+                    owner.update(cx, |owner, cx| card(owner, window, cx))
+                });
+                Dialog { card }
+            })
+        });
+        cx.spawn(async move |cx| match opened.await {
+            Ok(pop) if open.1.get() => {
+                let _ = pop.update(cx, |_, window, _| window.remove_window());
+            }
+            Ok(pop) => open.0.set(Some(pop.into())),
+            Err(error) => log::warn!("could not open a dialog: {error}"),
+        })
+        .detach();
+    });
+    poured
+}
+
+type CardOf = Box<dyn Fn(&mut Window, &mut App) -> Option<gpui::AnyElement>>;
+
+struct Dialog {
+    card: CardOf,
+}
+
+impl Render for Dialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The popup is as tall as the card turns out to be.
+        let measure = canvas(
+            |bounds, window, cx| {
+                let size = bounds.size;
+                if (size.height - window.viewport_size().height).abs() > px(1.0) {
+                    window.defer(cx, move |window, _| window.resize(size));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .font_family(theme::font())
+            .text_size(tx(BODY))
+            .text_color(ink())
+            .child(div().relative().flex_none().children((self.card)(window, cx)).child(measure))
+    }
 }
 
 /// Told by the compositor whether it lays glass behind popovers.

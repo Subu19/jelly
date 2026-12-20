@@ -286,6 +286,12 @@ pub struct FilesView {
     next_pane: u64,
     field: Option<Field>,
     overlay: Option<Overlay>,
+    /// The popup the dialog is in, where dialogs pour; what it pours out of,
+    /// and the window it belongs to.
+    poured: Option<crate::ui::Poured>,
+    title_place: crate::ui::Place,
+    window_size: gpui::Size<Pixels>,
+    handle: Option<gpui::AnyWindowHandle>,
     menu: Option<Menu>,
     band: Option<Band>,
     /// An item was pressed, so the press is not the start of a band.
@@ -395,6 +401,10 @@ impl FilesView {
             next_pane: 0,
             field: None,
             overlay: None,
+            poured: None,
+            title_place: Default::default(),
+            window_size: Default::default(),
+            handle: None,
             menu: None,
             band: None,
             pressed_item: false,
