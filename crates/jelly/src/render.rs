@@ -269,6 +269,8 @@ impl Jelly {
 
     /// Moves everything that moves on to this moment.
     fn animate(&mut self, frame: Duration) {
+        // Before the step, so a popup that just came moves from this frame.
+        self.track_popovers();
         if !self.options.manual_time {
             let now = Instant::now();
             // After a rest the first picture already shows some motion. A
@@ -315,6 +317,7 @@ impl Jelly {
         if landed {
             self.place_islands();
         }
+        let popped = self.step_popovers(dt);
         // Jelly's pointer trails the hotspot, on the monitor it is on.
         let at = self.pointer.current_location();
         let shown = self.droplet_shown();
@@ -331,7 +334,8 @@ impl Jelly {
         let current = self.desktop.current_output();
         for screen in &mut self.screens {
             let id = screen.id;
-            let others = panes && current == Some(id) || islands.contains(&id);
+            let others =
+                panes && current == Some(id) || islands.contains(&id) || popped.contains(&id);
             let here = pointer && screen.area().to_f64().contains(at);
             screen.moving = self.stage.moving_on(id) || others || here;
             screen.shifting = self.stage.shifting_on(id) || others;
@@ -340,7 +344,7 @@ impl Jelly {
                 screen.redraw = Redraw::Queued;
             }
         }
-        self.moving = stage || panes || !islands.is_empty() || pointer;
+        self.moving = stage || panes || !islands.is_empty() || !popped.is_empty() || pointer;
         if !self.moving {
             self.last_step = None;
             // Best glass again once nothing draws at all; while something

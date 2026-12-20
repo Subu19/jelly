@@ -19,6 +19,8 @@ impl Tuning {
     pub const SNAP: Tuning = Tuning { response: 0.22, damping: 1.0 };
     pub const SMOOTH: Tuning = Tuning { response: 0.38, damping: 0.86 };
     pub const PRESS: Tuning = Tuning { response: 0.36, damping: 0.62 };
+    /// A capsule button pressed and let go: the 0.12 s of a press.
+    pub const TAP: Tuning = Tuning { response: 0.12, damping: 0.7 };
     pub const BOUNCY: Tuning = Tuning { response: 0.48, damping: 0.68 };
 
     /// Scales the bounce: 1 keeps this tuning, 0 removes all overshoot.

@@ -311,6 +311,7 @@ impl Model {
             News::State(state) => {
                 if theme::set_tone(state.tone, state.accent)
                     | crate::ui::set_lenses(state.lenses)
+                    | crate::ui::set_popover_glass(state.popovers)
                     | theme::set_ui(&state.ui)
                     | theme::set_unseen(state.unseen)
                 {

@@ -346,6 +346,11 @@ pub struct State {
     /// bends light. Missing from an older compositor, which means no.
     #[serde(default)]
     pub lenses: bool,
+    /// The compositor lays Panel glass behind the popovers of the shell's
+    /// windows. Missing from an older compositor, which means no: popovers
+    /// then carry a solid fill.
+    #[serde(default)]
+    pub popovers: bool,
     /// The visualizer is off: the master in the middle does not move to sound.
     #[serde(default)]
     pub still: bool,
