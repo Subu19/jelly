@@ -19,7 +19,7 @@ use std::{
 
 use jelly_core::{
     config::{WallpaperPlays, is_video},
-    desktop::{OutputId, Role},
+    desktop::OutputId,
 };
 
 use smithay::{
@@ -438,13 +438,13 @@ impl Jelly {
     /// Looks whether the wallpaper can be seen, and where it lies bare: a
     /// video plays as it comes into sight. Called whenever that may change.
     pub fn watch_wall(&mut self) {
-        let full = |id: OutputId| {
-            self.placements.iter().any(|p| p.output == id && p.role == Role::Fullscreen)
+        // Behind windows it would play for nobody: only where it lies bare.
+        let shows = |screen: &crate::state::Screen| {
+            let on: Vec<_> = self.placements.iter().filter(|p| p.output == screen.id).collect();
+            jelly_core::desktop::shows_wall(crate::state::rect(screen.area()), &on)
         };
-        let seen = !self.dark
-            && !self.away()
-            && self.lock.is_none()
-            && self.screens.iter().any(|s| !full(s.id));
+        let seen =
+            !self.dark && !self.away() && self.lock.is_none() && self.screens.iter().any(shows);
         let bare: Vec<_> = self
             .screens
             .iter()

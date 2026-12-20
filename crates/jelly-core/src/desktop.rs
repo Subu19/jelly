@@ -322,6 +322,15 @@ fn edges(top: IRect, behind: Vec<WindowId>) -> impl Iterator<Item = (WindowId, I
 
 /// Where the card `depth` places down in the deck lies: the card in front,
 /// smaller about its centre, raised so its top shows above that card.
+/// Whether a monitor's wallpaper lies bare enough to be worth playing: no
+/// window on it, or only floating ones, none nearly as big as the monitor.
+/// A tile, a card or a fullscreen window covers it. `places` are those on
+/// the monitor of `area`.
+pub fn shows_wall(area: IRect, places: &[&Placement]) -> bool {
+    let size = |r: IRect| i64::from(r.w.max(0)) * i64::from(r.h.max(0));
+    places.iter().all(|p| p.role == Role::Float && size(p.rect) * 5 < size(area) * 4)
+}
+
 pub fn card_behind(front: Rect, depth: f32) -> Rect {
     let by = 1.0 - 0.05 * depth;
     let (w, h) = (front.w * by, front.h * by);
@@ -1750,6 +1759,20 @@ mod tests {
         assert!(!d.picks_own_size(w(2)), "full screen, it is told the screen's");
         d.apply(&Action::Fullscreen);
         assert!(d.picks_own_size(w(2)), "back to floating, its own again");
+    }
+
+    #[test]
+    fn the_wall_shows_with_no_windows_or_small_floating_ones() {
+        let place = |role, rect| Placement { window: w(1), output: A, rect, role };
+        let small = IRect { x: 100, y: 100, w: 800, h: 600 };
+        let tile = place(Role::Tile, FULL);
+        let (float, big) = (place(Role::Float, small), place(Role::Float, FULL));
+        assert!(shows_wall(FULL, &[]));
+        assert!(shows_wall(FULL, &[&float]));
+        assert!(!shows_wall(FULL, &[&float, &tile]), "a tile covers it");
+        assert!(!shows_wall(FULL, &[&big]), "a float as big as the screen covers it");
+        assert!(!shows_wall(FULL, &[&place(Role::Fullscreen, FULL)]));
+        assert!(!shows_wall(FULL, &[&place(Role::DeckCard, small)]), "the deck covers it");
     }
 
     #[test]
