@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Context, Div, ExternalPaths, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 
 use super::{
@@ -18,8 +18,8 @@ use super::{
 use crate::{
     fileops::{State, Task},
     theme::{
-        BODY, CAPTION, HONEY, ICON_SMALL, LABEL, S1, S2, S3, S4, SLATE, Tone, alarm, color,
-        disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx, well,
+        self, BODY, CAPTION, HONEY, ICON_SMALL, LABEL, S1, S2, S3, S4, SLATE, alarm, color,
+        disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx,
     },
     ui,
 };
@@ -96,23 +96,6 @@ fn head(words: &'static str) -> Div {
 
 /// A menu's width.
 const MENU_WIDE: f32 = 260.0;
-
-/// A card floating over the files (a menu, a dialog): nearly solid, so
-/// they never show through it.
-pub(super) fn float_fill() -> Hsla {
-    match crate::theme::tone() {
-        Tone::Light => gpui::white().opacity(0.97),
-        Tone::Dark => gpui::rgb(0x202329).into(),
-    }
-}
-
-/// A field's fill, as `ui::search_field`'s.
-fn field_fill() -> Hsla {
-    match crate::theme::tone() {
-        Tone::Light => gpui::white().opacity(0.75),
-        Tone::Dark => well(),
-    }
-}
 
 /// A typed line with its caret.
 pub fn line_view(line: &Line) -> Div {
@@ -255,8 +238,8 @@ impl FilesView {
                         view.open_menu(MenuOn::Trash, at, window, cx);
                     }),
                 )
-                .drag_over::<Dragged>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
+                .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
                 .on_drop(cx.listener(|view, dragged: &Dragged, _, cx| {
                     let paths = view.drag_paths(dragged);
                     view.start(Task::Trash(paths), None, cx);
@@ -298,12 +281,12 @@ impl FilesView {
                         div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(words)
                     });
                     let eject = away.then(|| {
-                        ui::round_button(("eject", at), g::EJECT, "Eject").size(px(28.0)).on_click(
-                            cx.listener(move |view, _, _, cx| {
+                        ui::round_button(("eject", at), g::EJECT, "Eject")
+                            .size(px(theme::SMALL))
+                            .on_click(cx.listener(move |view, _, _, cx| {
                                 cx.stop_propagation();
                                 view.start(task.clone(), None, cx)
-                            }),
-                        )
+                            }))
                     });
                     bar = bar.child(
                         row.child(div().flex_1()).children(free).children(eject).pr(px(5.0)),
@@ -353,8 +336,8 @@ impl FilesView {
                     view.open_menu(on, Some(at), window, cx);
                 }),
             )
-            .drag_over::<Dragged>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
+            .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
             .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                 let paths = view.drag_paths(dragged);
                 view.drop_paths(paths, Some(dragged.dev), drop.clone(), None, window, cx);
@@ -366,7 +349,7 @@ impl FilesView {
             let to = path.clone();
             row = row
                 .on_drag(PinDrag(path), |pin, _, _, cx| cx.new(|_| super::DragView::pin(&pin.0)))
-                .drag_over::<PinDrag>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
+                .drag_over::<PinDrag>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
                 .on_drop(cx.listener(move |view, pin: &PinDrag, _, cx| {
                     view.move_pin(&pin.0.clone(), &to, cx);
                 }));
@@ -402,8 +385,9 @@ impl FilesView {
                 .when(on, |b| b.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed())))
                 .child(icon(glyph, ICON_SMALL, if on { ink() } else { disabled() }))
         };
-        let history = ui::glass(div().flex().items_center().flex_none().h(px(40.0)).px(px(4.0)))
-            .rounded_full()
+        let history = ui::glass_capsule("history", theme::CONTROL)
+            .flex_none()
+            .px(px(4.0))
             .child(
                 step("back", g::BACK, back, "Back")
                     .on_click(cx.listener(|v, _, window, cx| v.back(window, cx))),
@@ -449,12 +433,12 @@ impl FilesView {
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .h(px(36.0))
+                .h(px(theme::FIELD_HEIGHT))
                 .flex()
                 .items_center()
                 .px(px(S3 + 2.0))
                 .rounded_full()
-                .bg(field_fill())
+                .bg(theme::field_fill())
                 .text_size(tx(BODY))
                 .child(line_view(line))
                 .child(ui::ring(18.0))
@@ -477,7 +461,7 @@ impl FilesView {
                     .min_w_0()
                     .truncate()
                     .px(sp(S1))
-                    .rounded(px(8.0))
+                    .rounded(px(theme::TITLE_RADIUS))
                     .when(fixed, |b| {
                         let place = ui::Place::default();
                         b.relative()
@@ -563,7 +547,7 @@ impl FilesView {
                             v.close_tab(at, window, cx)
                         })),
                 )
-                .drag_over::<Dragged>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
+                .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
                 .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                     let paths = view.drag_paths(dragged);
                     view.drop_paths(paths, Some(dragged.dev), into.clone(), None, window, cx);
@@ -574,9 +558,11 @@ impl FilesView {
                 }));
             strip = strip.child(ui::raised(tab, on));
         }
-        strip.child(ui::round_button("new-tab", g::PLUS, "New tab").size(px(34.0)).on_click(
-            cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
-        ))
+        strip.child(
+            ui::round_button("new-tab", g::PLUS, "New tab").size(px(theme::TAB_ROUND)).on_click(
+                cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
+            ),
+        )
     }
 
     // The status line: quiet words under the folder, and what is being
@@ -644,32 +630,32 @@ impl FilesView {
                     .child(icon(glyph, 12.0, ink()))
             };
             let name = if paused { "Go on" } else { "Pause" };
-            right = right.child(
-                ui::glass(
-                    div().flex().items_center().gap(sp(S2)).h(px(32.0)).pl(sp(S3)).pr(sp(S1)),
-                )
-                .rounded_full()
-                .min_w_0()
-                .text_color(ink())
-                .child(div().min_w_0().truncate().child(words))
-                .child(
-                    div()
-                        .w(px(110.0))
-                        .h(px(4.0))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(faint())
-                        .child(fill.bg(if paused { quiet() } else { self.accent })),
-                )
-                .child(
-                    small("pause-job", glyph, name)
-                        .on_click(cx.listener(move |view, _, _, _| view.engine.pause(id, !paused))),
-                )
-                .child(
-                    small("cancel-job", g::CLOSE, "Stop")
-                        .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
-                ),
-            );
+            right =
+                right.child(
+                    ui::glass_capsule(("job", id as usize), theme::INLINE)
+                        .gap(sp(S2))
+                        .pl(sp(S3))
+                        .pr(sp(S1))
+                        .min_w_0()
+                        .text_color(ink())
+                        .child(div().min_w_0().truncate().child(words))
+                        .child(
+                            div()
+                                .w(px(110.0))
+                                .h(px(4.0))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(faint())
+                                .child(fill.bg(if paused { quiet() } else { self.accent })),
+                        )
+                        .child(small("pause-job", glyph, name).on_click(
+                            cx.listener(move |view, _, _, _| view.engine.pause(id, !paused)),
+                        ))
+                        .child(
+                            small("cancel-job", g::CLOSE, "Stop")
+                                .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
+                        ),
+                );
         } else if let Some(trouble) = &folder.trouble {
             right = right.child(div().truncate().text_color(alarm()).child(trouble.clone()));
         } else if let Some((words, warn, at)) = &self.note
@@ -1065,10 +1051,10 @@ impl FilesView {
                 .top(px(y0))
                 .w(px(x1 - x0))
                 .h(px(y1 - y0))
-                .rounded(px(6.0))
-                .bg(self.accent.opacity(0.14))
+                .rounded(px(theme::NAME_RADIUS))
+                .bg(theme::band_fill(self.accent))
                 .border_1()
-                .border_color(self.accent.opacity(0.6))
+                .border_color(theme::band_edge(self.accent))
                 .into_any_element(),
         )
     }

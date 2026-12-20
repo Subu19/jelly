@@ -16,7 +16,7 @@ use super::{
     chrome::{Act, Item},
     model::{Line, Mode},
 };
-use crate::theme::{LABEL, S2, S3, lit, pressed, quiet, sp, tx, well};
+use crate::theme::{LABEL, S2, S3, lit, pressed, quiet, sp, tx};
 
 /// Its own app id, so the compositor floats it at its size.
 pub const APP_ID: &str = "jelly-files-picker";
@@ -549,15 +549,11 @@ impl FilesView {
         let accent = self.accent;
         // A choice that opens a menu: a glass capsule, as `ui::button` is.
         let pill = |id: SharedString| {
-            crate::ui::glass(div().id(id))
+            crate::ui::glass_capsule(id, crate::theme::CONTROL)
                 .relative()
-                .h(px(40.0))
                 .flex_none()
-                .flex()
-                .items_center()
                 .gap(sp(S2))
                 .px(px(16.0))
-                .rounded_full()
                 .cursor_pointer()
                 .text_size(tx(LABEL))
                 .hover(|b| b.bg(lit()))
@@ -575,16 +571,13 @@ impl FilesView {
                     .flex_1()
                     .min_w_0()
                     .max_w(px(380.0))
-                    .h(px(36.0))
+                    .h(px(crate::theme::FIELD_HEIGHT))
                     .flex()
                     .items_center()
                     .px(px(S3 + 2.0))
                     .rounded_full()
                     .cursor_text()
-                    .bg(match crate::theme::tone() {
-                        crate::theme::Tone::Light => gpui::white().opacity(0.75),
-                        crate::theme::Tone::Dark => well(),
-                    })
+                    .bg(crate::theme::field_fill())
                     .child(name_view(&self.name, typing, accent))
                     .when(typing, |b| b.child(crate::ui::ring(18.0)))
                     .on_click(cx.listener(|view, _, _, cx| {
@@ -659,8 +652,8 @@ fn name_view(name: &Name, typing: bool, accent: Hsla) -> AnyElement {
         return row
             .child(
                 div()
-                    .rounded(px(4.0))
-                    .bg(accent.opacity(if typing { 0.45 } else { 0.2 }))
+                    .rounded(px(crate::theme::BAR_RADIUS))
+                    .bg(crate::theme::selection(accent, typing))
                     .child(SharedString::from(text[..stem].to_string())),
             )
             .child(SharedString::from(text[stem..].to_string()))

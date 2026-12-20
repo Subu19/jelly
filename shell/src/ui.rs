@@ -36,11 +36,6 @@ fn part(id: &ElementId, name: &'static str) -> ElementId {
     ElementId::NamedChild(Arc::new(id.clone()), name.into())
 }
 
-/// Words on white: a chosen pill or a white knob, in either tone.
-fn on_white() -> Hsla {
-    gpui::rgb(0x1b1e24).into()
-}
-
 fn light() -> bool {
     theme::tone() == Tone::Light
 }
@@ -58,28 +53,52 @@ fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
 /// lit rim on top, a fainter one below and a soft light inside, with a
 /// shadow under it. Never on something that already sits on glass twice.
 pub fn glass<E: Styled>(el: E) -> E {
-    el.bg(glass_fill()).shadow(glass_shadows())
+    el.bg(theme::glass_fill()).shadow(theme::glass_shadows())
 }
 
-fn glass_fill() -> Hsla {
-    if light() { gpui::white().opacity(0.5) } else { gpui::white().opacity(0.11) }
+/// Use for: a capsule of drawn glass `tall` high in a toolbar or on a page,
+/// holding what the screen lays in it.
+pub fn glass_capsule(id: impl Into<ElementId>, tall: f32) -> Stateful<Div> {
+    glass(div().id(id.into())).h(px(tall)).flex().items_center().rounded_full()
 }
 
-/// Glass under the pointer: a little more light in it.
-fn glass_lit() -> Hsla {
-    if light() { gpui::white().opacity(0.72) } else { gpui::white().opacity(0.18) }
+/// Use for: the Liquid look's pill in a little picture of the desktop.
+pub fn sketch_pill(wide: f32, tall: f32, fill: Hsla) -> Div {
+    glass(div().w(px(wide)).h(px(tall)).rounded_full()).bg(fill)
 }
 
-fn glass_shadows() -> Vec<BoxShadow> {
-    let (top, bottom, inner, drop) =
-        if light() { (0.8, 0.3, 0.14, 0.12) } else { (0.42, 0.1, 0.06, 0.28) };
-    let white = gpui::white();
-    vec![
-        BoxShadow::new(px(0.0), px(1.5), white.opacity(top)).inset(),
-        BoxShadow::new(px(0.0), px(-1.0), white.opacity(bottom)).inset(),
-        BoxShadow::new(px(0.0), px(0.0), white.opacity(inner)).blur_radius(px(12.0)).inset(),
-        BoxShadow::new(px(0.0), px(4.0), gpui::black().opacity(drop)).blur_radius(px(14.0)),
-    ]
+/// Use for: a bare glyph that answers the pointer by fading, as Apple's do,
+/// on a notice or in the music's controls.
+pub fn bare_glyph(id: &'static str, picture: &'static [u8], size: f32) -> Stateful<Div> {
+    div().id(id).cursor_pointer().hover(|b| b.opacity(0.6)).active(|b| b.opacity(0.4)).child(icon(
+        picture,
+        size,
+        ink(),
+    ))
+}
+
+/// Use for: a small capsule for a word to press on a notice; `fill` is
+/// solid for the one thing to do.
+pub fn word_capsule(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    fill: Hsla,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex_none()
+        .h(px(theme::SMALL))
+        .px(px(S3))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(fill)
+        .cursor_pointer()
+        .hover(|b| b.opacity(0.6))
+        .active(|b| b.opacity(0.4))
+        .text_size(px(LABEL))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(name.into())
 }
 
 /// Use for: content, the words and rows of a page. Near solid, no border;
@@ -90,15 +109,7 @@ pub fn card() -> Div {
 
 /// A card's fill and shadow on anything.
 fn solid<E: Styled>(el: E) -> E {
-    let shadows = if light() {
-        vec![
-            BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.04)).blur_radius(px(2.0)),
-            BoxShadow::new(px(0.0), px(6.0), gpui::black().opacity(0.06)).blur_radius(px(18.0)),
-        ]
-    } else {
-        vec![BoxShadow::new(px(0.0), px(1.0), gpui::white().opacity(0.06)).inset()]
-    };
-    el.bg(theme::card_fill()).shadow(shadows)
+    el.bg(theme::card_fill()).shadow(theme::card_shadows())
 }
 
 /// Use for: a card of [`row`]s, with a hairline between each two.
@@ -121,7 +132,7 @@ pub fn section(title: impl Into<SharedString>) -> Div {
             .px(sp(S1))
             .text_size(tx(LABEL))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ink().opacity(0.8))
+            .text_color(theme::soft_ink())
             .child(title.into()),
     )
 }
@@ -134,7 +145,6 @@ pub fn page_title(title: impl Into<SharedString>) -> Div {
 /// Use for: the left column of a Settings-style window, holding a
 /// [`search_field`] and [`sidebar_item`]s. Imitates the Panel's rim.
 pub fn sidebar() -> Div {
-    let (fill, rim) = if light() { (0.55, 0.85) } else { (0.06, 0.22) };
     div()
         .flex()
         .flex_col()
@@ -142,13 +152,8 @@ pub fn sidebar() -> Div {
         .p(px(10.0))
         .w(px(236.0))
         .rounded(px(SIDEBAR_RADIUS))
-        .bg(gpui::white().opacity(fill))
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(1.0), gpui::white().opacity(rim)).inset(),
-            BoxShadow::new(px(0.0), px(0.0), gpui::white().opacity(rim * 0.35))
-                .spread_radius(px(1.0))
-                .inset(),
-        ])
+        .bg(theme::sidebar_fill())
+        .shadow(theme::panel_rim())
 }
 
 /// Use for: the keys' place, laid over anything with `radius` corners:
@@ -162,7 +167,7 @@ pub fn ring(radius: f32) -> Div {
         .bottom(px(-3.0))
         .rounded(px(radius + 3.0))
         .border_2()
-        .border_color(theme::accent().opacity(0.9))
+        .border_color(theme::ring_edge(theme::accent()))
 }
 
 /// Use for: a page's colour as a picture: a white glyph on a rounded
@@ -176,7 +181,7 @@ pub fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(glyph, (size * 0.56).round(), gpui::white()))
+        .child(icon(glyph, (size * 0.56).round(), theme::pure_white()))
 }
 
 /// Use for: a number that is the point of a card, "84 %" or "62 %":
@@ -549,13 +554,7 @@ fn turning(
 ) -> Div {
     let live = g > 0.0 && lenses_here(window);
     let moving = match live {
-        true => {
-            if light() {
-                0.16
-            } else {
-                0.08
-            }
-        }
+        true => theme::under_lens(),
         false => moving,
     };
     let fade = |shadows: Vec<BoxShadow>, by: f32| {
@@ -564,9 +563,9 @@ fn turning(
     let mut all: Vec<_> = fade(shadows, 1.0 - g).collect();
     // The lens casts its own shadow and has its own rim.
     if !live {
-        all.extend(fade(glass_shadows(), g));
+        all.extend(fade(theme::glass_shadows(), g));
     }
-    let el = el.bg(gpui::white().opacity(rest + (moving - rest) * g)).shadow(all);
+    let el = el.bg(theme::pure_white().opacity(rest + (moving - rest) * g)).shadow(all);
     if live { el.child(lens_spot(g)) } else { el }
 }
 
@@ -690,7 +689,7 @@ impl RenderOnce for Switch {
         };
         let (w, h) = (34.0 + 6.0 * stretch, 24.0 - 2.0 * stretch);
         let left = 2.0 + at.clamp(0.0, 1.0) * (46.0 - 4.0 - w);
-        let off = if light() { Hsla::from(gpui::rgb(0x788296)).opacity(0.28) } else { well() };
+        let off = theme::switch_off();
         let knob = div()
             .absolute()
             .left(px(left))
@@ -700,11 +699,7 @@ impl RenderOnce for Switch {
             .rounded_full();
         // At rest a white knob; on the move it turns to glass, a real lens
         // where the compositor lays one on it.
-        let shadows = vec![
-            BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(5.0)),
-            BoxShadow::new(px(0.0), px(1.0), gpui::white()).inset(),
-        ];
-        let knob = turning(knob, g, 1.0, if light() { 0.55 } else { 0.38 }, shadows, window);
+        let knob = turning(knob, g, 1.0, theme::knob_moving(), theme::knob_shadows(), window);
         let on = self.on;
         div()
             .id(self.id)
@@ -825,7 +820,7 @@ impl RenderOnce for Slider {
         };
         let squash = squash.clamp(0.0, 1.2);
         let (w, h) = (22.0 + 18.0 * squash, 22.0 + 4.0 * squash);
-        let track = if light() { Hsla::from(gpui::rgb(0x788296)).opacity(0.25) } else { well() };
+        let track = theme::slider_track();
         let bead = div()
             .absolute()
             .left(relative(value))
@@ -834,9 +829,7 @@ impl RenderOnce for Slider {
             .w(px(w))
             .h(px(h))
             .rounded_full();
-        let shadows =
-            vec![BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.2)).blur_radius(px(6.0))];
-        let bead = turning(bead, g, 1.0, if light() { 0.4 } else { 0.18 }, shadows, window);
+        let bead = turning(bead, g, 1.0, theme::bead_moving(), theme::bead_shadows(), window);
         el.cursor_pointer()
             .hover(|s| s.opacity(0.9))
             .child(
@@ -846,13 +839,13 @@ impl RenderOnce for Slider {
                     .right(px(BEAD))
                     .top(px(10.0))
                     .h(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(px(theme::BAR_RADIUS))
                     .bg(track)
                     .child(
                         div()
                             .h_full()
                             .w(relative(value))
-                            .rounded(px(4.0))
+                            .rounded(px(theme::BAR_RADIUS))
                             .bg(self.colour.unwrap_or_else(theme::accent)),
                     ),
             )
@@ -939,7 +932,7 @@ impl Choice {
         let place = Place::default();
         let shown = words.get(chosen).cloned().unwrap_or_default();
         capsule(self.id.clone())
-            .h(px(40.0))
+            .h(px(theme::CONTROL))
             .px(px(16.0))
             .gap(sp(S2))
             .text_size(tx(LABEL))
@@ -1006,11 +999,8 @@ impl RenderOnce for Choice {
         let part = part + 2.0 * inset;
         let share = 1.0 / n as f32;
         let pill = div().size_full().rounded_full();
-        let shadows = vec![
-            BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
-        ];
-        let (rest, moving) = (if icons { 0.9 } else { 1.0 }, if light() { 0.6 } else { 0.25 });
-        let pill = turning(pill, g, rest, moving, shadows, window);
+        let rest = if icons { 0.9 } else { 1.0 };
+        let pill = turning(pill, g, rest, theme::pill_moving(), theme::pill_shadows(), window);
         let pill = div()
             .absolute()
             .top(px(0.0))
@@ -1024,7 +1014,7 @@ impl RenderOnce for Choice {
             let here = at_item == chosen;
             // The chosen one's words go from dark on white to ink on glass
             // as the pill turns, never in one step.
-            let words = if here { mix(on_white(), ink(), g) } else { ink().opacity(0.6) };
+            let words = if here { mix(theme::on_white(), ink(), g) } else { theme::unchosen() };
             let (content, name) = match item {
                 Item::Words(text) => (
                     div()
@@ -1136,7 +1126,7 @@ fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
         .id(id.into())
         .relative()
         .flex_none()
-        .h(px(40.0))
+        .h(px(theme::CONTROL))
         .flex()
         .items_center()
         .justify_center()
@@ -1191,7 +1181,7 @@ fn round(id: ElementId, glyph: &'static [u8], name: SharedString, look: Look) ->
 }
 
 /// A round button's size at rest.
-const ROUND: f32 = 40.0;
+const ROUND: f32 = theme::CONTROL;
 
 /// A button's fill as a drop of jelly: it swells a little under the
 /// pointer, squashes wide and low when pressed and springs back when let
@@ -1249,26 +1239,19 @@ impl RenderOnce for Jelly {
         let (fill, shadows) = match (self.look, held) {
             (Look::Accent, _) => {
                 let accent = theme::accent();
-                let fill =
-                    if held { accent.opacity(0.8) } else { accent.opacity(1.0 - 0.08 * lit) };
-                let shadows = vec![
-                    BoxShadow::new(px(0.0), px(1.5), gpui::white().opacity(0.5)).inset(),
-                    BoxShadow::new(px(0.0), px(6.0), accent.opacity(0.38)).blur_radius(px(16.0)),
-                ];
-                (fill, shadows)
+                (theme::accent_fill(accent, held, lit), theme::accent_shadows(accent))
             }
-            (_, true) => (pressed(), glass_shadows()),
-            (_, false) => (glass_fill().blend(glass_lit().opacity(lit)), glass_shadows()),
+            (_, true) => (pressed(), theme::glass_shadows()),
+            (_, false) => {
+                let fill = theme::glass_fill().blend(theme::glass_lit().opacity(lit));
+                (fill, theme::glass_shadows())
+            }
         };
         // Under a real lens only a faint fill, lit by the pointer: the lens
         // has its own rim and shadow.
         let lens = self.look == Look::Lens && lenses_here(window);
         let (fill, shadows) = match lens {
-            true => {
-                let faint = if light() { 0.16 } else { 0.08 };
-                let more = if held { 0.14 } else { 0.08 * lit };
-                (gpui::white().opacity(faint + more), Vec::new())
-            }
+            true => (theme::lens_fill(if held { 0.14 } else { 0.08 * lit }), Vec::new()),
             false => (fill, shadows),
         };
         let (keep, track) = (touch.clone(), touch);
@@ -1414,8 +1397,8 @@ impl RenderOnce for Dial {
                     }
                     dot(window, 0.0, stroke, if value > 0.0 { fill } else { track });
                     let bead = stroke + 14.0;
-                    dot(window, value, bead + 2.0, gpui::black().opacity(0.12));
-                    dot(window, value, bead, gpui::white());
+                    dot(window, value, bead + 2.0, theme::bead_halo());
+                    dot(window, value, bead, theme::pure_white());
                 },
             )
             .absolute()
@@ -1485,22 +1468,17 @@ pub fn search_field_at(
     ring: bool,
 ) -> Stateful<Div> {
     let (text, placeholder) = (text.into(), placeholder.into());
-    let fill = if light() { gpui::white().opacity(0.75) } else { well() };
     div()
         .id(id.into())
         .relative()
         .flex()
         .items_center()
         .gap(sp(S2))
-        .h(px(36.0))
+        .h(px(theme::FIELD_HEIGHT))
         .px(px(S3 + 2.0))
         .rounded_full()
-        .bg(fill)
-        .shadow(if light() {
-            vec![BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.05)).blur_radius(px(3.0))]
-        } else {
-            vec![]
-        })
+        .bg(theme::field_fill())
+        .shadow(theme::search_shadows())
         .role(Role::SearchInput)
         .aria_label(placeholder.clone())
         .cursor_text()
@@ -1542,10 +1520,8 @@ pub fn sidebar_item(
                 .child(label),
         );
     match (chosen, light()) {
-        (true, true) => el.bg(gpui::white()).shadow(vec![
-            BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.08)).blur_radius(px(8.0)),
-        ]),
-        (true, false) => glass(el).bg(gpui::white().opacity(0.16)),
+        (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
+        (true, false) => glass(el).bg(theme::raised_glass()),
         (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
     }
 }
@@ -1599,10 +1575,8 @@ pub const PICK_ROW: f32 = 48.0;
 /// the others only light up under the pointer.
 pub fn raised(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
     match (chosen, light()) {
-        (true, true) => el.bg(gpui::white()).shadow(vec![
-            BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.08)).blur_radius(px(8.0)),
-        ]),
-        (true, false) => glass(el).bg(gpui::white().opacity(0.16)),
+        (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
+        (true, false) => glass(el).bg(theme::raised_glass()),
         (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
     }
 }
@@ -1635,7 +1609,6 @@ pub fn typing_field(
 ) -> Stateful<Div> {
     let (text, placeholder) = (text.into(), placeholder.into());
     let words = field_words(&text, &placeholder, Some(text.chars().count()), 22.0);
-    let fill = if light() { gpui::white().opacity(0.75) } else { well() };
     div()
         .id(id.into())
         .relative()
@@ -1646,13 +1619,8 @@ pub fn typing_field(
         .h(px(44.0))
         .px(sp(S4))
         .rounded_full()
-        .bg(fill)
-        // In the light a white field needs its edge, or it melts into the glass.
-        .when(light(), |el| {
-            el.shadow(vec![
-                BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.1)).blur_radius(px(6.0)),
-            ])
-        })
+        .bg(theme::field_fill())
+        .shadow(theme::typing_shadows())
         .text_size(theme::tx(theme::HEADLINE))
         .aria_label(placeholder)
         .cursor_text()
@@ -1734,10 +1702,8 @@ impl RenderOnce for ViewSwitch {
             .left(px(at.clamp(0.0, (n - 1) as f32) * PART))
             .size(px(PART))
             .rounded_full()
-            .bg(gpui::white().opacity(if light() { 1.0 } else { 0.9 }))
-            .shadow(vec![
-                BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
-            ]);
+            .bg(theme::view_pill())
+            .shadow(theme::pill_shadows());
         let mut parts = div().relative().flex().child(pill);
         for (at_item, (glyph, name)) in self.items.into_iter().enumerate() {
             let here = at_item == chosen;
@@ -1762,7 +1728,7 @@ impl RenderOnce for ViewSwitch {
                     .child(icon(
                         glyph,
                         ICON_SMALL,
-                        if here { on_white() } else { ink().opacity(0.6) },
+                        if here { theme::on_white() } else { theme::unchosen() },
                     )),
             );
         }
@@ -2073,11 +2039,9 @@ impl Render for Popover {
 /// compositor too old to draw it), so it reads either way; the Panel's rim
 /// as a sidebar imitates it.
 fn popover_surface() -> Div {
-    let rim = if light() { 0.85 } else { 0.22 };
-    let fill: Hsla = match (POPOVER_GLASS.load(std::sync::atomic::Ordering::Relaxed), light()) {
-        (true, _) => theme::smoke(),
-        (false, true) => gpui::white().opacity(0.97),
-        (false, false) => gpui::rgb(0x202329).into(),
+    let fill = match POPOVER_GLASS.load(std::sync::atomic::Ordering::Relaxed) {
+        true => theme::smoke(),
+        false => theme::float_fill(),
     };
     div()
         .flex()
@@ -2085,12 +2049,7 @@ fn popover_surface() -> Div {
         .p(sp(S1))
         .rounded(px(jelly_core::theme::POPOVER_RADIUS))
         .bg(fill)
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(1.0), gpui::white().opacity(rim)).inset(),
-            BoxShadow::new(px(0.0), px(0.0), gpui::white().opacity(rim * 0.35))
-                .spread_radius(px(1.0))
-                .inset(),
-        ])
+        .shadow(theme::panel_rim())
         .font_family(theme::font())
         .text_size(tx(LABEL))
         .text_color(ink())
