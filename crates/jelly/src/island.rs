@@ -1309,6 +1309,7 @@ impl Jelly {
             lenses: self.config.look == jelly_core::config::Look::Liquid,
             popovers: self.config.look == jelly_core::config::Look::Liquid,
             pours: self.config.look == jelly_core::config::Look::Liquid,
+            floats: self.config.look == jelly_core::config::Look::Liquid,
             still: self.config.visualizer == jelly_core::config::Visualizer::Off,
             unseen: self.dark || self.lock.is_some(),
             ui: self.config.ui.clone(),

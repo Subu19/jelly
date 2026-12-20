@@ -21,10 +21,10 @@ pub enum Request {
     /// live lens (6.4 one barely there, see [`live_shown`]). The compositor
     /// makes them glass.
     Knobs(Vec<[f32; 5]>),
-    /// From the shell: live lenses on the controls of its window `app` (an
-    /// app id), while one is touched or moves, as `[x, y, w, h]` capsules
-    /// from the window's corner; empty when they settle. Only sent when
-    /// [`State::lenses`] says the compositor draws them.
+    /// From the shell: the glass on the controls of its window `app` (an app
+    /// id), as `[x, y, w, h]` from the window's corner: its floats, and the
+    /// lenses of those touched or in motion; empty when none show. Only sent
+    /// when [`State::lenses`] says the compositor draws them.
     Lenses {
         app: String,
         lenses: Vec<[f32; 4]>,
@@ -32,6 +32,13 @@ pub enum Request {
         /// control's drawn look; missing (an older shell) is fully.
         #[serde(default)]
         shown: Vec<f32>,
+        /// Corner radius of each in layout pixels; missing or negative is a
+        /// capsule. Read where [`State::floats`] says so.
+        #[serde(default)]
+        radius: Vec<f32>,
+        /// 0 is Control glass, 1 Panel glass; missing is Control.
+        #[serde(default)]
+        material: Vec<u8>,
     },
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
@@ -355,6 +362,11 @@ pub struct State {
     /// covers that button. Missing from an older one: menus hang under.
     #[serde(default)]
     pub pours: bool,
+    /// The compositor reads the radius and material of each lens, and keeps
+    /// enough of them for a window's floats. Missing from an older one: the
+    /// shell floats nothing new.
+    #[serde(default)]
+    pub floats: bool,
     /// The visualizer is off: the master in the middle does not move to sound.
     #[serde(default)]
     pub still: bool,

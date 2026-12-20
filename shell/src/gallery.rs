@@ -8,8 +8,6 @@ use gpui::{
     prelude::*, px,
 };
 
-use jelly_core::ipc::Request;
-
 use crate::{
     theme::{
         self, CAPTION, HONEY, LEAF, LILAC, MINT, ROSE, S2, S3, S4, S6, SKY, SLATE, Tone, color,
@@ -422,10 +420,6 @@ impl Render for Gallery {
             .child(controls)
             .child(side)
             .child(content)
-            .child(lenses(move |lenses| {
-                let (lenses, shown) =
-                    lenses.iter().map(|&[x, y, w, h, s]| ([x, y, w, h], s)).unzip();
-                requests.send(Request::Lenses { app: APP_ID.into(), lenses, shown })
-            }))
+            .child(lenses(move |lenses| requests.send(crate::ui::lens_request(APP_ID, &lenses))))
     }
 }

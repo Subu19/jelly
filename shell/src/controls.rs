@@ -3157,14 +3157,13 @@ impl ControlView {
     fn lenses(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (requests, window) = (self.model.read(cx).requests.clone(), self.window);
         ui::lenses(move |lenses| {
-            let (rects, shown) = lenses.iter().map(|&[x, y, w, h, s]| ([x, y, w, h], s)).unzip();
             requests.send(match window {
-                true => Request::Lenses { app: APP_ID.into(), lenses: rects, shown },
+                true => ui::lens_request(APP_ID, &lenses),
                 // 6: a live lens, placed exactly where drawn.
                 false => Request::Knobs(
                     lenses
                         .iter()
-                        .map(|&[x, y, w, h, s]| [x, y, w, h, jelly_core::ipc::live_kind(s)])
+                        .map(|&[x, y, w, h, s, ..]| [x, y, w, h, jelly_core::ipc::live_kind(s)])
                         .collect(),
                 ),
             })

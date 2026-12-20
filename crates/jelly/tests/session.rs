@@ -1944,19 +1944,58 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
     let mut app = App::open(&mut s, "lensed");
     s.rest(&mut [&mut app]);
     let plain = s.screenshot();
-    let lens = |lenses| Request::Lenses { app: "test".into(), lenses, shown: vec![] };
+    let lens = |lenses| Request::Lenses {
+        app: "test".into(),
+        lenses,
+        shown: vec![],
+        radius: vec![],
+        material: vec![],
+    };
     assert_eq!(s.ask(&lens(vec![[40.0, 40.0, 40.0, 26.0]])), Reply::Ok);
     s.rest(&mut [&mut app]);
     // The lens and its small shadow, nothing more.
     let changed = s.screenshot().changed(&plain);
     assert!((100..6000).contains(&changed), "{changed}");
-    let faded = Request::Lenses { app: "test".into(), lenses: vec![[40.0; 4]], shown: vec![0.0] };
+    let faded = Request::Lenses {
+        app: "test".into(),
+        lenses: vec![[40.0; 4]],
+        shown: vec![0.0],
+        radius: vec![],
+        material: vec![],
+    };
     assert_eq!(s.ask(&faded), Reply::Ok);
     s.rest(&mut [&mut app]);
     assert_eq!(s.screenshot().changed(&plain), 0, "faded all the way: unseen");
     assert_eq!(s.ask(&lens(vec![])), Reply::Ok);
     s.rest(&mut [&mut app]);
     assert_eq!(s.screenshot().changed(&plain), 0, "cleared: gone");
+}
+
+/// A float says its corner and its material: glass in the corners of a
+/// rounded one, where a capsule has none.
+#[test]
+fn a_float_has_the_corner_it_asks_for() {
+    let mut s = session!("look = 'liquid'");
+    let mut app = App::open(&mut s, "floated");
+    s.rest(&mut [&mut app]);
+    let plain = s.screenshot();
+    let mut shot = |radius: f32| {
+        let float = Request::Lenses {
+            app: "test".into(),
+            lenses: vec![[40.0, 40.0, 120.0, 120.0]],
+            shown: vec![],
+            radius: vec![radius],
+            material: vec![1],
+        };
+        assert_eq!(s.ask(&float), Reply::Ok);
+        s.rest(&mut [&mut app]);
+        s.screenshot()
+    };
+    let (square, capsule) = (shot(8.0), shot(-1.0));
+    // The square-ish one covers the corners a capsule leaves out.
+    let (square_area, capsule_area) = (square.changed(&plain), capsule.changed(&plain));
+    assert!(capsule_area > 5000, "a capsule of glass is there: {capsule_area}");
+    assert!(square_area > capsule_area + 500, "{square_area} against {capsule_area}");
 }
 
 /// On a quick panel the same lens is a knob of kind 6.

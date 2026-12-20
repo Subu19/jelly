@@ -215,6 +215,19 @@ impl Screen {
     }
 }
 
+/// One piece of glass on a control of a shell window.
+pub struct Lens {
+    pub id: Id,
+    /// From the window's corner, in layout pixels.
+    pub rect: [f32; 4],
+    /// How much of it shows, 0 to 1.
+    pub shown: f32,
+    /// `None` is a capsule.
+    pub radius: Option<f32>,
+    /// Panel glass rather than Control.
+    pub panel: bool,
+}
+
 #[derive(Default)]
 pub struct ClientState {
     pub compositor: CompositorClientState,
@@ -289,10 +302,9 @@ pub struct Jelly {
     /// Glass behind the popups of the shell's own windows.
     pub popovers: Vec<crate::popover::Popover>,
     pub islands: HashMap<OutputId, Island>,
-    /// Live lenses on the controls of the shell's windows, by app id, from
-    /// the window's corner, and how much each shows. Kept by name: the
-    /// shell says where they are before its window shows.
-    pub lenses: HashMap<String, Vec<(Id, [f32; 4], f32)>>,
+    /// Glass on the controls of the shell's windows, by app id. Kept by name:
+    /// the shell says where it is before its window shows.
+    pub lenses: HashMap<String, Vec<Lens>>,
     pub opening: Option<Opening>,
     pub shell_starts: Vec<Instant>,
     /// Connections that want to hear about changes.

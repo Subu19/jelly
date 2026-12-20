@@ -56,6 +56,51 @@ pub fn glass<E: Styled>(el: E) -> E {
     el.bg(theme::glass_fill()).shadow(theme::glass_shadows())
 }
 
+/// Which glass a [`float`] is made of.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Material {
+    Control,
+    Panel,
+}
+
+/// Use for: anything that floats (decision 2 of `docs/glass-system.md`): real
+/// glass where this window has lenses and the compositor draws floats; the
+/// flat shape elsewhere. `radius` `None` is a capsule. `el` must be
+/// `.relative()`.
+pub fn float(el: Div, radius: Option<f32>, material: Material, window: &Window) -> Div {
+    let el = match radius {
+        Some(r) => el.rounded(px(r)),
+        None => el.rounded_full(),
+    };
+    if covered(window.window_handle().window_id().as_u64()) || !liquid() {
+        el.bg(theme::glass_fill())
+    } else if floats_drawn() && lenses_here(window) {
+        let el = el.bg(theme::lens_fill(0.0)).hover(|s| s.bg(theme::lens_fill(0.06)));
+        el.child(lens_spot(1.0, radius, material))
+    } else {
+        glass(el)
+    }
+}
+
+/// Use for: once, at a window's root before it builds its children: while
+/// something is drawn over its floats, they are flat and no lens is sent, as
+/// a lens lies above all the window draws.
+pub fn cover(window: &Window, covered: bool) {
+    let id = window.window_handle().window_id().as_u64();
+    set_cover(id, covered);
+}
+
+fn set_cover(id: u64, covered: bool) {
+    COVERED.with_borrow_mut(|set| match covered {
+        true => set.insert(id),
+        false => set.remove(&id),
+    });
+}
+
+fn covered(id: u64) -> bool {
+    COVERED.with_borrow(|set| set.contains(&id))
+}
+
 /// Use for: a capsule of drawn glass `tall` high in a toolbar or on a page,
 /// holding what the screen lays in it.
 pub fn glass_capsule(id: impl Into<ElementId>, tall: f32) -> Stateful<Div> {
@@ -566,7 +611,7 @@ fn turning(
         all.extend(fade(theme::glass_shadows(), g));
     }
     let el = el.bg(theme::pure_white().opacity(rest + (moving - rest) * g)).shadow(all);
-    if live { el.child(lens_spot(g)) } else { el }
+    if live { el.child(lens_spot(g, None, Material::Control)) } else { el }
 }
 
 /// Where a press or drag falls on a control, `0..=1` across (or by angle
@@ -1249,7 +1294,8 @@ impl RenderOnce for Jelly {
         };
         // Under a real lens only a faint fill, lit by the pointer: the lens
         // has its own rim and shadow.
-        let lens = self.look == Look::Lens && lenses_here(window);
+        let id = window.window_handle().window_id().as_u64();
+        let lens = self.look == Look::Lens && lenses_here(window) && !covered(id);
         let (fill, shadows) = match lens {
             true => (theme::lens_fill(if held { 0.14 } else { 0.08 * lit }), Vec::new()),
             false => (fill, shadows),
@@ -1265,7 +1311,7 @@ impl RenderOnce for Jelly {
             .bg(fill)
             .shadow(shadows)
             // Inside the fill, so the lens squashes with it.
-            .when(lens, |glass| glass.child(lens_spot(1.0)));
+            .when(lens, |glass| glass.child(lens_spot(1.0, None, Material::Control)));
         // The button's whole round, measured to tell hover and press.
         div().absolute().size_full().child(glass).child(
             canvas(
@@ -2094,16 +2140,43 @@ pub fn popover_picture(picks: &[Pick], hover: Option<usize>, width: f32) -> Div 
 static LENSES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 thread_local! {
-    /// The controls in motion in the frame being drawn, by window.
-    static LIVE: std::cell::RefCell<Vec<(u64, [f32; 5])>> = Default::default();
+    /// The lenses of the frame being drawn, by window.
+    static LIVE: std::cell::RefCell<Vec<(u64, Lens)>> = Default::default();
+    static COVERED: std::cell::RefCell<std::collections::HashSet<u64>> = Default::default();
     /// What each window told the compositor last.
-    static SENT: std::cell::RefCell<std::collections::HashMap<u64, Vec<[f32; 5]>>> =
+    static SENT: std::cell::RefCell<std::collections::HashMap<u64, Vec<Lens>>> =
         Default::default();
 }
 
 static POPOVER_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static POPOVER_POURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// One lens: `[x, y, w, h, shown, radius, material]` from the window's
+/// corner; a negative radius is a capsule.
+pub type Lens = [f32; 7];
+
+static FLOATS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Told by the compositor whether it draws floats.
+pub fn set_floats(on: bool) -> bool {
+    FLOATS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+fn floats_drawn() -> bool {
+    FLOATS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The message that lays `lenses` on the window of app `app`.
+pub fn lens_request(app: &str, lenses: &[Lens]) -> jelly_core::ipc::Request {
+    jelly_core::ipc::Request::Lenses {
+        app: app.into(),
+        lenses: lenses.iter().map(|&[x, y, w, h, ..]| [x, y, w, h]).collect(),
+        shown: lenses.iter().map(|l| l[4]).collect(),
+        radius: lenses.iter().map(|l| l[5]).collect(),
+        material: lenses.iter().map(|l| l[6] as u8).collect(),
+    }
+}
 
 /// Told by the compositor whether it pours a menu out of its button.
 pub fn set_popover_pours(on: bool) -> bool {
@@ -2139,7 +2212,8 @@ fn lenses_here(window: &Window) -> bool {
 
 /// Where a control in motion lies, for its real lens, which shows so much
 /// (0 to 1): its place goes to the compositor through [`lenses`].
-fn lens_spot(shown: f32) -> impl IntoElement {
+fn lens_spot(shown: f32, radius: Option<f32>, material: Material) -> impl IntoElement {
+    let (radius, material) = (radius.unwrap_or(-1.0), f32::from(material as u8));
     canvas(
         move |bounds, window, _| {
             let (x, y, w, h) = (bounds.left(), bounds.top(), bounds.size.width, bounds.size.height);
@@ -2148,7 +2222,8 @@ fn lens_spot(shown: f32) -> impl IntoElement {
             if let Some(lens) = clip([x, y, w, h].map(f32::from), mask.map(f32::from)) {
                 let id = window.window_handle().window_id().as_u64();
                 let [x, y, w, h] = lens;
-                LIVE.with_borrow_mut(|live| live.push((id, [x, y, w, h, shown])));
+                let lens = [x, y, w, h, shown, radius, material];
+                LIVE.with_borrow_mut(|live| live.push((id, lens)));
             }
         },
         |_, _, _, _| {},
@@ -2172,16 +2247,16 @@ fn clip([x, y, w, h]: [f32; 4], [sx, sy, sw, sh]: [f32; 4]) -> Option<[f32; 4]> 
 /// The lenses of window `id` this frame, if they differ from what it sent
 /// last; its first frame always sends, to clear what an earlier one left.
 /// Also says whether this is the window's first frame.
-fn lenses_to_send(id: u64) -> (Option<Vec<[f32; 5]>>, bool) {
+fn lenses_to_send(id: u64) -> (Option<Vec<Lens>>, bool) {
     let now: Vec<_> = LIVE.with_borrow_mut(|live| {
         let mine = live.iter().filter(|(of, _)| *of == id);
         // Half pixels, and how much it shows in 64ths: a spring's last
         // creep is not worth a message.
-        let round = |[x, y, w, h, shown]: [f32; 5]| {
+        let round = |[x, y, w, h, shown, radius, material]: Lens| {
             let [x, y, w, h] = [x, y, w, h].map(|v| (v * 2.0).round() / 2.0);
-            [x, y, w, h, (shown * 64.0).round() / 64.0]
+            [x, y, w, h, (shown * 64.0).round() / 64.0, radius, material]
         };
-        let mine = mine.map(|(_, lens)| round(*lens)).collect();
+        let mine = mine.filter(|_| !covered(id)).map(|(_, lens)| round(*lens)).collect();
         live.clear();
         mine
     });
@@ -2195,9 +2270,8 @@ fn lenses_to_send(id: u64) -> (Option<Vec<[f32; 5]>>, bool) {
 
 /// Use for: once, last in a window's root, where the window's controls can
 /// turn to real glass: hands `send` their lenses whenever they change,
-/// from the window's corner, each `[x, y, w, h, shown]` with how much of
-/// it shows (0 to 1) as it fades, and an empty list once they settle.
-pub fn lenses(send: impl Fn(Vec<[f32; 5]>) + 'static) -> impl IntoElement {
+/// each a [`Lens`], and an empty list once none show.
+pub fn lenses(send: impl Fn(Vec<Lens>) + 'static) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |_, _, window, _| {
@@ -2341,12 +2415,30 @@ mod tests {
         // A new window clears whatever an earlier one left.
         assert_eq!(lenses_to_send(7), (Some(vec![]), true));
         assert_eq!(lenses_to_send(7).0, None, "nothing moves: nothing to say");
-        push(7, [10.0, 20.0, 40.0, 26.0, 1.0]);
-        push(8, [1.0, 1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(lenses_to_send(7).0, Some(vec![[10.0, 20.0, 40.0, 26.0, 1.0]]), "only its own");
-        push(7, [10.2, 20.0, 40.0, 26.0, 0.999]);
+        push(7, [10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0]);
+        push(8, [1.0; 7]);
+        assert_eq!(
+            lenses_to_send(7).0,
+            Some(vec![[10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0]]),
+            "only its own"
+        );
+        push(7, [10.2, 20.0, 40.0, 26.0, 0.999, -1.0, 0.0]);
         assert_eq!(lenses_to_send(7).0, None, "a creep under half a pixel");
         assert_eq!(lenses_to_send(7).0, Some(vec![]), "settled: cleared");
+    }
+
+    #[test]
+    fn a_covered_window_sends_no_lens() {
+        let push = || LIVE.with_borrow_mut(|live| live.push((9, [1.0; 7])));
+        lenses_to_send(9);
+        push();
+        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 7]]));
+        set_cover(9, true);
+        push();
+        assert_eq!(lenses_to_send(9).0, Some(vec![]), "cleared");
+        set_cover(9, false);
+        push();
+        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 7]]), "back");
     }
 
     #[test]
