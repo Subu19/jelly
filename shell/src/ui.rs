@@ -16,9 +16,10 @@
 use std::{rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Role,
-    SharedString, Stateful, Toggled, Window, canvas, div, point, prelude::*, px, relative,
+    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight, Hsla,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    Render, Role, SharedString, Stateful, Toggled, Window, canvas, div, point, prelude::*, px,
+    relative,
 };
 use jelly_core::spring::{Spring, Tuning};
 
@@ -920,8 +921,60 @@ impl Choice {
     }
 }
 
+impl Choice {
+    /// More than fit side by side: a capsule with the chosen one's words,
+    /// whose click hangs a popover of them all under it.
+    fn pop_up(self, window: &mut Window) -> AnyElement {
+        let words: Vec<SharedString> = self
+            .items
+            .into_iter()
+            .map(|item| match item {
+                Item::Words(words) | Item::Icon(_, words) => words,
+            })
+            .collect();
+        let chosen = self.chosen.min(words.len().saturating_sub(1));
+        let longest = words.iter().map(|w| words_width(w, window)).fold(0.0, f32::max);
+        // The words, the gap and the check, inside the lines' padding.
+        let width = longest + 2.0 * f32::from(sp(S3)) + f32::from(sp(S2)) + ICON_SMALL + 8.0;
+        let place = Place::default();
+        let shown = words.get(chosen).cloned().unwrap_or_default();
+        capsule(self.id.clone())
+            .h(px(40.0))
+            .px(px(16.0))
+            .gap(sp(S2))
+            .text_size(tx(LABEL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink())
+            .role(Role::ComboBox)
+            .aria_label(shown.clone())
+            .child(Jelly { id: part(&self.id, "jelly"), look: Look::Capsule })
+            .child(place.keep())
+            .child(div().relative().min_w_0().truncate().child(shown))
+            .child(div().relative().child(icon(icons::MORE, ICON_SMALL, quiet())))
+            .when_some(self.change, |el, change| {
+                el.on_click(move |_, window, cx| {
+                    let picks = words
+                        .iter()
+                        .enumerate()
+                        .map(|(at, w)| Pick { chosen: at == chosen, ..pick(w.clone(), "") })
+                        .collect();
+                    let change = change.clone();
+                    let width = width.max(f32::from(place.under_width()));
+                    let chose = move |at: &usize, w: &mut Window, cx: &mut App| change(at, w, cx);
+                    popover(place.under(), width, picks, chose, window, cx);
+                })
+            })
+            .when(self.focused, |el| el.child(ring(20.0)))
+            .into_any_element()
+    }
+}
+
 impl RenderOnce for Choice {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Too many to sit side by side: a pop-up of them.
+        if self.items.len() > 3 && matches!(self.items.first(), Some(Item::Words(_))) {
+            return self.pop_up(window);
+        }
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
         let (at, g) = match self.pose {
@@ -1031,6 +1084,7 @@ impl RenderOnce for Choice {
                 .child(parts),
         )
         .when(self.focused, |el| el.child(ring((height + 2.0 * pad) / 2.0)))
+        .into_any_element()
     }
 }
 
@@ -1051,34 +1105,28 @@ fn words_width(words: &SharedString, window: &mut Window) -> f32 {
     f32::from(line.width)
 }
 
-/// Use for: an action beside others: Cancel, Forget, Add. A glass capsule.
+/// Use for: an action beside others: Cancel, Forget, Add. A glass capsule;
+/// pressed, it squashes and springs back.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
-    glass(capsule(id))
+    let (id, label) = (id.into(), label.into());
+    capsule(id.clone())
         .px(px(18.0))
         .text_color(ink())
-        .hover(|s| s.bg(glass_lit()))
-        .active(|s| s.bg(pressed()))
         .aria_label(label.clone())
-        .child(label)
+        .child(Jelly { id: part(&id, "jelly"), look: Look::Capsule })
+        .child(div().relative().child(label))
 }
 
 /// Use for: the one main action in view (Connect, Save): the accent.
-/// Never two at once.
+/// Never two at once. Pressed, it squashes and springs back.
 pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let (label, accent) = (label.into(), theme::accent());
-    capsule(id)
+    let (id, label) = (id.into(), label.into());
+    capsule(id.clone())
         .px(px(20.0))
-        .bg(accent)
         .text_color(theme::on_accent())
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(1.5), gpui::white().opacity(0.5)).inset(),
-            BoxShadow::new(px(0.0), px(6.0), accent.opacity(0.38)).blur_radius(px(16.0)),
-        ])
-        .hover(|s| s.opacity(0.92))
-        .active(|s| s.opacity(0.8))
         .aria_label(label.clone())
-        .child(label)
+        .child(Jelly { id: part(&id, "jelly"), look: Look::Accent })
+        .child(div().relative().child(label))
 }
 
 fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -1094,6 +1142,8 @@ fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
         .text_size(tx(BODY))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
+        // GPUI redraws as the pointer comes and goes; the jelly reads it.
+        .hover(|s| s.cursor_pointer())
         .role(Role::Button)
 }
 
@@ -1119,21 +1169,36 @@ pub fn round_button(
         // Draws nothing itself: GPUI redraws as the pointer comes and goes,
         // and the jelly below reads it.
         .hover(|s| s.cursor_pointer())
-        .child(Jelly { id: part(&id, "jelly") })
+        .child(Jelly { id: part(&id, "jelly"), look: Look::Round })
         .child(icon(glyph, ICON, ink()))
 }
 
 /// A round button's size at rest.
 const ROUND: f32 = 40.0;
 
-/// A round button's glass as a drop of jelly: it swells a little under the
-/// pointer, squashes wide and low when pressed and springs back with a
-/// wobble when let go, as the switches' knobs do. Only the glass moves,
-/// never the icon. At once with reduced motion.
+/// A button's fill as a drop of jelly: it swells a little under the
+/// pointer, squashes wide and low when pressed and springs back when let
+/// go. Only the fill moves, never the icon or the words. No squash with
+/// reduced motion.
 #[derive(IntoElement)]
 struct Jelly {
     id: ElementId,
+    look: Look,
 }
+
+/// Which button a [`Jelly`] fills.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    /// A round button's glass: springs back with a wobble, as the
+    /// switches' knobs do.
+    Round,
+    /// A capsule's glass, and the accent: a short squash, 0.12 s.
+    Capsule,
+    Accent,
+}
+
+/// A capsule's press: short, as `docs/design.md` has hover and press.
+const PRESS: Tuning = Tuning { response: 0.12, damping: 0.7 };
 
 /// Where a jelly is and whether it is held, kept between frames.
 #[derive(Clone, Copy, Default)]
@@ -1154,15 +1219,28 @@ impl RenderOnce for Jelly {
             window,
             cx,
         );
-        let squash = follow(part(&self.id, "squash"), f32::from(u8::from(held)), KNOB, window, cx);
+        let tuning = if self.look == Look::Round { KNOB } else { PRESS };
+        let squashed = held && !jelly_core::spring::reduced();
+        let squash =
+            follow(part(&self.id, "squash"), f32::from(u8::from(squashed)), tuning, window, cx);
         let (lit, squash) = (lit.value.clamp(0.0, 1.0), squash.value.clamp(-0.4, 1.3));
         // Swells 2 px under the pointer; pressed, 6 px wider and lower.
         // As insets, so it fits a button of any size.
         let swell = 2.0 * lit * (1.0 - squash.clamp(0.0, 1.0));
         let (out_x, out_y) = ((swell + 6.0 * squash) / 2.0, (swell - 6.0 * squash) / 2.0);
-        let fill = match held {
-            true => pressed(),
-            false => glass_fill().blend(glass_lit().opacity(lit)),
+        let (fill, shadows) = match (self.look, held) {
+            (Look::Accent, _) => {
+                let accent = theme::accent();
+                let fill =
+                    if held { accent.opacity(0.8) } else { accent.opacity(1.0 - 0.08 * lit) };
+                let shadows = vec![
+                    BoxShadow::new(px(0.0), px(1.5), gpui::white().opacity(0.5)).inset(),
+                    BoxShadow::new(px(0.0), px(6.0), accent.opacity(0.38)).blur_radius(px(16.0)),
+                ];
+                (fill, shadows)
+            }
+            (_, true) => (pressed(), glass_shadows()),
+            (_, false) => (glass_fill().blend(glass_lit().opacity(lit)), glass_shadows()),
         };
         let (keep, track) = (touch.clone(), touch);
         let glass = div()
@@ -1173,7 +1251,7 @@ impl RenderOnce for Jelly {
             .bottom(px(-out_y))
             .rounded_full()
             .bg(fill)
-            .shadow(glass_shadows());
+            .shadow(shadows);
         // The button's whole round, measured to tell hover and press.
         div().absolute().size_full().child(glass).child(
             canvas(
@@ -1664,6 +1742,287 @@ impl RenderOnce for ViewSwitch {
     }
 }
 
+// Popovers
+
+/// One line of a [`popover`]: its words, its keys at the right end,
+/// whether it can be chosen now, and whether it is the one chosen (a check).
+#[derive(Clone)]
+pub struct Pick {
+    pub words: SharedString,
+    pub keys: SharedString,
+    pub on: bool,
+    pub chosen: bool,
+}
+
+/// A line of a popover that can be chosen.
+pub fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pick {
+    Pick { words: words.into(), keys: keys.into(), on: true, chosen: false }
+}
+
+/// Where a popover hangs: under the control that opened it (its bounds in
+/// the window), or at the pointer for a right-click.
+#[derive(Clone, Copy, Debug)]
+pub enum Hang {
+    Under(Bounds<Pixels>),
+    At(gpui::Point<Pixels>),
+}
+
+/// Where a control was laid out, for a popover to hang under. Made fresh
+/// each frame: lay [`Place::keep`] in the control (which is `.relative()`)
+/// and read [`Place::under`] in its click, both from the same frame.
+#[derive(Clone, Default)]
+pub struct Place(Rc<std::cell::Cell<Bounds<Pixels>>>);
+
+impl Place {
+    pub fn keep(&self) -> impl IntoElement {
+        let place = self.0.clone();
+        canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().size_full()
+    }
+
+    pub fn under(&self) -> Hang {
+        Hang::Under(self.0.get())
+    }
+
+    fn under_width(&self) -> Pixels {
+        self.0.get().size.width
+    }
+}
+
+/// A popover line's height.
+const POP_LINE: f32 = 32.0;
+
+/// Use for: a menu, or a list of choices: its own popup surface hanging from
+/// `hang` in `window`, `width` wide, edge to edge the popover, so the
+/// compositor's Panel glass lies behind it. Lit under the pointer, pressed
+/// under a click; arrows, Return and Esc. Esc, a choice or a click outside
+/// closes it. `chose` is told the line chosen, in `window`. When the
+/// platform cannot open one, a line in the log says why.
+pub fn popover(
+    hang: Hang,
+    width: f32,
+    picks: Vec<Pick>,
+    chose: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &mut App,
+) -> Open {
+    use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
+    let tall = picks.len().max(1) as f32 * POP_LINE + 2.0 * f32::from(sp(S1));
+    let (anchor_rect, anchor, gap) = match hang {
+        Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, 6.0),
+        Hang::At(at) => (Bounds::new(at, gpui::size(px(1.0), px(1.0))), PopupAnchor::TopLeft, 0.0),
+    };
+    let parent = window.window_handle();
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+            point(px(0.0), px(0.0)),
+            gpui::size(px(width), px(tall)),
+        ))),
+        titlebar: None,
+        // Near a screen's edge it flips, then slides, then shortens and scrolls.
+        kind: gpui::WindowKind::AnchoredPopup(PopupOptions {
+            parent,
+            anchor_rect,
+            anchor,
+            gravity: PopupGravity::BottomRight,
+            constraint_adjustment: Fit::FLIP_X
+                | Fit::FLIP_Y
+                | Fit::SLIDE_X
+                | Fit::SLIDE_Y
+                | Fit::RESIZE_Y,
+            offset: point(px(0.0), px(gap)),
+            grab: true,
+        }),
+        window_background: gpui::WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let chose: Handler<usize> = Rc::new(chose);
+    let opened = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            Popover { picks, hover: None, chose, parent, focus }
+        })
+    });
+    let open = Open::default();
+    let filled = open.0.clone();
+    cx.spawn(async move |cx| match opened.await {
+        Ok(pop) if filled.closed.get() => {
+            let _ = pop.update(cx, |_, window, _| window.remove_window());
+        }
+        Ok(pop) => filled.pop.set(Some(pop)),
+        Err(error) => log::warn!("could not open a popover: {error}"),
+    })
+    .detach();
+    open
+}
+
+/// A [`popover`] on its way, then open, until it closes.
+#[derive(Clone, Default)]
+pub struct Open(Rc<Opening>);
+
+#[derive(Default)]
+pub struct Opening {
+    pop: std::cell::Cell<Option<gpui::WindowHandle<Popover>>>,
+    /// Closed before the platform had made it: it goes as soon as it comes.
+    closed: std::cell::Cell<bool>,
+}
+
+impl Open {
+    pub fn close(&self, cx: &mut App) {
+        self.0.closed.set(true);
+        if let Some(pop) = self.0.pop.take() {
+            let _ = pop.update(cx, |_, window, _| window.remove_window());
+        }
+    }
+
+    /// Hands a key to the popover, for a window that kept the keyboard:
+    /// true when it is open and took it.
+    pub fn key(&self, key: &str, cx: &mut App) -> bool {
+        let Some(pop) = self.0.pop.get() else { return false };
+        pop.update(cx, |pop, window, cx| pop.key(key, window, cx)).unwrap_or(false)
+    }
+}
+
+/// An open [`popover`].
+pub struct Popover {
+    picks: Vec<Pick>,
+    hover: Option<usize>,
+    chose: Handler<usize>,
+    parent: gpui::AnyWindowHandle,
+    focus: gpui::FocusHandle,
+}
+
+impl Popover {
+    /// A key, its own or handed on by the window it hangs from while that
+    /// keeps the keyboard. False when it is not one of the popover's.
+    pub fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let on: Vec<bool> = self.picks.iter().map(|p| p.on).collect();
+        match key {
+            "escape" => window.remove_window(),
+            "down" | "j" | "tab" => self.hover = step(&on, self.hover, true),
+            "up" | "k" => self.hover = step(&on, self.hover, false),
+            "enter" | "space" => {
+                if let Some(at) = self.hover {
+                    self.choose(at, window, cx);
+                }
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.picks.get(at).is_some_and(|p| p.on) {
+            return;
+        }
+        window.remove_window();
+        // Told in the window it hangs from, once this one is gone.
+        let (chose, parent) = (self.chose.clone(), self.parent);
+        App::defer(cx, move |cx| {
+            let _ = parent.update(cx, |_, window, cx| chose(&at, window, cx));
+        });
+    }
+}
+
+/// The next line that can be chosen from `from`, down or up, round the
+/// ends; the first (or last) when none is lit yet.
+fn step(on: &[bool], from: Option<usize>, down: bool) -> Option<usize> {
+    let n = on.len();
+    (1..=n)
+        .map(|by| match (from, down) {
+            (None, true) => by - 1,
+            (None, false) => n - by,
+            (Some(at), true) => (at + by) % n,
+            (Some(at), false) => (at + n * by - by) % n,
+        })
+        .find(|&at| on[at])
+}
+
+impl Render for Popover {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut surface = popover_surface()
+            .id("popover")
+            .role(Role::Menu)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|pop, event: &gpui::KeyDownEvent, window, cx| {
+                if pop.key(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .size_full()
+            .overflow_y_scroll();
+        for (at, pick) in self.picks.iter().enumerate() {
+            let line = pick_line(at, pick, self.hover == Some(at)).when(pick.on, |line| {
+                line.on_hover(cx.listener(move |pop, over: &bool, _, cx| {
+                    if *over && pop.hover != Some(at) {
+                        pop.hover = Some(at);
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |pop, _, window, cx| pop.choose(at, window, cx)))
+            });
+            surface = surface.child(line);
+        }
+        surface
+    }
+}
+
+/// A popover's surface: the window's smoke, light over the compositor's
+/// Panel glass in Liquid and solid without it (`theme::smoke`), so it reads
+/// either way, and the Panel's rim as a sidebar imitates it.
+fn popover_surface() -> Div {
+    let rim = if light() { 0.85 } else { 0.22 };
+    div()
+        .flex()
+        .flex_col()
+        .p(sp(S1))
+        .rounded(px(jelly_core::theme::POPOVER_RADIUS))
+        .bg(theme::smoke())
+        .shadow(vec![
+            BoxShadow::new(px(0.0), px(1.0), gpui::white().opacity(rim)).inset(),
+            BoxShadow::new(px(0.0), px(0.0), gpui::white().opacity(rim * 0.35))
+                .spread_radius(px(1.0))
+                .inset(),
+        ])
+        .font_family(theme::font())
+        .text_size(tx(LABEL))
+        .text_color(ink())
+}
+
+fn pick_line(at: usize, pick: &Pick, lit_now: bool) -> Stateful<Div> {
+    let radius = jelly_core::theme::nested(jelly_core::theme::POPOVER_RADIUS, S1);
+    div()
+        .id(("pick", at))
+        .flex_none()
+        .h(px(POP_LINE))
+        .flex()
+        .items_center()
+        .gap(sp(S2))
+        .px(sp(S3))
+        .rounded(px(radius))
+        .role(Role::MenuItem)
+        .aria_label(pick.words.clone())
+        .aria_selected(pick.chosen)
+        .text_color(if pick.on { ink() } else { theme::disabled() })
+        .when(pick.on, |line| {
+            line.cursor_pointer().when(lit_now, |l| l.bg(lit())).active(|l| l.bg(pressed()))
+        })
+        .child(div().flex_1().min_w_0().truncate().child(pick.words.clone()))
+        .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(pick.keys.clone()))
+        .when(pick.chosen, |line| line.child(icon(icons::CHECK, ICON_SMALL, ink())))
+}
+
+/// Use for: a still picture of a popover in a window, as the gallery
+/// shows it: `hover` lit.
+pub fn popover_picture(picks: &[Pick], hover: Option<usize>, width: f32) -> Div {
+    let mut surface = popover_surface().w(px(width));
+    for (at, pick) in picks.iter().enumerate() {
+        surface = surface.child(pick_line(at, pick, hover == Some(at)));
+    }
+    surface
+}
+
 // Live lenses
 
 /// The compositor draws live lenses: the look bends light.
@@ -1951,6 +2310,19 @@ mod tests {
         assert_eq!(caret_on(ms(529)), (true, ms(1)));
         assert_eq!(caret_on(ms(530)), (false, ms(530)));
         assert_eq!(caret_on(ms(1100)), (true, ms(490)));
+    }
+
+    #[test]
+    fn keys_in_a_popover_step_over_lines_that_cannot_be_chosen_and_go_round() {
+        let on = [true, false, true, true];
+        assert_eq!(step(&on, None, true), Some(0), "down from nothing: the first");
+        assert_eq!(step(&on, None, false), Some(3), "up from nothing: the last");
+        assert_eq!(step(&on, Some(0), true), Some(2), "over the one off");
+        assert_eq!(step(&on, Some(2), false), Some(0));
+        assert_eq!(step(&on, Some(3), true), Some(0), "round the end");
+        assert_eq!(step(&on, Some(0), false), Some(3), "round the start");
+        assert_eq!(step(&[false, false], None, true), None, "nothing to light");
+        assert_eq!(step(&[], None, true), None);
     }
 
     #[test]

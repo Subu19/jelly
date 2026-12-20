@@ -9,7 +9,7 @@ use std::{
 };
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, ClickEvent, Context, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px};
 
 use super::{
     Field, FilesView, MenuOn, Overlay, Which,
@@ -550,6 +550,7 @@ impl FilesView {
         // A choice that opens a menu: a glass capsule, as `ui::button` is.
         let pill = |id: SharedString| {
             crate::ui::glass(div().id(id))
+                .relative()
                 .h(px(40.0))
                 .flex_none()
                 .flex()
@@ -605,12 +606,14 @@ impl FilesView {
         }
         if let Some(filter) = ask.filters.get(ask.filter).filter(|_| ask.filters.len() > 1) {
             let words = format!("{}  ▾", filter.name);
+            let place = crate::ui::Place::default();
             bar = bar.child(
                 pill("pick-filter".into())
                     .max_w(px(220.0))
                     .child(div().truncate().child(words))
-                    .on_click(cx.listener(|view, e: &ClickEvent, _, cx| {
-                        view.open_menu(MenuOn::Filters, Some(e.position()), cx)
+                    .child(place.keep())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_menu(MenuOn::Filters, Some(place.under()), window, cx)
                     })),
             );
         }
@@ -623,11 +626,13 @@ impl FilesView {
                     .on_click(cx.listener(move |view, _, _, cx| view.set_choice(at, None, cx)))
             } else {
                 let now = choice.options.iter().find(|o| o.0 == choice.chosen).map_or("", |o| &o.1);
+                let place = crate::ui::Place::default();
                 pill(id)
                     .child(div().text_color(quiet()).child(choice.label.clone()))
                     .child(format!("{now}  ▾"))
-                    .on_click(cx.listener(move |view, e: &ClickEvent, _, cx| {
-                        view.open_menu(MenuOn::Choice(at), Some(e.position()), cx)
+                    .child(place.keep())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_menu(MenuOn::Choice(at), Some(place.under()), window, cx)
                     }))
             };
             bar = bar.child(el);

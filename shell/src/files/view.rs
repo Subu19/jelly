@@ -72,13 +72,13 @@ impl FilesView {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     if std::mem::take(&mut view.pressed_item) {
                         return;
                     }
                     view.focus_pane(at);
                     view.pane_mut().sel.clear();
-                    view.open_menu(MenuOn::Empty, Some(event.position), cx);
+                    view.open_menu(MenuOn::Empty, Some(ui::Hang::At(event.position)), window, cx);
                 }),
             )
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
@@ -261,7 +261,7 @@ impl FilesView {
         }))
         .on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                 view.pressed_item = true;
                 view.focus_pane(pane);
                 let name = view.pane().folder.at(row).name.clone();
@@ -269,7 +269,7 @@ impl FilesView {
                     view.choose(row, false, false, cx);
                 }
                 view.pane_mut().folder.chosen = row;
-                view.open_menu(MenuOn::Files, Some(event.position), cx);
+                view.open_menu(MenuOn::Files, Some(ui::Hang::At(event.position)), window, cx);
             }),
         )
         .on_drag(dragged, move |dragged, _, _, cx| {

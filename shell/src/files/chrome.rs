@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ExternalPaths, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, Window, anchored,
-    deferred, div, prelude::*, px,
+    AnyElement, App, Context, Div, ExternalPaths, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, Stateful,
+    Window, div, prelude::*, px,
 };
 
 use super::{
@@ -18,8 +18,8 @@ use super::{
 use crate::{
     fileops::{State, Task},
     theme::{
-        BODY, CAPTION, HONEY, ICON_SMALL, LABEL, ROW_HIGHLIGHT_RADIUS, S1, S2, S3, S4, SLATE, Tone,
-        alarm, color, disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx, well,
+        BODY, CAPTION, HONEY, ICON_SMALL, LABEL, S1, S2, S3, S4, SLATE, Tone, alarm, color,
+        disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx, well,
     },
     ui,
 };
@@ -94,11 +94,8 @@ fn head(words: &'static str) -> Div {
         .child(words)
 }
 
-/// Where a menu opened by a button goes: just under the press, clear of
-/// the button.
-fn below(e: &ClickEvent) -> Point<Pixels> {
-    e.position() + gpui::point(px(0.0), px(26.0))
-}
+/// A menu's width.
+const MENU_WIDE: f32 = 260.0;
 
 /// A card floating over the files (a menu, a dialog): nearly solid, so
 /// they never show through it.
@@ -151,7 +148,6 @@ impl FilesView {
             .child(content)
             .child(self.status(cx))
             .children(self.pick_bar(cx));
-        let menu = self.menu.as_ref().map(|menu| menu.at).map(|at| self.menu_view(at, cx));
         let overlay = self.overlay_view(window, cx);
         div()
             .font_family(crate::theme::font())
@@ -175,13 +171,15 @@ impl FilesView {
                     }
                 }),
             )
+            .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, cx| view.close_menu(cx)))
+            // The mouse's side buttons go back and forward.
             .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
-                    if view.menu.take().is_some() {
-                        cx.notify();
-                    }
-                }),
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|view, _, window, cx| view.back(window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|view, _, window, cx| view.forward(window, cx)),
             )
             .relative()
             .size_full()
@@ -196,7 +194,6 @@ impl FilesView {
             .child(self.sidebar(cx))
             .child(main)
             .children(overlay)
-            .children(menu)
     }
 
     // The sidebar.
@@ -239,8 +236,9 @@ impl FilesView {
                 .on_click(cx.listener(|view, _, window, cx| view.show_trash(window, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|view, event: &MouseDownEvent, _, cx| {
-                        view.open_menu(MenuOn::Trash, Some(event.position), cx);
+                    cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                        let at = Some(ui::Hang::At(event.position));
+                        view.open_menu(MenuOn::Trash, at, window, cx);
                     }),
                 )
                 .drag_over::<Dragged>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
@@ -335,8 +333,10 @@ impl FilesView {
             .on_click(cx.listener(move |view, _, window, cx| view.go(go.clone(), None, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    view.open_menu(MenuOn::Place(menu.clone(), pinned), Some(event.position), cx);
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    let (on, at) =
+                        (MenuOn::Place(menu.clone(), pinned), ui::Hang::At(event.position));
+                    view.open_menu(on, Some(at), window, cx);
                 }),
             )
             .drag_over::<Dragged>(move |s, _, _, _| s.bg(accent.opacity(0.35)))
@@ -371,6 +371,7 @@ impl FilesView {
             View::List => 1,
             View::Columns => 2,
         };
+        let more = ui::Place::default();
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
             div()
                 .id(id)
@@ -416,9 +417,11 @@ impl FilesView {
                     v.set_view(to, cx)
                 })),
             )
-            .child(ui::round_button("more", g::DOTS, "More").on_click(cx.listener(
-                |v, e: &ClickEvent, _, cx| v.open_menu(MenuOn::More, Some(below(e)), cx),
-            )))
+            .child(ui::round_button("more", g::DOTS, "More").child(more.keep()).on_click(
+                cx.listener(move |v, _, window, cx| {
+                    v.open_menu(MenuOn::More, Some(more.under()), window, cx)
+                }),
+            ))
     }
 
     /// Where this is, as the page's title; a click shows the way here to
@@ -460,11 +463,14 @@ impl FilesView {
                     .px(sp(S1))
                     .rounded(px(8.0))
                     .when(fixed, |b| {
-                        b.cursor_pointer().hover(|b| b.bg(lit())).on_click(cx.listener(
-                            |view, e: &ClickEvent, _, cx| {
-                                view.open_menu(MenuOn::Way, Some(below(e)), cx)
-                            },
-                        ))
+                        let place = ui::Place::default();
+                        b.relative()
+                            .cursor_pointer()
+                            .hover(|b| b.bg(lit()))
+                            .child(place.keep())
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.open_menu(MenuOn::Way, Some(place.under()), window, cx)
+                            }))
                     }),
             )
             .into_any_element()
@@ -674,14 +680,35 @@ impl FilesView {
 
     // Menus.
 
+    /// A menu as a popover hanging from `hang`; from where the last one
+    /// hung when None (a step into "Open with…"), else at the pointer.
     pub(super) fn open_menu(
         &mut self,
         on: MenuOn,
-        at: Option<Point<Pixels>>,
+        hang: Option<ui::Hang>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let at = at.or(self.menu.as_ref().map(|m| m.at)).unwrap_or(self.pointer);
-        self.menu = Some(Menu { at, on, hover: 0 });
+        let hang =
+            hang.or(self.menu.as_ref().map(|m| m.hang)).unwrap_or(ui::Hang::At(self.pointer));
+        self.close_menu(cx);
+        let items = self.menu_items(&on);
+        if items.is_empty() {
+            return;
+        }
+        let picks = items
+            .iter()
+            .map(|it| ui::Pick { on: it.on, ..ui::pick(it.words.clone(), it.keys) })
+            .collect();
+        let acts: Vec<Act> = items.into_iter().map(|it| it.act).collect();
+        let files = cx.entity().downgrade();
+        let chose = move |at: &usize, window: &mut Window, cx: &mut App| {
+            if let Some(act) = acts.get(*at).cloned() {
+                let _ = files.update(cx, |view, cx| view.run(act, window, cx));
+            }
+        };
+        let pop = ui::popover(hang, MENU_WIDE, picks, chose, window, cx);
+        self.menu = Some(Menu { hang, on, pop });
         cx.notify();
     }
 
@@ -833,88 +860,30 @@ impl FilesView {
         }
     }
 
-    fn menu_view(&self, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let Some(menu) = &self.menu else { return div().into_any_element() };
-        let items = self.menu_items(&menu.on);
-        let hover = menu.hover;
-        let mut list = ui::card()
-            .id("menu")
-            .w(px(260.0))
-            .p(sp(S1))
-            .bg(float_fill())
-            .shadow_lg()
-            .occlude()
-            .text_size(tx(LABEL))
-            // Or the window's own press closes the menu before an item hears it.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
-        for (row, it) in items.into_iter().enumerate() {
-            let act = it.act.clone();
-            list =
-                list.child(
-                    div()
-                        .id(("menu-item", row))
-                        .h(px(32.0))
-                        .flex()
-                        .items_center()
-                        .px(sp(S3))
-                        .rounded(px(ROW_HIGHLIGHT_RADIUS))
-                        .role(gpui::Role::MenuItem)
-                        .aria_label(it.words.clone())
-                        .text_color(if it.on { ink() } else { disabled() })
-                        .when(row == hover && it.on, |b| b.bg(lit()))
-                        .when(it.on, |b| {
-                            b.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed()))
-                        })
-                        .child(div().flex_1().truncate().child(it.words))
-                        .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(it.keys))
-                        .when(it.on, |b| {
-                            b.on_click(cx.listener(move |view, _, window, cx| {
-                                view.run(act.clone(), window, cx)
-                            }))
-                        }),
-                );
-        }
-        deferred(anchored().position(at).snap_to_window_with_margin(px(8.0)).child(list))
-            .with_priority(1)
-            .into_any_element()
+    /// A key while a menu is open goes to its popover, when the popover
+    /// did not take the keyboard itself. True while one is open.
+    pub(super) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.pop.key(key, cx))
     }
 
-    pub(super) fn menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        let Some(on) = self.menu.as_ref().map(|m| m.on.clone()) else { return };
-        let items = self.menu_items(&on);
-        let Some(menu) = &mut self.menu else { return };
-        let count = items.len().max(1);
-        match key {
-            "escape" => self.menu = None,
-            "down" | "j" | "tab" => menu.hover = (menu.hover + 1) % count,
-            "up" | "k" => menu.hover = (menu.hover + count - 1) % count,
-            "enter" | "space" => {
-                let hover = menu.hover;
-                if let Some(it) = items.into_iter().nth(hover).filter(|it| it.on) {
-                    self.run(it.act, window, cx);
-                }
-            }
-            _ => {}
+    pub(super) fn close_menu(&mut self, cx: &mut App) {
+        if let Some(menu) = self.menu.take() {
+            menu.pop.close(cx);
         }
-        cx.notify();
     }
 
     fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        // The popover is gone by now; what it was for stays.
         let on = self.menu.as_ref().map(|m| m.on.clone());
-        // Drilling into a menu keeps it where it is; everything else closes it.
-        if !matches!(act, Act::OpenWith | Act::Back | Act::SortMenu) {
-            self.menu = None;
-        }
         match act {
             Act::Open => match on {
                 Some(MenuOn::Place(path, _)) => self.go(path, None, window, cx),
                 _ => self.open(window, cx),
             },
-            Act::OpenWith => self.open_menu(MenuOn::OpenWith, None, cx),
-            Act::Back => self.open_menu(MenuOn::Files, None, cx),
-            Act::SortMenu => self.open_menu(MenuOn::Sort, None, cx),
+            // A step into a menu opens the next where it hung.
+            Act::OpenWith => self.open_menu(MenuOn::OpenWith, None, window, cx),
+            Act::Back => self.open_menu(MenuOn::Files, None, window, cx),
+            Act::SortMenu => self.open_menu(MenuOn::Sort, None, window, cx),
             Act::OpenApp(at) => {
                 let paths = self.pane().chosen_paths();
                 let app = paths.first().and_then(|p| self.apps_for(p).into_iter().nth(at));
