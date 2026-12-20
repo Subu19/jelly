@@ -58,9 +58,6 @@ pub struct Ghost {
     pub parts: Vec<Still>,
     pub strip: Id,
     pub halo: Id,
-    /// Its glass and smoke, for one going back into the island.
-    pub backdrop: Id,
-    pub haze: Id,
 }
 
 pub fn title_of(window: &Window) -> String {

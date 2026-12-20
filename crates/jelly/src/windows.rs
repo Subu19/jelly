@@ -203,8 +203,8 @@ impl Jelly {
         self.desktop.close(win.id);
         if self.stage.close(win.id, into) {
             let (title, size) = (title_of(&win.window), win.window.geometry().size);
-            let Win { id, strip, halo, backdrop, haze, last: parts, .. } = win;
-            self.ghosts.push(Ghost { id, title, size, parts, strip, halo, backdrop, haze });
+            let Win { id, strip, halo, last: parts, .. } = win;
+            self.ghosts.push(Ghost { id, title, size, parts, strip, halo });
         }
         self.refresh();
         self.restart_if_closed();

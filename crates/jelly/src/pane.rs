@@ -215,20 +215,6 @@ impl Pane {
         }
     }
 
-    /// Back where it is going, give or take its last wobble: what it flows
-    /// into can go on from its glass.
-    pub fn landed(&self) -> bool {
-        let Some(home) = self.going.filter(|_| self.shown()) else { return false };
-        let GlassShape { center: [x, y], half: [w, h], .. } = self.blob.shape();
-        let [hx, hy] = home.center();
-        [x - hx, y - hy, 2.0 * w - home.w, 2.0 * h - home.h].iter().all(|d| d.abs() < 1.0)
-    }
-
-    /// Its glass with all its motion, for what takes over from it.
-    pub fn blob(&self) -> Blob {
-        self.blob
-    }
-
     /// Gone at once: something else goes on from its glass.
     pub fn vanish(&mut self) {
         self.going = None;

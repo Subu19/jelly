@@ -172,17 +172,6 @@ fn rect_of(shape: GlassShape) -> Rect {
     Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h }
 }
 
-/// A rectangle's glass, as a window's.
-fn shape_of(rect: Rect, radius: f32) -> GlassShape {
-    let [x, y] = rect.center();
-    GlassShape {
-        center: [x, y],
-        half: [rect.w / 2.0, rect.h / 2.0],
-        radius,
-        ..GlassShape::default()
-    }
-}
-
 fn mouth(panel: Option<Rect>, icons: Option<Rect>, tray: Option<Rect>) -> Option<Rect> {
     match (icons, tray, panel) {
         (Some(icons), Some(tray), Some(place)) => {
