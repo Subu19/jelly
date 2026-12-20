@@ -348,6 +348,32 @@ impl Pane {
         let style = GlassStyle { opacity: self.show.get(), ..style(look, Material::Panel, scale) };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, rung))
     }
+
+    /// Its glass part way, `t`, from `thin` to Panel glass.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_between(
+        &self,
+        shaders: &Shaders,
+        look: Skin,
+        rung: Rung,
+        corner: Point<i32, Logical>,
+        scale: f32,
+        thin: Material,
+        t: f32,
+    ) -> Option<GlassElement> {
+        if !self.shown() {
+            return None;
+        }
+        let shape = on_output(self.blob.shape(), corner, scale);
+        let style = style(look, thin, scale).mix(style(look, Material::Panel, scale), t);
+        let style = GlassStyle { opacity: self.show.get(), ..style };
+        Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, rung))
+    }
+
+    /// How wide and tall its glass is now.
+    pub fn size(&self) -> [f32; 2] {
+        self.blob.shape().half.map(|half| half * 2.0)
+    }
 }
 
 /// Glass that counts as changed whenever it would look different.

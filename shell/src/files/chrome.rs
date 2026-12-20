@@ -419,7 +419,7 @@ impl FilesView {
             )
             .child(ui::round_button("more", g::DOTS, "More").child(more.keep()).on_click(
                 cx.listener(move |v, _, window, cx| {
-                    v.open_menu(MenuOn::More, Some(more.under()), window, cx)
+                    v.open_menu(MenuOn::More, Some(more.over()), window, cx)
                 }),
             ))
     }
