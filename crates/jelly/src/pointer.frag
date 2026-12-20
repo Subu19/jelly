@@ -21,6 +21,9 @@ uniform vec4 u_edge;
 uniform vec4 u_accent;
 // Screen pixels per pointer pixel.
 uniform float u_unit;
+// Where the hotspot lies from the middle (screen pixels), and the angle of
+// the kind it comes from.
+uniform vec3 u_place;
 
 const float PI = 3.14159265;
 
@@ -165,13 +168,13 @@ float field(vec2 p) {
     vec2 q = p - u_move.xy * smoothstep(3.0, 20.0, length(p));
     // Pressed, it shrinks toward the hotspot.
     q /= 1.0 - 0.14 * u_move.z;
-    float a = kind(u_shape.x, q, u_shape.w, u_move.w);
+    float a = kind(u_shape.x, q, u_place.z, u_move.w);
     float b = kind(u_shape.y, q, u_shape.w, u_move.w);
     return mix(a, b, u_shape.z);
 }
 
 void main() {
-    vec2 p = (v_coords * size - size * 0.5) / u_unit;
+    vec2 p = (v_coords * size - size * 0.5 - u_place.xy) / u_unit;
     float px = 1.0 / u_unit;
     float d = field(p);
     float inside = clamp(0.5 - d / px, 0.0, 1.0);

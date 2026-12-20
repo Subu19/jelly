@@ -327,7 +327,7 @@ impl Jelly {
         let pointer = self.cursors.droplet.step(to, icon, calm, dt);
         // cost: a busy pointer's spinner turns every frame, only while it
         // is shown; it stops with the busy cursor, or when hidden or covered.
-        let pointer = pointer || shown && self.cursors.droplet.spins();
+        let pointer = pointer || !calm && self.cursors.droplet.spins();
         let current = self.desktop.current_output();
         for screen in &mut self.screens {
             let id = screen.id;

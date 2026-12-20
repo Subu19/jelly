@@ -167,14 +167,18 @@ pub struct Droplet {
     to: Kind,
     morph: Spring,
     angle: Spring,
+    /// The angle of the kind it comes from, in degrees.
+    from_angle: f32,
     born: Instant,
 }
 
-/// What the pointer looks like now: pointer.frag's `u_shape` and `u_move`.
+/// What the pointer looks like now: pointer.frag's `u_shape` and `u_move`,
+/// and the angle of the kind it comes from, in radians.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DropShape {
     pub shape: [f32; 4],
     pub motion: [f32; 4],
+    pub from_angle: f32,
 }
 
 impl Droplet {
@@ -182,7 +186,19 @@ impl Droplet {
         let at = [Spring::new(f32::MAX), Spring::new(f32::MAX)];
         let (press, morph, angle) = (Spring::new(0.0), Spring::new(1.0), Spring::new(0.0));
         let (from, to, born) = (Kind::Arrow, Kind::Arrow, Instant::now());
-        Droplet { id: Id::new(), at, press, pressed: false, from, to, morph, angle, born }
+        let from_angle = 0.0;
+        Droplet {
+            id: Id::new(),
+            at,
+            press,
+            pressed: false,
+            from,
+            to,
+            morph,
+            angle,
+            from_angle,
+            born,
+        }
     }
 
     /// Moves on by `dt` towards the hotspot `to`, showing `icon`. `calm`:
@@ -194,6 +210,7 @@ impl Droplet {
             // Past halfway it is the one it went to: it goes on from there.
             if self.morph.value >= 0.5 {
                 self.from = self.to;
+                self.from_angle = self.angle.value;
                 self.morph = Spring::new(0.0);
             }
             self.to = kind;
@@ -226,9 +243,11 @@ impl Droplet {
         self.pressed = down;
     }
 
-    /// Whether it shows a spinner, which turns every frame.
+    /// Whether it shows a spinner, which turns every frame: going to one,
+    /// or still melting out of one.
     pub fn spins(&self) -> bool {
-        [self.from, self.to].iter().any(|k| matches!(k, Kind::Wait | Kind::Progress))
+        let spinner = |kind: Kind| matches!(kind, Kind::Wait | Kind::Progress);
+        spinner(self.to) || spinner(self.from) && self.morph.value < 1.0
     }
 
     /// Its shape with the hotspot at `hotspot`, `size` pointer pixels to
@@ -240,9 +259,13 @@ impl Droplet {
         let morph = self.morph.value.clamp(0.0, 1.0);
         let angle = self.angle.value.to_radians();
         let shape = [self.from as u8 as f32, self.to as u8 as f32, morph, angle];
-        let seconds = self.born.elapsed().as_secs_f32() % 3600.0;
+        // Only a spinner tells the time: anything else stays the same picture.
+        let seconds = match self.spins() {
+            true => self.born.elapsed().as_secs_f32() % 3600.0,
+            false => 0.0,
+        };
         let motion = [trail[0], trail[1], self.press.value.clamp(0.0, 1.2), seconds];
-        DropShape { shape, motion }
+        DropShape { shape, motion, from_angle: self.from_angle.to_radians() }
     }
 }
 
@@ -344,12 +367,13 @@ mod tests {
         let mut drop = Droplet::new();
         settle(&mut drop, AT, CursorIcon::Default);
         assert!(!drop.spins());
+        assert_eq!(drop.shape(AT, 1.0).motion[3], 0.0, "a still picture");
         settle(&mut drop, AT, CursorIcon::Wait);
         assert!(drop.spins());
-        drop.step(AT, CursorIcon::Default, true, FRAME);
-        assert!(drop.spins(), "the wait it came from");
-        drop.step(AT, CursorIcon::Text, true, FRAME);
-        assert!(!drop.spins());
+        drop.step(AT, CursorIcon::Default, false, FRAME);
+        assert!(drop.spins(), "melting out of the wait");
+        settle(&mut drop, AT, CursorIcon::Default);
+        assert!(!drop.spins(), "an arrow again, and still");
     }
 
     #[test]

@@ -824,13 +824,14 @@ impl Jelly {
                     let drop =
                         self.cursors.droplet.shape([hotspot.x as f32, hotspot.y as f32], size);
                     let accent = paint(self.config.accent, 1.0);
-                    // Ink that stands out on the tone's glass, ringed in its opposite.
-                    let (fill, edge) = match self.config.tone {
-                        Tone::Dark => ([1.0, 1.0, 1.0, 0.97], [0.0, 0.0, 0.0, 0.55]),
-                        Tone::Light => ([0.1, 0.1, 0.12, 0.95], [1.0, 1.0, 1.0, 0.85]),
+                    // The tone's own ink, ringed in its opposite.
+                    let fill = paint(self.ink().0, 0.97);
+                    let edge = match self.config.tone {
+                        Tone::Dark => [0.0, 0.0, 0.0, 0.55],
+                        Tone::Light => [1.0, 1.0, 1.0, 0.85],
                     };
-                    let look =
-                        MarkLook { shape: drop.shape, motion: drop.motion, fill, edge, accent };
+                    let (shape, motion, from_angle) = (drop.shape, drop.motion, drop.from_angle);
+                    let look = MarkLook { shape, motion, fill, edge, accent, from_angle };
                     let at: Point<f64, Physical> = at.to_physical(scale);
                     let id = self.cursors.droplet.id.clone();
                     p.scene.push(p.shaders.mark(id, at, unit, look).into());
