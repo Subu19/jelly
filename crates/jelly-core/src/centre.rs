@@ -1,12 +1,13 @@
-//! The master on an empty workspace: it comes down from the pill to the
-//! middle of the screen, breathes, and little drops orbit it, now and then
-//! touching it and pulling away. It falls asleep when nobody does anything,
-//! so an idle desktop draws nothing.
+//! The master on an empty workspace. The island itself comes down from the
+//! bar to the middle of the screen (one glass, see `Island` in the
+//! compositor); this is what it does there: it breathes, dances to music and
+//! little drops orbit it, now and then touching it and pulling away. It
+//! falls asleep when nobody does anything, so an idle desktop draws nothing.
 
 use std::f32::consts::TAU;
 
 use crate::{
-    blob::{Blob, GlassShape},
+    blob::GlassShape,
     geom::Rect,
     spring::{Spring, Tuning},
 };
@@ -69,10 +70,9 @@ const SPIN_MID: f32 = 0.8;
 const ROOM: f32 = 16.0;
 
 pub struct Centre {
-    master: Blob,
-    /// Where it rests; `None` while it goes back up.
+    /// Where the island rests in the middle; `None` while it is on the bar.
     place: Option<Rect>,
-    /// Up in the pill: where it comes from and goes back to.
+    /// The pill on the bar: nothing reaches up into it.
     home: Rect,
     /// How far out the drops are, 0 to 1.
     out: f32,
@@ -81,13 +81,11 @@ pub struct Centre {
     awake: f32,
     /// How much it moves, 0 asleep to 1 awake.
     life: f32,
-    shown: bool,
-    /// A panel swelled out of it and holds its glass: only its drops show,
-    /// fading into the panel.
+    /// A panel or a window came out of it and lies over it: its drops go
+    /// in and its clock fades, as into the glass that covers it.
     held: bool,
     /// The drop that flew up to be a notice: it is not drawn here meanwhile.
     lent: Option<usize>,
-    handed: Option<GlassShape>,
     /// What the shell last said plays: bass to treble, 0 to 1.
     beat: [f32; 4],
     /// What the shapes dance to: `beat` followed on springs, never in steps.
@@ -114,17 +112,14 @@ impl Centre {
     pub fn new() -> Self {
         let none = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
         Centre {
-            master: Blob::new(none, 0.5, 1.0),
             place: None,
             home: none,
             out: 0.0,
             time: 0.0,
             awake: AWAKE,
             life: 1.0,
-            shown: false,
             held: false,
             lent: None,
-            handed: None,
             beat: [0.0; 4],
             level: [Spring::default(); 4],
             quiet: 0.0,
@@ -143,43 +138,26 @@ impl Centre {
         self.live = if live.is_finite() { live.clamp(0.0, 1.0) } else { 1.0 };
     }
 
-    /// Shows it at `place` (a square), coming from `home`, or sends it back
-    /// into `home` with `None`.
-    pub fn set(&mut self, place: Option<Rect>, home: Rect, jelly: f32) {
+    /// The island rests at `place` (a square) in the middle, or (`None`)
+    /// on the bar at `home`. Its glass moves itself; this only says what it
+    /// does where it is.
+    pub fn set(&mut self, place: Option<Rect>, home: Rect) {
         self.home = home;
-        match place {
-            Some(place) if !self.shown => {
-                self.master = Blob::new(home, home.h / 2.0, jelly);
-                self.master.retarget(place, place.w / 2.0);
-                (self.shown, self.out, self.lent) = (true, 0.0, None);
-                self.poke();
-            }
-            Some(place) if self.place != Some(place) => self.master.retarget(place, place.w / 2.0),
-            // Its glass is the panel's, which flows to the pill itself.
-            None if self.held => (self.shown, self.held) = (false, false),
-            None if self.place.is_some() => {
-                self.master.retarget(home, home.h / 2.0);
-                self.poke();
-            }
-            _ => {}
+        if place.is_some() && self.place.is_none() {
+            (self.out, self.lent) = (0.0, None);
+            self.poke();
+        }
+        if place.is_none() && self.place.is_some() {
+            self.held = false;
+            self.poke();
         }
         self.place = place;
-    }
-
-    /// It leaves home as the pill's own glass, motion and all: a fresh blob
-    /// narrower than a wide pill would show the pill's ends behind it as two
-    /// masters. True if it took it.
-    pub fn leave_with(&mut self, glass: Blob) -> bool {
-        let Some(place) = self.place.filter(|_| self.shown && !self.held) else { return false };
-        self.master = glass;
-        self.master.retarget(place, place.w / 2.0);
-        true
     }
 
     /// Something happened: it wakes up. True if it was asleep, so it needs
     /// a frame to start moving again.
     pub fn poke(&mut self) -> bool {
-        let slept = self.shown && self.awake == 0.0;
+        let slept = self.place.is_some() && self.awake == 0.0;
         self.awake = AWAKE;
         slept
     }
@@ -232,45 +210,26 @@ impl Centre {
         moving
     }
 
-    /// Something is pulled out of it toward `toward`.
-    pub fn tug(&mut self, toward: [f32; 2]) {
-        if self.shown && !self.held {
-            self.master.tug(toward);
-            self.poke();
-        }
-    }
-
-    /// True if it changed.
-    pub fn press(&mut self, down: bool) -> bool {
-        self.shown && !self.held && self.master.press(down)
-    }
-
     /// Where it should be, at once and still: for when nothing animates.
     pub fn settle(&mut self) {
-        if !self.shown {
-            return;
-        }
-        self.master.settle();
-        self.out = if self.held { 0.0 } else { 1.0 };
+        self.out = if self.place.is_some() && !self.held { 1.0 } else { 0.0 };
         (self.life, self.awake) = (0.0, 0.0);
-        if self.place.is_none() {
-            self.shown = false;
-        }
     }
 
-    /// Where it rests, when it does.
+    /// Where it rests in the middle, when it is down.
     pub fn place(&self) -> Option<Rect> {
-        self.place.filter(|_| self.shown)
+        self.place
     }
 
-    pub fn shown(&self) -> bool {
-        self.shown
+    /// The island is down in the middle, or on its way there.
+    pub fn down(&self) -> bool {
+        self.place.is_some()
     }
 
-    /// A panel swells out of it: the panel's glass is its glass now.
-    pub fn hold(&mut self) {
-        if self.shown {
-            self.held = true;
+    /// Something that came out of it lies over it, or no longer does.
+    pub fn cover(&mut self, held: bool) {
+        if held != self.held {
+            self.held = held && self.place.is_some();
             self.poke();
         }
     }
@@ -279,60 +238,22 @@ impl Centre {
         self.held
     }
 
-    /// The glass of the panel that held it, which has flowed back onto it or
-    /// stopped standing for it: it goes on from that glass as it is, and the
-    /// drops and the breathing start over from rest. True if it took it.
-    pub fn take(&mut self, glass: Blob) -> bool {
-        let Some(place) = self.place.filter(|_| self.held && self.shown) else {
-            self.held = false;
-            return false;
-        };
-        self.held = false;
-        self.master = glass;
-        self.master.retarget(place, place.w / 2.0);
-        (self.out, self.time) = (0.0, 0.0);
-        self.poke();
-        true
-    }
-
-    /// The master as it is drawn, unless a panel holds its glass.
-    pub fn master(&self) -> Option<GlassShape> {
-        self.shapes().first().copied().filter(|_| !self.held)
-    }
-
-    /// Its last shape once it went home, taken once: the pill goes on from
-    /// it, so there is never a moment with no master.
-    pub fn handoff(&mut self) -> Option<GlassShape> {
-        self.handed.take()
-    }
-
-    /// True while it still moves.
-    pub fn step(&mut self, dt: f32) -> bool {
+    /// True while it still moves. `travels`: the island's glass is still on
+    /// its way, so the drops wait until it has landed.
+    pub fn step(&mut self, dt: f32, travels: bool) -> bool {
         let heard = self.listen(dt);
-        if !self.shown {
-            return false;
-        }
-        let mut moving = self.master.step(dt);
         // The drops come out once it has landed, and go in before it leaves
-        // or while a panel holds its glass.
-        let goal = if self.place.is_some() && !moving && !self.held { 1.0 } else { 0.0 };
+        // or while something lies over it.
+        let goal = if self.place.is_some() && !travels && !self.held { 1.0 } else { 0.0 };
         let was = self.out;
         self.out = approach(self.out, goal, dt * 2.2);
-        if self.held {
-            // Nothing of it is drawn but the drops, until they are in.
-            self.time += dt * self.life;
-            return self.out != was;
+        let mut moving = self.out != was;
+        if self.place.is_none() {
+            return moving;
         }
-        moving |= self.out != was;
-        // Home is reached when it is there, not when its wobble has died
-        // down: the pill takes over from it at once.
-        let [x, y] = self.master.shape().center;
-        let [hx, hy] = self.home.center();
-        let home = (x - hx).hypot(y - hy) < 6.0;
-        if self.place.is_none() && (home && self.out == 0.0 || !moving) {
-            self.shown = false;
-            self.handed = Some(self.master.shape());
-            return false;
+        if self.held {
+            self.time += dt * self.life;
+            return moving;
         }
         if self.playing() {
             self.awake = AWAKE;
@@ -342,13 +263,15 @@ impl Centre {
         let was = self.life;
         self.life = approach(self.life, life, dt * 0.8);
         self.time += dt * self.life;
-        moving || self.life != was || self.life > 0.0 && self.out > 0.0 || heard || self.playing()
+        moving |= self.life != was;
+        moving || self.life > 0.0 && self.out > 0.0 || heard || self.playing()
     }
 
-    /// The master, the lobes the music pushes out of it, and its drops; only
-    /// the drops while a panel holds it. Never more than eight.
-    pub fn shapes(&self) -> Vec<GlassShape> {
-        let mut shapes = self.every_shape();
+    /// The island's glass `body` as the master: breathing, with the lobes
+    /// the music pushes out of it and its drops. Just `body` on the bar.
+    /// Never more than eight.
+    pub fn shapes(&self, body: GlassShape) -> Vec<GlassShape> {
+        let mut shapes = self.every_shape(body);
         if let Some(at) = self.lent.filter(|_| shapes.len() >= DROPS) {
             shapes.remove(shapes.len() - DROPS + at);
         }
@@ -357,8 +280,8 @@ impl Centre {
 
     /// Lends the drop nearest the top, to fly up and be a notice while the
     /// master stays: where it is now. None if one is out already.
-    pub fn lend(&mut self) -> Option<GlassShape> {
-        let all = self.every_shape();
+    pub fn lend(&mut self, body: GlassShape) -> Option<GlassShape> {
+        let all = self.every_shape(body);
         let drops = all.get(all.len().checked_sub(DROPS)?..).filter(|_| self.lent.is_none())?;
         let at = (0..DROPS).min_by(|a, b| drops[*a].center[1].total_cmp(&drops[*b].center[1]))?;
         self.lent = Some(at);
@@ -366,8 +289,8 @@ impl Centre {
     }
 
     /// Where the lent drop would be now: what comes back flies to it.
-    pub fn lent(&self) -> Option<GlassShape> {
-        let all = self.every_shape();
+    pub fn lent(&self, body: GlassShape) -> Option<GlassShape> {
+        let all = self.every_shape(body);
         let drops = all.get(all.len().checked_sub(DROPS)?..)?;
         self.lent.map(|at| drops[at])
     }
@@ -377,11 +300,11 @@ impl Centre {
         self.lent = None;
     }
 
-    fn every_shape(&self) -> Vec<GlassShape> {
-        if !self.shown || self.held && self.out == 0.0 {
-            return Vec::new();
+    fn every_shape(&self, body: GlassShape) -> Vec<GlassShape> {
+        if self.out == 0.0 && self.punch.value == 0.0 {
+            return vec![body];
         }
-        let mut master = self.master.shape();
+        let mut master = body;
         let t = self.time;
         // It is the music's picture itself, as liquid: a kick punches it out
         // and lets it recoil, the bass swells it, the mids push lobes out of
@@ -430,6 +353,9 @@ impl Centre {
             }
         }
         let ease = self.out * self.out * (3.0 - 2.0 * self.out);
+        if self.out == 0.0 {
+            return shapes;
+        }
         for i in 0..DROPS {
             let i = i as f32;
             let angle = t * 0.32 + i * TAU / DROPS as f32;
@@ -450,31 +376,21 @@ impl Centre {
                 fuse: DROP_FUSE,
             });
         }
-        if self.held {
-            // The panel holds the master's glass, and the lobes are of it.
-            shapes.drain(..shapes.len() - DROPS);
-        }
         shapes
     }
 
     /// How much the music lights it, 0 to 1: the treble and the song's
     /// loudness, for a glow in the accent's colour.
     pub fn glow(&self) -> f32 {
-        if self.held {
-            return 0.0;
-        }
         let treble = self.level[3].value.clamp(0.0, 1.0);
         let loud = self.level.iter().map(|l| l.value.clamp(0.0, 1.0)).sum::<f32>() / 4.0;
         (0.6 * loud + 0.4 * treble) * self.out
     }
 
-    /// How much the clock on it shows.
-    pub fn text(&self) -> f32 {
-        if !self.shown || self.place.is_none() {
-            return 0.0;
-        }
+    /// How much the clock on it shows, on the island's glass `body`.
+    pub fn text(&self, body: GlassShape) -> f32 {
         let Some(place) = self.place else { return 0.0 };
-        let [w, _] = self.master.shape().half;
+        let [w, _] = body.half;
         // It comes and goes with the drops, never at once.
         let out = self.out * self.out * (3.0 - 2.0 * self.out);
         ((w * 2.0 / place.w - 0.75) / 0.2).clamp(0.0, 1.0) * out
@@ -500,13 +416,74 @@ fn approach(value: f32, goal: f32, by: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blob::Blob;
 
     const PILL: Rect = Rect { x: 1220.0, y: 6.0, w: 120.0, h: 34.0 };
     const MIDDLE: Rect = Rect { x: 1155.0, y: 595.0, w: 250.0, h: 250.0 };
     const DT: f32 = 1.0 / 165.0;
     const MS: f32 = 0.001;
 
-    fn run(centre: &mut Centre, seconds: f32) {
+    /// The master with the island's glass it rides on, as the compositor
+    /// moves it: from the pill to the middle and back.
+    struct Master {
+        centre: Centre,
+        body: Blob,
+    }
+
+    impl std::ops::Deref for Master {
+        type Target = Centre;
+        fn deref(&self) -> &Centre {
+            &self.centre
+        }
+    }
+
+    impl std::ops::DerefMut for Master {
+        fn deref_mut(&mut self) -> &mut Centre {
+            &mut self.centre
+        }
+    }
+
+    impl Master {
+        fn new() -> Self {
+            Master { centre: Centre::new(), body: Blob::new(PILL, PILL.h / 2.0, 1.0) }
+        }
+
+        fn set(&mut self, place: Option<Rect>, home: Rect, _jelly: f32) {
+            match place {
+                Some(place) => self.body.retarget(place, place.w / 2.0),
+                None => self.body.retarget(home, home.h / 2.0),
+            }
+            self.centre.set(place, home);
+        }
+
+        fn step(&mut self, dt: f32) -> bool {
+            let travels = self.body.step(dt);
+            self.centre.step(dt, travels) | travels
+        }
+
+        fn shapes(&self) -> Vec<GlassShape> {
+            self.centre.shapes(self.body.shape())
+        }
+
+        fn text(&self) -> f32 {
+            self.centre.text(self.body.shape())
+        }
+
+        fn lend(&mut self) -> Option<GlassShape> {
+            let body = self.body.shape();
+            self.centre.lend(body)
+        }
+
+        fn lent(&self) -> Option<GlassShape> {
+            self.centre.lent(self.body.shape())
+        }
+
+        fn hold(&mut self) {
+            self.centre.cover(true);
+        }
+    }
+
+    fn run(centre: &mut Master, seconds: f32) {
         for _ in 0..(seconds / DT) as usize {
             centre.step(DT);
         }
@@ -514,7 +491,7 @@ mod tests {
 
     #[test]
     fn comes_down_from_the_pill() {
-        let mut centre = Centre::new();
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         centre.step(DT);
         let [_, y] = centre.shapes()[0].center;
@@ -527,29 +504,9 @@ mod tests {
         assert_eq!(centre.shapes().len(), 1 + DROPS);
     }
 
-    /// A pill wider than the master leaves no pill behind: the master is its
-    /// glass, from where it was, not a new blob inside it.
-    #[test]
-    fn it_leaves_as_a_wide_pills_own_glass() {
-        let wide = Rect { x: 1100.0, y: 6.0, w: 360.0, h: 34.0 };
-        let mut centre = Centre::new();
-        centre.set(Some(MIDDLE), wide, 1.0);
-        assert!(centre.leave_with(Blob::new(wide, 17.0, 1.0)));
-        let first = centre.shapes()[0];
-        assert_eq!(first.center, wide.center());
-        assert!((first.half[0] - 180.0).abs() < 0.5, "as wide as the pill: {:?}", first.half);
-        run(&mut centre, 3.0);
-        let [x, y] = centre.shapes()[0].center;
-        assert!((x - 1280.0).abs() < 3.0 && (y - 720.0).abs() < 3.0, "lands: {x} {y}");
-        centre.hold();
-        assert!(!centre.leave_with(Blob::new(wide, 17.0, 1.0)), "not while a panel holds it");
-    }
-
-    /// A notice takes the drop nearest the top; the master and the other
-    /// drops stay, and the drop comes back where it would be by then.
     #[test]
     fn it_lends_its_top_drop_to_a_notice_and_takes_it_back() {
-        let mut centre = Centre::new();
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 3.0);
         let all = centre.shapes();
@@ -567,7 +524,7 @@ mod tests {
 
     #[test]
     fn one_long_step_lands_it() {
-        let mut centre = Centre::new();
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         centre.step(2.0);
         centre.step(DT);
@@ -580,7 +537,7 @@ mod tests {
 
     #[test]
     fn falls_asleep_and_wakes() {
-        let mut centre = Centre::new();
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, AWAKE + 3.0);
         assert!(!centre.step(DT), "asleep: nothing to draw");
@@ -593,20 +550,20 @@ mod tests {
 
     #[test]
     fn goes_back_up_and_away() {
-        let mut centre = Centre::new();
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 3.0);
         centre.set(None, PILL, 1.0);
         assert_eq!(centre.text(), 0.0, "the clock goes at once");
         run(&mut centre, 3.0);
-        assert!(!centre.shown());
-        assert!(centre.shapes().is_empty());
+        assert!(!centre.down());
+        assert_eq!(centre.shapes(), vec![centre.body.shape()], "only the pill's glass, at home");
         assert!(!centre.step(DT));
     }
 
     #[test]
     fn a_drop_sometimes_touches_the_master() {
-        let mut centre = Centre::new();
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 2.0);
         let (mut near, mut far) = (f32::MAX, 0f32);
@@ -625,71 +582,8 @@ mod tests {
     }
 
     #[test]
-    fn going_home_it_hands_itself_to_the_pill_as_soon_as_it_arrives() {
-        let mut centre = Centre::new();
-        centre.set(Some(MIDDLE), PILL, 1.0);
-        run(&mut centre, 3.0);
-        centre.set(None, PILL, 1.0);
-        let mut time = 0.0;
-        while centre.shown() {
-            centre.step(DT);
-            time += DT;
-            assert!(time < 0.7, "still hanging about at home");
-        }
-        let last = centre.handoff().expect("the pill takes over from it");
-        let [x, y] = last.center;
-        let [hx, hy] = PILL.center();
-        assert!((x - hx).hypot(y - hy) < 8.0, "it is at home: {x},{y}");
-        assert!(centre.handoff().is_none(), "handed over once");
-    }
-
-    #[test]
-    fn a_panel_holds_its_glass_and_it_starts_over_from_what_comes_back() {
-        let mut centre = Centre::new();
-        centre.set(Some(MIDDLE), PILL, 1.0);
-        run(&mut centre, 3.0);
-        let open = centre.master().expect("it is down");
-        centre.hold();
-        assert!(centre.master().is_none(), "the panel holds its glass");
-        assert_eq!(centre.shapes().len(), DROPS, "the drops still fade into it");
-        run(&mut centre, 1.0);
-        assert!(centre.shapes().is_empty(), "they are in");
-        assert_eq!(centre.text(), 0.0);
-        assert!(!centre.step(DT), "nothing of it to draw");
-        // The panel's glass comes back a little off the circle, still moving.
-        let mut glass = Blob::new(Rect { x: 1150.0, ..MIDDLE }, 125.0, 1.0);
-        glass.retarget(MIDDLE, 125.0);
-        glass.step(DT);
-        assert!(centre.take(glass));
-        assert!(!centre.held());
-        assert_eq!(centre.master(), Some(glass.shape()), "it goes on from it as it is");
-        assert_eq!((centre.out, centre.time), (0.0, 0.0), "from rest");
-        assert!(centre.step(DT), "it moves on");
-        run(&mut centre, 1.5);
-        assert!(centre.out > 0.0, "and grows back");
-        run(&mut centre, 3.0);
-        let [x, y] = centre.master().unwrap().center;
-        assert!((x - open.center[0]).abs() < 1.0 && (y - open.center[1]).abs() < 1.0);
-        assert_eq!(centre.text(), 1.0);
-        assert!(!centre.take(glass), "taken once");
-    }
-
-    #[test]
-    fn sent_home_while_a_panel_holds_it_it_leaves_no_glass() {
-        let mut centre = Centre::new();
-        centre.set(Some(MIDDLE), PILL, 1.0);
-        run(&mut centre, 3.0);
-        centre.hold();
-        centre.set(None, PILL, 1.0);
-        assert!(!centre.shown() && !centre.held());
-        assert!(centre.shapes().is_empty());
-        assert!(centre.handoff().is_none(), "the panel goes to the pill itself");
-        assert!(!centre.take(Blob::new(MIDDLE, 125.0, 1.0)));
-    }
-
-    #[test]
     fn music_makes_it_swell_and_keeps_it_awake() {
-        let mut centre = Centre::new();
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 30.0);
         assert!(!centre.step(DT), "asleep");
@@ -718,8 +612,8 @@ mod tests {
     }
 
     /// A centre that has landed and fallen asleep.
-    fn asleep() -> Centre {
-        let mut centre = Centre::new();
+    fn asleep() -> Master {
+        let mut centre = Master::new();
         centre.set(Some(MIDDLE), PILL, 1.0);
         run(&mut centre, 30.0);
         centre
@@ -762,8 +656,29 @@ mod tests {
         run(&mut centre, 1.0);
         centre.hear([1.0; 4]);
         run(&mut centre, 0.2);
-        assert!(centre.shapes().is_empty(), "nothing of it shows");
+        assert_eq!(centre.shapes(), vec![centre.body.shape()], "only its glass, under the panel");
         assert!(!centre.step(DT), "and nothing to draw");
+    }
+
+    /// What comes out of it lies over it: the drops go in and the clock
+    /// fades, into the glass that covers it; let go, they come back out.
+    #[test]
+    fn covered_its_drops_go_in_and_come_back() {
+        let mut centre = Master::new();
+        centre.set(Some(MIDDLE), PILL, 1.0);
+        run(&mut centre, 3.0);
+        assert_eq!(centre.shapes().len(), 1 + DROPS);
+        centre.hold();
+        run(&mut centre, 1.0);
+        assert_eq!(centre.shapes().len(), 1, "only its glass");
+        assert_eq!(centre.text(), 0.0);
+        centre.cover(false);
+        run(&mut centre, 1.0);
+        assert_eq!(centre.shapes().len(), 1 + DROPS, "back out");
+        assert_eq!(centre.text(), 1.0);
+        centre.set(None, PILL, 1.0);
+        centre.cover(true);
+        assert!(!centre.held(), "on the bar nothing covers it");
     }
 
     #[test]
@@ -839,7 +754,7 @@ mod tests {
     /// Plays `beats(at)` to it at 30 a second for `seconds`, in steps of
     /// `dt`, looking at every frame.
     fn play(
-        centre: &mut Centre,
+        centre: &mut Master,
         seconds: f32,
         dt: f32,
         beats: impl Fn(f32) -> [f32; 4],
@@ -1049,7 +964,7 @@ mod tests {
     #[test]
     fn nothing_moves_it_to_music_before_its_drops_are_out() {
         // On its way down from the pill.
-        let (mut loud, mut calm) = (Centre::new(), Centre::new());
+        let (mut loud, mut calm) = (Master::new(), Master::new());
         loud.set(Some(MIDDLE), PILL, 1.0);
         calm.set(Some(MIDDLE), PILL, 1.0);
         for _ in 0..20 {

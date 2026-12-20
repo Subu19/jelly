@@ -12,7 +12,7 @@ mod gpu;
 mod programs;
 mod timer;
 
-pub use element::{GlassElement, on_framebuffer};
+pub use element::{GlassElement, MAX_SHAPES, on_framebuffer};
 pub use gpu::{headless_renderer, panel_render_node};
 pub use programs::GlassPrograms;
 pub use timer::GpuTimer;

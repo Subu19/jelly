@@ -290,10 +290,13 @@ impl Jelly {
         let hid: Vec<_> =
             self.islands.keys().filter(|id| self.hides_panels(**id)).copied().collect();
         for (id, island) in &mut self.islands {
-            let down = island.centre.shown();
+            // The shell's windows growing out of the island or going back:
+            // their glass is the island's, and one going back follows it.
+            let (body, low) = (island.body_now(), island.low());
+            island.windows = self.stage.sprouting(*id, body);
             let moves = island.step(dt, hid.contains(id));
-            // The master is home: the pill takes its place again.
-            let lands = down != island.centre.shown();
+            // Back on the bar or gone down: the pill takes clicks or not.
+            let lands = low != island.low();
             if moves || lands {
                 islands.push(*id);
             }

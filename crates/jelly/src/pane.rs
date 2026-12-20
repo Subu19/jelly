@@ -555,36 +555,37 @@ mod tests {
         assert!((x - PILL.center()[0]).abs() < 8.0 && (y - PILL.center()[1]).abs() < 8.0);
     }
 
-    /// The master in the middle swells into a panel, the panel flows back
-    /// onto it, is opened again on the way and closed again: whoever holds
-    /// the glass, it never jumps.
+    /// The island down as the master swells into a panel that came out of
+    /// it; the panel flows back into it, is opened again on the way and
+    /// closed again. The island is never handed over: it only stays, and the
+    /// panel only ever starts from it and goes back to where it is.
     #[test]
-    fn the_master_lends_its_glass_to_a_panel_without_a_jump() {
+    fn a_panel_comes_out_of_the_master_and_goes_back_into_it() {
         use jelly_core::centre::Centre;
         const MIDDLE: Rect = Rect { x: 1155.0, y: 595.0, w: 250.0, h: 250.0 };
         const HOME: Rect = Rect { x: 1220.0, y: 6.0, w: 120.0, h: 34.0 };
         let launcher = Rect { x: 960.0, y: 420.0, w: 640.0, h: 600.0 };
         let ms = 0.001;
-        let mut centre = Centre::new();
-        centre.set(Some(MIDDLE), HOME, 1.0);
+        let (mut centre, mut body) = (Centre::new(), Pane::new());
+        body.start_from(HOME, HOME.h / 2.0, 1.0);
+        body.set(Some(MIDDLE), MIDDLE.w / 2.0, 1.0);
+        centre.set(Some(MIDDLE), HOME);
         for _ in 0..3000 {
-            centre.step(ms);
+            let travels = body.step(ms);
+            centre.step(ms, travels);
         }
         let mut panel = Pane::new();
-        let big = |centre: &Centre, panel: &Pane| {
-            if centre.held() { panel.shape() } else { centre.master().unwrap() }
-        };
         let numbers = |s: GlassShape| [s.center[0], s.center[1], s.half[0], s.half[1], s.radius];
-        let mut last = big(&centre, &panel);
-        let (mut took, mut text) = (Vec::new(), 1f32);
+        let mut last = panel.shape();
+        let mut text = 1f32;
         for frame in 0..6000 {
             match frame {
                 0 => {
-                    let m = centre.master().unwrap();
-                    let ([x, y], [w, h]) = (m.center, m.half);
+                    let b = body.shape();
+                    let ([x, y], [w, h]) = (b.center, b.half);
                     let from = Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h };
-                    panel.start_from(from, m.radius, 1.0);
-                    centre.hold();
+                    panel.start_from(from, b.radius, 1.0);
+                    assert_eq!(panel.shape().center, b.center, "born where the island is");
                     panel.set(Some(launcher), 26.0, 1.0);
                 }
                 // Closed, opened again on its way back, closed again.
@@ -593,32 +594,24 @@ mod tests {
                 _ => {}
             }
             panel.step(ms);
-            if centre.held() && (panel.landed() || !panel.shown()) && centre.take(panel.blob()) {
-                panel.vanish();
-                took.push(frame);
-                assert_eq!(centre.text(), 0.0, "the clock comes back with the drops");
-                let master = centre.master().unwrap();
-                for drop in &centre.shapes()[1..] {
-                    let [dx, dy] = drop.center;
-                    let [mx, my] = master.center;
-                    let reach = (dx - mx).hypot(dy - my) + drop.half[0];
-                    assert!(reach < master.half[0], "the drops start inside: {reach}");
+            centre.cover(panel.shown());
+            let travels = body.step(ms);
+            centre.step(ms, travels);
+            if centre.held() {
+                assert!(centre.text(body.shape()) <= text, "the clock only fades while covered");
+            }
+            text = centre.text(body.shape());
+            if frame > 0 && panel.shown() {
+                let now = panel.shape();
+                for (a, b) in numbers(last).into_iter().zip(numbers(now)) {
+                    assert!((a - b).abs() < 6.0, "frame {frame}: {:?} to {:?}", last, now);
                 }
             }
-            centre.step(ms);
-            if centre.held() {
-                assert!(centre.text() <= text, "the clock only fades while held");
-            }
-            text = centre.text();
-            let now = big(&centre, &panel);
-            for (a, b) in numbers(last).into_iter().zip(numbers(now)) {
-                assert!((a - b).abs() < 6.0, "frame {frame}: {:?} to {:?}", last, now);
-            }
-            last = now;
+            last = panel.shape();
         }
-        assert_eq!(took.len(), 1, "the reopened panel kept the glass: {took:?}");
-        assert!(took[0] > 1500 && took[0] < 2400, "it takes it on arrival: {took:?}");
-        assert!(centre.text() > 0.99, "the clock is back");
-        assert!(centre.shapes().len() > 1, "the drops are back");
+        assert!(!panel.shown(), "gone back into the island");
+        assert_eq!(body.shape().center, MIDDLE.center(), "which never moved");
+        assert!(centre.text(body.shape()) > 0.99, "the clock is back");
+        assert!(centre.shapes(body.shape()).len() > 1, "the drops are back");
     }
 }

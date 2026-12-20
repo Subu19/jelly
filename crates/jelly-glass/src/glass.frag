@@ -21,7 +21,7 @@ uniform mat3 u_to_tex;          // output position -> backdrop pixel
 uniform vec2 u_region;          // filled part of the backdrop texture
 uniform vec2 u_tex_size;
 
-const int MAX_SHAPES = 8;
+const int MAX_SHAPES = 12; // as in element.rs
 uniform int u_count;
 uniform vec4 u_box[MAX_SHAPES];     // center, half size
 uniform vec4 u_corner[MAX_SHAPES];  // corner radii, exponent, ripple

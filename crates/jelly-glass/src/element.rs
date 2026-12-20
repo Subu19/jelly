@@ -18,7 +18,9 @@ use smithay::{
 
 use crate::{GlassPrograms, GlassStyle, Rung};
 
-const MAX_SHAPES: usize = 8;
+/// The most shapes one glass draws: the island and what came out of it, as
+/// the master with its lobes and drops, and a panel. Keep `glass.frag` the same.
+pub const MAX_SHAPES: usize = 12;
 /// Blur levels of the backdrop. The lens looks no further than the last.
 const LEVELS: i32 = 6;
 

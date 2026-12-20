@@ -200,19 +200,8 @@ impl Jelly {
         let win = self.windows.remove(at);
         // Read while the desktop still knows on which monitor it was.
         let into = if win.ours { self.sprout(win.id) } else { None };
-        // Its glass goes back as the island's own, as the launcher does,
-        // through the goo; else it shrinks into the island as a window.
-        let poured = into.is_some()
-            && self
-                .stage
-                .drawn(win.id)
-                .is_some_and(|(at, round)| self.pour_back(win.id, at, round));
         self.desktop.close(win.id);
-        let kept = match poured {
-            true => self.stage.fade_away(win.id),
-            false => self.stage.close(win.id, into),
-        };
-        if kept {
+        if self.stage.close(win.id, into) {
             let (title, size) = (title_of(&win.window), win.window.geometry().size);
             let Win { id, strip, halo, backdrop, haze, last: parts, .. } = win;
             self.ghosts.push(Ghost { id, title, size, parts, strip, halo, backdrop, haze });
@@ -419,7 +408,7 @@ impl Jelly {
         let corner = screen.output.current_location();
         // The clock in the middle takes clicks only while it shows.
         let island = self.islands.get(&screen.id);
-        let centre_shows = island.is_some_and(|i| i.centre.text() > 0.0);
+        let centre_shows = island.is_some_and(|i| i.clock() > 0.0);
         // Nor the pill, while the master is down in the middle instead.
         let pill_shows = island.is_none_or(|i| i.pill_wanted());
         let on_layers = |kind| {
