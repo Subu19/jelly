@@ -358,7 +358,7 @@ fn run(
     // some drivers, beyond even being stopped. Paced here, not by `-re`,
     // which waits out the gap a loop's timestamps jump over; passthrough,
     // so ffmpeg fills that gap with no copies of a picture either.
-    command.args(["-nostdin", "-loglevel", "error", "-fps_mode", "passthrough"]);
+    command.args(["-nostdin", "-loglevel", "error"]);
     if looped {
         command.args(["-stream_loop", "-1"]);
     }
@@ -366,7 +366,8 @@ fn run(
     let mut child = command
         .arg("-i")
         .arg(path)
-        .args(["-an", "-vf", &scale, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .args(["-an", "-vf", &scale, "-fps_mode", "passthrough"])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
