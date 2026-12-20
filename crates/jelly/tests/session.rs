@@ -2236,7 +2236,8 @@ fn pictures_of_the_shell() {
     let out =
         std::env::var_os("JELLY_UI_OUT").map_or("/tmp/jelly-ui".into(), std::path::PathBuf::from);
     std::fs::create_dir_all(&out).unwrap();
-    let walls: [(&str, fn(u32, u32) -> [u8; 3]); 3] = [
+    type Paint = fn(u32, u32) -> [u8; 3];
+    let walls: [(&str, Paint); 3] = [
         ("light", |x, y| {
             let t = (x + y) as f32 / 2500.0;
             [(235.0 + 20.0 * t) as u8, (228.0 + 20.0 * t) as u8, (215.0 + 30.0 * t) as u8]
@@ -3888,6 +3889,29 @@ fn the_master_flows_into_the_launcher_and_back_without_a_pop() {
     close_launcher(&mut app, panel);
     // Once the launcher's own picture has faded, only glass moves.
     without_a_pop(&frames(&mut s, 90)[8..]);
+    comes_to_rest(&mut s);
+}
+
+/// Settings or Files on an empty workspace: it grows out of the master,
+/// which goes up to the bar as the same glass, and closed, it goes back
+/// into the island wherever it is by then. No frame jumps on the way.
+#[test]
+fn a_shell_window_on_an_empty_workspace_comes_out_of_the_master_and_back() {
+    let Some((mut s, mut app)) = bare_with_master() else { return };
+    // The shell's pill, where the island goes while the window is open.
+    app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(3000);
+    let window = app.prepare("settings");
+    app.toplevel(window).set_app_id("jelly-settings".into());
+    app.show(&mut s, window, "settings");
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(3000);
+    app.close(window);
+    wait(&mut [&mut app], || s.windows().is_empty());
+    idle(&mut [&mut app], Duration::from_millis(30));
+    // Once its picture has faded, only glass moves back into the master.
+    without_a_pop(&frames(&mut s, 120)[8..]);
     comes_to_rest(&mut s);
 }
 

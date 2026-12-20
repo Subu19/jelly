@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
+    blob::GlassShape,
     desktop::{Desktop, OutputId, Placement, Role, card_behind},
     dwindle::WindowId,
     geom::{IRect, Rect},
@@ -720,24 +721,44 @@ impl Stage {
         self.views.get(&(output, number)).map(|view| view.rect.rect())
     }
 
-    /// Where a window is drawn now and how round: what it hands over when
-    /// its glass goes on as the island's.
-    pub fn drawn(&self, window: WindowId) -> Option<(Rect, f32)> {
-        let actor = self.actors.iter().find(|a| a.window == window && !a.closing)?;
-        (actor.alpha.get() > 0.0).then(|| (actor.rect.rect(), actor.radius.value))
-    }
-
-    /// The window is gone and its glass went on as the island's: what was
-    /// drawn fades where it is, as a panel's words do while its glass goes.
-    pub fn fade_away(&mut self, window: WindowId) -> bool {
-        let Some(actor) = self.actors.iter_mut().find(|a| a.window == window) else {
-            return false;
-        };
-        actor.closing = true;
-        actor.was = actor.rect.rect();
-        actor.sprout = None;
-        actor.target = actor.rect.rect();
-        true
+    /// The glass of the windows on `output` growing out of the island or
+    /// going back into it, as drawn now, on the screen. One going back
+    /// goes on to where the island is now, `body`, even as that moves.
+    /// `area` is the output's: a workspace sliding or zoomed out carries
+    /// its windows' glass with it, as it carries their pictures.
+    pub fn sprouting(
+        &mut self,
+        output: OutputId,
+        area: Rect,
+        body: Option<(Rect, f32)>,
+    ) -> Vec<GlassShape> {
+        let views: Vec<_> = self.actors.iter().map(|a| self.view(output, a.home, area)).collect();
+        let mut shapes = Vec::new();
+        for (actor, view) in self.actors.iter_mut().zip(views) {
+            let Some(into) = actor.sprout.filter(|_| actor.output == output) else { continue };
+            if actor.closing {
+                // The island is on the screen; the window on its workspace.
+                let into = body.map_or(into, |(rect, radius)| {
+                    let zoom = view.w / area.w;
+                    (back_through(view, area, rect), radius / zoom)
+                });
+                (actor.sprout, actor.target) = (Some(into), into.0);
+            }
+            if actor.alpha.get() <= 0.004 {
+                continue;
+            }
+            let zoom = view.w / area.w;
+            let Rect { x, y, w, h } = through(view, area, actor.rect.rect());
+            let radius = (actor.radius.value * zoom).min(w / 2.0).min(h / 2.0).max(0.0);
+            let shape = GlassShape {
+                center: [x + w / 2.0, y + h / 2.0],
+                half: [w / 2.0, h / 2.0],
+                radius,
+                ..GlassShape::default()
+            };
+            shapes.push(shape);
+        }
+        shapes
     }
 
     /// The window is gone; what was drawn last fades out, or, with `into`,
@@ -812,7 +833,10 @@ impl Stage {
             if actor.closing && actor.sprout.is_some() {
                 let there = sprouted(actor.rect.rect(), actor.was) == 0.0
                     && near(actor.rect.rect(), actor.target, 4.0);
-                actor.alpha.target = f32::from(u8::from(!there));
+                // Once there it is gone, even if the island moves on and
+                // it falls behind again.
+                let gone = actor.alpha.target == 0.0 && actor.alpha.get() < 1.0;
+                actor.alpha.target = f32::from(u8::from(!(there || gone)));
             }
             let fades = actor.alpha.step(dt);
             let moves = actor.rect.step(actor.target, center, size, dt);
@@ -1208,23 +1232,6 @@ mod tests {
         assert!(leaving.alpha == 1.0 && leaving.rect.h < grown.rect.h, "{leaving:?}");
         play.rest();
         assert!(play.find(1).is_none(), "gone into the island");
-    }
-
-    #[test]
-    fn a_window_whose_glass_the_island_takes_fades_where_it_is() {
-        let mut play = Play::new(1);
-        let (at, _) = play.stage.drawn(WindowId(1)).unwrap();
-        play.desktop.close(WindowId(1));
-        assert!(play.stage.fade_away(WindowId(1)));
-        assert_eq!(play.stage.drawn(WindowId(1)), None, "closing, it has nothing to hand over");
-        play.sync();
-        for _ in 0..3 {
-            play.stage.step(DT);
-        }
-        let leaving = play.find(1).unwrap();
-        assert!(leaving.alpha < 1.0 && leaving.rect == at, "{leaving:?}");
-        play.rest();
-        assert!(play.find(1).is_none(), "faded");
     }
 
     #[test]

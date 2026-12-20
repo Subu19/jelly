@@ -58,9 +58,6 @@ pub struct Ghost {
     pub parts: Vec<Still>,
     pub strip: Id,
     pub halo: Id,
-    /// Its glass and smoke, for one going back into the island.
-    pub backdrop: Id,
-    pub haze: Id,
 }
 
 pub fn title_of(window: &Window) -> String {
@@ -309,6 +306,16 @@ impl Jelly {
             p.layers(&output, Layer::Top, |layer| self.island_text(id, layer));
         }
         let (look, rung, scale) = (self.skin(), self.rung(id), p.scale as f32);
+        let shown = self.stage.picture(&self.desktop, id);
+        // A window growing out of the island on the bar, or going back, is
+        // in front of the island's glass, which is its glass meanwhile.
+        // In the overview the cards draw it, once.
+        let up = self.islands.get(&id).is_some_and(|island| !island.low())
+            && self.stage.overview_shown() == 0.0;
+        let in_front = |s: &&jelly_core::stage::Shown| up && s.sprout.is_some();
+        for s in shown.iter().filter(in_front) {
+            self.add_window(&mut p, s);
+        }
         if let Some(island) = self.islands.get_mut(&id) {
             // A closed panel's content fades on its shrinking glass.
             if p.kept.is_some() {
@@ -329,7 +336,6 @@ impl Jelly {
         // the glass of its toolbar, which bends it.
         let shot = |l: &LayerSurface| l.namespace().starts_with(SHOT);
         p.layers_where(&output, Layer::Overlay, shot, |_| 1.0);
-        let shown = self.stage.picture(&self.desktop, id);
         self.visible.retain(|(on, _)| *on != id);
         self.visible.extend(shown.iter().filter(|s| s.content > 0.0).map(|s| (id, s.window)));
         if self.stage.overview_shown() < 0.5 {
@@ -349,14 +355,15 @@ impl Jelly {
         {
             self.add_window(&mut p, s);
         }
-        for s in shown.iter().rev().filter(|s| s.home == Home::Deck) {
+        let behind = |s: &&jelly_core::stage::Shown| !in_front(s);
+        for s in shown.iter().rev().filter(|s| s.home == Home::Deck).filter(behind) {
             self.add_window(&mut p, s);
         }
         self.add_dim(&mut p, &output, id);
         if over > 0.0 {
             self.add_cells(&mut p, id, &shown);
         } else {
-            for s in shown.iter().rev().filter(|s| s.home != Home::Deck) {
+            for s in shown.iter().rev().filter(|s| s.home != Home::Deck).filter(behind) {
                 self.add_window(&mut p, s);
             }
         }
@@ -370,7 +377,7 @@ impl Jelly {
         p.layers(&output, Layer::Bottom, |layer| self.island_text(id, layer));
         if let Some(island) = self.islands.get(&id) {
             let glass =
-                island.centre_glass(p.shaders, look, rung, self.config.accent, p.corner, scale);
+                island.low_glass(p.shaders, look, rung, self.config.accent, p.corner, scale);
             p.scene.extend(glass.map(Scene::from));
         }
         p.layers(&output, Layer::Background, |_| 1.0);
@@ -506,13 +513,16 @@ impl Jelly {
                 // A see-through app that asks for it gets frosted glass behind.
                 // A card always does: the cards behind it must not show
                 // through a see-through terminal.
+                // Growing out of the island, its glass is the island's own,
+                // drawn with it, goo and all.
                 let sprout = s.sprout.is_some();
-                let wants = card
-                    || sprout
-                    || frosted && s.role != Role::Fullscreen && blur::wants_glass(win.surface());
-                // Growing out of the island it is real glass, like a panel.
+                let wants = !sprout
+                    && (card
+                        || frosted
+                            && s.role != Role::Fullscreen
+                            && blur::wants_glass(win.surface()));
                 if wants {
-                    let real = frosted && (s.at_rest || sprout);
+                    let real = frosted && s.at_rest;
                     let thick = if card { 0.9 } else { 0.55 };
                     let ids = (&win.backdrop, &win.haze);
                     body_glass(p, skin, ids, shows, s.radius, body, real, thick);
@@ -523,11 +533,7 @@ impl Jelly {
                         p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
                     }
                 }
-                // Going back into the island, its glass goes all the way.
-                if s.sprout.is_some() {
-                    let ids = (&ghost.backdrop, &ghost.haze);
-                    body_glass(p, skin, ids, shows, s.radius, body, frosted, 0.55);
-                }
+                // Going back into the island, its glass is the island's.
             }
         }
         if s.role == Role::Fullscreen && s.at_rest {

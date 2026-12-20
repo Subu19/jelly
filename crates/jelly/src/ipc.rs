@@ -247,7 +247,7 @@ impl Jelly {
                 let loud = beat.iter().any(|b| *b > 0.0);
                 let mut moved = Vec::new();
                 for (id, island) in self.islands.iter_mut() {
-                    if island.centre.hear(beat) || loud && island.centre.shown() {
+                    if island.centre.hear(beat) || loud && island.centre.down() {
                         moved.push(*id);
                     }
                 }

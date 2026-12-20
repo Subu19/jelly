@@ -52,10 +52,8 @@ pub fn command(cmdline: &[u8]) -> Option<Vec<String>> {
         .split(|byte| *byte == 0)
         .map(|word| String::from_utf8_lossy(word).into_owned())
         .collect();
-    let words = match words.iter().rposition(|word| !word.is_empty()) {
-        Some(last) => words[..=last].to_vec(),
-        None => return None,
-    };
+    let last = words.iter().rposition(|word| !word.is_empty())?;
+    let words = words[..=last].to_vec();
     let program = words[0].rsplit('/').next().unwrap_or_default();
     (!program.is_empty() && program != "xwayland-satellite").then_some(words)
 }

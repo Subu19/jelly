@@ -75,7 +75,21 @@ const HUNG: Duration = Duration::from_secs(3);
 /// The glass of one monitor: the island, and the drops that split off it.
 pub struct Island {
     id: Id,
+    /// The island's one glass: the pill on the bar, and on an empty
+    /// workspace the master in the middle, the same glass moving between.
     pane: Pane,
+    /// Drawn under the windows, as the master is: from when it leaves for
+    /// the middle until it is back on the bar, where nothing covers it.
+    low: bool,
+    /// A notice while the island is down: one of the master's drops flies
+    /// up to the bar and grows into it, and goes back to it once read.
+    notice: Pane,
+    /// The glass of the shell's windows growing out of the island or going
+    /// back into it: one with the island's, goo and all.
+    pub windows: Vec<GlassShape>,
+    /// How frosted the island is for those windows' glass, 0 to 1: it
+    /// clears slowly once they are back in, never in one frame.
+    frost: f32,
     /// The pill when nothing else is open.
     home: Rect,
     /// A panel is open; it poured out of the pill.
@@ -86,8 +100,9 @@ pub struct Island {
     /// What the panel showed when it was last drawn, and where: it fades as
     /// the glass shrinks after the panel itself is gone.
     pub ghost: Option<(Point<i32, Physical>, Vec<Still>)>,
-    /// The open panel poured out of the status icons, and goes back there.
-    from_icons: bool,
+    /// What the open panel poured out of, and goes back into, wherever it
+    /// has gone meanwhile.
+    parent: Parent,
     /// The blob beside the pill it hangs under, as last seen: the status
     /// icons or the tray. Closed, it goes back into that one.
     mouth: Option<Rect>,
@@ -146,6 +161,29 @@ fn jumps(was: Rect, to: Rect) -> bool {
 /// The blob beside the pill a panel pours out of: the one whose right edge
 /// it hangs under, the status icons or the tray beside them. Not the one
 /// whose middle is nearer: a wide Wi-Fi panel is nearer the tray's.
+/// What a panel came out of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Parent {
+    /// The island: the pill, or the master while it is down.
+    Body,
+    /// The status icons or the tray beside it.
+    Icons,
+}
+
+fn rect_of(shape: GlassShape) -> Rect {
+    let ([x, y], [w, h]) = (shape.center, shape.half);
+    Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h }
+}
+
+/// Just inside `rect`: what lies right on glass fuses into a blob a little
+/// bigger than it, which would shrink at once as it goes.
+fn inset(rect: Rect, radius: f32) -> (Rect, f32) {
+    let by = FUSE.min(rect.w / 4.0).min(rect.h / 4.0);
+    let inside =
+        Rect { x: rect.x + by, y: rect.y + by, w: rect.w - 2.0 * by, h: rect.h - 2.0 * by };
+    (inside, (radius - by).max(0.0))
+}
+
 fn mouth(panel: Option<Rect>, icons: Option<Rect>, tray: Option<Rect>) -> Option<Rect> {
     match (icons, tray, panel) {
         (Some(icons), Some(tray), Some(place)) => {
@@ -160,7 +198,6 @@ impl Island {
     /// The open panel goes at once, glass and knobs: the screenshot tool
     /// froze it into its picture, which it must not be drawn over.
     pub fn drop_panel(&mut self) {
-        self.centre.take(self.panel.blob());
         self.panel = Pane::new();
         self.ghost = None;
         self.knobs.clear();
@@ -180,17 +217,80 @@ impl Island {
     /// the pointer, and judged by its glass it would let go of the pointer
     /// that grew it, shrink back, take it again, and flap.
     pub fn pill_wanted(&self) -> bool {
-        self.pane.wanted()
+        if self.low { self.notice.wanted() } else { self.pane.wanted() }
+    }
+
+    /// How much the clock on the master shows.
+    pub fn clock(&self) -> f32 {
+        if self.low { self.centre.text(self.pane.shape()) } else { 0.0 }
+    }
+
+    /// Where the island's glass is now, as a rectangle and its roundness:
+    /// what comes out of it starts there, and what goes back goes there.
+    /// Just inside it: glass lying right on it would fuse into a blob a
+    /// little bigger than it, which would shrink at once as it goes.
+    fn body(&self) -> (Rect, f32) {
+        let shape = self.pane.shape();
+        inset(rect_of(shape), shape.radius.min(shape.half[0]).min(shape.half[1]))
+    }
+
+    /// Where the island's glass is going, for what goes back into it: the
+    /// two meet on the way, never a detour to where it was. Just inside
+    /// it, as [`Island::body`]. `None` while it shows nowhere.
+    pub fn body_now(&self) -> Option<(Rect, f32)> {
+        if !self.pane.wanted() {
+            return None;
+        }
+        let place = self.pane.place();
+        let radius = match self.centre.down() {
+            true => place.w.min(place.h) / 2.0,
+            false => (place.h / 2.0).min(GROWN_RADIUS),
+        };
+        Some(inset(place, radius))
+    }
+
+    /// Drawn under the windows: the island is down, or not back on the bar.
+    pub fn low(&self) -> bool {
+        self.low
     }
 
     /// True while anything that is drawn moves. `covered`: a fullscreen
     /// window hides the pill and what sits on it, as in [`Island::glass`],
     /// so their motion is no reason to draw.
     pub fn step(&mut self, dt: f32, covered: bool) -> bool {
-        let mut hidden = self.pane.step(dt) | self.lens.step(dt);
+        let travels = self.pane.step(dt);
+        let mut hidden = self.lens.step(dt) | self.notice.step(dt);
         let mut moving = self.panel.step(dt);
-        moving |= self.give_back();
-        moving |= self.centre.step(dt);
+        self.give_back();
+        // On the bar a fullscreen window hides it; down, it is what shows.
+        if self.low {
+            moving |= travels
+        } else {
+            hidden |= travels
+        }
+        // What came out of the master and lies over it: its drops go in,
+        // and come out again once it has gone back in.
+        let goal = f32::from(u8::from(!self.windows.is_empty()));
+        let was = self.frost;
+        self.frost = match goal > was {
+            true => (was + dt * 4.0).min(goal),
+            false => (was - dt * 4.0).max(goal),
+        };
+        moving |= self.frost != was;
+        let over = self.panel.shown() && self.parent == Parent::Body;
+        self.centre.cover(over || !self.windows.is_empty());
+        moving |= self.centre.step(dt, travels);
+        // Back on the bar it is drawn there again, over the windows: only
+        // once it is there, where none covers it, so nothing pops.
+        if self.centre.down() {
+            self.low = true;
+        } else if self.low {
+            let at = rect_of(self.pane.shape());
+            let home = self.home;
+            let near = |a: f32, b: f32| (a - b).abs() < 4.0;
+            let there = near(at.x, home.x) && near(at.y, home.y) && near(at.h, home.h);
+            self.low = !(there || !self.pane.shown());
+        }
         self.place_knobs();
         for (pane, _) in &mut self.knob_panes {
             hidden |= pane.step(dt);
@@ -220,7 +320,7 @@ impl Island {
             }
         }
         // A drop that leaves the pill's reach tears off: the pill wobbles.
-        let pill = self.pane.place();
+        let pill = self.home;
         let apart = |r: Rect| {
             let gap_x = (r.x - (pill.x + pill.w)).max(pill.x - (r.x + r.w));
             let gap_y = (r.y - (pill.y + pill.h)).max(pill.y - (r.y + r.h));
@@ -242,7 +342,7 @@ impl Island {
             torn |= off && drop.is_some();
             !off
         });
-        if torn && self.pane.shown() {
+        if torn && self.pane.shown() && !self.low {
             self.pane.jolt();
             hidden = true;
         }
@@ -265,34 +365,27 @@ impl Island {
                 any |= pane.press(down);
             }
         };
+        // The island's glass, on the bar or as the master in the middle.
         push(&mut self.pane);
         self.sats.iter_mut().for_each(|(_, pane)| push(pane));
-        if !down || self.centre.place().is_some_and(inside) {
-            any |= self.centre.press(down);
-        }
         any
     }
 
-    /// The master takes its glass back from the panel once that has flowed
-    /// back onto it, or is gone. True if it did.
-    fn give_back(&mut self) -> bool {
-        let landed = self.panel.landed();
+    /// A panel gone back into what it came out of shows nothing any more.
+    fn give_back(&mut self) {
         if !self.panel.shown() {
             self.ghost = None;
         }
-        if !(landed || !self.panel.shown()) || !self.centre.take(self.panel.blob()) {
-            return false;
-        }
-        self.panel.vanish();
-        true
     }
 
     fn settle(&mut self) {
         self.pane.settle();
         self.lens.settle();
         self.panel.settle();
+        self.notice.settle();
         self.give_back();
         self.centre.settle();
+        self.low = self.centre.down();
         self.place_knobs();
         self.knob_panes.iter_mut().for_each(|(pane, _)| pane.settle());
         self.drops.retain(|(layer, _)| layer.alive() && has_picture(layer.wl_surface()));
@@ -310,13 +403,19 @@ impl Island {
         covered: bool,
     ) -> Option<GlassElement> {
         // A fullscreen window covers the pill, but not what pours out of it.
-        let island = (!covered).then_some(&self.pane).filter(|pane| pane.shown());
-        let panel = Some(&self.panel).filter(|pane| pane.shown());
-        let opacity = island.into_iter().chain(panel).map(Pane::opacity).reduce(f32::max);
-        let opacity = opacity.unwrap_or(1.0);
-        // The master's drops, while the panel holds its glass, fuse into it.
-        let held = if self.centre.held() { self.centre.shapes() } else { Vec::new() };
-        let panel = panel.map(Pane::shape).into_iter().chain(held);
+        // Down in the middle, the island and what came out of it are drawn
+        // under the windows instead, in `low_glass`.
+        let up = !self.low;
+        let island = (!covered && up).then_some(&self.pane).filter(|pane| pane.shown());
+        let notice = (!covered).then_some(&self.notice).filter(|pane| pane.shown());
+        // Over the windows unless it lies on the master down in the middle.
+        let here = up || self.parent == Parent::Icons || !self.centre.down();
+        let panel = Some(&self.panel).filter(|pane| pane.shown() && here);
+        let opacity = island.into_iter().chain(panel).chain(notice).map(Pane::opacity);
+        let opacity = opacity.reduce(f32::max).unwrap_or(1.0);
+        let windows = if up { self.windows.clone() } else { Vec::new() };
+        let panel = panel.map(Pane::shape).into_iter().chain(windows);
+        let panel = panel.chain(notice.map(Pane::shape));
         // They sit apart from the pill and never flow into it. Before the
         // drops, so that they always fit.
         // The screenshot tool's toolbar shows over its frozen screen.
@@ -329,11 +428,16 @@ impl Island {
             Some(goo) => goo.shapes().into_iter().chain(panel).chain(drops).collect(),
             None => island.map(Pane::shape).into_iter().chain(panel).chain(drops).collect(),
         };
-        let shapes: Vec<_> =
-            shapes.into_iter().take(8).map(|shape| on_output(shape, corner, scale)).collect();
+        let shapes: Vec<_> = shapes
+            .into_iter()
+            .take(jelly_glass::MAX_SHAPES)
+            .map(|shape| on_output(shape, corner, scale))
+            .collect();
         // One glass for all of it: a lens, frosting over as a panel or a
         // notice with words on it pours out.
         let words = self.panel.shown().then(|| self.panel.opacity());
+        // A window's glass while it grows or goes back is frosted, as it is.
+        let words = words.into_iter().chain(up.then_some(self.frost));
         let words = words.into_iter().chain(self.drops.iter().map(|(_, pane)| pane.opacity()));
         let words = words.fold(0.0, f32::max);
         let lens = style(look, Material::Lens, scale);
@@ -408,8 +512,9 @@ impl Island {
         }
     }
 
-    /// The master in the middle, when the workspace is empty.
-    pub fn centre_glass(
+    /// The island under the windows: down in the middle as the master, or
+    /// on its way, with what came out of it there.
+    pub fn low_glass(
         &self,
         shaders: &Shaders,
         look: Skin,
@@ -418,12 +523,27 @@ impl Island {
         corner: Point<i32, Logical>,
         scale: f32,
     ) -> Option<GlassElement> {
-        if self.centre.held() {
+        if !self.low || !self.pane.shown() {
             return None;
         }
-        let shapes: Vec<_> =
-            self.centre.shapes().into_iter().map(|shape| on_output(shape, corner, scale)).collect();
-        let mut style = style(look, Material::Lens, scale);
+        let master = self.centre.shapes(self.pane.shape());
+        let panel = Some(&self.panel)
+            .filter(|p| p.shown() && self.parent == Parent::Body && self.centre.down());
+        // The island first, then what came out of it, then its own drops:
+        // those go first when there are too many.
+        let (first, rest) = master.split_at(master.len().min(1));
+        let shapes = first.iter().copied().chain(panel.map(Pane::shape));
+        let shapes = shapes.chain(self.windows.iter().copied()).chain(rest.iter().copied());
+        let shapes: Vec<_> = shapes
+            .take(jelly_glass::MAX_SHAPES)
+            .map(|shape| on_output(shape, corner, scale))
+            .collect();
+        // Frosted as the panel's words show, clear again as they go: never
+        // a step when the panel has gone back in.
+        let words = panel.map_or(0.0, Pane::text);
+        let words = words.max(self.frost);
+        let mut style =
+            style(look, Material::Lens, scale).mix(style(look, Material::Panel, scale), words);
         // The music lights it from inside in the accent's colour.
         let glow = self.centre.glow() * 0.35;
         let accent = accent.map(|v| f32::from(v) / 255.0);
@@ -665,25 +785,6 @@ impl Jelly {
         shell || self.options.test && names(window).0.starts_with("jelly-")
     }
 
-    /// The shell's window `id` closing at `from`: its glass goes on as the
-    /// island's panel glass and flows back into the pill or the master as a
-    /// panel does, goo and all. `false` while a panel holds that glass.
-    pub fn pour_back(&mut self, id: WindowId, from: Rect, radius: f32) -> bool {
-        let here = self.desktop.placements().into_iter().find(|p| p.window == id);
-        let Some(output) = here.map(|p| p.output).or_else(|| self.desktop.current_output()) else {
-            return false;
-        };
-        let Some(island) = self.islands.get_mut(&output) else { return false };
-        if island.panel.wanted() || island.panel_at.is_some() {
-            return false;
-        }
-        island.panel.start_from(from, radius, island.jelly);
-        // It shows nothing of a panel before.
-        island.ghost = None;
-        self.queue_redraw();
-        true
-    }
-
     /// Where the shell's window `id` grows out of and goes back into: the
     /// master while it is down in the middle of the window's monitor, else
     /// the pill, which stretches after it.
@@ -695,16 +796,14 @@ impl Jelly {
         let here = self.desktop.placements().into_iter().find(|p| p.window == id);
         let output = here.map(|p| p.output).or_else(|| self.desktop.current_output())?;
         let island = self.islands.get_mut(&output)?;
-        let shape = match island.centre.master().filter(|_| island.centre.place().is_some()) {
-            Some(master) => master,
-            None if island.pane.shown() => {
-                island.pane.tug([0.0, 1.0]);
-                island.pane.shape()
-            }
-            None => return None,
-        };
-        let ([x, y], [w, h]) = (shape.center, shape.half);
-        Some((Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h }, shape.radius))
+        if !island.pane.shown() {
+            return None;
+        }
+        // Pulled out of it: it stretches after what leaves.
+        if !island.low {
+            island.pane.tug([0.0, 1.0]);
+        }
+        Some(island.body())
     }
 
     /// How much of a surface shows while the glass below it is on its way.
@@ -721,10 +820,11 @@ impl Jelly {
             return if island.steady { island.panel.opacity() } else { island.panel.text() };
         }
         if name.starts_with(CENTRE) {
-            return island.centre.text();
+            return island.clock();
         }
+        // Down, what the pill says is on the notice that flew up from it.
         if name.starts_with(PILL) {
-            return island.pane.text();
+            return if island.low { island.notice.text() } else { island.pane.text() };
         }
         let mut drops = island.drops.iter();
         drops.find(|(drop, _)| drop == layer).map_or(1.0, |(_, pane)| pane.text())
@@ -766,8 +866,12 @@ impl Jelly {
                     steady: false,
                     jelly,
                     ghost: None,
-                    from_icons: false,
+                    parent: Parent::Body,
                     mouth: None,
+                    low: false,
+                    notice: Pane::new(),
+                    windows: Vec::new(),
+                    frost: 0.0,
                     knobs,
                     knob_panes,
                     id: Id::new(),
@@ -806,31 +910,21 @@ impl Jelly {
             // It stays down while a panel is open: one master, never two.
             // A notice does not call it up: one of its drops flies up instead.
             let busy = pill.is_some_and(|pill| pill.h > BUSY);
-            let was_down = island.centre.shown();
-            island.centre.set(bare.then_some(middle), island.home, jelly);
-            // One master: it goes down as the pill's glass, which goes with it
-            // at once rather than fading behind it.
-            let leaving = !was_down && !busy && island.pane.shown();
-            if leaving && island.centre.leave_with(island.pane.blob()) {
-                island.pane.vanish();
-            }
+            island.centre.set(bare.then_some(middle), island.home);
             island.centre.liven(self.config.visualizer.amount());
             // Without motion it is where it goes at once, so the pill must
             // know now whether the master is home.
             if still {
                 island.centre.settle();
             }
-            let down = island.centre.place().is_some();
-            // Where a panel is born and where it goes back to.
-            let source = |centred: bool, icons_side: bool| match (down, centred, status) {
-                (true, true, _) => (middle, middle.w / 2.0),
-                (_, false, Some(icons)) if icons_side || down => (icons, icons.h / 2.0),
+            // What a panel comes out of, and goes back into: where it is now.
+            let parent_at = |island: &Island, parent: Parent| match (parent, island.mouth) {
+                (Parent::Icons, Some(icons)) => (icons, icons.h / 2.0),
+                _ if island.pane.shown() || island.low => island.body(),
                 _ => (inside, inside.h / 2.0),
             };
             match panel {
                 Some(place) => {
-                    // The launcher sits over the master: the master itself
-                    // swells into it. Another panel in its place gives it back.
                     let [px, py] = place.center();
                     let [mx, my] = middle.center();
                     let centred = (px - mx).abs() < 60.0 && (py - my).abs() < 200.0;
@@ -840,34 +934,23 @@ impl Jelly {
                         let ([ix, iy], [hx, hy]) = (icons.center(), home.center());
                         (px - ix).hypot(py - iy) < (px - hx).hypot(py - hy)
                     });
+                    island.mouth = status;
                     if !island.panel.shown() {
-                        island.from_icons = !centred && near_icons && status.is_some();
-                        // The master swells into it from the shape it has
-                        // right now, breath and all, and lends it its glass.
-                        if let Some(master) = island.centre.master().filter(|_| down && centred) {
-                            let ([x, y], [w, h]) = (master.center, master.half);
-                            let from = Rect { x: x - w, y: y - h, w: 2.0 * w, h: 2.0 * h };
-                            island.panel.start_from(from, master.radius, jelly);
-                            island.centre.hold();
-                        } else {
-                            let (from, radius) = source(centred, island.from_icons);
-                            island.panel.start_from(from, radius, jelly);
-                            // What it pours out of stretches after it.
+                        // Born of the island where it is now, the pill or the
+                        // master, breath and all; or of the icons. It is
+                        // remembered: that is where it goes back.
+                        island.parent = match !centred && near_icons && status.is_some() {
+                            true => Parent::Icons,
+                            false => Parent::Body,
+                        };
+                        let (from, radius) = parent_at(island, island.parent);
+                        island.panel.start_from(from, radius, jelly);
+                        // What it pours out of stretches after it.
+                        if island.parent == Parent::Body {
                             let ([fx, fy], [tx, ty]) = (from.center(), place.center());
-                            let toward = [tx - fx, ty - fy];
-                            if down || island.from_icons {
-                                island.centre.tug(toward);
-                            } else {
-                                island.pane.tug(toward);
-                            }
+                            island.pane.tug([tx - fx, ty - fy]);
                         }
                     }
-                    // Another panel in its place gives the master back,
-                    // from where the glass is.
-                    if !(centred && down) {
-                        island.centre.take(island.panel.blob());
-                    }
-                    island.mouth = status;
                     // Same top, and the side it hangs from: it only changed size.
                     let was = island.panel_at.filter(|_| island.panel.shown());
                     let in_place = was.is_some_and(|was| {
@@ -883,16 +966,18 @@ impl Jelly {
                 }
                 None => {
                     island.steady = false;
-                    let held = island.centre.held();
-                    let (to, radius) = match island.mouth.filter(|_| island.from_icons && !held) {
-                        Some(icons) => (icons, icons.h / 2.0),
-                        None => source(held, island.from_icons),
+                    // Back into what it came out of, to where that is going.
+                    let (to, radius) = match island.parent {
+                        Parent::Body => {
+                            island.body_now().unwrap_or_else(|| parent_at(island, Parent::Body))
+                        }
+                        icons => parent_at(island, icons),
                     };
                     island.panel.swallow(to, radius);
                 }
             }
             if !island.panel.shown() {
-                island.from_icons = false;
+                island.parent = Parent::Body;
             }
             for layer in map.layers().filter(shown).filter(|l| l.namespace() == DROP) {
                 let Some(place) = place(layer) else { continue };
@@ -900,16 +985,14 @@ impl Jelly {
                 let at = island.drops.iter().position(|(known, _)| known == layer);
                 let at = at.unwrap_or_else(|| {
                     let mut pane = Pane::new();
-                    let home = island.home;
-                    let inside = Rect {
-                        x: home.x + 8.0,
-                        y: home.y + 4.0,
-                        w: home.w - 16.0,
-                        h: home.h - 8.0,
+                    // Pulled out of the island where it is, which stretches
+                    // after it: the pill, or the master while it is down.
+                    let (from, radius) = match island.low {
+                        true => island.body(),
+                        false => (inside, inside.h / 2.0),
                     };
-                    pane.start_from(inside, home.h / 2.0 - 4.0, jelly);
-                    // Pulled out of the pill, which stretches after it.
-                    let ([px, py], [dx, dy]) = (home.center(), place.center());
+                    pane.start_from(from, radius, jelly);
+                    let ([px, py], [dx, dy]) = (from.center(), place.center());
                     island.pane.tug([dx - px, dy - py]);
                     island.joined.push(layer.clone());
                     island.drops.push((layer.clone(), pane));
@@ -930,8 +1013,8 @@ impl Jelly {
                         pane.start_from(Rect { w: place.h, ..drop }, place.h / 2.0, jelly);
                     }
                     // A second activity buds off the pill's side.
-                    if layer.namespace().starts_with(BUBBLE) && island.pane.shown() {
-                        let pill = island.pane.place();
+                    if layer.namespace().starts_with(BUBBLE) && island.pane.shown() && !island.low {
+                        let pill = island.home;
                         let bud = Rect { x: pill.x + pill.w - pill.h, w: pill.h, ..pill };
                         pane.start_from(bud, pill.h / 2.0, jelly);
                         let ([fx, fy], [tx, ty]) = (bud.center(), place.center());
@@ -946,62 +1029,67 @@ impl Jelly {
             (island.panel_at, island.jelly) = (panel, jelly);
             island.place_knobs();
             let workspaces = find(&|name| name.starts_with(WORKSPACES));
-            // There is one master: while it is down in the middle, the bar
-            // has no pill. It comes back when the master is home again.
-            let down = island.centre.shown();
+            // One glass: on an empty workspace it goes down to the middle and
+            // is the master there; otherwise it is the pill on the bar.
+            let down = island.centre.down();
             let round = (island.home.h / 2.0).min(GROWN_RADIUS);
-            let rect = |shape: GlassShape| {
-                let ([x, y], [w, h]) = (shape.center, shape.half);
-                Rect { x: x - w, y: y - h, w: w * 2.0, h: h * 2.0 }
+            let body = island.pane.shape();
+            if down {
+                island.pane.set(Some(middle), middle.w / 2.0, jelly);
+                match pill.filter(|_| busy) {
+                    // A notice while it is down: one of its drops flies up
+                    // and grows into it, and the master stays.
+                    Some(place) => {
+                        if !island.notice.shown() {
+                            // Already on the pill as the island goes down:
+                            // it stays there as the pill was. Else one of
+                            // the master's drops flies up into it.
+                            let from = match island.low {
+                                false => Some(body),
+                                true => island.centre.lend(body),
+                            };
+                            if let Some(from) = from {
+                                island.notice.start_from(rect_of(from), from.radius, jelly);
+                            }
+                        }
+                        island.notice.set(Some(place), round, jelly);
+                    }
+                    // Read: it flies back down to where its drop is now.
+                    None => match island.centre.lent(body) {
+                        Some(drop) if island.notice.shown() => {
+                            let GlassShape { center: [x, y], .. } = island.notice.shape();
+                            let [dx, dy] = drop.center;
+                            if (x - dx).hypot(y - dy) < 4.0 {
+                                island.notice.vanish();
+                                island.centre.returned();
+                            } else {
+                                island.notice.swallow(rect_of(drop), drop.radius);
+                            }
+                        }
+                        Some(_) => island.centre.returned(),
+                        None => island.notice.set(None, round, jelly),
+                    },
+                }
+            } else {
+                // Back on the bar, a notice still out goes into the pill.
+                island.centre.returned();
+                island.pane.set(pill, round, jelly);
+                if island.notice.shown() {
+                    let (to, radius) = island.body_now().unwrap_or_else(|| island.body());
+                    island.notice.swallow(to, radius);
+                }
+            }
+            // A drop that is done goes back into the island, where it is now.
+            let back = match island.low {
+                true => island.body_now().unwrap_or_else(|| island.body()),
+                false => (inside, inside.h / 2.0),
             };
-            // Home again: the pill goes on from the master as it is, or
-            // takes it in where a notice already holds the bar.
-            if let Some(last) = island.centre.handoff().filter(|_| !down) {
-                if !island.pane.shown() {
-                    island.pane.start_from(rect(last), last.radius.min(last.half[1]), jelly);
-                }
-            }
-            match pill.filter(|_| down && busy) {
-                // A notice while the master is down: one of its drops flies
-                // up and grows into it, and the master stays.
-                Some(place) => {
-                    if !island.pane.shown() {
-                        if let Some(drop) = island.centre.lend() {
-                            island.pane.start_from(rect(drop), drop.radius, jelly);
-                        }
-                    }
-                    island.pane.set(Some(place), round, jelly);
-                }
-                // Read: it flies back down to where its drop would be now.
-                None if down => match island.centre.lent() {
-                    Some(drop) if island.pane.shown() => {
-                        let GlassShape { center: [x, y], .. } = island.pane.shape();
-                        let [dx, dy] = drop.center;
-                        if (x - dx).hypot(y - dy) < 4.0 {
-                            island.pane.vanish();
-                            island.centre.returned();
-                        } else {
-                            island.pane.swallow(rect(drop), drop.radius);
-                        }
-                    }
-                    Some(_) => island.centre.returned(),
-                    None => island.pane.set(None, round, jelly),
-                },
-                None => island.pane.set(pill, round, jelly),
-            }
-            let home = island.home;
             for (layer, pane) in &mut island.drops {
                 if !layer.alive()
                     || !has_picture(layer.wl_surface())
                     || map.layer_geometry(layer).is_none()
                 {
-                    let inside = Rect {
-                        x: home.x + 8.0,
-                        y: home.y + 4.0,
-                        w: home.w - 16.0,
-                        h: home.h - 8.0,
-                    };
-                    pane.set(Some(inside), home.h / 2.0 - 4.0, jelly);
+                    pane.set(Some(back.0), back.1, jelly);
                 }
             }
             // Only on the pill at rest, where the numbers are.
