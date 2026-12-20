@@ -620,7 +620,9 @@ impl Jelly {
     ) -> Option<Still> {
         let size: Size<i32, Physical> = p.size.to_f64().to_physical(p.scale).to_i32_round();
         match self.wall.get(p.renderer, &p.shaders.wall, size) {
-            Ok(texture) => Some(Still::new(id, texture, place, true).version(self.wall.version)),
+            Ok(texture) => {
+                Some(Still::new(id, texture, place, true).fill().version(self.wall.version))
+            }
             Err(error) => {
                 warn!("no wallpaper: {error}");
                 None

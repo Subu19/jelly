@@ -18,6 +18,7 @@ brightnessctl
 power-profiles-daemon
 xwayland-satellite
 deepfilternet-ladspa lsp-plugins-lv2
+ffmpeg
 '
 # The portals; what Jelly does not answer itself, GTK's portal does.
 # gvfs: drives, phones and network shares in Files.
@@ -26,7 +27,7 @@ deepfilternet-ladspa lsp-plugins-lv2
 # (pactl, parec): sound and the music. brightnessctl, power-profiles-daemon:
 # the screen and power settings. xwayland-satellite: X11 apps.
 # deepfilternet-ladspa, lsp-plugins-lv2: the studio mic's noise removal and
-# voice chain.
+# voice chain. ffmpeg: video wallpapers.
 
 if ! command -v pacman >/dev/null; then
     echo "Not Arch: install these, or what your system calls them:" $needs

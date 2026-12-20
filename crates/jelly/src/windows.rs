@@ -224,6 +224,7 @@ impl Jelly {
             self.desktop.set_usable(screen.id, rect(free));
         }
         self.placements = self.desktop.placements();
+        self.watch_wall();
         let focused = self.desktop.focused();
         let seen = self.seen_places();
         for win in &mut self.windows {
