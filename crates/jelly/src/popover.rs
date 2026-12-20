@@ -31,6 +31,8 @@ pub struct Popover {
     pub pane: Pane,
     id: Id,
     /// Glass on the button a poured menu comes out of, there while it is.
+    /// The button is a live lens already: this takes its place at once,
+    /// and gives it back at once, with nothing to see.
     mouth: Option<Pane>,
     /// What it opened from, which it goes back into.
     anchor: Rect,
@@ -88,6 +90,17 @@ fn grown(now: [f32; 2], from: Rect, to: Rect) -> f32 {
 }
 
 impl Popover {
+    /// Its glass stands in for the live lens at `lens` (on the desktop),
+    /// the button it pours out of, which is not drawn meanwhile.
+    pub fn stands_for(&self, lens: Rect) -> bool {
+        let ([x, y], a) = (lens.center(), self.anchor);
+        self.mouth.as_ref().is_some_and(Pane::shown)
+            && x >= a.x
+            && x <= a.x + a.w
+            && y >= a.y
+            && y <= a.y + a.h
+    }
+
     /// Its glass. A poured menu is one piece with its button, joined by a
     /// neck as the bar's blobs are with their panels: clear on the button,
     /// frosting into Panel glass as the menu grows, and clear again as the
@@ -171,7 +184,7 @@ impl Jelly {
                         pane.set(Some(to), POPOVER_RADIUS, jelly);
                         let mut mouth = menu.map(|_| {
                             let mut mouth = Pane::new();
-                            mouth.fade_in_at(from, anchor_radius(from), jelly);
+                            mouth.start_from(from, anchor_radius(from), jelly);
                             // What it pours out of stretches after it.
                             mouth.tug([0.0, 1.0]);
                             mouth
@@ -212,9 +225,9 @@ impl Jelly {
         let step = |p: &mut Popover| {
             let mut moving = p.pane.step(dt);
             if let Some(mouth) = &mut p.mouth {
-                // The menu is back in its button: the glass on it goes too.
+                // The menu is back in its button, which is its own lens again.
                 if p.gone && !p.pane.shown() {
-                    mouth.set(None, 0.0, 0.0);
+                    mouth.vanish();
                 }
                 moving |= mouth.step(dt);
             }
@@ -258,22 +271,5 @@ mod tests {
         assert_eq!(anchor_radius(button), 20.0, "a circle");
         assert_eq!(grown([40.0, 40.0], button, menu), 0.0);
         assert_eq!(grown([220.0, 300.0], button, menu), 1.0);
-    }
-
-    #[test]
-    fn the_glass_on_the_button_comes_and_goes_softly() {
-        let button = Rect { x: 560.0, y: 100.0, w: 40.0, h: 40.0 };
-        let mut mouth = Pane::new();
-        mouth.fade_in_at(button, 20.0, 1.0);
-        assert_eq!(mouth.opacity(), 0.0, "not there at once");
-        mouth.step(0.03);
-        assert!(mouth.opacity() > 0.0 && mouth.opacity() < 1.0);
-        for _ in 0..400 {
-            mouth.step(0.005);
-        }
-        assert_eq!(mouth.opacity(), 1.0);
-        mouth.set(None, 0.0, 0.0);
-        mouth.step(0.03);
-        assert!(mouth.opacity() < 1.0 && mouth.shown(), "nor gone at once");
     }
 }

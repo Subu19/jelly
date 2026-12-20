@@ -194,6 +194,20 @@ impl FilesView {
             .child(self.sidebar(cx))
             .child(main)
             .children(overlay)
+            .child(self.lenses())
+    }
+
+    /// Where its controls that are real glass go.
+    fn lenses(&self) -> impl IntoElement + use<> {
+        let requests = self.requests.clone();
+        ui::lenses(move |lenses| {
+            let (rects, shown) = lenses.iter().map(|&[x, y, w, h, s]| ([x, y, w, h], s)).unzip();
+            requests.send(jelly_core::ipc::Request::Lenses {
+                app: super::APP_ID.into(),
+                lenses: rects,
+                shown,
+            })
+        })
     }
 
     // The sidebar.
@@ -372,6 +386,8 @@ impl FilesView {
             View::Columns => 2,
         };
         let more = ui::Place::default();
+        // A lens lies over everything in the window: not under a dialog.
+        let more_button = if self.overlay.is_some() { ui::round_button } else { ui::lens_button };
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
             div()
                 .id(id)
@@ -417,11 +433,11 @@ impl FilesView {
                     v.set_view(to, cx)
                 })),
             )
-            .child(ui::round_button("more", g::DOTS, "More").child(more.keep()).on_click(
-                cx.listener(move |v, _, window, cx| {
+            .child(more_button("more", g::DOTS, "More").child(more.keep()).on_click(cx.listener(
+                move |v, _, window, cx| {
                     v.open_menu(MenuOn::More, Some(more.over(g::DOTS)), window, cx)
-                }),
-            ))
+                },
+            )))
     }
 
     /// Where this is, as the page's title; a click shows the way here to
