@@ -44,6 +44,32 @@ pub enum Caps {
     Esc,
 }
 
+/// How a video wallpaper plays. At rest it shows its first picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperPlays {
+    /// Through once each time the wallpaper comes into sight: unlocked,
+    /// the screens woken, an empty workspace gone to.
+    Once,
+    /// Over and over while it can be seen.
+    Loop,
+}
+
+/// Whether a wallpaper is a video, by its name: both the compositor and
+/// Settings go by this.
+pub fn is_video(path: &std::path::Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    matches!(ext.as_deref(), Some("mp4" | "webm" | "mkv" | "mov" | "m4v"))
+}
+
+/// The arrow: Jelly's drop of glass, or the system's cursor theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pointer {
+    Jelly,
+    System,
+}
+
 /// How much the master in the middle moves to the music.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -404,8 +430,10 @@ pub struct Config {
     pub jelly: f32,
     /// How round the corners of windows are.
     pub corners: f32,
-    /// A picture. `None`: our own.
+    /// A picture or a video. `None`: our own.
     pub wallpaper: Option<PathBuf>,
+    pub wallpaper_plays: WallpaperPlays,
+    pub pointer: Pointer,
     /// Marks the window in use, and what is chosen.
     pub accent: [u8; 3],
     pub terminal: String,
@@ -464,6 +492,8 @@ const KNOWN: &[&str] = &[
     "jelly",
     "corners",
     "wallpaper",
+    "wallpaper_plays",
+    "pointer",
     "accent",
     "terminal",
     "launcher",
@@ -504,6 +534,8 @@ struct File {
     jelly: f32,
     corners: f32,
     wallpaper: Option<PathBuf>,
+    wallpaper_plays: WallpaperPlays,
+    pointer: Pointer,
     accent: String,
     terminal: String,
     launcher: String,
@@ -544,6 +576,8 @@ impl Default for File {
             jelly: 1.0,
             corners: crate::theme::WINDOW_RADIUS,
             wallpaper: None,
+            wallpaper_plays: WallpaperPlays::Once,
+            pointer: Pointer::Jelly,
             accent: "#f2a65a".into(),
             terminal: "alacritty".into(),
             launcher: "rofi -show drun".into(),
@@ -781,6 +815,8 @@ impl Config {
                 file.corners.clamp(0.0, 20.0)
             },
             wallpaper: file.wallpaper.map(|path| in_home(&path)),
+            wallpaper_plays: file.wallpaper_plays,
+            pointer: file.pointer,
             accent: color(&file.accent).ok_or_else(|| {
                 ConfigError(format!("`{}` is not a color like #ffb570", file.accent))
             })?,
@@ -1165,6 +1201,16 @@ mod tests {
         assert_eq!(config.visualizer, Visualizer::Lively);
         assert_eq!(parse("visualizer = 'calm'").unwrap().visualizer, Visualizer::Calm);
         assert!(parse("visualizer = 'wild'").is_err());
+        assert_eq!(config.wallpaper_plays, WallpaperPlays::Once);
+        assert!(is_video("a/b.MP4".as_ref()) && !is_video("a/b.png".as_ref()));
+        assert_eq!(
+            parse("wallpaper_plays = 'loop'").unwrap().wallpaper_plays,
+            WallpaperPlays::Loop
+        );
+        assert_eq!(
+            (config.pointer, parse("pointer = 'system'").unwrap().pointer),
+            (Pointer::Jelly, Pointer::System)
+        );
     }
 
     #[test]
