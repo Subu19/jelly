@@ -26,6 +26,7 @@ use tracing::warn;
 
 use crate::{
     backend::{Backend, Headless},
+    state::Lens,
     state::{Jelly, rect},
 };
 
@@ -187,6 +188,8 @@ pub fn names(window: &Window) -> (String, String) {
 
 /// More than any panel has controls.
 const MOST_KNOBS: usize = 64;
+/// A window's floats and the controls in motion on them.
+const MOST_LENSES: usize = 32;
 
 impl Jelly {
     fn answer(&mut self, request: Request) -> Reply {
@@ -223,21 +226,34 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
-            Request::Lenses { app, lenses, shown } => {
-                // A few at most, each a real size: one per control in motion.
+            Request::Lenses { app, lenses, shown, radius, material } => {
+                // Each is a pane of glass: a real size, and not without end.
                 let fine =
                     |l: &[f32; 4]| l.iter().all(|v| v.is_finite()) && l[2] > 0.0 && l[3] > 0.0;
-                let shown =
-                    shown.into_iter().map(|s| if s.is_finite() { s.clamp(0.0, 1.0) } else { 1.0 });
-                let lenses = lenses.into_iter().zip(shown.chain(std::iter::repeat(1.0)));
-                let lenses: Vec<_> = lenses.filter(|(l, _)| fine(l)).take(4).collect();
-                let ids =
-                    self.lenses.remove(&app).unwrap_or_default().into_iter().map(|(id, ..)| id);
-                let ids =
-                    ids.chain(std::iter::repeat_with(smithay::backend::renderer::element::Id::new));
+                let mut old = self.lenses.remove(&app).unwrap_or_default().into_iter();
+                let lenses: Vec<_> = lenses
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, l)| fine(l))
+                    .take(MOST_LENSES)
+                    .map(|(at, rect)| {
+                        let shown = shown.get(at).filter(|s| s.is_finite());
+                        Lens {
+                            // Kept, so glass that moved is the same glass.
+                            id: old
+                                .next()
+                                .map_or_else(smithay::backend::renderer::element::Id::new, |l| {
+                                    l.id
+                                }),
+                            rect,
+                            shown: shown.map_or(1.0, |s| s.clamp(0.0, 1.0)),
+                            radius: radius.get(at).copied().filter(|r| *r >= 0.0),
+                            panel: material.get(at) == Some(&1),
+                        }
+                    })
+                    .collect();
                 if !lenses.is_empty() {
-                    let lenses = ids.zip(lenses).map(|(id, (lens, shown))| (id, lens, shown));
-                    self.lenses.insert(app, lenses.collect());
+                    self.lenses.insert(app, lenses);
                 }
                 self.queue_redraw();
                 Reply::Ok

@@ -80,6 +80,8 @@ struct Painter<'a> {
     /// A fullscreen window covers all behind it, which is then not drawn:
     /// the display can show its picture with no work of ours.
     alone: bool,
+    /// How much the glass of this output may cost.
+    rung: Rung,
 }
 
 impl Painter<'_> {
@@ -249,6 +251,7 @@ impl Jelly {
         drop(map);
         let mut p = Painter {
             alone: false,
+            rung: self.rung(id),
             keep,
             kept: None,
             renderer,
@@ -530,8 +533,8 @@ impl Jelly {
                 // drew: they bend the track and what shows through it.
                 if frosted && s.above.is_none() {
                     let (sx, sy) = (by.x as f32, by.y as f32);
-                    let lens = style(skin, Material::Control, p.scale as f32);
-                    for (id, [x, y, w, h], shown) in lenses.into_iter().flatten() {
+                    for lens in lenses.into_iter().flatten() {
+                        let [x, y, w, h] = lens.rect;
                         let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
                         let rect = Rect {
                             x: s.rect.x + x * sx,
@@ -543,12 +546,22 @@ impl Jelly {
                         if self.popovers.iter().any(|pop| pop.stands_for(rect)) {
                             continue;
                         }
-                        let shape = backdrop_shape(rect, rect.w.min(rect.h) / 2.0);
+                        let capsule = rect.w.min(rect.h) / 2.0;
+                        let radius = lens.radius.map_or(capsule, |r| (r * sx.min(sy)).min(capsule));
+                        let shape = backdrop_shape(rect, radius);
                         let shape = on_output(shape, p.corner, p.scale as f32);
-                        let style = GlassStyle { opacity: alpha * shown, ..lens };
-                        let lens =
-                            glass(p.shaders, id.clone(), vec![shape], 0.0, style, Rung::Full);
-                        p.scene.push(lens.into());
+                        let material = match lens.panel {
+                            true => Material::Panel,
+                            false => Material::Control,
+                        };
+                        let look = style(skin, material, p.scale as f32);
+                        let opacity = alpha * lens.shown;
+                        // Opacity leaves the shadow: fade it too.
+                        let shadow = look.shadow * opacity;
+                        let look = GlassStyle { opacity, shadow, ..look };
+                        let id = lens.id.clone();
+                        let element = glass(p.shaders, id, vec![shape], 0.0, look, p.rung);
+                        p.scene.push(element.into());
                     }
                 }
                 for part in parts {
