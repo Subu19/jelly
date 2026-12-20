@@ -221,6 +221,20 @@ impl Still {
         Still { id, texture, src, place, transform, alpha, opaque, commit }
     }
 
+    /// Only the middle of the picture, as much as fills its place without
+    /// stretching it: a video wallpaper on a monitor of another shape.
+    pub fn fill(mut self) -> Still {
+        let (w, h) = (self.src.size.w, self.src.size.h);
+        let (pw, ph) = (self.place.size.w, self.place.size.h);
+        if w > 0.0 && h > 0.0 && pw > 0.0 && ph > 0.0 {
+            let by = (pw / w).max(ph / h);
+            let size = Size::from((pw / by, ph / by));
+            let at = Point::from(((w - size.w) / 2.0, (h - size.h) / 2.0));
+            self.src = Rectangle::new(self.src.loc + at, size);
+        }
+        self
+    }
+
     /// The same place with another picture in it, like a new wallpaper.
     pub fn version(mut self, version: usize) -> Still {
         self.commit = CommitCounter::from(version);

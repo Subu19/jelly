@@ -217,6 +217,85 @@ fn focus_follows_the_pointer() {
     assert_eq!(s.focused(), "two");
 }
 
+/// Jelly's pointer is a drop of glass with a dot on the hotspot; the
+/// system's is the theme's arrow, which never reaches up and left of it.
+/// Screen sharing shows either. A still pointer draws nothing.
+#[test]
+fn the_pointer_is_a_drop_of_glass_or_the_systems() {
+    for (pointer, drop) in [("jelly", true), ("system", false)] {
+        let mut s = session!(&format!("pointer = '{pointer}'"));
+        let mut call = App::connect(&s);
+        let watcher = call.watch_screen_and_pointer();
+        let picture = |s: &mut Session, call: &mut App, at: (i32, i32)| {
+            s.pointer(at.0, at.1);
+            s.rest(&mut [&mut *call]);
+            call.want_picture(&watcher);
+            idle(&mut [&mut *call], Duration::from_millis(200));
+            assert_eq!(call.data.shot, Some(true), "{pointer}");
+            call.picture(&watcher)
+        };
+        let (x, y) = (400, 400);
+        let away = picture(&mut s, &mut call, (1200, 600));
+        let here = picture(&mut s, &mut call, (x, y));
+        let frames = s.perf().frames;
+        idle(&mut [&mut call], Duration::from_millis(300));
+        assert_eq!(s.perf().frames, frames, "{pointer}: a still pointer draws nothing");
+        let differs = |dx: i32, dy: i32| here.at(x + dx, y + dy) != away.at(x + dx, y + dy);
+        assert_eq!(differs(-7, -3), drop, "{pointer}: up and left of the hotspot");
+        match drop {
+            true => assert!(here.at(x, y).iter().all(|&c| c > 200), "{:?}", here.at(x, y)),
+            false => assert!(differs(3, 10), "{pointer}: the theme's arrow"),
+        }
+    }
+}
+
+/// Jelly's pointer on stripes, at rest, on its way and pressed, four times
+/// as big. To `JELLY_POINTER_OUT`, or /tmp/jelly-pointer.png.
+#[test]
+#[ignore]
+fn picture_of_the_pointer() {
+    let out = std::env::var("JELLY_POINTER_OUT").unwrap_or("/tmp/jelly-pointer.png".into());
+    let wall = std::env::temp_dir().join(format!("jelly-stripes-{}.png", std::process::id()));
+    let stripes = image::RgbImage::from_fn(1600, 900, |x, _| match x / 6 % 3 {
+        0 => image::Rgb([240, 240, 240]),
+        1 => image::Rgb([30, 30, 40]),
+        _ => image::Rgb([230, 120, 60]),
+    });
+    stripes.save(&wall).unwrap();
+    let mut s = session!(&format!("look = 'liquid'\nwallpaper = '{}'", wall.display()));
+    let mut call = App::connect(&s);
+    let watcher = call.watch_screen_and_pointer();
+    let mut shots = Vec::new();
+    let mut shoot = |call: &mut App, at: (i32, i32)| {
+        call.want_picture(&watcher);
+        idle(&mut [&mut *call], Duration::from_millis(30));
+        shots.push((call.picture(&watcher), at));
+    };
+    s.pointer(400, 400);
+    s.rest(&mut [&mut call]);
+    shoot(&mut call, (400, 400));
+    // On its way it trails behind the dot.
+    s.pointer(470, 420);
+    shoot(&mut call, (450, 415));
+    s.rest(&mut [&mut call]);
+    s.button(0x110, true);
+    s.rest(&mut [&mut call]);
+    shoot(&mut call, (470, 420));
+    s.button(0x110, false);
+    const R: i32 = 32;
+    let mut sheet = image::RgbImage::new(R as u32 * 8 * shots.len() as u32, R as u32 * 8);
+    for (n, (shot, (x, y))) in shots.iter().enumerate() {
+        for (px, py, p) in sheet.enumerate_pixels_mut() {
+            let (sx, sy) = (px as i32 / 4 - R * 2 * n as i32, py as i32 / 4);
+            if (0..R * 2).contains(&sx) {
+                *p = image::Rgb(shot.at(x - R + sx, y - R + sy));
+            }
+        }
+    }
+    sheet.save(&out).unwrap();
+    let _ = std::fs::remove_file(wall);
+}
+
 #[test]
 fn a_dead_app_leaves_nothing_behind() {
     let mut s = session!("");
@@ -4976,4 +5055,84 @@ fn frames_of_lenses() {
         }
         drop(s);
     }
+}
+
+/// A second of red turning toward cyan, in its own folder: it ends far
+/// from where it began. `None` without ffmpeg.
+fn red_to_cyan(name: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("jelly-live-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let video = dir.join("wall.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg("color=c=red:s=320x180:d=1:r=30,hue=h=t*180")
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(&video)
+        .status();
+    if made.is_ok_and(|status| status.success()) {
+        Some(video)
+    } else {
+        eprintln!("no ffmpeg: nothing to play");
+        None
+    }
+}
+
+/// The colours the middle of the screen goes through for a while.
+fn colours(s: &mut Session, apps: &mut [&mut App], for_: Duration) -> Vec<[u8; 3]> {
+    let mut seen = Vec::new();
+    let started = Instant::now();
+    while started.elapsed() < for_ {
+        apps.iter_mut().for_each(|app| app.run());
+        let at = s.screenshot().at(800, 450);
+        if seen.last() != Some(&at) {
+            seen.push(at);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    seen
+}
+
+/// A video wallpaper plays through once as it comes into sight, eases back
+/// to its first picture and rests there, with nothing left running.
+#[test]
+fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
+    let Some(video) = red_to_cyan("once") else { return };
+    let dir = video.parent().unwrap().to_path_buf();
+    let config = format!("wallpaper = '{}'", video.display());
+    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+    let seen = colours(&mut s, &mut [], Duration::from_secs(4));
+    assert!(seen.len() >= 5, "it plays: {seen:?}");
+    let rest = *seen.last().unwrap();
+    assert!(rest[0] > 200 && rest[1] < 60 && rest[2] < 60, "it rests on red: {seen:?}");
+    let cyan = seen.iter().any(|c| c[0] < 150 && c[2] > 100);
+    assert!(cyan, "it went most of the way to cyan: {seen:?}");
+    let running = std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        String::from_utf8_lossy(&cmdline).contains(&*video.to_string_lossy())
+    });
+    assert!(!running, "no ffmpeg runs once it rests");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Played once, it plays again when the workspace is bare again; looped,
+/// it goes on playing while it is seen.
+#[test]
+fn a_video_wallpaper_plays_again_on_a_bare_workspace_and_loops_when_asked() {
+    let Some(video) = red_to_cyan("again") else { return };
+    let config = format!("wallpaper = '{}'", video.display());
+    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+    let _ = colours(&mut s, &mut [], Duration::from_secs(4));
+    let mut app = App::open(&mut s, "plain");
+    let _ = colours(&mut s, &mut [&mut app], Duration::from_millis(500));
+    app.close(0);
+    wait(&mut [&mut app], || s.windows().is_empty());
+    let again = colours(&mut s, &mut [&mut app], Duration::from_secs(3));
+    assert!(again.len() >= 5, "it plays again: {again:?}");
+    drop(s);
+    let config = format!("wallpaper = '{}'\nwallpaper_plays = 'loop'", video.display());
+    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+    let _ = colours(&mut s, &mut [], Duration::from_secs(2));
+    let still = colours(&mut s, &mut [], Duration::from_secs(1));
+    assert!(still.len() >= 5, "a loop goes on: {still:?}");
+    std::fs::remove_dir_all(video.parent().unwrap()).unwrap();
 }

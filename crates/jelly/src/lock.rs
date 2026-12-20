@@ -378,6 +378,7 @@ impl Jelly {
         }
         info!("turning the screens on");
         self.backend.light_up();
+        self.watch_wall();
         self.queue_redraw();
         // Both rest while the screens are off.
         self.next_minute();
@@ -393,6 +394,7 @@ impl Jelly {
             self.backend.light_up();
             self.queue_redraw();
         }
+        self.watch_wall();
         // Nobody reports pictures that were on their way.
         for screen in &mut self.screens {
             (screen.flip_since, screen.failing_since) = (None, None);

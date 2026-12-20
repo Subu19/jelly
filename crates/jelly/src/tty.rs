@@ -639,12 +639,18 @@ impl Jelly {
         !self.typing.pad(input, time)
     }
 
+    /// On another virtual terminal: nothing of ours is seen.
+    pub fn away(&self) -> bool {
+        matches!(&self.backend, crate::backend::Backend::Tty(tty) if tty.asleep)
+    }
+
     fn fall_asleep(&mut self) {
         self.plain_gamma();
         if let Some(tty) = self.tty() {
             tty.asleep = true;
             tty.cards.values_mut().for_each(|card| card.manager.pause());
         }
+        self.watch_wall();
         // Nobody reports pictures while we are away, so stop waiting for them.
         for screen in &mut self.screens {
             screen.flip_since = None;

@@ -81,6 +81,8 @@ Every pull request that adds a thread, process, timer, stream, surface, shader w
 | What runs | What the user sees for it | Starts when | Stops when | Cost while running | Cost while unseen |
 |---|---|---|---|---|---|
 | `parec` + FFT thread | bars in the pill | music plays and the pill shows | paused, covered, locked; after 2 s of quiet it slows to 2 wakes/s with no FFT, back at the first sound | 1 process, 30 wakes/s | none: process ended |
+| `ffmpeg` + a thread per play | a video wallpaper moving | once: unlocked, screens woken, a monitor left bare; loop: while seen | the play and its 0.4 s ease back end; locked, screens off, another VT, fullscreen on every monitor | 1 process decoding on the processor at ≤1920 wide, one full texture upload and a redraw of the uncovered monitors per video frame | none: process ended, at rest on its first picture |
+| The jelly pointer's springs and glass | the drop trailing the pointer | the pointer moves or is pressed | the drop has settled; over fullscreen the system cursor (plane) takes over | the monitor recomposited per pointer move, one small glass capture | none |
 
 A row whose last cell is not "none" needs a reason.
 

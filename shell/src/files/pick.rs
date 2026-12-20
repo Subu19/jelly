@@ -141,13 +141,16 @@ pub struct Ask {
 }
 
 impl Ask {
-    /// Settings' wallpaper: one picture Jelly can show.
+    /// Settings' wallpaper: one picture or video Jelly can show.
     pub fn picture(folder: Option<PathBuf>) -> Ask {
+        // As `walls::is_picture` and `jelly_core::config::is_video` take them.
+        let kinds =
+            ["*.jpg", "*.jpeg", "*.png", "*.webp", "*.mp4", "*.webm", "*.mkv", "*.mov", "*.m4v"];
         Ask {
             app: "jelly-wallpaper".into(),
             title: "Choose a wallpaper".into(),
             accept: Some("Use".into()),
-            filters: vec![Filter::globs("Pictures", &["*.jpg", "*.jpeg", "*.png", "*.webp"])],
+            filters: vec![Filter::globs("Pictures and videos", &kinds)],
             folder,
             ..Ask::default()
         }
@@ -827,7 +830,9 @@ mod tests {
         assert_eq!(Ask::default().accept_word(), "Open");
         assert_eq!(Ask { save: Some(String::new()), ..Ask::default() }.accept_word(), "Save");
         assert_eq!(Ask { folders: true, ..Ask::default() }.accept_word(), "Choose");
-        assert!(Ask::picture(None).only().unwrap().lets("sea.webp"));
+        let wallpaper = Ask::picture(None).only().unwrap();
+        assert!(wallpaper.lets("sea.webp") && wallpaper.lets("waves.MP4"));
+        assert!(!wallpaper.lets("notes.txt"));
         assert_eq!(
             Ask { folders: true, ..Ask::default() }.only().as_deref(),
             Some(&Filter::folders())

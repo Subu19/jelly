@@ -718,7 +718,7 @@ impl Jelly {
 
     /// Makes what drawing needs. Needs the backend.
     pub fn prepare_drawing(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        self.wall.set_path(self.config.wallpaper.clone());
+        self.wall.set_path(self.config.wallpaper.clone(), self.config.wallpaper_plays);
         let renderer = self.backend.renderer().ok_or("no GPU")?;
         self.shaders = Some(Rc::new(Shaders::new(renderer)?));
         self.gpu_timer = GpuTimer::new(renderer);
@@ -1017,7 +1017,7 @@ impl Jelly {
         }
         self.desktop.set_gap(self.config.gap);
         self.stage.set_style(stage_style(&self.config));
-        self.wall.set_path(self.config.wallpaper.clone());
+        self.wall.set_path(self.config.wallpaper.clone(), self.config.wallpaper_plays);
         self.arrange_screens();
         self.theme_apps();
     }
