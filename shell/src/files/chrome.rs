@@ -702,7 +702,7 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) {
         // The menu open now stays where it hangs; one gone hangs nowhere.
-        let open = self.menu.as_ref().filter(|m| m.pop.is_open(cx)).map(|m| m.hang);
+        let open = self.menu.as_ref().filter(|m| m.pop.is_open(cx)).map(|m| m.hang.clone());
         let hang = hang.or(open).unwrap_or(ui::Hang::At(self.pointer));
         self.close_menu(cx);
         let items = self.menu_items(&on);
@@ -720,7 +720,7 @@ impl FilesView {
                 let _ = files.update(cx, |view, cx| view.run(act, window, cx));
             }
         };
-        let pop = ui::popover(hang, MENU_WIDE, picks, chose, window, cx);
+        let pop = ui::popover(hang.clone(), MENU_WIDE, picks, chose, window, cx);
         self.menu = Some(Menu { hang, on, pop });
         cx.notify();
     }

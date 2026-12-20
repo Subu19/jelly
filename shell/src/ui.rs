@@ -967,6 +967,21 @@ impl Choice {
     }
 }
 
+/// What a pop-up's capsule carries: the chosen one's words and the mark.
+fn capsule_face(words: SharedString) -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(sp(S2))
+        .min_w_0()
+        .text_size(tx(LABEL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink())
+        .child(div().min_w_0().truncate().child(words))
+        .child(icon(icons::MORE, ICON_SMALL, quiet()))
+}
+
 impl Choice {
     /// More than fit side by side: a capsule with the chosen one's words,
     /// whose click hangs a popover of them all under it.
@@ -995,8 +1010,7 @@ impl Choice {
             .aria_label(shown.clone())
             .child(Jelly { id: part(&self.id, "jelly"), look: Look::Capsule })
             .child(place.keep())
-            .child(div().relative().min_w_0().truncate().child(shown))
-            .child(div().relative().child(icon(icons::MORE, ICON_SMALL, quiet())))
+            .child(capsule_face(shown.clone()))
             // A press anywhere else in the window closes its popover.
             .on_mouse_down_out(|_, _, cx| close_popovers(cx))
             .when_some(self.change, |el, change| {
@@ -1009,7 +1023,12 @@ impl Choice {
                     let change = change.clone();
                     let width = width.max(f32::from(place.under_width()));
                     let chose = move |at: &usize, w: &mut Window, cx: &mut App| change(at, w, cx);
-                    popover(place.under(), width, picks, chose, window, cx);
+                    // Out of its own glass where it is one; else under it.
+                    let hang = match lenses_here(window) {
+                        true => Hang::Over(place.bounds(), Face::Words(shown.clone())),
+                        false => place.under(),
+                    };
+                    popover(hang, width, picks, chose, window, cx);
                 })
             })
             .when(self.focused, |el| el.child(ring(20.0)))
@@ -1266,12 +1285,15 @@ enum Look {
 struct Touch {
     bounds: Bounds<Pixels>,
     held: bool,
+    /// Where the press went down, and how far it is pulled sideways since.
+    from: Pixels,
+    pull: f32,
 }
 
 impl RenderOnce for Jelly {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let touch = window.use_keyed_state(part(&self.id, "touch"), cx, |_, _| Touch::default());
-        let Touch { bounds, held } = *touch.read(cx);
+        let Touch { bounds, held, pull, .. } = *touch.read(cx);
         let over = bounds.contains(&window.mouse_position());
         let lit = follow(
             part(&self.id, "lit"),
@@ -1285,6 +1307,10 @@ impl RenderOnce for Jelly {
         let squash =
             follow(part(&self.id, "squash"), f32::from(u8::from(squashed)), tuning, window, cx);
         let (lit, squash) = (lit.value.clamp(0.0, 1.0), squash.value.clamp(-0.4, 1.3));
+        let fade = if held { Tuning::SNAP } else { Tuning::TAP };
+        let glow = follow(part(&self.id, "glow"), f32::from(u8::from(held)), fade, window, cx);
+        let tilt = jelly_core::spring::rubber_band(pull, 14.0) * 0.018;
+        let press = [glow.value.clamp(0.0, 1.0), if held { tilt } else { 0.0 }];
         // Swells 2 px under the pointer; pressed, 6 px wider and lower.
         // As insets, so it fits a button of any size.
         let swell = 2.0 * lit * (1.0 - squash.clamp(0.0, 1.0));
@@ -1319,7 +1345,7 @@ impl RenderOnce for Jelly {
             .bg(fill)
             .shadow(shadows)
             // Inside the fill, so the lens squashes with it.
-            .when(lens, |glass| glass.child(lens_spot(1.0, None, Material::Control)));
+            .when(lens, |glass| glass.child(pressed_spot(1.0, None, Material::Control, press)));
         // The button's whole round, measured to tell hover and press.
         div().absolute().size_full().child(glass).child(
             canvas(
@@ -1328,9 +1354,19 @@ impl RenderOnce for Jelly {
                     let down = track.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                         let ours = down.read(cx).bounds.contains(&event.position);
+                        let at = event.position.x;
                         if phase == gpui::DispatchPhase::Bubble && ours {
                             down.update(cx, |touch, cx| {
-                                touch.held = true;
+                                (touch.held, touch.from, touch.pull) = (true, at, 0.0);
+                                cx.notify();
+                            });
+                        }
+                    });
+                    let pulled = track.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                        if lens && pulled.read(cx).held {
+                            pulled.update(cx, |touch, cx| {
+                                touch.pull = f32::from(event.position.x - touch.from);
                                 cx.notify();
                             });
                         }
@@ -1813,14 +1849,22 @@ pub fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pi
 
 /// Where a popover hangs: under the control that opened it (its bounds in
 /// the window), or at the pointer for a right-click.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Hang {
     Under(Bounds<Pixels>),
     /// Poured out of a [`lens_button`] at a toolbar's right end, showing this
     /// glyph: the popup covers the button too and draws the glyph again on
     /// the glass the compositor lays there, as the bar's blobs carry theirs.
-    Over(Bounds<Pixels>, &'static [u8]),
+    Over(Bounds<Pixels>, Face),
     At(gpui::Point<Pixels>),
+}
+
+/// What the button a menu pours out of carries, drawn again on its glass: a
+/// round button's glyph, or a pop-up capsule's words.
+#[derive(Clone, Debug)]
+pub enum Face {
+    Glyph(&'static [u8]),
+    Words(SharedString),
 }
 
 /// Where a control was laid out, for a popover to hang under. Made fresh
@@ -1844,7 +1888,7 @@ impl Place {
     }
 
     pub fn over(&self, glyph: &'static [u8]) -> Hang {
-        Hang::Over(self.0.get(), glyph)
+        Hang::Over(self.0.get(), Face::Glyph(glyph))
     }
 
     fn under_width(&self) -> Pixels {
@@ -1885,9 +1929,9 @@ pub fn popover(
     let (anchor_rect, anchor, gravity, gap, fit, tall, mouth) = match hang {
         Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0, any, lines, None),
         // Its popup covers the button, so it only ever shortens.
-        Hang::Over(bounds, glyph) => {
+        Hang::Over(bounds, face) => {
             let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
-            let mouth = Some((bounds.size, glyph));
+            let mouth = Some((bounds.size, face));
             (bounds, PopupAnchor::TopRight, Leftward, 0.0, Fit::RESIZE_Y, tall, mouth)
         }
         Hang::At(at) => {
@@ -1993,7 +2037,7 @@ pub struct Popover {
     focus: gpui::FocusHandle,
     /// The button it pours out of, which its window covers: its size and
     /// glyph, drawn at the top right.
-    mouth: Option<(gpui::Size<Pixels>, &'static [u8])>,
+    mouth: Option<(gpui::Size<Pixels>, Face)>,
 }
 
 impl Popover {
@@ -2071,7 +2115,11 @@ impl Render for Popover {
             surface = surface.child(line);
         }
         // The button again, on its glass; a press on it or beside it closes.
-        let top = self.mouth.map(|(size, glyph)| {
+        let top = self.mouth.clone().map(|(size, face)| {
+            let face = match face {
+                Face::Glyph(glyph) => icon(glyph, ICON, ink()).into_any_element(),
+                Face::Words(words) => capsule_face(words).into_any_element(),
+            };
             div()
                 .flex_none()
                 .w_full()
@@ -2086,7 +2134,7 @@ impl Render for Popover {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(glyph, ICON, ink())),
+                        .child(face),
                 )
         });
         div().size_full().flex().flex_col().children(top).child(surface)
@@ -2165,9 +2213,9 @@ static POPOVER_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 static POPOVER_POURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// One lens: `[x, y, w, h, shown, radius, material]` from the window's
+/// One lens: `[x, y, w, h, shown, radius, material, glow, tilt]` from the window's
 /// corner; a negative radius is a capsule.
-pub type Lens = [f32; 7];
+pub type Lens = [f32; 9];
 
 static FLOATS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -2188,6 +2236,8 @@ pub fn lens_request(app: &str, lenses: &[Lens]) -> jelly_core::ipc::Request {
         shown: lenses.iter().map(|l| l[4]).collect(),
         radius: lenses.iter().map(|l| l[5]).collect(),
         material: lenses.iter().map(|l| l[6] as u8).collect(),
+        glow: lenses.iter().map(|l| l[7]).collect(),
+        tilt: lenses.iter().map(|l| l[8]).collect(),
     }
 }
 
@@ -2351,6 +2401,16 @@ fn lenses_here(window: &Window) -> bool {
 /// Where a control in motion lies, for its real lens, which shows so much
 /// (0 to 1): its place goes to the compositor through [`lenses`].
 fn lens_spot(shown: f32, radius: Option<f32>, material: Material) -> impl IntoElement {
+    pressed_spot(shown, radius, material, [0.0; 2])
+}
+
+/// A [`lens_spot`] lit by a press, `[glow, tilt]`.
+fn pressed_spot(
+    shown: f32,
+    radius: Option<f32>,
+    material: Material,
+    [glow, tilt]: [f32; 2],
+) -> impl IntoElement {
     let (radius, material) = (radius.unwrap_or(-1.0), f32::from(material as u8));
     canvas(
         move |bounds, window, _| {
@@ -2360,7 +2420,7 @@ fn lens_spot(shown: f32, radius: Option<f32>, material: Material) -> impl IntoEl
             if let Some(lens) = clip([x, y, w, h].map(f32::from), mask.map(f32::from)) {
                 let id = window.window_handle().window_id().as_u64();
                 let [x, y, w, h] = lens;
-                let lens = [x, y, w, h, shown, radius, material];
+                let lens = [x, y, w, h, shown, radius, material, glow, tilt];
                 LIVE.with_borrow_mut(|live| live.push((id, lens)));
             }
         },
@@ -2393,9 +2453,10 @@ fn lenses_to_send(id: u64) -> (Option<Vec<Lens>>, bool) {
         let mine = live.iter().filter(|(of, _)| *of == id);
         // Half pixels, and how much it shows in 64ths: a spring's last
         // creep is not worth a message.
-        let round = |[x, y, w, h, shown, radius, material]: Lens| {
+        let round = |[x, y, w, h, shown, radius, material, glow, tilt]: Lens| {
             let [x, y, w, h] = [x, y, w, h].map(|v| (v * 2.0).round() / 2.0);
-            [x, y, w, h, (shown * 64.0).round() / 64.0, radius, material]
+            let [shown, glow, tilt] = [shown, glow, tilt].map(|v| (v * 64.0).round() / 64.0);
+            [x, y, w, h, shown, radius, material, glow, tilt]
         };
         let mine = mine.filter(|_| !covered(id)).map(|(_, lens)| round(*lens)).collect();
         live.clear();
@@ -2556,30 +2617,30 @@ mod tests {
         // A new window clears whatever an earlier one left.
         assert_eq!(lenses_to_send(7), (Some(vec![]), true));
         assert_eq!(lenses_to_send(7).0, None, "nothing moves: nothing to say");
-        push(7, [10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0]);
-        push(8, [1.0; 7]);
+        push(7, [10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0, 0.0, 0.0]);
+        push(8, [1.0; 9]);
         assert_eq!(
             lenses_to_send(7).0,
-            Some(vec![[10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0]]),
+            Some(vec![[10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0, 0.0, 0.0]]),
             "only its own"
         );
-        push(7, [10.2, 20.0, 40.0, 26.0, 0.999, -1.0, 0.0]);
+        push(7, [10.2, 20.0, 40.0, 26.0, 0.999, -1.0, 0.0, 0.0, 0.0]);
         assert_eq!(lenses_to_send(7).0, None, "a creep under half a pixel");
         assert_eq!(lenses_to_send(7).0, Some(vec![]), "settled: cleared");
     }
 
     #[test]
     fn a_covered_window_sends_no_lens() {
-        let push = || LIVE.with_borrow_mut(|live| live.push((9, [1.0; 7])));
+        let push = || LIVE.with_borrow_mut(|live| live.push((9, [1.0; 9])));
         lenses_to_send(9);
         push();
-        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 7]]));
+        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 9]]));
         set_cover(9, true);
         push();
         assert_eq!(lenses_to_send(9).0, Some(vec![]), "cleared");
         set_cover(9, false);
         push();
-        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 7]]), "back");
+        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 9]]), "back");
     }
 
     #[test]

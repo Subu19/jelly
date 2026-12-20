@@ -226,6 +226,10 @@ pub struct Lens {
     pub radius: Option<f32>,
     /// Panel glass rather than Control.
     pub panel: bool,
+    /// Light where it was pressed, 0 to 1.
+    pub glow: f32,
+    /// Its highlights turned, in radians.
+    pub tilt: f32,
 }
 
 #[derive(Default)]

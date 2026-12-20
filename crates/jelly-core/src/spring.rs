@@ -176,6 +176,13 @@ pub fn stretched(w: f32, h: f32, speed: f32, most: f32) -> (f32, f32) {
     (long, w * h / long)
 }
 
+/// How far an elastic edge gives when pulled `distance`: less the further,
+/// never as far as `limit`. From rust-glass.
+pub fn rubber_band(distance: f32, limit: f32) -> f32 {
+    let a = distance.abs() * 0.55;
+    distance.signum() * (1.0 - 1.0 / (a / limit + 1.0)) * limit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +317,14 @@ mod tests {
             assert!((34.0..=40.0).contains(&w), "{speed}: {w}");
         }
         assert_eq!(stretched(34.0, 24.0, 0.0, 6.0), (34.0, 24.0), "still is its own size");
+    }
+
+    #[test]
+    fn a_pulled_edge_gives_less_and_less_and_never_past_its_limit() {
+        assert_eq!(rubber_band(0.0, 14.0), 0.0);
+        let near = rubber_band(10.0, 14.0);
+        let far = rubber_band(10_000.0, 14.0);
+        assert!(near > 0.0 && near < far && far < 14.0, "{near} {far}");
+        assert_eq!(rubber_band(-10.0, 14.0), -near);
     }
 }

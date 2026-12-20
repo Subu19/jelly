@@ -226,10 +226,13 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
-            Request::Lenses { app, lenses, shown, radius, material } => {
+            Request::Lenses { app, lenses, shown, radius, material, glow, tilt } => {
                 // Each is a pane of glass: a real size, and not without end.
                 let fine =
                     |l: &[f32; 4]| l.iter().all(|v| v.is_finite()) && l[2] > 0.0 && l[3] > 0.0;
+                let finite = |v: &[f32], at: usize| {
+                    v.get(at).copied().filter(|v| v.is_finite()).unwrap_or(0.0)
+                };
                 let mut old = self.lenses.remove(&app).unwrap_or_default().into_iter();
                 let lenses: Vec<_> = lenses
                     .into_iter()
@@ -249,6 +252,8 @@ impl Jelly {
                             shown: shown.map_or(1.0, |s| s.clamp(0.0, 1.0)),
                             radius: radius.get(at).copied().filter(|r| *r >= 0.0),
                             panel: material.get(at) == Some(&1),
+                            glow: finite(&glow, at).clamp(0.0, 1.0),
+                            tilt: finite(&tilt, at).clamp(-0.5, 0.5),
                         }
                     })
                     .collect();
