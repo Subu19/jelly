@@ -217,9 +217,9 @@ fn focus_follows_the_pointer() {
     assert_eq!(s.focused(), "two");
 }
 
-/// Jelly's pointer is its own arrow, the tip on the hotspot and nothing up
-/// and left of it; the system's is the theme's. Screen sharing shows either.
-/// A still pointer draws nothing.
+/// Jelly's pointer is a lens of glass with a dot on the hotspot; the
+/// system's is the theme's arrow, which never reaches up and left of it.
+/// Screen sharing shows either. A still pointer draws nothing.
 #[test]
 fn the_pointer_is_jellys_or_the_systems() {
     for (pointer, ours) in [("jelly", true), ("system", false)] {
@@ -241,13 +241,10 @@ fn the_pointer_is_jellys_or_the_systems() {
         idle(&mut [&mut call], Duration::from_millis(300));
         assert_eq!(s.perf().frames, frames, "{pointer}: a still pointer draws nothing");
         let differs = |dx: i32, dy: i32| here.at(x + dx, y + dy) != away.at(x + dx, y + dy);
-        assert!(!differs(-7, -3), "{pointer}: never up and left of the hotspot");
-        assert!(differs(3, 10), "{pointer}: an arrow below and right");
-        if ours {
-            // Jelly's arrow is the tone's light ink, the tip right on the hotspot.
-            let body = here.at(x + 3, y + 9);
-            assert!(body.iter().all(|&c| c > 200), "{body:?}");
-            assert!(differs(1, 2), "{pointer}: the tip is on the hotspot");
+        assert_eq!(differs(-7, -3), ours, "{pointer}: up and left of the hotspot");
+        match ours {
+            true => assert!(here.at(x, y).iter().all(|&c| c > 200), "{:?}", here.at(x, y)),
+            false => assert!(differs(3, 10), "{pointer}: the theme's arrow"),
         }
     }
 }
@@ -277,7 +274,7 @@ fn picture_of_the_pointer() {
     s.pointer(400, 400);
     s.rest(&mut [&mut call]);
     shoot(&mut call, (400, 400));
-    // On its way its body trails behind the tip.
+    // On its way the lens trails behind the dot.
     s.pointer(470, 420);
     shoot(&mut call, (450, 415));
     s.rest(&mut [&mut call]);
