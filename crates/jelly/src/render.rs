@@ -15,7 +15,7 @@ use smithay::{
             surface_presentation_feedback_flags_from_states,
         },
     },
-    input::pointer::CursorImageStatus,
+    input::pointer::{CursorIcon, CursorImageStatus},
     output::Output,
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
@@ -315,18 +315,26 @@ impl Jelly {
         if landed {
             self.place_islands();
         }
+        // Jelly's pointer trails the hotspot, on the monitor it is on.
+        let at = self.pointer.current_location();
+        let shown = self.droplet_shown();
+        let calm = !shown || !self.animates() || jelly_core::spring::reduced();
+        let hand = matches!(self.cursor, CursorImageStatus::Named(CursorIcon::Pointer));
+        let to = [at.x as f32, at.y as f32];
+        let pointer = self.cursors.droplet.step(to, hand, calm, dt);
         let current = self.desktop.current_output();
         for screen in &mut self.screens {
             let id = screen.id;
             let others = panes && current == Some(id) || islands.contains(&id);
-            screen.moving = self.stage.moving_on(id) || others;
+            let here = pointer && screen.area().to_f64().contains(at);
+            screen.moving = self.stage.moving_on(id) || others || here;
             screen.shifting = self.stage.shifting_on(id) || others;
             // It may have started while another monitor was drawn.
             if screen.moving && screen.redraw == Redraw::Idle {
                 screen.redraw = Redraw::Queued;
             }
         }
-        self.moving = stage || panes || !islands.is_empty();
+        self.moving = stage || panes || !islands.is_empty() || pointer;
         if !self.moving {
             self.last_step = None;
             // Best glass again once nothing draws at all; while something

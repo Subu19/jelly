@@ -804,14 +804,23 @@ impl App {
     }
 
     pub fn watch_screen(&mut self) -> Watcher {
-        use ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options};
+        self.watch(ext_image_copy_capture_manager_v1::Options::empty())
+    }
+
+    /// The same with the pointer drawn in.
+    pub fn watch_screen_and_pointer(&mut self) -> Watcher {
+        self.watch(ext_image_copy_capture_manager_v1::Options::PaintCursors)
+    }
+
+    fn watch(&mut self, options: ext_image_copy_capture_manager_v1::Options) -> Watcher {
+        use ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
         use ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1;
         let output: wl_output::WlOutput = self.globals.bind(&self.qh, 1..=4, ()).unwrap();
         let sources: ExtOutputImageCaptureSourceManagerV1 =
             self.globals.bind(&self.qh, 1..=1, ()).unwrap();
         let manager: ExtImageCopyCaptureManagerV1 = self.globals.bind(&self.qh, 1..=1, ()).unwrap();
         let source = sources.create_source(&output, &self.qh, ());
-        let session = manager.create_session(&source, Options::empty(), &self.qh, ());
+        let session = manager.create_session(&source, options, &self.qh, ());
         self.queue.roundtrip(&mut self.data).unwrap();
         let path = self.data.dir.join("watched");
         let file =

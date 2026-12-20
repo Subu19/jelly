@@ -655,6 +655,7 @@ impl Jelly {
     }
 
     pub fn on_button(&mut self, button: u32, state: ButtonState, time: InputTime) {
+        self.press_pointer(state == ButtonState::Pressed);
         if self.lock.is_some() {
             return;
         }

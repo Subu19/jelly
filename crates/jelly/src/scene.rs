@@ -810,8 +810,47 @@ impl Jelly {
             let at: Point<i32, Physical> = at.to_physical_precise_round(scale);
             render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, Kind::Cursor)
         };
+        let hotspot = self.pointer.current_location();
+        let screen = self.screen_at(hotspot).filter(|screen| screen.area().loc == p.corner);
+        let here = screen.map(|screen| screen.id);
         match self.cursor.clone() {
             CursorImageStatus::Hidden => {}
+            // Jelly's pointer: a dot on the hotspot to aim with, and a drop
+            // of glass trailing it, leaning to the accent over a hand.
+            CursorImageStatus::Named(_) if self.droplet_shown() => {
+                // Only on the monitor the pointer is on.
+                if let Some(id) = here {
+                    let (drop, scale) = (self.cursors.droplet.shape(), p.scale as f32);
+                    let (x, y) = (hotspot.x as f32, hotspot.y as f32);
+                    let half = crate::cursor::DOT / 2.0;
+                    let dot = Rect { x: x - half, y: y - half, w: half * 2.0, h: half * 2.0 };
+                    let look = FrameLook {
+                        fill: [1.0, 1.0, 1.0, 1.0],
+                        edge: [0.0, 0.0, 0.0, 0.55],
+                        edge_width: 1.0,
+                        alpha: 1.0,
+                        ..FrameLook::default()
+                    };
+                    p.frame(&self.cursors.droplet.dot.clone(), dot, half, look);
+                    let lens = style(self.skin(), Material::Control, scale);
+                    let accent = paint(self.config.accent, lens.tint[3].max(0.5));
+                    let tint = std::array::from_fn(|at| {
+                        let from = lens.tint[at];
+                        from + (accent[at] - from) * drop.swell
+                    });
+                    let shape = GlassShape {
+                        center: drop.center,
+                        half: [drop.radius; 2],
+                        radius: drop.radius,
+                        stretch: drop.stretch,
+                        ..GlassShape::default()
+                    };
+                    let shapes = vec![on_output(shape, p.corner, scale)];
+                    let style = GlassStyle { tint, ..lens };
+                    let (rung, glass_id) = (self.rung(id), self.cursors.droplet.glass.clone());
+                    p.scene.push(glass(p.shaders, glass_id, shapes, 0.0, style, rung).into());
+                }
+            }
             CursorImageStatus::Named(icon) => {
                 let (image, hotspot) = self.cursors.get(icon);
                 let at: Point<f64, Physical> = (at - hotspot.to_f64()).to_physical(scale);
