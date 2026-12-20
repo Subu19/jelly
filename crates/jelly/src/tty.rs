@@ -641,7 +641,7 @@ impl Jelly {
 
     /// On another virtual terminal: nothing of ours is seen.
     pub fn away(&self) -> bool {
-        matches!(&self.backend, crate::state::Backend::Tty(tty) if tty.asleep)
+        matches!(&self.backend, crate::backend::Backend::Tty(tty) if tty.asleep)
     }
 
     fn fall_asleep(&mut self) {

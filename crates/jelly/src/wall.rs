@@ -104,13 +104,18 @@ impl Wall {
         if self.path != path {
             let version = self.version + 1;
             let (seen, bare) = (self.seen, std::mem::take(&mut self.bare));
-            *self =
-                Wall { path, sender: self.sender.take(), version, seen, bare, ..Wall::default() };
+            // Plays are never numbered the same, so an old one's last
+            // pictures are never taken for the new one's.
+            let live = Live { plays: self.live.plays, ..Live::default() };
+            let sender = self.sender.take();
+            *self = Wall { path, sender, version, seen, bare, live, ..Wall::default() };
             // A new one shows itself, as it does when the session starts.
             self.play();
         }
         if self.plays.replace(plays) != Some(plays) {
-            self.live.player = None;
+            if self.live.player.take().is_some() {
+                self.live.pending = self.live.poster.as_ref().map(|p| p.pixels.clone());
+            }
             self.see(self.seen, plays == WallpaperPlays::Loop);
         }
     }
