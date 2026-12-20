@@ -877,7 +877,7 @@ impl Jelly {
     fn set_mode(&mut self, at: usize, wanted: ModeInfo) {
         let screen = &mut self.screens[at];
         let output = screen.output.clone();
-        if std::mem::replace(&mut screen.asked, Some(wanted)) == Some(wanted) {
+        if screen.asked.replace(wanted) == Some(wanted) {
             return;
         }
         let (old, modes) = (output.current_mode(), output.modes());

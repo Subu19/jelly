@@ -1035,10 +1035,10 @@ impl Jelly {
                     // A notice while it is down: one of its drops flies up
                     // and grows into it, and the master stays.
                     Some(place) => {
-                        if !island.notice.shown() {
-                            if let Some(drop) = island.centre.lend(body) {
-                                island.notice.start_from(rect_of(drop), drop.radius, jelly);
-                            }
+                        if !island.notice.shown()
+                            && let Some(drop) = island.centre.lend(body)
+                        {
+                            island.notice.start_from(rect_of(drop), drop.radius, jelly);
                         }
                         island.notice.set(Some(place), round, jelly);
                     }

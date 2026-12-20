@@ -2236,7 +2236,8 @@ fn pictures_of_the_shell() {
     let out =
         std::env::var_os("JELLY_UI_OUT").map_or("/tmp/jelly-ui".into(), std::path::PathBuf::from);
     std::fs::create_dir_all(&out).unwrap();
-    let walls: [(&str, fn(u32, u32) -> [u8; 3]); 3] = [
+    type Paint = fn(u32, u32) -> [u8; 3];
+    let walls: [(&str, Paint); 3] = [
         ("light", |x, y| {
             let t = (x + y) as f32 / 2500.0;
             [(235.0 + 20.0 * t) as u8, (228.0 + 20.0 * t) as u8, (215.0 + 30.0 * t) as u8]
