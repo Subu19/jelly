@@ -22,7 +22,7 @@ Glass comes in named materials, picked by what the thing is for (`pane::style` i
 
 The island is one piece of glass: it is a Lens and frosts into a Panel as a panel or notice pours out of it, and back.
 The bevel fits each piece: a small drop gets a smaller curve than the launcher it is fused with.
-Controls are drawn by the shell at rest; while one is touched or moves (bead dragged, knob sliding, pill moving) it becomes a real Control lens for those frames (`ui::lenses`, `Request::Lenses` for windows, knob kind 6 for panels), then hands back to the drawn look. Only when the compositor says it draws them (`State::lenses`, Liquid only).
+A `lens_button` (the ⋯ of Files) is a real Control lens at rest too, so a menu pours out of the same glass it sits in. Other controls are drawn by the shell at rest; while one is touched or moves (bead dragged, knob sliding, pill moving) it becomes a real Control lens for those frames (`ui::lenses`, `Request::Lenses` for windows, knob kind 6 for panels), then hands back to the drawn look. Only when the compositor says it draws them (`State::lenses`, Liquid only).
 Inside a shell window, sidebars and toolbars imitate the Panel rim (lit on top, faint on the sides) in the shell's own drawing.
 
 The user can tune the glass in Settings › Appearance › Customise (Liquid only; `[glass]` in the config). The knobs never change one material alone: each is a multiple applied to every material in `pane::style`, so a Lens stays clearer than a Panel and a Panel than a Window, whatever the setting. At their defaults (1.0, neutral) every material is exactly as in the table.

@@ -206,12 +206,6 @@ impl Pane {
         self.going = None;
     }
 
-    /// Comes at `at` as it is, out of nothing: glass laid on something drawn.
-    pub fn fade_in_at(&mut self, at: Rect, radius: f32, jelly: f32) {
-        self.start_from(at, radius, jelly);
-        self.show = Fade::new(0.0, 1.0);
-    }
-
     /// Flows back into `home` like a drop, and is gone once there. A new
     /// `home` on the way turns it there, from where it is.
     pub fn swallow(&mut self, home: Rect, radius: f32) {

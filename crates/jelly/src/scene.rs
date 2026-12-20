@@ -539,6 +539,10 @@ impl Jelly {
                             w: w * sx,
                             h: h * sy,
                         };
+                        // A menu pouring out of it has it in its own glass.
+                        if self.popovers.iter().any(|pop| pop.stands_for(rect)) {
+                            continue;
+                        }
                         let shape = backdrop_shape(rect, rect.w.min(rect.h) / 2.0);
                         let shape = on_output(shape, p.corner, p.scale as f32);
                         let style = GlassStyle { opacity: alpha * shown, ..lens };

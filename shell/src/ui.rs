@@ -1156,7 +1156,22 @@ pub fn round_button(
     glyph: &'static [u8],
     name: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    let id = id.into();
+    round(id.into(), glyph, name.into(), Look::Round)
+}
+
+/// Use for: a round button that is real glass at rest, as the blobs on the
+/// bar are, where the window has [`lenses`] and nothing is ever drawn over
+/// the button; elsewhere it is a [`round_button`]. A menu hung
+/// [`Hang::Over`] pours out of one of these.
+pub fn lens_button(
+    id: impl Into<ElementId>,
+    glyph: &'static [u8],
+    name: impl Into<SharedString>,
+) -> Stateful<Div> {
+    round(id.into(), glyph, name.into(), Look::Lens)
+}
+
+fn round(id: ElementId, glyph: &'static [u8], name: SharedString, look: Look) -> Stateful<Div> {
     div()
         .id(id.clone())
         .relative()
@@ -1167,11 +1182,11 @@ pub fn round_button(
         .justify_center()
         .cursor_pointer()
         .role(Role::Button)
-        .aria_label(name.into())
+        .aria_label(name)
         // Draws nothing itself: GPUI redraws as the pointer comes and goes,
         // and the jelly below reads it.
         .hover(|s| s.cursor_pointer())
-        .child(Jelly { id: part(&id, "jelly"), look: Look::Round })
+        .child(Jelly { id: part(&id, "jelly"), look })
         .child(icon(glyph, ICON, ink()))
 }
 
@@ -1194,6 +1209,8 @@ enum Look {
     /// A round button's glass: springs back with a wobble, as the
     /// switches' knobs do.
     Round,
+    /// The same, as a real lens the compositor lays on it at rest.
+    Lens,
     /// A capsule's glass, and the accent: a short squash, 0.12 s.
     Capsule,
     Accent,
@@ -1220,7 +1237,7 @@ impl RenderOnce for Jelly {
             window,
             cx,
         );
-        let tuning = if self.look == Look::Round { KNOB } else { Tuning::TAP };
+        let tuning = if matches!(self.look, Look::Round | Look::Lens) { KNOB } else { Tuning::TAP };
         let squashed = held && !jelly_core::spring::reduced();
         let squash =
             follow(part(&self.id, "squash"), f32::from(u8::from(squashed)), tuning, window, cx);
@@ -1243,6 +1260,17 @@ impl RenderOnce for Jelly {
             (_, true) => (pressed(), glass_shadows()),
             (_, false) => (glass_fill().blend(glass_lit().opacity(lit)), glass_shadows()),
         };
+        // Under a real lens only a faint fill, lit by the pointer: the lens
+        // has its own rim and shadow.
+        let lens = self.look == Look::Lens && lenses_here(window);
+        let (fill, shadows) = match lens {
+            true => {
+                let faint = if light() { 0.16 } else { 0.08 };
+                let more = if held { 0.14 } else { 0.08 * lit };
+                (gpui::white().opacity(faint + more), Vec::new())
+            }
+            false => (fill, shadows),
+        };
         let (keep, track) = (touch.clone(), touch);
         let glass = div()
             .absolute()
@@ -1252,7 +1280,9 @@ impl RenderOnce for Jelly {
             .bottom(px(-out_y))
             .rounded_full()
             .bg(fill)
-            .shadow(shadows);
+            .shadow(shadows)
+            // Inside the fill, so the lens squashes with it.
+            .when(lens, |glass| glass.child(lens_spot(1.0)));
         // The button's whole round, measured to tell hover and press.
         div().absolute().size_full().child(glass).child(
             canvas(
@@ -1765,7 +1795,7 @@ pub fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pi
 #[derive(Clone, Copy, Debug)]
 pub enum Hang {
     Under(Bounds<Pixels>),
-    /// Poured out of a round button at a toolbar's right end, showing this
+    /// Poured out of a [`lens_button`] at a toolbar's right end, showing this
     /// glyph: the popup covers the button too and draws the glyph again on
     /// the glass the compositor lays there, as the bar's blobs carry theirs.
     Over(Bounds<Pixels>, &'static [u8]),
