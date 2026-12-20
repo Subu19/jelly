@@ -3891,6 +3891,27 @@ fn the_master_flows_into_the_launcher_and_back_without_a_pop() {
     comes_to_rest(&mut s);
 }
 
+/// Settings or Files on an empty workspace: it grows out of the master,
+/// which goes up to the bar as the same glass, and closed, it goes back
+/// into the island wherever it is by then. No frame jumps on the way.
+#[test]
+fn a_shell_window_on_an_empty_workspace_comes_out_of_the_master_and_back() {
+    let Some((mut s, mut app)) = bare_with_master() else { return };
+    let window = app.prepare("settings");
+    app.toplevel(window).set_app_id("jelly-settings".into());
+    app.show(&mut s, window, "settings");
+    idle(&mut [&mut app], Duration::from_millis(60));
+    // Its own picture comes as its glass has grown; only glass moves first.
+    without_a_pop(&frames(&mut s, 12)[1..]);
+    s.step(3000);
+    app.close(window);
+    wait(&mut [&mut app], || s.windows().is_empty());
+    idle(&mut [&mut app], Duration::from_millis(30));
+    // Once its picture has faded, only glass moves back into the master.
+    without_a_pop(&frames(&mut s, 120)[8..]);
+    comes_to_rest(&mut s);
+}
+
 #[test]
 fn a_launcher_closed_while_it_opens_flows_back_without_a_pop() {
     let Some((mut s, mut app)) = bare_with_master() else { return };
