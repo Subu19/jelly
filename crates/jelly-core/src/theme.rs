@@ -9,6 +9,10 @@ pub const PANEL_RADIUS: f32 = 26.0;
 pub const DROP_RADIUS: f32 = 22.0;
 /// The corners of a window, unless the config says otherwise.
 pub const WINDOW_RADIUS: f32 = 14.0;
+/// The corners of a popover: a menu or a list of choices that grows out of
+/// a control in one of the shell's windows. Its surface is the popover edge
+/// to edge, and the compositor lays Panel glass behind it at these corners.
+pub const POPOVER_RADIUS: f32 = 18.0;
 /// The master in the middle of an empty workspace.
 pub const CENTRE_SIZE: f32 = 250.0;
 
