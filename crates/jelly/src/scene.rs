@@ -339,14 +339,13 @@ impl Jelly {
         self.visible.retain(|(on, _)| *on != id);
         self.visible.extend(shown.iter().filter(|s| s.content > 0.0).map(|s| (id, s.window)));
         if self.stage.overview_shown() < 0.5 {
-            for place in self.placements.iter().rev() {
-                if place.output == id
-                    && place.drawn_in_full()
-                    && let Some(win) = self.win(place.window)
-                {
-                    let root = win.surface().clone();
-                    self.add_popups(&mut p, id, &root, area(place.rect).loc);
-                }
+            let here = self.placements.iter().rev().filter(|p| p.output == id && p.drawn_in_full());
+            let roots = here.filter_map(|place| {
+                let win = self.win(place.window)?;
+                Some((win.surface().clone(), area(place.rect).loc))
+            });
+            for (root, at) in roots.collect::<Vec<_>>() {
+                self.add_popups(&mut p, id, &root, at);
             }
             self.add_gone_popovers(&mut p, id);
         }
