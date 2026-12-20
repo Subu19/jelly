@@ -87,6 +87,7 @@ pub fn code(key: &str) -> u32 {
         "left" => 105,
         "right" => 106,
         "down" => 108,
+        "delete" => 111,
         _ => panic!("unknown key {key}"),
     }
 }

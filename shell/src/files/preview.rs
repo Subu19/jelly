@@ -365,14 +365,11 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let card = match self.overlay.as_ref()? {
-            Overlay::Look => self.look_view(window, cx)?,
-            Overlay::Props(_) => self.props_view(cx),
-            Overlay::Keys => keys_view(),
-            Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
-            Overlay::Failures(title, failures) => self.failures_view(title, failures, cx),
-            Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
-            Overlay::Replace(words, _) => self.confirm_view(words, "Replace", cx),
+        self.overlay.as_ref()?;
+        // Poured, the card is in a popup: here only what closes it on a click.
+        let card = match ui::popover_glass() {
+            true => None,
+            false => self.dialog_view(window, cx),
         };
         Some(
             div()
@@ -382,7 +379,7 @@ impl FilesView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::scrim())
+                .when(card.is_some(), |el| el.bg(theme::scrim()))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -394,30 +391,92 @@ impl FilesView {
                         }
                     }),
                 )
-                .child(card)
+                .children(card)
                 .into_any_element(),
         )
     }
 
+    /// The card of the dialog that is up.
+    pub(super) fn dialog_view(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        Some(match self.overlay.as_ref()? {
+            Overlay::Look => self.look_view(cx)?,
+            Overlay::Props(_) => self.props_view(cx),
+            Overlay::Keys => keys_view(),
+            Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
+            Overlay::Failures(title, failures) => self.failures_view(title, failures, cx),
+            Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
+            Overlay::Replace(words, _) => self.confirm_view(words, "Replace", cx),
+        })
+    }
+
+    /// How wide the card is, in a window `size` large.
+    fn dialog_width(&self, size: gpui::Size<gpui::Pixels>) -> Option<f32> {
+        Some(match self.overlay.as_ref()? {
+            Overlay::Look => f32::from(size.width) * 0.82,
+            Overlay::Props(_) => 460.0,
+            Overlay::Keys => 720.0,
+            Overlay::Clash(..) => 480.0,
+            Overlay::Failures(..) => 520.0,
+            Overlay::Confirm(..) | Overlay::Replace(..) => 420.0,
+        })
+    }
+
+    /// Opens, keeps or closes the popup the dialog pours into, out of the
+    /// window's title.
+    pub(super) fn pour_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let size = window.viewport_size();
+        (self.window_size, self.handle) = (size, Some(window.window_handle()));
+        let width = self.dialog_width(size).filter(|_| ui::popover_glass());
+        if self.poured.as_ref().map(|p| p.width) == width {
+            return;
+        }
+        if let Some(old) = self.poured.take() {
+            old.close(cx);
+        }
+        self.poured = width.map(|width| {
+            let top = match self.overlay {
+                Some(Overlay::Look) => 0.08,
+                _ => 0.16,
+            };
+            let to = gpui::point((size.width - px(width)) / 2.0, size.height * top);
+            let from = self.title_place.bounds();
+            ui::pour(cx.entity(), from, to, width, Self::dialog_view, window, cx)
+        });
+    }
+
+    /// Runs `f` with the Files window: a poured dialog's clicks come from
+    /// the popup's.
+    fn in_window(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(window) = self.handle else { return };
+        let view = cx.entity();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| view.update(cx, |v, cx| f(v, window, cx)));
+        });
+    }
+
     fn card(&self) -> gpui::Stateful<gpui::Div> {
-        ui::card()
+        ui::dialog_card()
             .id("card")
-            // Every dialog has a panel's corners.
-            .rounded(px(PANEL_RADIUS))
-            .bg(theme::float_fill())
-            .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
     /// Quick Look: the file large, over the folder. Pictures at full size
     /// with zoom (+ and -), text in a monospace view, the rest as a big
     /// icon with what is known of it. Arrows go to the next file.
-    fn look_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn look_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = self.pane();
         let entry = pane.folder.entry()?.clone();
         let path = entry.path_in(&pane.folder.dir);
         let pane_dir = pane.folder.dir.clone();
-        let size = window.viewport_size();
+        let size = self.window_size;
         let (w, h) = (f32::from(size.width) * 0.82, f32::from(size.height) * 0.84);
         let zoom = self.look_zoom;
         let art = (entry.kind != Kind::Image).then(|| self.entry_art(&pane_dir, &entry, 160.0, cx));
@@ -475,9 +534,10 @@ impl FilesView {
             }
         };
         let open = ui::round_button("look-open", g::FORWARD, "Open").on_click(cx.listener(
-            |view, _, window, cx| {
+            |view, _, _, cx| {
                 view.overlay = None;
-                view.open(window, cx);
+                view.in_window(cx, |view, window, cx| view.open(window, cx));
+                cx.notify();
             },
         ));
         let close = ui::round_button("look-close", g::CLOSE, "Close").on_click(cx.listener(
@@ -745,9 +805,11 @@ impl FilesView {
             cx.notify();
         }));
         // What cannot be undone says so in red words, never a red fill.
-        let yes = ui::button("confirm-yes", verb.to_string())
-            .text_color(alarm())
-            .on_click(cx.listener(|view, _, window, cx| view.confirmed(window, cx)));
+        let yes = ui::button("confirm-yes", verb.to_string()).text_color(alarm()).on_click(
+            cx.listener(|view, _, _, cx| {
+                view.in_window(cx, |view, window, cx| view.confirmed(window, cx));
+            }),
+        );
         self.card()
             .w(px(420.0))
             .p(px(20.0))
@@ -813,14 +875,11 @@ fn keys_view() -> AnyElement {
                 .child(div().flex_1().text_color(quiet()).child(what)),
         );
     }
-    ui::card()
+    ui::dialog_card()
         .id("keys")
         .w(px(720.0))
         .p(px(22.0))
         .gap(px(14.0))
-        .rounded(px(PANEL_RADIUS))
-        .bg(theme::float_fill())
-        .shadow_lg()
         .child(div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keys"))
         .child(grid)
         .into_any_element()

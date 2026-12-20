@@ -120,7 +120,8 @@ impl FilesView {
         }
         // A lens lies over all the window draws: flat while a dialog or the
         // preview is over them.
-        ui::cover(window, self.overlay.is_some());
+        ui::cover(window, self.overlay.is_some() && !ui::popover_glass());
+        self.pour_dialog(window, cx);
         let main = div()
             .flex_1()
             .min_w_0()
@@ -458,6 +459,8 @@ impl FilesView {
             .child(
                 ui::page_title(name)
                     .id("title")
+                    .relative()
+                    .child(self.title_place.keep())
                     .min_w_0()
                     .truncate()
                     .px(sp(S1))
