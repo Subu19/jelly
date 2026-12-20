@@ -34,6 +34,7 @@ render_elements! {
     Plain=SolidColorRenderElement,
     Still=Still,
     Frame=Frame,
+    Mark=Mark,
     Glass=GlassElement,
 }
 
@@ -41,6 +42,7 @@ pub struct Shaders {
     pub glass: Rc<GlassPrograms>,
     rounded: GlesTexProgram,
     frame: GlesPixelProgram,
+    mark: GlesPixelProgram,
     pub wall: GlesPixelProgram,
 }
 
@@ -60,6 +62,17 @@ impl Shaders {
             glass: Rc::new(GlassPrograms::new(renderer)?),
             rounded: renderer.compile_custom_texture_shader(rounded, &rounded_names)?,
             frame: renderer.compile_custom_pixel_shader(frame, &frame_names)?,
+            mark: renderer.compile_custom_pixel_shader(
+                include_str!("pointer.frag"),
+                &[
+                    name("u_shape", UniformType::_4f),
+                    name("u_move", UniformType::_4f),
+                    name("u_fill", UniformType::_4f),
+                    name("u_edge", UniformType::_4f),
+                    name("u_accent", UniformType::_4f),
+                    name("u_unit", UniformType::_1f),
+                ],
+            )?,
             wall: renderer.compile_custom_pixel_shader(include_str!("wall.frag"), &[])?,
         })
     }
@@ -83,6 +96,12 @@ impl Shaders {
         look: FrameLook,
     ) -> Frame {
         Frame { id, place, radius, look, program: self.frame.clone() }
+    }
+
+    /// Jelly's pointer with its hotspot at `at`, `unit` screen pixels to
+    /// one of its own.
+    pub fn mark(&self, id: Id, at: Point<f64, Physical>, unit: f32, look: MarkLook) -> Mark {
+        Mark { id, at, unit, look, program: self.mark.clone() }
     }
 }
 
@@ -411,5 +430,79 @@ impl RenderElement<GlesRenderer> for Frame {
         let size: Size<i32, Buffer> = (dst.size.w, dst.size.h).into();
         let program = &self.program;
         frame.render_pixel_shader_to(program, src, dst, size, Some(damage), look.alpha, &uniforms)
+    }
+}
+
+/// What Jelly's pointer shows: see pointer.frag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkLook {
+    pub shape: [f32; 4],
+    pub motion: [f32; 4],
+    pub fill: [f32; 4],
+    pub edge: [f32; 4],
+    pub accent: [f32; 4],
+}
+
+/// Jelly's pointer, drawn by its shader around the hotspot.
+pub struct Mark {
+    id: Id,
+    at: Point<f64, Physical>,
+    unit: f32,
+    look: MarkLook,
+    program: GlesPixelProgram,
+}
+
+/// Half the square it is drawn in, in its own pixels: the arrow, its badge,
+/// the trail and the shadow fit.
+const MARK_REACH: f64 = 34.0;
+
+impl Element for Mark {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        let l = &self.look;
+        let within = self.at - self.at.to_i32_floor::<i32>().to_f64();
+        let place = [within.x as f32, within.y as f32, self.unit];
+        let all = l.shape.iter().chain(&l.motion).chain(&l.fill).chain(&l.edge).chain(&l.accent);
+        fingerprint(all.chain(&place).copied())
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        let size = self.geometry(1.0.into()).size;
+        Rectangle::from_size((f64::from(size.w), f64::from(size.h)).into())
+    }
+
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        let reach = (MARK_REACH * f64::from(self.unit)).ceil();
+        // Whole pixels around the hotspot, so it lies in the middle.
+        let at = self.at.to_i32_round::<i32>();
+        let reach = reach as i32;
+        Rectangle::new((at.x - reach, at.y - reach).into(), (2 * reach, 2 * reach).into())
+    }
+}
+
+impl RenderElement<GlesRenderer> for Mark {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _opaque_regions: &[Rectangle<i32, Physical>],
+        _cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let l = &self.look;
+        let uniforms = [
+            Uniform::new("u_shape", l.shape),
+            Uniform::new("u_move", l.motion),
+            Uniform::new("u_fill", l.fill),
+            Uniform::new("u_edge", l.edge),
+            Uniform::new("u_accent", l.accent),
+            Uniform::new("u_unit", self.unit),
+        ];
+        let size: Size<i32, Buffer> = (dst.size.w, dst.size.h).into();
+        frame.render_pixel_shader_to(&self.program, src, dst, size, Some(damage), 1.0, &uniforms)
     }
 }

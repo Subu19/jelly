@@ -62,7 +62,7 @@ pub fn is_video(path: &std::path::Path) -> bool {
     matches!(ext.as_deref(), Some("mp4" | "webm" | "mkv" | "mov" | "m4v"))
 }
 
-/// The arrow: Jelly's drop of glass, or the system's cursor theme.
+/// The pointer: Jelly's own (pointer.frag), or the system's cursor theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Pointer {

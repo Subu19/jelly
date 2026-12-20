@@ -34,7 +34,7 @@ use tracing::warn;
 use crate::{
     blur,
     label::{Label, Labels},
-    paint::{Fitted, FrameLook, Scene, Shaders, Still},
+    paint::{Fitted, FrameLook, MarkLook, Scene, Shaders, Still},
     pane::{Material, Skin, glass, on_output, style},
     state::{Jelly, KeyList, area},
 };
@@ -815,40 +815,25 @@ impl Jelly {
         let here = screen.map(|screen| screen.id);
         match self.cursor.clone() {
             CursorImageStatus::Hidden => {}
-            // Jelly's pointer: a dot on the hotspot to aim with, and a drop
-            // of glass trailing it, leaning to the accent over a hand.
+            // Jelly's own pointer, drawn for every named cursor.
             CursorImageStatus::Named(_) if self.droplet_shown() => {
                 // Only on the monitor the pointer is on.
-                if let Some(id) = here {
-                    let (drop, scale) = (self.cursors.droplet.shape(), p.scale as f32);
-                    let (x, y) = (hotspot.x as f32, hotspot.y as f32);
-                    let half = crate::cursor::DOT / 2.0;
-                    let dot = Rect { x: x - half, y: y - half, w: half * 2.0, h: half * 2.0 };
-                    let look = FrameLook {
-                        fill: [1.0, 1.0, 1.0, 1.0],
-                        edge: [0.0, 0.0, 0.0, 0.55],
-                        edge_width: 1.0,
-                        alpha: 1.0,
-                        ..FrameLook::default()
+                if here.is_some() {
+                    let size = self.cursors.size() as f32 / 24.0;
+                    let unit = p.scale as f32 * size;
+                    let drop =
+                        self.cursors.droplet.shape([hotspot.x as f32, hotspot.y as f32], size);
+                    let accent = paint(self.config.accent, 1.0);
+                    // Ink that stands out on the tone's glass, ringed in its opposite.
+                    let (fill, edge) = match self.config.tone {
+                        Tone::Dark => ([1.0, 1.0, 1.0, 0.97], [0.0, 0.0, 0.0, 0.55]),
+                        Tone::Light => ([0.1, 0.1, 0.12, 0.95], [1.0, 1.0, 1.0, 0.85]),
                     };
-                    p.frame(&self.cursors.droplet.dot.clone(), dot, half, look);
-                    let lens = style(self.skin(), Material::Control, scale);
-                    let accent = paint(self.config.accent, lens.tint[3].max(0.5));
-                    let tint = std::array::from_fn(|at| {
-                        let from = lens.tint[at];
-                        from + (accent[at] - from) * drop.swell
-                    });
-                    let shape = GlassShape {
-                        center: drop.center,
-                        half: [drop.radius; 2],
-                        radius: drop.radius,
-                        stretch: drop.stretch,
-                        ..GlassShape::default()
-                    };
-                    let shapes = vec![on_output(shape, p.corner, scale)];
-                    let style = GlassStyle { tint, ..lens };
-                    let (rung, glass_id) = (self.rung(id), self.cursors.droplet.glass.clone());
-                    p.scene.push(glass(p.shaders, glass_id, shapes, 0.0, style, rung).into());
+                    let look =
+                        MarkLook { shape: drop.shape, motion: drop.motion, fill, edge, accent };
+                    let at: Point<f64, Physical> = at.to_physical(scale);
+                    let id = self.cursors.droplet.id.clone();
+                    p.scene.push(p.shaders.mark(id, at, unit, look).into());
                 }
             }
             CursorImageStatus::Named(icon) => {
