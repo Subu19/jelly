@@ -217,6 +217,84 @@ fn focus_follows_the_pointer() {
     assert_eq!(s.focused(), "two");
 }
 
+/// Jelly's pointer is a drop of glass with a dot on the hotspot; the
+/// system's is the theme's arrow, which never reaches up and left of it.
+/// Screen sharing shows either. A still pointer draws nothing.
+#[test]
+fn the_pointer_is_a_drop_of_glass_or_the_systems() {
+    for (pointer, drop) in [("jelly", true), ("system", false)] {
+        let mut s = session!(&format!("pointer = '{pointer}'"));
+        let mut call = App::connect(&s);
+        let watcher = call.watch_screen_and_pointer();
+        let picture = |s: &mut Session, call: &mut App, at: (i32, i32)| {
+            s.pointer(at.0, at.1);
+            s.rest(&mut [&mut *call]);
+            call.want_picture(&watcher);
+            idle(&mut [&mut *call], Duration::from_millis(200));
+            assert_eq!(call.data.shot, Some(true), "{pointer}");
+            call.picture(&watcher)
+        };
+        let (x, y) = (400, 400);
+        let away = picture(&mut s, &mut call, (1200, 600));
+        let here = picture(&mut s, &mut call, (x, y));
+        let frames = s.perf().frames;
+        idle(&mut [&mut call], Duration::from_millis(300));
+        assert_eq!(s.perf().frames, frames, "{pointer}: a still pointer draws nothing");
+        let differs = |dx: i32, dy: i32| here.at(x + dx, y + dy) != away.at(x + dx, y + dy);
+        assert_eq!(differs(-7, -3), drop, "{pointer}: up and left of the hotspot");
+        match drop {
+            true => assert!(here.at(x, y).iter().all(|&c| c > 200), "{:?}", here.at(x, y)),
+            false => assert!(differs(3, 10), "{pointer}: the theme's arrow"),
+        }
+    }
+}
+
+/// Jelly's pointer on stripes, at rest, on its way and pressed, four times
+/// as big. To `JELLY_POINTER_OUT`, or /tmp/jelly-pointer.png.
+#[test]
+#[ignore]
+fn picture_of_the_pointer() {
+    let out = std::env::var("JELLY_POINTER_OUT").unwrap_or("/tmp/jelly-pointer.png".into());
+    let wall = std::env::temp_dir().join(format!("jelly-stripes-{}.png", std::process::id()));
+    let stripes = image::RgbImage::from_fn(1600, 900, |x, _| match x / 6 % 3 {
+        0 => image::Rgb([240, 240, 240]),
+        1 => image::Rgb([30, 30, 40]),
+        _ => image::Rgb([230, 120, 60]),
+    });
+    stripes.save(&wall).unwrap();
+    let mut s = session!(&format!("look = 'liquid'\nwallpaper = '{}'", wall.display()));
+    let mut call = App::connect(&s);
+    let watcher = call.watch_screen_and_pointer();
+    let mut shots = Vec::new();
+    let mut shoot = |call: &mut App, at: (i32, i32)| {
+        call.want_picture(&watcher);
+        idle(&mut [&mut *call], Duration::from_millis(30));
+        shots.push((call.picture(&watcher), at));
+    };
+    s.pointer(400, 400);
+    s.rest(&mut [&mut call]);
+    shoot(&mut call, (400, 400));
+    s.pointer(470, 420);
+    shoot(&mut call, (470, 420));
+    s.rest(&mut [&mut call]);
+    s.button(0x110, true);
+    s.rest(&mut [&mut call]);
+    shoot(&mut call, (470, 420));
+    s.button(0x110, false);
+    const R: i32 = 32;
+    let mut sheet = image::RgbImage::new(R as u32 * 8 * shots.len() as u32, R as u32 * 8);
+    for (n, (shot, (x, y))) in shots.iter().enumerate() {
+        for (px, py, p) in sheet.enumerate_pixels_mut() {
+            let (sx, sy) = (px as i32 / 4 - R * 2 * n as i32, py as i32 / 4);
+            if (0..R * 2).contains(&sx) {
+                *p = image::Rgb(shot.at(x - R + sx, y - R + sy));
+            }
+        }
+    }
+    sheet.save(&out).unwrap();
+    let _ = std::fs::remove_file(wall);
+}
+
 #[test]
 fn a_dead_app_leaves_nothing_behind() {
     let mut s = session!("");
