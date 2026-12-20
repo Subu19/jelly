@@ -210,10 +210,12 @@ enum MenuOn {
     Way,
 }
 
+/// The menu last opened: what it is for, where it hangs, and its popover,
+/// gone once it closes.
 struct Menu {
-    at: Point<Pixels>,
+    hang: ui::Hang,
     on: MenuOn,
-    hover: usize,
+    pop: gpui::WindowHandle<ui::Popover>,
 }
 
 /// A rubber band being drawn over a pane: its corners in the content's own
@@ -743,7 +745,8 @@ impl FilesView {
     ) {
         // The name to save under stays, wherever it goes.
         self.field = self.field.take().filter(|field| matches!(field, Field::Name));
-        (self.menu, self.band) = (None, None);
+        self.close_menu(cx);
+        self.band = None;
         self.ahead.0.clear();
         let pane = self.pane_mut();
         pane.sel.clear();
@@ -974,7 +977,7 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) {
         self.pressed_item = true;
-        self.menu = None;
+        self.close_menu(cx);
         self.focus_pane(pane);
         if let Some(Field::Rename(..)) = &self.field {
             self.commit_rename(cx);
@@ -1557,8 +1560,8 @@ impl FilesView {
             .key_char
             .as_deref()
             .filter(|c| plain && !c.is_empty() && !c.chars().any(char::is_control));
-        if self.menu.is_some() {
-            return self.menu_key(key, window, cx);
+        if self.menu_key(key, cx) {
+            return cx.stop_propagation();
         }
         if self.field.is_some() {
             return self.field_key(key, ctrl, typed, window, cx);
@@ -1651,8 +1654,8 @@ impl FilesView {
             "f2" => self.start_rename(cx),
             "delete" => self.trash(shift, cx),
             "f4" => self.terminal_here(),
-            "f10" if shift => self.open_menu(MenuOn::Files, None, cx),
-            "menu" => self.open_menu(MenuOn::Files, None, cx),
+            "f10" if shift => self.open_menu(MenuOn::Files, None, window, cx),
+            "menu" => self.open_menu(MenuOn::Files, None, window, cx),
             "enter" if held.alt => self.open_props(cx),
             "up" if held.alt => self.up(window, cx),
             "left" if held.alt => self.back(window, cx),

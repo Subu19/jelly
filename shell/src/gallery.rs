@@ -16,9 +16,9 @@ use crate::{
         icons, quiet, smoke, sp, tx,
     },
     ui::{
-        big_value, button, card, choice, dial, hero_row, lenses, list, meter, page_title,
-        primary_button, round_button, row, search_field, section, sidebar, sidebar_item, slider,
-        switch, tabs, tile,
+        Pick, big_value, button, card, choice, dial, hero_row, lenses, list, meter, page_title,
+        pick, popover_picture, primary_button, round_button, row, search_field, section, sidebar,
+        sidebar_item, slider, switch, tabs, tile,
     },
 };
 
@@ -32,6 +32,7 @@ struct Gallery {
     tab: usize,
     volume: f32,
     page: usize,
+    sort: usize,
 }
 
 pub fn open(requests: crate::link::Requests, cx: &mut App) {
@@ -55,6 +56,7 @@ pub fn open(requests: crate::link::Requests, cx: &mut App) {
             tab: 0,
             volume: 0.62,
             page: 1,
+            sort: 0,
         })
     };
     cx.open_window(options, gallery).detach_and_log_err(cx);
@@ -265,6 +267,29 @@ impl Render for Gallery {
                 ),
             );
         }
+        // A popover: a choice of more than fit side by side opens one; under
+        // it, one drawn still, its second line under the pointer.
+        let sorts = ["Name", "Size", "Modified", "Kind"];
+        let still: Vec<Pick> = vec![
+            Pick { chosen: true, ..pick("Name", "") },
+            pick("Size", ""),
+            pick("Modified", ""),
+            Pick { on: false, ..pick("Kind", "") },
+            pick("Show hidden files", "Ctrl+H"),
+        ];
+        let side = div()
+            .flex()
+            .flex_col()
+            .gap(sp(S3))
+            .child(side.flex_1())
+            .child(div().text_size(tx(CAPTION)).text_color(quiet()).child("Popover"))
+            .child(choice("sort", sorts, self.sort).on_change(cx.listener(
+                |view, at: &usize, _, cx| {
+                    view.sort = *at;
+                    cx.notify();
+                },
+            )))
+            .child(popover_picture(&still, Some(1), 236.0));
         let on = self.on;
         let tiles = div()
             .flex()
