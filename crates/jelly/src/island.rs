@@ -215,9 +215,19 @@ impl Island {
 
     /// Where the island's glass is now, as a rectangle and its roundness:
     /// what comes out of it starts there, and what goes back goes there.
+    /// Just inside it: glass lying right on it would fuse into a blob a
+    /// little bigger than it, which would shrink at once as it goes.
     fn body(&self) -> (Rect, f32) {
         let shape = self.pane.shape();
-        (rect_of(shape), shape.radius.min(shape.half[0]).min(shape.half[1]))
+        let (rect, radius) = (rect_of(shape), shape.radius.min(shape.half[0]).min(shape.half[1]));
+        let inset = FUSE.min(rect.w / 4.0).min(rect.h / 4.0);
+        let rect = Rect {
+            x: rect.x + inset,
+            y: rect.y + inset,
+            w: rect.w - 2.0 * inset,
+            h: rect.h - 2.0 * inset,
+        };
+        (rect, (radius - inset).max(0.0))
     }
 
     /// Where the island's glass is now, for what goes back into it; `None`
@@ -255,7 +265,7 @@ impl Island {
         if self.centre.down() {
             self.low = true;
         } else if self.low {
-            let (at, _) = self.body();
+            let at = rect_of(self.pane.shape());
             let home = self.home;
             let near = |a: f32, b: f32| (a - b).abs() < 4.0;
             let there = near(at.x, home.x) && near(at.y, home.y) && near(at.h, home.h);
