@@ -2711,7 +2711,7 @@ impl ControlView {
         let at = (searching || self.side).then(|| self.query.chars().count());
         let find = ui::search_field_at("find", self.query.clone(), "Search", at, searching);
         let find = ui::float(find, None, ui::Material::Control, window);
-        let mut side = ui::sidebar().flex_none().child(div().mb(sp(S2)).child(find));
+        let mut side = ui::sidebar(window).flex_none().child(div().mb(sp(S2)).child(find));
         for (i, (glyph, name, colour)) in pages::PAGES.iter().enumerate() {
             let here = i == self.page && !searching;
             let ringed = here && self.side && self.keyed;
