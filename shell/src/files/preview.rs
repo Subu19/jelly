@@ -24,8 +24,8 @@ use super::{
 };
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
-    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, Tone, alarm, ink, nested,
-    quiet, sp, tx, well,
+    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, alarm, ink, nested, quiet,
+    sp, tx, well,
 };
 use crate::ui;
 
@@ -382,7 +382,7 @@ impl FilesView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::black().opacity(if theme::tone() == Tone::Light { 0.18 } else { 0.4 }))
+                .bg(theme::scrim())
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -404,7 +404,7 @@ impl FilesView {
             .id("card")
             // Every dialog has a panel's corners.
             .rounded(px(PANEL_RADIUS))
-            .bg(super::chrome::float_fill())
+            .bg(theme::float_fill())
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
@@ -819,7 +819,7 @@ fn keys_view() -> AnyElement {
         .p(px(22.0))
         .gap(px(14.0))
         .rounded(px(PANEL_RADIUS))
-        .bg(super::chrome::float_fill())
+        .bg(theme::float_fill())
         .shadow_lg()
         .child(div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keys"))
         .child(grid)

@@ -4,8 +4,8 @@
 #   dev/check                 what the files changed since origin/main need
 #   dev/check session <name>  one session test of the compositor
 #   dev/check full            everything, with clippy: once per landing
-#   dev/check selftest        checks the sleep rule itself
-#   dev/check sweep           every sleep and timer in the tree without a cost
+#   dev/check selftest        checks the sleep and look rules themselves
+#   dev/check sweep           every such line in the whole tree
 #
 # DRY=1 prints the commands instead of running them. BASE names another
 # branch to compare with. Builds only on Linux.
@@ -40,6 +40,18 @@ unexplained() {
     '
 }
 
+# docs/glass-system.md: a colour or a shadow is made in theme.rs or ui.rs,
+# never typed into a screen. Reads the same diff; prints offenders.
+typed_looks() {
+    awk '
+        /^\+\+\+ / { file = substr($0, 7); next }
+        /^\+/ && $0 !~ /^\+[ \t]*\/\// && $0 ~ /rgba?\(0x|BoxShadow::new/ \
+            && file ~ /^shell\/src\/.*\.rs$/ && file !~ /^shell\/src\/(ui|theme)\.rs$/ {
+            print file ": " substr($0, 2)
+        }
+    '
+}
+
 case "${1:-}" in
 selftest)
     out=$(printf '%s\n' '+++ b/shell/src/a.rs' '@@ -1 +1,5 @@' \
@@ -54,6 +66,14 @@ selftest)
 crates/jelly/src/b.rs:     TimeoutAction::ToDuration(LOOSE)
 crates/jelly/src/b.rs:     let got = take.recv_timeout(SOON);"
     [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
+    out=$(printf '%s\n' '+++ b/shell/src/ui.rs' '+    rgb(0x1b1e24)' \
+        '+++ b/shell/src/theme.rs' '+    BoxShadow::new(x, y, c)' \
+        '+++ b/shell/src/files/a.rs' '+    // rgb(0x000000) in words' \
+        '+    .bg(gpui::rgb(0x202329))' '-    rgb(0xffffff)' \
+        '+    BoxShadow::new(x, y, c)' '+    rgb(COLOURS[0])' | typed_looks)
+    want="shell/src/files/a.rs:     .bg(gpui::rgb(0x202329))
+shell/src/files/a.rs:     BoxShadow::new(x, y, c)"
+    [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
     echo "ok"
     exit 0
     ;;
@@ -65,7 +85,9 @@ sweep)
             echo "+++ b/$f"
             echo "@@"
             sed -n '/^#\[cfg(test)\]/q; s/^/+/p' "$f"
-        done | unexplained
+        done | tee "${TMPDIR:-/tmp}/jelly-sweep.$$" | unexplained
+    typed_looks <"${TMPDIR:-/tmp}/jelly-sweep.$$"
+    rm -f "${TMPDIR:-/tmp}/jelly-sweep.$$"
     exit 0
     ;;
 session)
@@ -91,6 +113,13 @@ changed=$(git diff --name-only "$base"...HEAD; git diff --name-only HEAD; git ls
 bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | unexplained)
 if [ -n "$bad" ]; then
     echo "A sleep or timer without a '// cost:' comment (CLAUDE.md, law 3):" >&2
+    echo "$bad" >&2
+    exit 1
+fi
+
+bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | typed_looks)
+if [ -n "$bad" ]; then
+    echo "A colour or shadow typed outside theme.rs and ui.rs (docs/design.md):" >&2
     echo "$bad" >&2
     exit 1
 fi

@@ -4,8 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton,
-    SharedString, Size, Stateful, Subscription, Window, div, ease_out_quint, prelude::*, px,
-    relative,
+    SharedString, Size, Subscription, Window, div, ease_out_quint, prelude::*, px, relative,
 };
 use jelly_core::desktop::Action;
 
@@ -217,38 +216,6 @@ fn app_icon(
     gpui::img(path).size(px(size)).flex_none().with_fallback(instead).into_any_element()
 }
 
-/// A bare glyph that answers the pointer by fading, as Apple's do.
-fn glyph(id: &'static str, picture: &'static [u8], size: f32) -> Stateful<Div> {
-    div().id(id).cursor_pointer().hover(|b| b.opacity(0.6)).active(|b| b.opacity(0.4)).child(icon(
-        picture,
-        size,
-        ink(),
-    ))
-}
-
-/// A capsule for a word to press: solid for the one thing to do.
-fn capsule(
-    id: impl Into<ElementId>,
-    name: impl Into<SharedString>,
-    fill: gpui::Hsla,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(px(28.0))
-        .px(px(S3))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .bg(fill)
-        .cursor_pointer()
-        .hover(|b| b.opacity(0.6))
-        .active(|b| b.opacity(0.4))
-        .text_size(px(LABEL))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(name.into())
-}
-
 /// A vessel that is as full as the battery.
 fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
     let low = battery.level <= 0.15 && !battery.charging;
@@ -257,7 +224,7 @@ fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
     } else if battery.charging {
         accent
     } else {
-        ink().opacity(0.8)
+        crate::theme::soft_ink()
     };
     div()
         .w(px(24.0))
@@ -327,12 +294,14 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
     for (nth, (key, name)) in buttons(notice).enumerate() {
         let choose = close(Some(key.clone()));
         let key = id as usize * 8 + nth;
-        choices = choices.child(capsule(("peek-choice", key), name.clone(), well()).on_click(
-            move |_, _, cx| {
-                cx.stop_propagation();
-                choose(cx);
-            },
-        ));
+        choices = choices.child(
+            crate::ui::word_capsule(("peek-choice", key), name.clone(), well()).on_click(
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    choose(cx);
+                },
+            ),
+        );
     }
     let words = div()
         .flex_1()
@@ -408,7 +377,7 @@ fn activity(
         .gap(px(S3))
         .child(div().size(px(ICON)).flex_none().flex().items_center().justify_center().child(lead))
         .child(words)
-        .child(capsule(id, "Stop", recording()).on_click(move |_, _, cx| {
+        .child(crate::ui::word_capsule(id, "Stop", recording()).on_click(move |_, _, cx| {
             cx.stop_propagation();
             stop();
         }))
@@ -477,7 +446,7 @@ fn opened(
     let Some(track) = &model.track else { return card };
     let button = |id: &'static str, picture: &'static [u8], what: Adjust, size: f32| {
         let model = entity.clone();
-        glyph(id, picture, size).on_click(move |_, _, cx| {
+        crate::ui::bare_glyph(id, picture, size).on_click(move |_, _, cx| {
             cx.stop_propagation();
             model.update(cx, |model, _| model.adjust(what));
         })
@@ -831,12 +800,11 @@ impl Render for DropView {
                 any = true;
                 let choose = close(Some(key.clone()));
                 choices = choices.child(
-                    capsule(("choice", at * 10 + nth), name.clone(), well()).on_click(
-                        move |_, _, cx| {
+                    crate::ui::word_capsule(("choice", at * 10 + nth), name.clone(), well())
+                        .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             choose(cx);
-                        },
-                    ),
+                        }),
                 );
             }
             div()
