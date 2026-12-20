@@ -316,7 +316,7 @@ mod tests {
         let [from, to, morph, _] = drop.shape(AT, 1.0).shape;
         assert_eq!((from, to), (Kind::Arrow as u8 as f32, Kind::Hand as u8 as f32));
         assert!(morph > 0.0 && morph < 0.5);
-        (0..12).for_each(|_| drop.step(AT, CursorIcon::Pointer, false, FRAME));
+        (0..12).for_each(|_| _ = drop.step(AT, CursorIcon::Pointer, false, FRAME));
         assert!(drop.shape(AT, 1.0).shape[2] > 0.5, "it reads as a hand in 0.1 s");
         settle(&mut drop, AT, CursorIcon::Pointer);
         assert_eq!(drop.shape(AT, 1.0).shape[2], 1.0);
