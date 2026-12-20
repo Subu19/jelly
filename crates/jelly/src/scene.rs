@@ -412,7 +412,7 @@ impl Jelly {
             let still = |part| Still::of_surface(part, origin, p.scale);
             known.last = Some((origin, parts.iter().filter_map(still).collect()));
             p.scene.extend(parts.into_iter().map(Scene::from));
-            let glass = known.pane.glass(p.shaders, look, rung, p.corner, scale);
+            let glass = known.glass(p.shaders, look, rung, p.corner, scale);
             p.scene.extend(glass.map(Scene::from));
         }
     }
@@ -426,7 +426,7 @@ impl Jelly {
             if let Some((at, parts)) = gone.last.as_ref().filter(|_| alpha > 0.004) {
                 p.scene.extend(parts.iter().map(|part| Scene::from(part.at(*at, alpha))));
             }
-            let glass = gone.pane.glass(p.shaders, look, rung, p.corner, scale);
+            let glass = gone.glass(p.shaders, look, rung, p.corner, scale);
             p.scene.extend(glass.map(Scene::from));
         }
     }

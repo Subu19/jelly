@@ -4,6 +4,7 @@
 //! holds it. Other apps' popups are drawn as they are.
 
 use jelly_core::{config::Look, desktop::OutputId, geom::Rect, theme::POPOVER_RADIUS};
+use jelly_glass::{GlassElement, Rung};
 use smithay::{
     desktop::{PopupKind, PopupManager},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -12,8 +13,8 @@ use smithay::{
 
 use crate::{
     handlers::has_picture,
-    paint::Still,
-    pane::Pane,
+    paint::{Shaders, Still},
+    pane::{Material, Pane, Skin},
     state::{Jelly, area},
 };
 
@@ -48,9 +49,51 @@ fn places(
     (rect(top, size), rect(top - loc + anchor.0, anchor.1))
 }
 
-/// A drop as round as what it opened from can be.
+/// A drop as round as what it opened from can be; a button or a capsule
+/// stays fully round.
 fn anchor_radius(anchor: Rect) -> f32 {
-    (anchor.w.min(anchor.h) / 2.0).min(POPOVER_RADIUS)
+    let half = anchor.w.min(anchor.h) / 2.0;
+    if half <= ROUND_UP_TO { half } else { POPOVER_RADIUS }
+}
+
+/// Half the height of the tallest control that is round at its ends.
+const ROUND_UP_TO: f32 = 22.0;
+
+/// A menu that opens over its control is that control grown: a right-click's
+/// point is no control, and a menu beside its control leaves it be.
+fn grows_from(from: Rect, to: Rect) -> bool {
+    // A pixel of slack: the positioner rounds.
+    from.w >= 8.0
+        && from.x >= to.x - 1.0
+        && from.y >= to.y - 1.0
+        && from.x + from.w <= to.x + to.w + 1.0
+        && from.y + from.h <= to.y + to.h + 1.0
+}
+
+/// How far glass of size `now` is from the control (0) to the menu (1).
+fn grown(now: (f32, f32), from: Rect, to: Rect) -> f32 {
+    let along = |now: f32, a: f32, b: f32| ((now - a) / (b - a).max(1.0)).clamp(0.0, 1.0);
+    (along(now.0, from.w, to.w) + along(now.1, from.h, to.h)) / 2.0
+}
+
+impl Popover {
+    /// Its glass: a menu grown from a control starts as clear as that
+    /// control's and thickens into Panel glass, and clears again going back.
+    pub fn glass(
+        &self,
+        shaders: &Shaders,
+        look: Skin,
+        rung: Rung,
+        corner: Point<i32, Logical>,
+        scale: f32,
+    ) -> Option<GlassElement> {
+        if !grows_from(self.anchor, self.pane.place()) {
+            return self.pane.glass(shaders, look, rung, corner, scale);
+        }
+        let [w, h] = self.pane.size();
+        let t = grown((w, h), self.anchor, self.pane.place());
+        self.pane.glass_between(shaders, look, rung, corner, scale, Material::Control, t)
+    }
 }
 
 impl Jelly {
@@ -150,5 +193,17 @@ mod tests {
         let (_, point) = places(parent, Size::from((0, 0)), loc, (loc, Size::from((0, 0))));
         assert!(point.w >= 1.0 && point.h >= 1.0);
         assert_eq!(anchor_radius(Rect { w: 400.0, h: 300.0, ..from }), POPOVER_RADIUS);
+    }
+
+    #[test]
+    fn only_a_menu_over_its_control_grows_from_it() {
+        let button = Rect { x: 560.0, y: 100.0, w: 40.0, h: 40.0 };
+        let over = Rect { x: 380.0, y: 100.0, w: 220.0, h: 300.0 };
+        assert!(grows_from(button, over));
+        assert!(!grows_from(button, Rect { y: 146.0, ..over }), "hung under it");
+        assert!(!grows_from(Rect { w: 1.0, h: 1.0, ..button }, over), "a right-click");
+        assert_eq!(anchor_radius(button), 20.0, "a circle");
+        assert_eq!(grown((40.0, 40.0), button, over), 0.0);
+        assert_eq!(grown((220.0, 300.0), button, over), 1.0);
     }
 }

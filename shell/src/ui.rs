@@ -1765,6 +1765,8 @@ pub fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pi
 #[derive(Clone, Copy, Debug)]
 pub enum Hang {
     Under(Bounds<Pixels>),
+    /// Over a round button at a toolbar's right end, which becomes the menu.
+    Over(Bounds<Pixels>),
     At(gpui::Point<Pixels>),
 }
 
@@ -1782,6 +1784,10 @@ impl Place {
 
     pub fn under(&self) -> Hang {
         Hang::Under(self.0.get())
+    }
+
+    pub fn over(&self) -> Hang {
+        Hang::Over(self.0.get())
     }
 
     fn under_width(&self) -> Pixels {
@@ -1808,9 +1814,21 @@ pub fn popover(
 ) -> Open {
     use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
     let tall = picks.len().max(1) as f32 * POP_LINE + 2.0 * f32::from(sp(S1));
-    let (anchor_rect, anchor, gap) = match hang {
-        Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, 6.0),
-        Hang::At(at) => (Bounds::new(at, gpui::size(px(1.0), px(1.0))), PopupAnchor::TopLeft, 0.0),
+    // With no glass to turn into the menu, the button stays in sight.
+    let hang = match hang {
+        Hang::Over(bounds) if !POPOVER_GLASS.load(std::sync::atomic::Ordering::Relaxed) => {
+            Hang::Under(bounds)
+        }
+        hang => hang,
+    };
+    use PopupGravity::{BottomLeft as Leftward, BottomRight as Rightward};
+    let (anchor_rect, anchor, gravity, gap) = match hang {
+        Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0),
+        Hang::Over(bounds) => (bounds, PopupAnchor::TopRight, Leftward, 0.0),
+        Hang::At(at) => {
+            let point = Bounds::new(at, gpui::size(px(1.0), px(1.0)));
+            (point, PopupAnchor::TopLeft, Rightward, 0.0)
+        }
     };
     let parent = window.window_handle();
     let options = gpui::WindowOptions {
@@ -1824,7 +1842,7 @@ pub fn popover(
             parent,
             anchor_rect,
             anchor,
-            gravity: PopupGravity::BottomRight,
+            gravity,
             constraint_adjustment: Fit::FLIP_X
                 | Fit::FLIP_Y
                 | Fit::SLIDE_X
@@ -1841,7 +1859,8 @@ pub fn popover(
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            Popover { picks, hover: None, chose, parent, focus }
+            let born = std::time::Instant::now();
+            Popover { picks, hover: None, chose, parent, focus, born }
         })
     });
     let open = Open::default();
@@ -1913,7 +1932,12 @@ pub struct Popover {
     chose: Handler<usize>,
     parent: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
+    born: std::time::Instant,
 }
+
+/// A menu may open under the pointer: a double click on its button must not
+/// choose the line that lands there.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Popover {
     /// A key, its own or handed on by the window it hangs from while that
@@ -1983,7 +2007,11 @@ impl Render for Popover {
                         cx.notify();
                     }
                 }))
-                .on_click(cx.listener(move |pop, _, window, cx| pop.choose(at, window, cx)))
+                .on_click(cx.listener(move |pop, _, window, cx| {
+                    if pop.born.elapsed() > SETTLE {
+                        pop.choose(at, window, cx);
+                    }
+                }))
             });
             surface = surface.child(line);
         }
