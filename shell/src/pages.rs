@@ -758,6 +758,18 @@ pub fn power(system: &System, battery: Option<Battery>) -> Vec<Line> {
     lines
 }
 
+/// Commands that end what the user is doing: asked for twice, never once.
+pub const LEAVING: [&str; 2] = ["systemctl reboot", "systemctl poweroff"];
+
+/// Ends the session or turns the machine off: the first press only asks.
+pub fn asks_first(act: &Act) -> bool {
+    match act {
+        Act::LogOut => true,
+        Act::Run(command) => LEAVING.contains(&command.as_str()),
+        _ => false,
+    }
+}
+
 fn leave() -> Vec<(&'static [u8], &'static str, Act)> {
     vec![
         (icons::LOCK, "Lock", Act::Lock),
@@ -1866,6 +1878,13 @@ pub fn sample() -> (Radios, System, Option<Battery>) {
 mod tests {
     use super::*;
     use crate::radio::{Network, Wifi};
+
+    #[test]
+    fn leaving_asks_first_and_the_rest_does_not() {
+        let asks: Vec<_> = leave().into_iter().filter(|(_, _, act)| asks_first(act)).collect();
+        let words: Vec<_> = asks.iter().map(|(_, words, _)| *words).collect();
+        assert_eq!(words, ["Log out", "Restart", "Shut down"]);
+    }
 
     fn net(ssid: &str, signal: u8, secure: bool, active: bool, known: bool) -> Network {
         let security = if secure { Security::Psk } else { Security::Open };

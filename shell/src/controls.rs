@@ -178,6 +178,9 @@ pub struct ControlView {
     dragging: Option<usize>,
     /// The keys were used last: only then the chosen control shows a ring.
     keyed: bool,
+    /// The button, by line and place, that asks before it ends the session
+    /// or turns the machine off: pressed once, it waits for a second press.
+    armed: Option<(usize, usize)>,
     /// Levels the user set, kept over what the system says until it agrees.
     held: HashMap<usize, (f32, Instant)>,
     /// Where each line was drawn last, to scroll the keys' place into sight.
@@ -274,6 +277,7 @@ impl ControlView {
             scan: None,
             dragging: None,
             keyed: false,
+            armed: None,
             held: HashMap::new(),
             places: Rc::default(),
             content: Rc::default(),
@@ -1144,12 +1148,18 @@ impl ControlView {
             self.stop = stop;
         }
         self.side = false;
+        // Any other press lets an asking button go.
+        let armed = self.armed.take();
         match line {
             Line::Head { switch: Some((_, act)), .. } | Line::Row { act: Some(act), .. } => {
                 self.act(act, window, cx)
             }
             Line::Buttons(buttons) => {
                 if let Some((_, _, act)) = buttons.get(part).cloned() {
+                    if pages::asks_first(&act) && armed != Some((at, part)) {
+                        self.armed = Some((at, part));
+                        return cx.notify();
+                    }
                     self.act(act, window, cx);
                 }
             }
@@ -1930,6 +1940,10 @@ impl ControlView {
         }
         let mut row = div().flex().items_start().justify_between().p(sp(S4));
         for (part, (glyph, words, _)) in buttons.iter().enumerate() {
+            // Asking: its name becomes the question, in the words of danger.
+            let asking = self.armed == Some((at, part));
+            let caption: SharedString =
+                if asking { format!("{words}?").into() } else { (*words).into() };
             row = row.child(
                 div()
                     .flex()
@@ -1941,7 +1955,12 @@ impl ControlView {
                             .when(focus == Some(part), |b| b.child(ui::ring(20.0)))
                             .on_click(pressing(at, part, cx)),
                     )
-                    .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(*words)),
+                    .child(
+                        div()
+                            .text_size(tx(CAPTION))
+                            .text_color(if asking { theme::alarm() } else { quiet() })
+                            .child(caption),
+                    ),
             );
         }
         row.into_any_element()
