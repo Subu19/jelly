@@ -967,6 +967,21 @@ impl Choice {
     }
 }
 
+/// What a pop-up's capsule carries: the chosen one's words and the mark.
+fn capsule_face(words: SharedString) -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(sp(S2))
+        .min_w_0()
+        .text_size(tx(LABEL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink())
+        .child(div().min_w_0().truncate().child(words))
+        .child(icon(icons::MORE, ICON_SMALL, quiet()))
+}
+
 impl Choice {
     /// More than fit side by side: a capsule with the chosen one's words,
     /// whose click hangs a popover of them all under it.
@@ -995,8 +1010,7 @@ impl Choice {
             .aria_label(shown.clone())
             .child(Jelly { id: part(&self.id, "jelly"), look: Look::Capsule })
             .child(place.keep())
-            .child(div().relative().min_w_0().truncate().child(shown))
-            .child(div().relative().child(icon(icons::MORE, ICON_SMALL, quiet())))
+            .child(capsule_face(shown.clone()))
             // A press anywhere else in the window closes its popover.
             .on_mouse_down_out(|_, _, cx| close_popovers(cx))
             .when_some(self.change, |el, change| {
@@ -1009,7 +1023,12 @@ impl Choice {
                     let change = change.clone();
                     let width = width.max(f32::from(place.under_width()));
                     let chose = move |at: &usize, w: &mut Window, cx: &mut App| change(at, w, cx);
-                    popover(place.under(), width, picks, chose, window, cx);
+                    // Out of its own glass where it is one; else under it.
+                    let hang = match lenses_here(window) {
+                        true => Hang::Over(place.bounds(), Face::Words(shown.clone())),
+                        false => place.under(),
+                    };
+                    popover(hang, width, picks, chose, window, cx);
                 })
             })
             .when(self.focused, |el| el.child(ring(20.0)))
@@ -1830,14 +1849,22 @@ pub fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pi
 
 /// Where a popover hangs: under the control that opened it (its bounds in
 /// the window), or at the pointer for a right-click.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Hang {
     Under(Bounds<Pixels>),
     /// Poured out of a [`lens_button`] at a toolbar's right end, showing this
     /// glyph: the popup covers the button too and draws the glyph again on
     /// the glass the compositor lays there, as the bar's blobs carry theirs.
-    Over(Bounds<Pixels>, &'static [u8]),
+    Over(Bounds<Pixels>, Face),
     At(gpui::Point<Pixels>),
+}
+
+/// What the button a menu pours out of carries, drawn again on its glass: a
+/// round button's glyph, or a pop-up capsule's words.
+#[derive(Clone, Debug)]
+pub enum Face {
+    Glyph(&'static [u8]),
+    Words(SharedString),
 }
 
 /// Where a control was laid out, for a popover to hang under. Made fresh
@@ -1861,7 +1888,7 @@ impl Place {
     }
 
     pub fn over(&self, glyph: &'static [u8]) -> Hang {
-        Hang::Over(self.0.get(), glyph)
+        Hang::Over(self.0.get(), Face::Glyph(glyph))
     }
 
     fn under_width(&self) -> Pixels {
@@ -1902,9 +1929,9 @@ pub fn popover(
     let (anchor_rect, anchor, gravity, gap, fit, tall, mouth) = match hang {
         Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0, any, lines, None),
         // Its popup covers the button, so it only ever shortens.
-        Hang::Over(bounds, glyph) => {
+        Hang::Over(bounds, face) => {
             let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
-            let mouth = Some((bounds.size, glyph));
+            let mouth = Some((bounds.size, face));
             (bounds, PopupAnchor::TopRight, Leftward, 0.0, Fit::RESIZE_Y, tall, mouth)
         }
         Hang::At(at) => {
@@ -2010,7 +2037,7 @@ pub struct Popover {
     focus: gpui::FocusHandle,
     /// The button it pours out of, which its window covers: its size and
     /// glyph, drawn at the top right.
-    mouth: Option<(gpui::Size<Pixels>, &'static [u8])>,
+    mouth: Option<(gpui::Size<Pixels>, Face)>,
 }
 
 impl Popover {
@@ -2088,7 +2115,11 @@ impl Render for Popover {
             surface = surface.child(line);
         }
         // The button again, on its glass; a press on it or beside it closes.
-        let top = self.mouth.map(|(size, glyph)| {
+        let top = self.mouth.clone().map(|(size, face)| {
+            let face = match face {
+                Face::Glyph(glyph) => icon(glyph, ICON, ink()).into_any_element(),
+                Face::Words(words) => capsule_face(words).into_any_element(),
+            };
             div()
                 .flex_none()
                 .w_full()
@@ -2103,7 +2134,7 @@ impl Render for Popover {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(glyph, ICON, ink())),
+                        .child(face),
                 )
         });
         div().size_full().flex().flex_col().children(top).child(surface)
