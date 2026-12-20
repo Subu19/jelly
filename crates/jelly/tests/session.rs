@@ -4977,3 +4977,45 @@ fn frames_of_lenses() {
         drop(s);
     }
 }
+
+/// A video wallpaper plays through once as it comes into sight, eases back
+/// to its first picture and rests there, with nothing left running.
+#[test]
+fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
+    let dir = std::env::temp_dir().join(format!("jelly-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let video = dir.join("wall.mp4");
+    // Red turning toward cyan over a second: it ends far from where it began.
+    let made = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg("color=c=red:s=320x180:d=1:r=30,hue=h=t*180")
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(&video)
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        eprintln!("no ffmpeg: nothing to play");
+        return;
+    }
+    let config = format!("wallpaper = '{}'", video.display());
+    let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
+    let mut seen = Vec::new();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(4) {
+        let at = s.screenshot().at(800, 450);
+        if seen.last() != Some(&at) {
+            seen.push(at);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(seen.len() >= 5, "it plays: {seen:?}");
+    let rest = *seen.last().unwrap();
+    assert!(rest[0] > 200 && rest[1] < 60 && rest[2] < 60, "it rests on red: {seen:?}");
+    let cyan = seen.iter().any(|c| c[0] < 150 && c[2] > 100);
+    assert!(cyan, "it went most of the way to cyan: {seen:?}");
+    let running = std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        String::from_utf8_lossy(&cmdline).contains(&*video.to_string_lossy())
+    });
+    assert!(!running, "no ffmpeg runs once it rests");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
