@@ -986,7 +986,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(switch(doc, "The master in the middle", "Island in the middle", about));
             let about = "Pointing at the top left corner opens the overview";
             lines.push(switch(doc, "Hot corner", "Hot corner", about));
-            let words = "Pointer · Jelly's drop of glass, or the system's arrow";
+            let words = "Pointer · Jelly's own, in every shape, or the system's theme";
             lines.extend(choose(doc, "Pointer", words, &["Jelly", "System"]));
             lines.extend(customise(doc));
         }

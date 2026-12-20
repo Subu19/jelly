@@ -319,9 +319,15 @@ impl Jelly {
         let at = self.pointer.current_location();
         let shown = self.droplet_shown();
         let calm = !shown || !self.animates() || jelly_core::spring::reduced();
-        let hand = matches!(self.cursor, CursorImageStatus::Named(CursorIcon::Pointer));
+        let icon = match self.cursor {
+            CursorImageStatus::Named(icon) => icon,
+            _ => CursorIcon::Default,
+        };
         let to = [at.x as f32, at.y as f32];
-        let pointer = self.cursors.droplet.step(to, hand, calm, dt);
+        let pointer = self.cursors.droplet.step(to, icon, calm, dt);
+        // cost: a busy pointer's spinner turns every frame, only while it
+        // is shown; it stops with the busy cursor, or when hidden or covered.
+        let pointer = pointer || !calm && self.cursors.droplet.spins();
         let current = self.desktop.current_output();
         for screen in &mut self.screens {
             let id = screen.id;
