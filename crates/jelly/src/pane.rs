@@ -366,7 +366,12 @@ impl Pane {
         }
         let shape = on_output(self.blob.shape(), corner, scale);
         let style = style(look, thin, scale).mix(style(look, Material::Panel, scale), t);
-        let style = GlassStyle { opacity: self.show.get(), ..style };
+        // Gone by the time it is the size of what it came from, so no rim or
+        // shadow lies on the button until the spring stops and then drops off.
+        let near = (t / 0.35).clamp(0.0, 1.0);
+        let near = near * near * (3.0 - 2.0 * near);
+        let (opacity, shadow) = (self.show.get() * near, style.shadow * near);
+        let style = GlassStyle { opacity, shadow, ..style };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, rung))
     }
 
