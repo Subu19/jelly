@@ -563,7 +563,21 @@ impl Jelly {
                         let opacity = alpha * lens.shown;
                         // Opacity leaves the shadow: fade it too.
                         let shadow = look.shadow * opacity;
-                        let look = GlassStyle { opacity, shadow, ..look };
+                        // Lit where the pointer is, kept on the glass.
+                        let glow = match lens.glow > 0.0 {
+                            true => {
+                                let at = self.seat.get_pointer().map(|at| at.current_location());
+                                at.map_or([0.0; 3], |at| {
+                                    let at = p.point(at).to_f64();
+                                    let box_ = p.rect(rect);
+                                    let x = at.x.clamp(box_.loc.x, box_.loc.x + box_.size.w);
+                                    let y = at.y.clamp(box_.loc.y, box_.loc.y + box_.size.h);
+                                    [x as f32, y as f32, lens.glow]
+                                })
+                            }
+                            false => [0.0; 3],
+                        };
+                        let look = GlassStyle { opacity, shadow, glow, tilt: lens.tilt, ..look };
                         let id = lens.id.clone();
                         let element = glass(p.shaders, id, vec![shape], 0.0, look, p.rung);
                         match lens.panel {

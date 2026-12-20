@@ -28,7 +28,7 @@ uniform vec4 u_corner[MAX_SHAPES];  // corner radii, exponent, ripple
 uniform vec4 u_unbend[MAX_SHAPES];  // inverse stretch: m00, m01, m11
 
 uniform vec4 u_tint;
-uniform vec4 u_s[7];
+uniform vec4 u_s[8];
 // The curved part cannot be wider than the piece of glass it is on, and the
 // bend shrinks with it so small pieces keep the same look.
 float fit = 1.0;
@@ -57,6 +57,9 @@ float fit = 1.0;
 #define SHADOW_TINT u_s[5].z
 #define IRIS u_s[5].w
 #define RIM_BLUR u_s[6].x
+#define GLOW_AT u_s[6].yz           // where a press lit the glass
+#define GLOW u_s[6].w
+#define TILT u_s[7].x               // the highlights turned, in radians
 uniform vec2 u_origin;          // middle of the whole element
 
 const vec2 LIGHT = vec2(-0.5547, -0.8321);
@@ -256,7 +259,8 @@ vec4 shade(vec2 p) {
     float opaque = cov * u_tint.a * OPACITY;
     return vec4(mix(u_tint.rgb, vec3(1.0), lit * edge) * opaque, opaque) + under * (1.0 - opaque);
 #else
-    float facing = dot(n, LIGHT);
+    vec2 light = mat2(cos(TILT), sin(TILT), -sin(TILT), cos(TILT)) * LIGHT;
+    float facing = dot(n, light);
     float near = max(facing, 0.0);
     float far = max(-facing, 0.0);
 
@@ -373,6 +377,12 @@ vec4 shade(vec2 p) {
     vec3 rim_rgb = mix(vec3(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3(1.0)), 0.25);
     rim_rgb = mix(rim_rgb, iris(n), IRIS);
     c = mix(c, rim_rgb, clamp(RIM * (key * profile + dir * halo), 0.0, 1.0) * OPACITY);
+
+    // Light where a press fell, fading with the distance from it.
+    if (GLOW > 0.0) {
+        vec2 from = (p - GLOW_AT) / max(f.hs * 1.2, 1.0);
+        c = mix(c, vec3(1.0), 0.3 * GLOW * exp(-dot(from, from)) * OPACITY);
+    }
 
     float a = cov * smoothstep(0.0, 0.25, OPACITY);
     return vec4(clamp(c, 0.0, 1.0) * a, a) + under * (1.0 - a);

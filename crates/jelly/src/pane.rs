@@ -369,7 +369,8 @@ pub fn glass(
     let look = [style.blur, style.rim_blur, style.refraction, style.iris, style.darkness];
     // The user's knobs move these too.
     let look = look.into_iter().chain([style.rim, style.dispersion, style.depth]);
-    let look = look.into_iter().chain([style.range.0, style.range.1]);
+    let look = look.into_iter().chain([style.range.0, style.range.1, style.tilt]);
+    let look = look.chain(style.glow);
     let commit = fingerprint(values.chain([fuse, style.opacity, style.shadow]).chain(look));
     GlassElement::new(shaders.glass.clone(), id, commit, shapes, fuse, style, rung)
 }

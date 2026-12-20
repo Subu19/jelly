@@ -85,6 +85,11 @@ pub struct GlassStyle {
     /// How much the rim splits light like a prism: gold, rose and blue
     /// around the outline. 0 keeps it white.
     pub iris: f32,
+    /// Light where a press fell: x and y in output pixels, and its strength,
+    /// 0 to 1.
+    pub glow: [f32; 3],
+    /// The highlights turned as the control is pulled sideways, in radians.
+    pub tilt: f32,
 }
 
 impl GlassStyle {
@@ -115,6 +120,8 @@ impl GlassStyle {
             tint: [0.0; 4],
             opacity: 1.0,
             iris: 0.0,
+            glow: [0.0; 3],
+            tilt: 0.0,
         }
     }
 
@@ -209,6 +216,8 @@ impl GlassStyle {
             tint: std::array::from_fn(|i| m(self.tint[i], to.tint[i])),
             opacity: m(self.opacity, to.opacity),
             iris: m(self.iris, to.iris),
+            glow: to.glow,
+            tilt: to.tilt,
         }
     }
 
@@ -270,6 +279,8 @@ impl GlassStyle {
             tint: [0.0; 4],
             opacity: 1.0,
             iris: 0.0,
+            glow: [0.0; 3],
+            tilt: 0.0,
         }
     }
 }

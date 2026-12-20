@@ -1950,6 +1950,8 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
         shown: vec![],
         radius: vec![],
         material: vec![],
+        glow: vec![],
+        tilt: vec![],
     };
     assert_eq!(s.ask(&lens(vec![[40.0, 40.0, 40.0, 26.0]])), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -1962,6 +1964,8 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
         shown: vec![0.0],
         radius: vec![],
         material: vec![],
+        glow: vec![],
+        tilt: vec![],
     };
     assert_eq!(s.ask(&faded), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -1986,6 +1990,8 @@ fn a_float_has_the_corner_it_asks_for() {
             shown: vec![],
             radius: vec![radius],
             material: vec![0],
+            glow: vec![],
+            tilt: vec![],
         };
         assert_eq!(s.ask(&float), Reply::Ok);
         s.rest(&mut [&mut app]);
@@ -2003,10 +2009,37 @@ fn a_float_has_the_corner_it_asks_for() {
         shown: vec![],
         radius: vec![8.0],
         material: vec![1],
+        glow: vec![],
+        tilt: vec![],
     };
     assert_eq!(s.ask(&panel), Reply::Ok);
     s.rest(&mut [&mut app]);
     assert_eq!(s.screenshot().changed(&plain), 0);
+}
+
+/// A pressed control's glass is lit where the pointer is.
+#[test]
+fn a_press_lights_the_glass_where_it_fell() {
+    let mut s = session!("look = 'liquid'");
+    let mut app = App::open(&mut s, "pressed");
+    s.rest(&mut [&mut app]);
+    s.pointer(100, 100);
+    let mut shot = |glow: f32| {
+        let lens = Request::Lenses {
+            app: "test".into(),
+            lenses: vec![[40.0, 40.0, 160.0, 120.0]],
+            shown: vec![],
+            radius: vec![],
+            material: vec![],
+            glow: vec![glow],
+            tilt: vec![],
+        };
+        assert_eq!(s.ask(&lens), Reply::Ok);
+        s.rest(&mut [&mut app]);
+        s.screenshot()
+    };
+    let (dark, lit) = (shot(0.0), shot(1.0));
+    assert!(lit.changed(&dark) > 500, "{}", lit.changed(&dark));
 }
 
 /// On a quick panel the same lens is a knob of kind 6.

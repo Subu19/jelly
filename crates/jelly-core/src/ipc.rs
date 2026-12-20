@@ -39,6 +39,12 @@ pub enum Request {
         /// 0 is Control glass, 1 Panel glass; missing is Control.
         #[serde(default)]
         material: Vec<u8>,
+        /// Light where each was pressed, 0 to 1; missing is none.
+        #[serde(default)]
+        glow: Vec<f32>,
+        /// Each one's highlights turned, in radians; missing is none.
+        #[serde(default)]
+        tilt: Vec<f32>,
     },
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
