@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Jelly (behind its lock screen)
+Comment=Jelly, started by the login manager by itself: its lock screen asks for the password
+Exec=/usr/local/bin/jelly session --locked
+TryExec=/usr/local/bin/jelly
+Type=Application
+DesktopNames=jelly

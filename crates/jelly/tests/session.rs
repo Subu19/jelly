@@ -2738,6 +2738,27 @@ fn pictures_of_the_parts() {
 // Lock and idle
 
 #[test]
+fn started_locked_it_is_the_login_screen() {
+    let dir = std::env::temp_dir().join(format!("jelly-login-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let checker = dir.join("check");
+    let text = "#!/bin/sh\n[ \"$(cat)\" = 'Ab1' ]\n";
+    std::fs::write(&checker, text).unwrap();
+    std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("JELLY_TEST_CHECKER", checker.to_str().unwrap())];
+    let Some(mut s) = Session::start_with("", &["--locked"], &env) else { return };
+    assert!(s.perf().locked, "locked before anything shows");
+    let reply = s.ask(&Request::Action("terminal".parse().unwrap()));
+    assert!(matches!(reply, Reply::Error(_)), "{reply:?}");
+    for key in ["shift+a", "b", "1", "return"] {
+        s.press(key);
+    }
+    let mut none: [&mut App; 0] = [];
+    wait(&mut none, || !s.perf().locked);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn locked_means_locked() {
     let dir = std::env::temp_dir().join(format!("jelly-checker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
