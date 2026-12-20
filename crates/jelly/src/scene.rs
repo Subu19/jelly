@@ -344,9 +344,11 @@ impl Jelly {
                     && place.drawn_in_full()
                     && let Some(win) = self.win(place.window)
                 {
-                    p.popups(win.surface(), area(place.rect).loc);
+                    let root = win.surface().clone();
+                    self.add_popups(&mut p, id, &root, area(place.rect).loc);
                 }
             }
+            self.add_gone_popovers(&mut p, id);
         }
         let over = self.stage.overview_shown();
         let held = self.stage.held();
@@ -385,6 +387,49 @@ impl Jelly {
         let scene = p.scene;
         self.labels = labels;
         scene
+    }
+
+    /// A window's popups. Those of the shell's own windows have glass
+    /// behind them, and what is on them comes once the glass holds it.
+    fn add_popups(
+        &mut self,
+        p: &mut Painter,
+        id: OutputId,
+        root: &WlSurface,
+        at: Point<i32, Logical>,
+    ) {
+        let (look, rung, scale) = (self.skin(), self.rung(id), p.scale as f32);
+        for (popup, offset) in PopupManager::popups_for_surface(root) {
+            let surface = popup.wl_surface();
+            let known = self.popovers.iter_mut().find(|o| o.surface == *surface && !o.gone);
+            let alpha = known.as_ref().map_or(1.0, |o| o.pane.text());
+            let parts =
+                p.surfaces(surface, p.point((at + offset - popup.geometry().loc).to_f64()), alpha);
+            let Some(known) = known else {
+                p.scene.extend(parts.into_iter().map(Scene::from));
+                continue;
+            };
+            let origin = p.point((at + offset).to_f64());
+            let still = |part| Still::of_surface(part, origin, p.scale);
+            known.last = Some((origin, parts.iter().filter_map(still).collect()));
+            p.scene.extend(parts.into_iter().map(Scene::from));
+            let glass = known.pane.glass(p.shaders, look, rung, p.corner, scale);
+            p.scene.extend(glass.map(Scene::from));
+        }
+    }
+
+    /// Popovers whose popup is gone: what they showed fades on their glass
+    /// as it goes back into what opened them.
+    fn add_gone_popovers(&mut self, p: &mut Painter, id: OutputId) {
+        let (look, rung, scale) = (self.skin(), self.rung(id), p.scale as f32);
+        for gone in self.popovers.iter().filter(|o| o.gone && o.output == id) {
+            let alpha = gone.pane.text();
+            if let Some((at, parts)) = gone.last.as_ref().filter(|_| alpha > 0.004) {
+                p.scene.extend(parts.iter().map(|part| Scene::from(part.at(*at, alpha))));
+            }
+            let glass = gone.pane.glass(p.shaders, look, rung, p.corner, scale);
+            p.scene.extend(glass.map(Scene::from));
+        }
     }
 
     fn add_window(&mut self, p: &mut Painter, s: &Shown) {

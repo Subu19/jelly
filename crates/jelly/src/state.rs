@@ -286,6 +286,8 @@ pub struct Jelly {
     /// below too. They hear no frame callbacks, so they draw nothing.
     pub unlit: Vec<(OutputId, bool, bool)>,
     pub ghosts: Vec<Ghost>,
+    /// Glass behind the popups of the shell's own windows.
+    pub popovers: Vec<crate::popover::Popover>,
     pub islands: HashMap<OutputId, Island>,
     /// Live lenses on the controls of the shell's windows, by app id, from
     /// the window's corner, and how much each shows. Kept by name: the
@@ -575,6 +577,7 @@ impl Jelly {
             visible: Vec::new(),
             unlit: Vec::new(),
             ghosts: Vec::new(),
+            popovers: Vec::new(),
             islands: HashMap::new(),
             lenses: HashMap::new(),
             opening: None,

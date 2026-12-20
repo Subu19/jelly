@@ -19,6 +19,7 @@ mod overview;
 mod paint;
 mod pane;
 mod password;
+mod popover;
 mod render;
 mod restart;
 mod scene;
