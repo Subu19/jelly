@@ -154,6 +154,7 @@ float kind(float which, vec2 p, float angle, float t) {
         return min(arrow(p), lines);
     }
     if (k == 15) return paw(p, 1.0);
+    if (k == 17) return length(p) - 3.0;
     return paw(p, 0.45);
 }
 
