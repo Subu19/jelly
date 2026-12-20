@@ -16,6 +16,7 @@ use gpui::{
     Window, canvas, div, img, point, prelude::*, px, relative,
 };
 use jelly_core::{
+    config::is_video,
     desktop::Action,
     ipc::{Panel, Request},
     outputs::WantedMode,
@@ -328,14 +329,17 @@ impl ControlView {
         cx.spawn(async move |view, cx| {
             let found = cx.background_executor().spawn(async move { walls::list(&folders) }).await;
             let Ok(new) = view.update(cx, |view, cx| {
-                view.walls = found.clone();
+                // A video shows once its poster is made: without one there is
+                // nothing to choose it by.
+                let made = &view.model.read(cx).thumbs;
+                view.walls = found.iter().filter(|p| !is_video(p) || made.contains_key(*p)).cloned().collect();
                 cx.notify();
                 // The one in use too, wherever it is.
                 let now = match &view.doc {
                     Some(Ok(doc)) => doc.wallpaper().map(PathBuf::from),
                     _ => None,
                 };
-                let mut new: Vec<PathBuf> = found.into_iter().chain(now).collect();
+                let mut new: Vec<PathBuf> = found.iter().cloned().chain(now).collect();
                 // Wallpapers gone from the folders take their copies along.
                 view.model.update(cx, |model, cx| {
                     let gone: Vec<PathBuf> =
@@ -364,7 +368,11 @@ impl ControlView {
                 });
                 let made = futures::future::join_all(made).await;
                 let still = view.update(cx, |view, cx| {
-                    let made = made.into_iter().filter_map(|(p, t)| Some((p, t?)));
+                    let made: Vec<_> = made.into_iter().filter_map(|(p, t)| Some((p, t?))).collect();
+                    let posters = made.iter().map(|(p, _)| p).filter(|p| is_video(p));
+                    let posters = posters.filter(|p| !view.walls.contains(p) && found.contains(p));
+                    view.walls.extend(posters.cloned().collect::<Vec<_>>());
+                    view.walls.sort();
                     view.model.update(cx, |model, _| model.thumbs.extend(made));
                     cx.notify();
                 });
@@ -413,7 +421,7 @@ impl ControlView {
         .detach();
     }
 
-    /// "Choose a picture…": Files, as a chooser of pictures, starting in
+    /// "Choose a picture…": Files, as a chooser of pictures and videos, starting in
     /// the folder of the wallpaper in use.
     fn choose_wallpaper(&mut self, cx: &mut Context<Self>) {
         let now = match &self.doc {
@@ -436,8 +444,8 @@ impl ControlView {
     /// ones looked in, so its neighbours show to choose from too.
     fn use_picture(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         // A path typed in Files with Ctrl+L can be anything.
-        if !walls::is_picture(&path) {
-            self.note = Some(format!("not a picture Jelly can show: {}", path.display()));
+        if !walls::is_picture(&path) && !is_video(&path) {
+            self.note = Some(format!("not a picture or video Jelly can show: {}", path.display()));
             return cx.notify();
         }
         if let Some(folder) = path.parent().filter(|f| !self.folders.iter().any(|k| k == f)) {
@@ -2016,7 +2024,7 @@ impl ControlView {
             .pb(sp(S3))
             .text_size(tx(CAPTION))
             .text_color(quiet())
-            .child("Pictures in ~/Pictures/Wallpapers show here; Add picture takes any other");
+            .child("Pictures and videos in ~/Pictures/Wallpapers show here; Add picture takes any other");
         ui::card()
             .relative()
             .child(grid)

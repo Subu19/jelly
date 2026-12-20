@@ -51,6 +51,9 @@ const GLASS_TINTS: &[&str] = &["neutral", "accent", "warm"];
 const TEXT_SIZES: &[&str] = &["smaller", "default", "larger"];
 const DENSITIES: &[&str] = &["compact", "comfortable"];
 const CARDS: &[&str] = &["solid", "frosted"];
+/// How a video wallpaper plays, as `wallpaper_plays` takes it.
+const PLAYS: &[&str] = &["once", "loop"];
+const POINTERS: &[&str] = &["jelly", "system"];
 /// The tables the Customise settings write, taken away whole to reset.
 const CUSTOMISE: &[&str] = &["glass", "ui"];
 
@@ -127,6 +130,18 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 label: "Warmth",
                 kind: number(1000.0, 6500.0, 100.0, true, " K"),
                 get: |c| Current::Number(f64::from(c.night_kelvin)),
+            },
+            Setting {
+                path: &["wallpaper_plays"],
+                label: "Live wallpaper",
+                kind: Kind::Choice(PLAYS),
+                get: |c| Current::Text(format!("{:?}", c.wallpaper_plays).to_lowercase()),
+            },
+            Setting {
+                path: &["pointer"],
+                label: "Pointer",
+                kind: Kind::Choice(POINTERS),
+                get: |c| Current::Text(format!("{:?}", c.pointer).to_lowercase()),
             },
             Setting {
                 path: &["gap"],
@@ -841,5 +856,18 @@ mod tests {
         assert!(doc.text().contains("wallpaper = \"/home/me/sea.jpg\""), "{}", doc.text());
         doc.set_wallpaper(None).unwrap();
         assert_eq!((doc.wallpaper(), doc.text().as_str()), (None, "# mine\ngap = 4\n"));
+    }
+
+    #[test]
+    fn how_a_video_plays_and_the_pointer_are_written_and_read_back() {
+        let mut doc = Doc::parse("").unwrap();
+        assert_eq!((doc.shown_by("Live wallpaper"), doc.shown_by("Pointer")), ("once".into(), "jelly".into()));
+        doc.set_choice("Live wallpaper", 1).unwrap();
+        doc.set_choice("Pointer", 1).unwrap();
+        let text = doc.text();
+        assert!(text.contains("wallpaper_plays = \"loop\""), "{text}");
+        assert!(text.contains("pointer = \"system\""), "{text}");
+        let again = Doc::parse(&text).unwrap();
+        assert_eq!((again.choice("Live wallpaper"), again.choice("Pointer")), (1, 1));
     }
 }
