@@ -245,6 +245,10 @@ impl Island {
         } else {
             hidden |= travels
         }
+        // What came out of the master and lies over it: its drops go in,
+        // and come out again once it has gone back in.
+        let over = self.panel.shown() && self.parent == Parent::Body;
+        self.centre.cover(over || !self.windows.is_empty());
         moving |= self.centre.step(dt, travels);
         // Back on the bar it is drawn there again, over the windows: only
         // once it is there, where none covers it, so nothing pops.
@@ -502,7 +506,9 @@ impl Island {
             .take(jelly_glass::MAX_SHAPES)
             .map(|shape| on_output(shape, corner, scale))
             .collect();
-        let words = panel.map_or(0.0, Pane::opacity);
+        // Frosted as the panel's words show, clear again as they go: never
+        // a step when the panel has gone back in.
+        let words = panel.map_or(0.0, Pane::text);
         let words = if self.windows.is_empty() { words } else { 1.0 };
         let mut style =
             style(look, Material::Lens, scale).mix(style(look, Material::Panel, scale), words);
@@ -935,9 +941,6 @@ impl Jelly {
             if !island.panel.shown() {
                 island.parent = Parent::Body;
             }
-            // What came out of the master and lies over it: its drops go in.
-            let over = island.panel.shown() && island.parent == Parent::Body;
-            island.centre.cover(over || !island.windows.is_empty());
             for layer in map.layers().filter(shown).filter(|l| l.namespace() == DROP) {
                 let Some(place) = place(layer) else { continue };
                 let radius = DROP_RADIUS.min(place.h / 2.0);
