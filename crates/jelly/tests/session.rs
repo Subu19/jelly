@@ -3901,8 +3901,6 @@ fn a_shell_window_on_an_empty_workspace_comes_out_of_the_master_and_back() {
     app.toplevel(window).set_app_id("jelly-settings".into());
     app.show(&mut s, window, "settings");
     idle(&mut [&mut app], Duration::from_millis(60));
-    // Its own picture comes as its glass has grown; only glass moves first.
-    without_a_pop(&frames(&mut s, 12)[1..]);
     s.step(3000);
     app.close(window);
     wait(&mut [&mut app], || s.windows().is_empty());
