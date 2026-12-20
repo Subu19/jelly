@@ -4,6 +4,7 @@
 //! holds it. Other apps' popups are drawn as they are.
 
 use jelly_core::{
+    blob::GlassShape,
     config::Look,
     desktop::OutputId,
     geom::Rect,
@@ -89,6 +90,13 @@ fn grown(now: [f32; 2], from: Rect, to: Rect) -> f32 {
     (along(now[0], from.w, to.w) + along(now[1], from.h, to.h)) / 2.0
 }
 
+/// The neck between a button and its menu grown `t` of the way: none while
+/// the menu is in the button, the bar's full neck once it is a fifth out.
+/// Never 0, which the shader reads as the element's own.
+fn neck(t: f32) -> f32 {
+    (FUSE * (t / 0.2).clamp(0.0, 1.0)).max(0.01)
+}
+
 impl Popover {
     /// Its glass stands in for the live lens at `lens` (on the desktop),
     /// the button it pours out of, which is not drawn meanwhile.
@@ -117,15 +125,20 @@ impl Popover {
             return self.pane.glass(shaders, look, rung, corner, scale);
         };
         let menu = Some(&self.pane).filter(|pane| pane.shown());
-        let shapes = Some(mouth).filter(|mouth| mouth.shown()).into_iter().chain(menu);
-        let shapes: Vec<_> = shapes.map(|pane| on_output(pane.shape(), corner, scale)).collect();
-        if shapes.is_empty() {
-            return None;
-        }
         let t = menu.map_or(0.0, |pane| {
             let [w, h] = pane.shape().half;
             grown([2.0 * w, 2.0 * h], self.anchor, pane.place())
         });
+        // Two shapes in one place swell by a quarter of their fuse: the menu
+        // reaches for the button only as far as it has left it, so the
+        // button is its own size when the menu starts and when it is back.
+        let reach = |shape: GlassShape| GlassShape { fuse: neck(t), ..shape };
+        let shapes = Some(mouth).filter(|mouth| mouth.shown()).map(Pane::shape).into_iter();
+        let shapes = shapes.chain(menu.map(|pane| reach(pane.shape())));
+        let shapes: Vec<_> = shapes.map(|shape| on_output(shape, corner, scale)).collect();
+        if shapes.is_empty() {
+            return None;
+        }
         let opacity = mouth.opacity();
         let style =
             style(look, Material::Control, scale).mix(style(look, Material::Panel, scale), t);
@@ -271,5 +284,7 @@ mod tests {
         assert_eq!(anchor_radius(button), 20.0, "a circle");
         assert_eq!(grown([40.0, 40.0], button, menu), 0.0);
         assert_eq!(grown([220.0, 300.0], button, menu), 1.0);
+        assert!(neck(0.0) < 0.1, "in the button it does not swell it");
+        assert_eq!(neck(0.5), FUSE);
     }
 }
