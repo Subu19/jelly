@@ -844,9 +844,14 @@ impl Jelly {
                         from + (accent[at] - from) * drop.accent
                     });
                     let shapes = vec![on_output(drop.lens, p.corner, p.scale as f32)];
+                    // Solid and Minimal glass is opaque: never hide what is aimed at.
+                    let tint = [tint[0], tint[1], tint[2], tint[3].min(0.45)];
                     let style = GlassStyle { tint, ..lens };
                     let (rung, glass_id) = (self.rung(id), self.cursors.droplet.glass.clone());
-                    p.scene.push(glass(p.shaders, glass_id, shapes, 0.0, style, rung).into());
+                    // A dragged icon hangs from the hotspot: the lens stays off it.
+                    if self.drag_icon.is_none() {
+                        p.scene.push(glass(p.shaders, glass_id, shapes, 0.0, style, rung).into());
+                    }
                 }
             }
             CursorImageStatus::Named(icon) => {

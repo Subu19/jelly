@@ -194,16 +194,12 @@ fn lens(kind: Kind, angle: f32) -> Lens {
 }
 
 /// The glyph pointer.frag draws on the hotspot for a kind: the plain dot
-/// where the lens says it all.
+/// for the arrow and the link, whose lenses tell them apart.
 fn glyph(kind: Kind) -> f32 {
     const DOT: f32 = 17.0;
     match kind {
-        Kind::Text | Kind::Move | Kind::Resize | Kind::Cross | Kind::No | Kind::Wait => {
-            kind as u8 as f32
-        }
-        Kind::ZoomIn | Kind::ZoomOut => kind as u8 as f32,
-        Kind::Progress => Kind::Wait as u8 as f32,
-        _ => DOT,
+        Kind::Arrow | Kind::Hand => DOT,
+        _ => kind as u8 as f32,
     }
 }
 
@@ -336,7 +332,13 @@ impl Droplet {
             false => [0.0; 2],
         };
         let angle = self.angle.value.to_radians();
-        let resize = [angle.cos(), angle.sin()].map(|d| d * self.stretch.value.max(0.0));
+        let axis = [angle.cos(), angle.sin()];
+        let resize = axis.map(|d| d * self.stretch.value.max(0.0));
+        // A stretch has no sign: either way along the axis lengthens it.
+        let along = match along[0] * axis[0] + along[1] * axis[1] < 0.0 {
+            true => along.map(|a| -a),
+            false => along,
+        };
         let stretch = [along[0] + resize[0], along[1] + resize[1]];
         let long = stretch[0].hypot(stretch[1]);
         let most = MOST_STRETCH + 0.3;
@@ -470,6 +472,28 @@ mod tests {
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Pointer, true, FRAME);
         assert_eq!(now(&drop).shape[..2], [17.0; 2]);
+    }
+
+    #[test]
+    fn a_resize_lens_looks_the_same_dragged_either_way() {
+        let stretch = |by: f32| {
+            let mut drop = Droplet::new();
+            settle(&mut drop, AT, CursorIcon::NsResize);
+            let to = [AT[0], AT[1] + by];
+            drop.step(to, CursorIcon::NsResize, false, FRAME);
+            drop.shape(to, 1.0).lens.stretch[1]
+        };
+        assert!((stretch(40.0) - stretch(-40.0)).abs() < 1e-4);
+        assert!(stretch(40.0) > 0.7, "moving along it, longer still");
+    }
+
+    #[test]
+    fn every_kind_but_the_arrow_and_the_link_has_its_own_glyph() {
+        let mut drop = Droplet::new();
+        for icon in [CursorIcon::Copy, CursorIcon::Help, CursorIcon::Grab, CursorIcon::Alias] {
+            drop.step(AT, icon, true, FRAME);
+            assert_ne!(now(&drop).shape[1], 17.0, "{icon:?}");
+        }
     }
 
     #[test]
