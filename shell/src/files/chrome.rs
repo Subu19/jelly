@@ -177,7 +177,7 @@ impl FilesView {
             // Frost over the glass, so names read on any wallpaper, and
             // without glass (the plain look) on any window behind.
             .bg(smoke())
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(main)
             .children(overlay)
             .child(self.lenses())
@@ -191,13 +191,20 @@ impl FilesView {
 
     // The sidebar.
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let here = self.pane().folder.dir.clone();
         // In a list, no folder in the sidebar is where one is.
         let listed = self.pane().folder.listed();
         let recent = matches!(self.pane().folder.source, Source::Recent(_));
         let in_trash = self.pane().folder.trash();
-        let mut bar = ui::sidebar().id("sidebar").h_full().flex_none().overflow_y_scroll();
+        let mut bar = div()
+            .id("sidebar")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .overflow_y_scroll();
         // Dropping folders on Favourites pins them there.
         let favourites = head("Favourites")
             .id("pins-head")
@@ -300,7 +307,7 @@ impl FilesView {
                 }
             }
         }
-        bar
+        ui::sidebar(window).h_full().flex_none().child(bar)
     }
 
     /// A place to go to, drop onto and right-click, in its folder's

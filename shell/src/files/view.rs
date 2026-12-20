@@ -19,7 +19,7 @@ use super::{
 use crate::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, LARGE, ROW_HIGHLIGHT_RADIUS, S1, S2, S3,
-        accent_text, chosen, ink, lit, quiet, sp, tx,
+        accent_text, chosen, ink, lit, pressed, quiet, sp, tx,
     },
     ui,
 };
@@ -418,8 +418,11 @@ impl FilesView {
                         .text_color(if accented { accent_text(self.accent) } else { quiet() })
                         .child(caption),
                 )
+                // Selected: the accent, tinted; the sidebar's white pill says
+                // where one is.
+                .when(selected, |b| b.bg(chosen(self.accent)))
+                .when(!selected, |b| b.hover(|b| b.bg(lit())).active(|b| b.bg(pressed())))
                 .when(cursor && !selected, |b| b.child(ui::ring(CARD_RADIUS)));
-            let tile = ui::raised(tile, selected);
             let tile = self.item_events(tile, pane, item, &entry, &dir, cx);
             row = row.child(
                 div()

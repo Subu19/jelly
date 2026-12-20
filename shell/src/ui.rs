@@ -67,7 +67,7 @@ pub enum Material {
 /// glass where this window has lenses and the compositor draws floats; the
 /// flat shape elsewhere. `radius` `None` is a capsule. `el` must be
 /// `.relative()`. It sets the hover style: GPUI panics on a second one.
-pub fn float<E: Styled + ParentElement + InteractiveElement>(
+pub fn float<E: Styled + ParentElement + InteractiveElement + FluentBuilder>(
     el: E,
     radius: Option<f32>,
     material: Material,
@@ -81,7 +81,9 @@ pub fn float<E: Styled + ParentElement + InteractiveElement>(
         el.bg(theme::glass_fill()).shadow(Vec::new())
     } else if floats_drawn() && lenses_here(window) {
         let el = el.bg(theme::lens_fill(0.0)).shadow(Vec::new());
-        let el = el.hover(|s| s.bg(theme::lens_fill(0.06)));
+        // A pane does not light as a whole under the pointer.
+        let el =
+            el.when(material == Material::Control, |el| el.hover(|s| s.bg(theme::lens_fill(0.06))));
         el.child(lens_spot(1.0, radius, material))
     } else {
         glass(el)
@@ -194,17 +196,17 @@ pub fn page_title(title: impl Into<SharedString>) -> Div {
 }
 
 /// Use for: the left column of a Settings-style window, holding a
-/// [`search_field`] and [`sidebar_item`]s. Imitates the Panel's rim.
-pub fn sidebar() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .p(px(10.0))
-        .w(px(236.0))
-        .rounded(px(SIDEBAR_RADIUS))
-        .bg(theme::sidebar_fill())
-        .shadow(theme::panel_rim())
+/// [`search_field`] and [`sidebar_item`]s: a floating pane of Panel glass,
+/// behind what the window draws. What scrolls goes in a child, so the glass
+/// stays put.
+pub fn sidebar(window: &Window) -> Div {
+    let pane = div().relative().flex().flex_col().gap(px(2.0)).p(px(10.0)).w(px(236.0));
+    if floats_drawn() && lenses_here(window) {
+        float(pane, Some(SIDEBAR_RADIUS), Material::Panel, window)
+    } else {
+        let pane = pane.rounded(px(SIDEBAR_RADIUS)).bg(theme::sidebar_fill());
+        pane.when(liquid(), |pane| pane.shadow(theme::panel_rim()))
+    }
 }
 
 /// Use for: the keys' place, laid over anything with `radius` corners:
@@ -1573,7 +1575,7 @@ pub fn sidebar_item(
         );
     match (chosen, light()) {
         (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
-        (true, false) => glass(el).bg(theme::raised_glass()),
+        (true, false) => el.bg(theme::raised_glass()),
         (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
     }
 }
@@ -1628,7 +1630,7 @@ pub const PICK_ROW: f32 = 48.0;
 pub fn raised(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
     match (chosen, light()) {
         (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
-        (true, false) => glass(el).bg(theme::raised_glass()),
+        (true, false) => el.bg(theme::raised_glass()),
         (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
     }
 }
@@ -2235,7 +2237,10 @@ fn lens_spot(shown: f32, radius: Option<f32>, material: Material) -> impl IntoEl
         },
         |_, _, _, _| {},
     )
+    // Pinned to the corner: unpinned, it starts inside its parent's padding.
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
 }
 

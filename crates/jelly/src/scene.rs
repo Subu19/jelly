@@ -531,6 +531,9 @@ impl Jelly {
                 p.alone |= direct && s.at_rest && alpha >= 1.0;
                 // Live lenses on the shell's controls, in front of what it
                 // drew: they bend the track and what shows through it.
+                // Control glass lies over what the shell drew; a Panel behind
+                // it, so its words stay sharp. The scene is front to back.
+                let mut behind = Vec::new();
                 if frosted && s.above.is_none() {
                     let (sx, sy) = (by.x as f32, by.y as f32);
                     // The later lies on the earlier: a chosen pill's on its
@@ -563,7 +566,10 @@ impl Jelly {
                         let look = GlassStyle { opacity, shadow, ..look };
                         let id = lens.id.clone();
                         let element = glass(p.shaders, id, vec![shape], 0.0, look, p.rung);
-                        p.scene.push(element.into());
+                        match lens.panel {
+                            true => behind.push(element.into()),
+                            false => p.scene.push(element.into()),
+                        }
                     }
                 }
                 for part in parts {
@@ -573,6 +579,7 @@ impl Jelly {
                         p.scene.push(p.shaders.round(part, clip, radius, s.zoom).into());
                     }
                 }
+                p.scene.append(&mut behind);
                 // A see-through app that asks for it gets frosted glass behind.
                 // A card always does: the cards behind it must not show
                 // through a see-through terminal.

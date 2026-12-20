@@ -87,7 +87,7 @@ fn line(name: &str, states: Vec<(gpui::AnyElement, &'static str)>) -> impl IntoE
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let requests = self.requests.clone();
         let tone = if theme::tone() == Tone::Light { "Light" } else { "Dark" };
         let looks = ["Liquid", "Solid", "Minimal"];
@@ -255,8 +255,9 @@ impl Render for Gallery {
             (icons::CHARGE, LEAF, "Power"),
             (icons::BELL, HONEY, "Notifications"),
         ];
-        let mut side =
-            sidebar().child(search_field("search", "", "Search", false)).child(div().h(sp(S2)));
+        let mut side = sidebar(window)
+            .child(search_field("search", "", "Search", false))
+            .child(div().h(sp(S2)));
         for (at, (glyph, colour, name)) in pages.into_iter().enumerate() {
             side = side.child(
                 sidebar_item(("page", at), glyph, color(colour), name, at == self.page).on_click(

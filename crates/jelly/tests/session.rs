@@ -1985,7 +1985,7 @@ fn a_float_has_the_corner_it_asks_for() {
             lenses: vec![[40.0, 40.0, 120.0, 120.0]],
             shown: vec![],
             radius: vec![radius],
-            material: vec![1],
+            material: vec![0],
         };
         assert_eq!(s.ask(&float), Reply::Ok);
         s.rest(&mut [&mut app]);
@@ -1996,6 +1996,17 @@ fn a_float_has_the_corner_it_asks_for() {
     let (square_area, capsule_area) = (square.changed(&plain), capsule.changed(&plain));
     assert!(capsule_area > 5000, "a capsule of glass is there: {capsule_area}");
     assert!(square_area > capsule_area + 500, "{square_area} against {capsule_area}");
+    // A Panel lies behind what the window draws: unseen under an opaque one.
+    let panel = Request::Lenses {
+        app: "test".into(),
+        lenses: vec![[40.0, 40.0, 120.0, 120.0]],
+        shown: vec![],
+        radius: vec![8.0],
+        material: vec![1],
+    };
+    assert_eq!(s.ask(&panel), Reply::Ok);
+    s.rest(&mut [&mut app]);
+    assert_eq!(s.screenshot().changed(&plain), 0);
 }
 
 /// On a quick panel the same lens is a knob of kind 6.
