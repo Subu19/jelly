@@ -823,7 +823,8 @@ impl Jelly {
                 if let Some(id) = here {
                     let size = self.cursors.size() as f32 / 24.0;
                     let unit = p.scale as f32 * size * crate::cursor::GLYPH;
-                    let drop = self.cursors.droplet.shape(size);
+                    let hotspot = [hotspot.x as f32, hotspot.y as f32];
+                    let drop = self.cursors.droplet.shape(hotspot, size);
                     let accent = paint(self.config.accent, 1.0);
                     // The tone's own ink, ringed in its opposite.
                     let fill = paint(self.ink().0, 0.97);

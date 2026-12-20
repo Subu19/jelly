@@ -108,6 +108,8 @@ const SQUASH: f32 = 0.2;
 /// second that takes it there.
 const MOST_STRETCH: f32 = 0.6;
 const FULL_SPEED: f32 = 2400.0;
+/// The most the lens trails, in pointer pixels: the dot never leaves it.
+const MOST_TRAIL: f32 = 9.0;
 /// The glyph's size, to the shapes in pointer.frag.
 pub const GLYPH: f32 = 0.65;
 /// Farther than this from the hotspot it was put there (a warp, another
@@ -321,8 +323,9 @@ impl Droplet {
         spinner(self.to) || spinner(self.from) && self.morph.value < 1.0
     }
 
-    /// Its shape, `size` pointer pixels to one of the system's (24 is 1).
-    pub fn shape(&self, size: f32) -> DropShape {
+    /// Its shape with the hotspot at `hotspot`, `size` pointer pixels to
+    /// one of the system's (24 is 1).
+    pub fn shape(&self, hotspot: [f32; 2], size: f32) -> DropShape {
         let squash = (1.0 - SQUASH * self.press.value) * size;
         // Stretched along its way, and along a resize's angle.
         let velocity = self.at.each_ref().map(|spring| spring.velocity);
@@ -339,8 +342,11 @@ impl Droplet {
         let most = MOST_STRETCH + 0.3;
         let stretch = stretch.map(|s| if long > most { s / long * most } else { s });
         let half = self.half.each_ref().map(|h| h.value.max(1.0) * squash);
+        let trail = [0, 1].map(|at| self.at[at].value - hotspot[at]);
+        let (long, most) = (trail[0].hypot(trail[1]), MOST_TRAIL * size);
+        let trail = trail.map(|t| if long > most { t / long * most } else { t });
         let lens = GlassShape {
-            center: self.at.each_ref().map(|spring| spring.value),
+            center: [hotspot[0] + trail[0], hotspot[1] + trail[1]],
             half,
             radius: (self.radius.value * squash).clamp(0.0, half[0].min(half[1])),
             stretch,
@@ -387,10 +393,15 @@ mod tests {
     const FRAME: f32 = 1.0 / 120.0;
     const AT: [f32; 2] = [100.0, 100.0];
 
+    /// Its shape with the hotspot where the lens rests.
+    fn now(drop: &Droplet) -> DropShape {
+        drop.shape(drop.at.each_ref().map(|spring| spring.value), 1.0)
+    }
+
     /// Steps until it rests; how many frames that took.
     fn settle(drop: &mut Droplet, to: [f32; 2], icon: CursorIcon) -> usize {
         let frames = (0..600).take_while(|_| drop.step(to, icon, false, FRAME)).count();
-        assert!(frames < 600, "never rests: {:?}", drop.shape(1.0));
+        assert!(frames < 600, "never rests: {:?}", now(drop));
         frames
     }
 
@@ -400,12 +411,13 @@ mod tests {
         assert!(!drop.step(AT, CursorIcon::Default, false, FRAME), "it starts where it is");
         let to = [160.0, 100.0];
         drop.step(to, CursorIcon::Default, false, FRAME);
-        let shape = drop.shape(1.0);
-        assert!(shape.lens.center[0] > 100.0 && shape.lens.center[0] < 160.0, "{shape:?}");
+        let shape = drop.shape(to, 1.0);
+        let behind = to[0] - shape.lens.center[0];
+        assert!(behind > 0.0 && behind <= MOST_TRAIL, "it lags, never far: {shape:?}");
         assert!(shape.lens.stretch[0] > 0.0 && shape.lens.stretch[1] == 0.0, "along its way");
         assert_eq!(shape.motion[..2], [0.0; 2], "the glyph is on the hotspot");
         settle(&mut drop, to, CursorIcon::Default);
-        let rest = drop.shape(1.0).lens;
+        let rest = now(&drop).lens;
         assert_eq!((rest.center, rest.stretch, rest.half), (to, [0.0; 2], [12.0; 2]));
         assert!(!drop.step(to, CursorIcon::Default, false, FRAME), "at rest it asks for nothing");
     }
@@ -416,11 +428,11 @@ mod tests {
         drop.step(AT, CursorIcon::Default, false, FRAME);
         drop.press(true);
         settle(&mut drop, AT, CursorIcon::Default);
-        assert!(drop.shape(1.0).lens.half[0] < 12.0);
-        assert_eq!(drop.shape(1.0).motion[2], 1.0);
+        assert!(now(&drop).lens.half[0] < 12.0);
+        assert_eq!(now(&drop).motion[2], 1.0);
         drop.press(false);
         settle(&mut drop, AT, CursorIcon::Default);
-        assert_eq!(drop.shape(1.0).lens.half, [12.0; 2]);
+        assert_eq!(now(&drop).lens.half, [12.0; 2]);
     }
 
     #[test]
@@ -428,20 +440,20 @@ mod tests {
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Default, false, FRAME);
         settle(&mut drop, AT, CursorIcon::Pointer);
-        let hand = drop.shape(1.0);
+        let hand = now(&drop);
         assert!(hand.lens.half[0] > 12.0 && hand.accent == 1.0, "a link swells into the accent");
         settle(&mut drop, AT, CursorIcon::Text);
-        let text = drop.shape(1.0);
+        let text = now(&drop);
         assert!(text.lens.half[1] > 3.0 * text.lens.half[0], "text is a tall beam: {text:?}");
         assert_eq!(text.accent, 0.0);
         settle(&mut drop, AT, CursorIcon::VerticalText);
-        let side = drop.shape(1.0).lens;
+        let side = now(&drop).lens;
         assert!(side.half[0] > 3.0 * side.half[1], "on its side: {side:?}");
         settle(&mut drop, AT, CursorIcon::NsResize);
-        let resize = drop.shape(1.0).lens;
+        let resize = now(&drop).lens;
         assert!(resize.stretch[1] > 0.5 && resize.stretch[0].abs() < 1e-3, "{resize:?}");
         settle(&mut drop, AT, CursorIcon::Grabbing);
-        assert!(drop.shape(1.0).lens.half[0] < 12.0 && drop.shape(1.0).accent == 1.0);
+        assert!(now(&drop).lens.half[0] < 12.0 && now(&drop).accent == 1.0);
     }
 
     #[test]
@@ -449,28 +461,28 @@ mod tests {
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Default, false, FRAME);
         drop.step(AT, CursorIcon::Text, false, FRAME);
-        let [from, to, morph, _] = drop.shape(1.0).shape;
+        let [from, to, morph, _] = now(&drop).shape;
         assert_eq!((from, to), (17.0, Kind::Text as u8 as f32));
         assert!(morph > 0.0 && morph < 0.5);
         (0..12).for_each(|_| _ = drop.step(AT, CursorIcon::Text, false, FRAME));
-        assert!(drop.shape(1.0).shape[2] > 0.5, "it reads as text in 0.1 s");
+        assert!(now(&drop).shape[2] > 0.5, "it reads as text in 0.1 s");
         // The link and the arrow share the dot: the lens tells them apart.
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Pointer, true, FRAME);
-        assert_eq!(drop.shape(1.0).shape[..2], [17.0; 2]);
+        assert_eq!(now(&drop).shape[..2], [17.0; 2]);
     }
 
     #[test]
     fn a_resize_turns_the_short_way_round() {
         let mut drop = Droplet::new();
         settle(&mut drop, AT, CursorIcon::NsResize);
-        assert_eq!(drop.shape(1.0).shape[3], 90f32.to_radians());
+        assert_eq!(now(&drop).shape[3], 90f32.to_radians());
         drop.step(AT, CursorIcon::NwseResize, false, FRAME);
         settle(&mut drop, AT, CursorIcon::NwseResize);
-        assert!((drop.shape(1.0).shape[3] - 45f32.to_radians()).abs() < 1e-4);
+        assert!((now(&drop).shape[3] - 45f32.to_radians()).abs() < 1e-4);
         settle(&mut drop, AT, CursorIcon::NeswResize);
         // A quarter turn, never three.
-        assert!((drop.shape(1.0).shape[3] + 45f32.to_radians()).abs() < 1e-4);
+        assert!((now(&drop).shape[3] + 45f32.to_radians()).abs() < 1e-4);
     }
 
     #[test]
@@ -478,7 +490,7 @@ mod tests {
         let mut drop = Droplet::new();
         settle(&mut drop, AT, CursorIcon::Default);
         assert!(!drop.spins());
-        assert_eq!(drop.shape(1.0).motion[3], 0.0, "a still picture");
+        assert_eq!(now(&drop).motion[3], 0.0, "a still picture");
         settle(&mut drop, AT, CursorIcon::Wait);
         assert!(drop.spins());
         drop.step(AT, CursorIcon::Default, false, FRAME);
@@ -492,9 +504,9 @@ mod tests {
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Default, false, FRAME);
         assert!(!drop.step([150.0, 100.0], CursorIcon::Pointer, true, FRAME));
-        assert_eq!(drop.shape(1.0).lens.center, [150.0, 100.0]);
-        assert_eq!(drop.shape(1.0).accent, 1.0);
+        assert_eq!(now(&drop).lens.center, [150.0, 100.0]);
+        assert_eq!(now(&drop).accent, 1.0);
         drop.step([150.0, 900.0], CursorIcon::Pointer, false, FRAME);
-        assert_eq!(drop.shape(1.0).lens.center, [150.0, 900.0], "another monitor is no journey");
+        assert_eq!(now(&drop).lens.center, [150.0, 900.0], "another monitor is no journey");
     }
 }
