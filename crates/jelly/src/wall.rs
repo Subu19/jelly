@@ -2,7 +2,8 @@
 //!
 //! A video rests on its first picture, which costs nothing. It plays when
 //! the wallpaper comes into sight (once), or while it is seen (loop), by an
-//! `ffmpeg` that runs only while it plays. Without `ffmpeg` it is our own.
+//! `ffmpeg` that runs only while it plays. Without `ffmpeg` it is our own:
+//! a decoder in its own process, so a bad file never takes the session.
 
 use std::{
     collections::HashMap,
@@ -13,7 +14,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jelly_core::{
@@ -45,11 +46,14 @@ struct Loaded {
     pixels: Vec<u8>,
 }
 
-/// A video's first picture, at the size it is played at.
+/// A video's first picture, at the size it is played at, and its pace.
 struct Poster {
     w: i32,
     h: i32,
     pixels: Vec<u8>,
+    /// Pictures a second, and how many it has, when the file says.
+    rate: f64,
+    frames: Option<f64>,
 }
 
 enum Msg {
@@ -303,12 +307,45 @@ fn poster(path: &PathBuf) -> Res<Poster> {
         .output()?;
     let picture = image::load_from_memory(&out.stdout)?.into_rgba8();
     let (w, h) = (picture.width() as i32, picture.height() as i32);
-    Ok(Poster { w, h, pixels: picture.into_raw() })
+    let probed = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-of", "default=nw=1"])
+        .args(["-show_entries", "stream=avg_frame_rate,nb_frames:format=duration"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    let (rate, frames) = timing(&probed);
+    Ok(Poster { w, h, pixels: picture.into_raw(), rate, frames })
+}
+
+/// Pictures a second (30 when unsaid) and how many, from what ffprobe says.
+fn timing(probed: &str) -> (f64, Option<f64>) {
+    let value = |key: &str| probed.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('='));
+    let rate = value("avg_frame_rate")
+        .and_then(|r| r.split_once('/'))
+        .and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?))
+        .filter(|r| r.is_finite() && (1.0..=240.0).contains(r))
+        .unwrap_or(30.0);
+    let frames = value("nb_frames")
+        .and_then(|n| n.parse().ok())
+        .or_else(|| value("duration")?.parse::<f64>().ok().map(|d| d * rate))
+        .filter(|n: &f64| n.is_finite() && *n >= 1.0);
+    (rate, frames)
+}
+
+/// How fast a play goes at its `shown`th picture of `frames`: full speed
+/// until its last 1.5 s, then slowing to a quarter, so it comes to rest.
+fn pace(shown: f64, frames: f64, rate: f64) -> f64 {
+    let slow = (1.5 * rate).min(frames / 2.0);
+    let left = (frames - shown).max(0.0);
+    if left >= slow { 1.0 } else { 0.25 + 0.75 * left / slow }
 }
 
 /// Plays the video at its own pace, handing each picture to `show`, until
-/// it ends, `show` says no more, or `stop`. Played once, it then eases back
-/// to its first picture, so it rests as it began.
+/// it ends, `show` says no more, or `stop`. Played once, it slows into its
+/// end, then eases back to its first picture, so it rests as it began.
 fn run(
     path: &PathBuf,
     poster: &Poster,
@@ -318,8 +355,10 @@ fn run(
 ) -> Res<()> {
     let mut command = Command::new("ffmpeg");
     // Decoded on the processor: GPU decoding (`-hwaccel auto`) hangs on
-    // some drivers, beyond even being stopped.
-    command.args(["-nostdin", "-loglevel", "error", "-re"]);
+    // some drivers, beyond even being stopped. Paced here, not by `-re`,
+    // which waits out the gap a loop's timestamps jump over; passthrough,
+    // so ffmpeg fills that gap with no copies of a picture either.
+    command.args(["-nostdin", "-loglevel", "error"]);
     if looped {
         command.args(["-stream_loop", "-1"]);
     }
@@ -327,23 +366,35 @@ fn run(
     let mut child = command
         .arg("-i")
         .arg(path)
-        .args(["-an", "-vf", &scale, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .args(["-an", "-vf", &scale, "-fps_mode", "passthrough"])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
     let mut out = child.stdout.take().ok_or("no picture from ffmpeg")?;
     let mut last = vec![0; poster.pixels.len()];
-    let mut played = false;
+    let frame = Duration::from_secs_f64(1.0 / poster.rate);
+    let mut due = Instant::now();
+    let mut shown = 0.0;
     let finished = loop {
-        // Reading waits for ffmpeg, which goes at the video's own pace.
+        // Reading waits for ffmpeg, which decodes only a picture ahead.
         if out.read_exact(&mut last).is_err() {
-            break played;
+            break shown > 0.0;
         }
-        played = true;
+        // cost: one wake per picture of the video while it plays, as the
+        // reading above; it stops with the play.
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
         if stop.load(Ordering::Relaxed) || !show(last.clone()) {
             break false;
         }
+        shown += 1.0;
+        let speed = match poster.frames {
+            Some(frames) if !looped => pace(shown, frames, poster.rate),
+            _ => 1.0,
+        };
+        // Late pictures are not hurried after: it goes on from now.
+        due = due.max(Instant::now()) + frame.div_f64(speed);
     };
     debug!(finished, "the wallpaper's ffmpeg is done");
     let _ = child.kill();
@@ -405,5 +456,27 @@ impl Jelly {
         let again = (seen && !wall.seen) || bare.iter().any(|id| !wall.bare.contains(id));
         wall.bare = bare;
         wall.see(seen, again);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_play_knows_its_pace_and_slows_into_its_end() {
+        let mp4 = "avg_frame_rate=30000/1001\nnb_frames=300\nduration=10.01\n";
+        assert_eq!(timing(mp4), (30000.0 / 1001.0, Some(300.0)));
+        let webm = "avg_frame_rate=25/1\nnb_frames=N/A\nduration=4.000000\n";
+        assert_eq!(timing(webm), (25.0, Some(100.0)));
+        assert_eq!(timing("avg_frame_rate=0/0\n"), (30.0, None));
+        assert_eq!(timing(""), (30.0, None));
+        // Full speed, then slower every picture, never stopping.
+        let speeds: Vec<_> = (0..=300).map(|at| pace(at as f64, 300.0, 30.0)).collect();
+        assert_eq!(speeds[..255], [1.0; 255]);
+        assert!(speeds.windows(2).all(|w| w[1] <= w[0]));
+        assert_eq!(speeds[300], 0.25);
+        // A short one slows over its second half.
+        assert!(pace(14.0, 30.0, 30.0) == 1.0 && pace(16.0, 30.0, 30.0) < 1.0);
     }
 }
