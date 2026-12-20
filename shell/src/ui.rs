@@ -951,6 +951,8 @@ impl Choice {
             .child(place.keep())
             .child(div().relative().min_w_0().truncate().child(shown))
             .child(div().relative().child(icon(icons::MORE, ICON_SMALL, quiet())))
+            // A press anywhere else in the window closes its popover.
+            .on_mouse_down_out(|_, _, cx| close_popovers(cx))
             .when_some(self.change, |el, change| {
                 el.on_click(move |_, window, cx| {
                     let picks = words
@@ -1198,7 +1200,6 @@ enum Look {
 }
 
 /// A capsule's press: short, as `docs/design.md` has hover and press.
-const PRESS: Tuning = Tuning { response: 0.12, damping: 0.7 };
 
 /// Where a jelly is and whether it is held, kept between frames.
 #[derive(Clone, Copy, Default)]
@@ -1219,7 +1220,7 @@ impl RenderOnce for Jelly {
             window,
             cx,
         );
-        let tuning = if self.look == Look::Round { KNOB } else { PRESS };
+        let tuning = if self.look == Look::Round { KNOB } else { Tuning::TAP };
         let squashed = held && !jelly_core::spring::reduced();
         let squash =
             follow(part(&self.id, "squash"), f32::from(u8::from(squashed)), tuning, window, cx);
@@ -1844,6 +1845,8 @@ pub fn popover(
         })
     });
     let open = Open::default();
+    close_popovers(cx);
+    SHOWN.with_borrow_mut(|shown| *shown = Some(open.clone()));
     let filled = open.0.clone();
     cx.spawn(async move |cx| match opened.await {
         Ok(pop) if filled.closed.get() => {
@@ -1854,6 +1857,19 @@ pub fn popover(
     })
     .detach();
     open
+}
+
+thread_local! {
+    /// The one popover open: opening another, or a press in a window
+    /// beside it, closes it.
+    static SHOWN: std::cell::RefCell<Option<Open>> = Default::default();
+}
+
+/// Closes the popover that is open, if any.
+pub fn close_popovers(cx: &mut App) {
+    if let Some(open) = SHOWN.with_borrow_mut(Option::take) {
+        open.close(cx);
+    }
 }
 
 /// A [`popover`] on its way, then open, until it closes.
@@ -1873,6 +1889,13 @@ impl Open {
         if let Some(pop) = self.0.pop.take() {
             let _ = pop.update(cx, |_, window, _| window.remove_window());
         }
+    }
+
+    /// Still on its way or on screen: not closed by anyone, Esc, a choice
+    /// or the compositor.
+    pub fn is_open(&self, cx: &mut App) -> bool {
+        !self.0.closed.get()
+            && self.0.pop.get().is_none_or(|pop| pop.update(cx, |_, _, _| ()).is_ok())
     }
 
     /// Hands a key to the popover, for a window that kept the keyboard:
@@ -1968,17 +1991,23 @@ impl Render for Popover {
     }
 }
 
-/// A popover's surface: the window's smoke, light over the compositor's
-/// Panel glass in Liquid and solid without it (`theme::smoke`), so it reads
-/// either way, and the Panel's rim as a sidebar imitates it.
+/// A popover's surface: the window's smoke over the compositor's Panel
+/// glass, and nearly solid where none lies behind it (Solid, Minimal, or a
+/// compositor too old to draw it), so it reads either way; the Panel's rim
+/// as a sidebar imitates it.
 fn popover_surface() -> Div {
     let rim = if light() { 0.85 } else { 0.22 };
+    let fill: Hsla = match (POPOVER_GLASS.load(std::sync::atomic::Ordering::Relaxed), light()) {
+        (true, _) => theme::smoke(),
+        (false, true) => gpui::white().opacity(0.97),
+        (false, false) => gpui::rgb(0x202329).into(),
+    };
     div()
         .flex()
         .flex_col()
         .p(sp(S1))
         .rounded(px(jelly_core::theme::POPOVER_RADIUS))
-        .bg(theme::smoke())
+        .bg(fill)
         .shadow(vec![
             BoxShadow::new(px(0.0), px(1.0), gpui::white().opacity(rim)).inset(),
             BoxShadow::new(px(0.0), px(0.0), gpui::white().opacity(rim * 0.35))
@@ -2034,6 +2063,13 @@ thread_local! {
     /// What each window told the compositor last.
     static SENT: std::cell::RefCell<std::collections::HashMap<u64, Vec<[f32; 5]>>> =
         Default::default();
+}
+
+static POPOVER_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Told by the compositor whether it lays glass behind popovers.
+pub fn set_popover_glass(on: bool) -> bool {
+    POPOVER_GLASS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
 }
 
 /// Told by the compositor whether it draws live lenses.

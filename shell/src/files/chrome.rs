@@ -689,8 +689,9 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let hang =
-            hang.or(self.menu.as_ref().map(|m| m.hang)).unwrap_or(ui::Hang::At(self.pointer));
+        // The menu open now stays where it hangs; one gone hangs nowhere.
+        let open = self.menu.as_ref().filter(|m| m.pop.is_open(cx)).map(|m| m.hang);
+        let hang = hang.or(open).unwrap_or(ui::Hang::At(self.pointer));
         self.close_menu(cx);
         let items = self.menu_items(&on);
         if items.is_empty() {
@@ -986,7 +987,7 @@ impl FilesView {
         if let Some(Field::Rename(..)) = &self.field {
             self.commit_rename(cx);
         }
-        self.menu = None;
+        self.close_menu(cx);
         let at = self.content_point(event.position);
         let p = self.pane_mut();
         let before = if event.modifiers.control { p.sel.set() } else { Default::default() };
