@@ -1041,8 +1041,7 @@ impl ControlView {
         cx.notify();
     }
 
-    // ponytail: one command per percent moved. wpctl takes a few ms; batch
-    // them if a slow tool ever shows up here.
+    /// One command per percent moved; `system::slide` runs only the newest.
     fn slide(&mut self, at: usize, to: &Slide, level: f32, cx: &mut Context<Self>) {
         let level = level.clamp(0.0, 1.0);
         let before = self.held.insert(at, (level, Instant::now())).map(|(b, _)| b);
@@ -1083,7 +1082,8 @@ impl ControlView {
                 return self.save(|doc| doc.set_level(label, level), cx);
             }
         };
-        self.model.update(cx, |model, _| model.change(command));
+        let key = format!("{to:?}");
+        self.model.update(cx, |model, _| model.slide(key, command));
         cx.notify();
     }
 
