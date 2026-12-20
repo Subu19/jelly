@@ -5152,6 +5152,14 @@ fn red_to_cyan(name: &str) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Whether an ffmpeg plays `video`.
+fn playing(video: &std::path::Path) -> bool {
+    std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        String::from_utf8_lossy(&cmdline).contains(&*video.to_string_lossy())
+    })
+}
+
 /// The colours the middle of the screen goes through for a while.
 fn colours(s: &mut Session, apps: &mut [&mut App], for_: Duration) -> Vec<[u8; 3]> {
     let mut seen = Vec::new();
@@ -5181,11 +5189,7 @@ fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
     assert!(rest[0] > 200 && rest[1] < 60 && rest[2] < 60, "it rests on red: {seen:?}");
     let cyan = seen.iter().any(|c| c[0] < 150 && c[2] > 100);
     assert!(cyan, "it went most of the way to cyan: {seen:?}");
-    let running = std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
-        let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
-        String::from_utf8_lossy(&cmdline).contains(&*video.to_string_lossy())
-    });
-    assert!(!running, "no ffmpeg runs once it rests");
+    assert!(!playing(&video), "no ffmpeg runs once it rests");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -5209,5 +5213,14 @@ fn a_video_wallpaper_plays_again_on_a_bare_workspace_and_loops_when_asked() {
     let _ = colours(&mut s, &mut [], Duration::from_secs(2));
     let still = colours(&mut s, &mut [], Duration::from_secs(1));
     assert!(still.len() >= 5, "a loop goes on: {still:?}");
+    // Behind a window it would play for nobody.
+    let mut app = App::open(&mut s, "cover");
+    wait(&mut [&mut app], || !s.windows().is_empty());
+    idle(&mut [&mut app], Duration::from_millis(500));
+    assert!(!playing(&video), "a window over it pauses it");
+    app.close(0);
+    wait(&mut [&mut app], || s.windows().is_empty());
+    let bare = colours(&mut s, &mut [&mut app], Duration::from_secs(1));
+    assert!(bare.len() >= 5, "bare again, it plays on: {bare:?}");
     std::fs::remove_dir_all(video.parent().unwrap()).unwrap();
 }
