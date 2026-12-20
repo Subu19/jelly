@@ -283,12 +283,12 @@ impl Render for Gallery {
             .gap(sp(S3))
             .child(side.flex_1())
             .child(div().text_size(tx(CAPTION)).text_color(quiet()).child("Popover"))
-            .child(choice("sort", sorts, self.sort).on_change(cx.listener(
+            .child(div().flex().child(choice("sort", sorts, self.sort).on_change(cx.listener(
                 |view, at: &usize, _, cx| {
                     view.sort = *at;
                     cx.notify();
                 },
-            )))
+            ))))
             .child(popover_picture(&still, Some(1), 236.0));
         let on = self.on;
         let tiles = div()
