@@ -15,7 +15,7 @@ Glass comes in named materials, picked by what the thing is for (`pane::style` i
 | Material | Used for | Face | Rim |
 |---|---|---|---|
 | **Lens** | the island pill, the centre blob, workspace and status chips | lightly frosted (blur 6), dark tint 22%, range 0.03–0.55, so the clock stays ≥7:1 | clearer rim (35% of the face's blur), strongest bend (48 px over a 36 px bevel), prism rim (iris 0.85) |
-| **Panel** | launcher, quick menus, notices, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
+| **Panel** | launcher, quick menus, popovers, notices, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
 | **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
 | **Control** | live lenses: a switch's knob, a slider's bead, the pill of a choice or tabs, only while touched or moving | clear: blur 0.3, white tint 5–10%, full range, so the track under it shows, bent | bend fitted to a thumb (14 px over 9 px), prism rim, small shadow |
 | **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may choose **Frosted** cards (`ui.cards`): white at 7% dark, white at 45% light, over the window's frost | none |
@@ -106,7 +106,7 @@ Inter (the system sans) throughout.
 
 ## 8. Icons
 
-- One stroke set (`theme::icons`), 2 px stroke, rounded caps. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
+- One set, [Phosphor Icons](https://phosphoricons.com) (MIT, licence in `shell/PHOSPHOR-LICENSE`), in `theme::icons`: each a filled path on a 256 square, so `icon()` tints it. Regular weight in rows, the bar, the island and toolbars; Fill for media controls and for the glyph of a chosen item where the part can show one. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
 - An icon-only button always has a name for screen readers.
 
 ## 9. Dialogs and alerts
@@ -146,11 +146,12 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `search_field(id, text, placeholder, focused)` | showing what is typed to find (the view owns the typing) |
 | `switch(id, on)` `.on_toggle .name .focused` | on or off; the knob stretches as it slides |
 | `slider(id, value)` `.on_change .colour .name .focused` | an amount; the bead turns to squashed glass while dragged |
-| `choice(id, options, chosen)` `.on_change .focused` | one of a few side by side; the pill flows across |
+| `choice(id, options, chosen)` `.on_change .focused` | one of a few side by side; the pill flows across. More than three words: a pop-up capsule that opens a popover |
+| `popover(hang, width, picks, chose)` | a menu or a list of choices: its own popup surface hanging from its control, or from the pointer for a right-click; `POPOVER_RADIUS` corners and the smoke fill. On Liquid the compositor lays Panel glass behind it and grows it out of the control |
 | `tabs(id, [(icon, name)], chosen)` | a window's few main places, as a tab bar |
 | `view_switch(id, [(icon, name)], chosen)` | a few ways of showing the same thing, in a toolbar (Files' icons, list, columns); 40 px like the buttons beside it |
-| `button(id, label)` | a plain action (Cancel) |
-| `primary_button(id, label)` | the one main action in view |
+| `button(id, label)` | a plain action (Cancel); squashes when pressed and springs back |
+| `primary_button(id, label)` | the one main action in view; squashes when pressed and springs back |
 | `round_button(id, icon, name)` | an action shown as an icon; its glass swells under the pointer and squashes, springing back, when pressed |
 | `big_value(text, unit, size)` | the number a card is about, tabular |
 | `dial(id, value, caption)` `.on_change .size` | an amount as a 270° arc (volume) |
