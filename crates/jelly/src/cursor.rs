@@ -141,9 +141,10 @@ impl Droplet {
     pub fn step(&mut self, to: [f32; 2], hand: bool, calm: bool, dt: f32) -> bool {
         let far = (to[0] - self.at[0].value).hypot(to[1] - self.at[1].value) > JUMP;
         let one = |on: bool| if on { 1.0 } else { 0.0 };
+        let [x, y] = &mut self.at;
         let springs = [
-            (&mut self.at[0], to[0], FOLLOW, calm || far),
-            (&mut self.at[1], to[1], FOLLOW, calm || far),
+            (x, to[0], FOLLOW, calm || far),
+            (y, to[1], FOLLOW, calm || far),
             (&mut self.press, one(self.pressed), Tuning::PRESS, calm),
             (&mut self.swell, one(hand), Tuning::PRESS, calm),
         ];
