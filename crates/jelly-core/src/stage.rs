@@ -820,7 +820,10 @@ impl Stage {
             if actor.closing && actor.sprout.is_some() {
                 let there = sprouted(actor.rect.rect(), actor.was) == 0.0
                     && near(actor.rect.rect(), actor.target, 4.0);
-                actor.alpha.target = f32::from(u8::from(!there));
+                // Once there it is gone, even if the island moves on and
+                // it falls behind again.
+                let gone = actor.alpha.target == 0.0 && actor.alpha.get() < 1.0;
+                actor.alpha.target = f32::from(u8::from(!(there || gone)));
             }
             let fades = actor.alpha.step(dt);
             let moves = actor.rect.step(actor.target, center, size, dt);
