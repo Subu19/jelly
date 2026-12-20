@@ -125,6 +125,16 @@ One pull request each. The owner looks at each on the laptop before the next sta
 
 The quality ladder (`Rung`) lowers glass on a slow GPU; floats follow the output's rung.
 
+### The gate
+
+The owner approved this plan on one condition: performance is not compromised. So a step does not land unless its pull request shows, from `jelly msg perf` on the build machine, before and after:
+
+- **At rest**, with the changed surface open and nothing moving: no frames drawn that were not drawn before. A float that causes redraws while still is a bug, not a cost.
+- **In motion** (scrolling under a float, a menu pouring, a knob dragged): the frame stays inside the display's frame time, and the glass does not drop a rung or raise the slow flag where it did not before.
+- **Hidden, covered, locked or screens off**: nothing runs, as law 1 has it.
+
+If a step cannot meet this, it stops and goes back to the lead with the numbers. The answers, in order: fewer or smaller floats on that surface, a lower rung for small floats, and last, that part stays a rest. Never a look that only holds on a fast GPU.
+
 ## Done, for the whole system
 
 - `ui::glass` and `ui::cover` are gone.
