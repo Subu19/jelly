@@ -183,14 +183,7 @@ impl FilesView {
     /// Where its controls that are real glass go.
     fn lenses(&self) -> impl IntoElement + use<> {
         let requests = self.requests.clone();
-        ui::lenses(move |lenses| {
-            let (rects, shown) = lenses.iter().map(|&[x, y, w, h, s]| ([x, y, w, h], s)).unzip();
-            requests.send(jelly_core::ipc::Request::Lenses {
-                app: super::APP_ID.into(),
-                lenses: rects,
-                shown,
-            })
-        })
+        ui::lenses(move |lenses| requests.send(ui::lens_request(super::APP_ID, &lenses)))
     }
 
     // The sidebar.
