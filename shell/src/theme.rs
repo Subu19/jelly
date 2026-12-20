@@ -6,16 +6,17 @@
 //! - Every space is on a 4 px grid: [`S1`] to [`S6`].
 //! - A rounded thing whose corners sit in another's corners takes
 //!   [`nested`]: the outer radius less the inset, never larger, never sharp.
-//!   So a window (14) holds its sidebar and card at 4 px (10), and those
-//!   hold their rows at 4 px (6); a panel (26) holds its rows at 12 px (14).
+//!   So a panel (26) holds its rows at 12 px (14).
 //! - Something free-standing is a [`CARD_RADIUS`] or, if it is a control (a button,
 //!   switch, field, slider or choice), a capsule.
 //! - Words on glass are never thin, and never fainter than [`quiet`].
 //! - Colours follow the [`tone`]: call the functions while drawing, never
 //!   keep what they return.
-//! - The keys' place is one ring, [`focus_ring`]; what is chosen is one
+//! - The keys' place is one ring ([`ring_edge`]); what is chosen is one
 //!   tint, [`chosen`]; under the pointer and pressed are [`lit`] and
 //!   [`pressed`].
+//! - Every colour and shadow is made here or in `ui`: `dev/check` refuses
+//!   one typed into a screen.
 
 use std::sync::{
     OnceLock, RwLock,
@@ -23,7 +24,8 @@ use std::sync::{
 };
 
 use gpui::{
-    App, Div, FontFeatures, Hsla, IntoElement, Pixels, Rgba, SharedString, Styled, px, rgb, svg,
+    App, BoxShadow, FontFeatures, Hsla, IntoElement, Pixels, Rgba, SharedString, Styled, px, rgb,
+    svg,
 };
 pub use jelly_core::config::Tone;
 use jelly_core::config::Ui;
@@ -40,17 +42,6 @@ pub const S4: f32 = 16.0;
 pub const S5: f32 = 20.0;
 pub const S6: f32 = 24.0;
 
-/// The corners of Jelly's own windows, as the compositor rounds them by
-/// default.
-pub const WINDOW_RADIUS: f32 = jelly_core::theme::WINDOW_RADIUS;
-/// From a window's edge to its sidebar and card.
-pub const WINDOW_INSET: f32 = S1;
-/// A sidebar or card that fills a window's corner.
-pub const PANE_RADIUS: f32 = nested(WINDOW_RADIUS, WINDOW_INSET);
-/// From a sidebar's or card's edge to the rows in it.
-pub const LIST_INSET: f32 = S1;
-/// A row, or its highlight, in a window's sidebar or card.
-pub const ROW_RADIUS: f32 = nested(PANE_RADIUS, LIST_INSET);
 /// From a panel's glass to the rows in it.
 pub const PANEL_INSET: f32 = S3;
 /// A row, or its highlight, in a panel of the island.
@@ -63,6 +54,360 @@ pub const CARD_RADIUS: f32 = 14.0;
 pub const SIDEBAR_RADIUS: f32 = 18.0;
 pub const TILE_RADIUS: f32 = 22.0;
 pub const ROW_HIGHLIGHT_RADIUS: f32 = nested(CARD_RADIUS, S1);
+
+/// Heights of controls (docs/design.md, "Shapes"): a capsule in a toolbar,
+/// a field, one inline, and the smaller rounds beside a sidebar's rows, in
+/// the tab strip and on a notice.
+pub const CONTROL: f32 = 40.0;
+pub const FIELD_HEIGHT: f32 = 36.0;
+pub const INLINE: f32 = 32.0;
+pub const TAB_ROUND: f32 = 34.0;
+pub const SMALL: f32 = 28.0;
+
+/// Small corners: a meter's tick, a bar or a marked word, a field laid over
+/// a name, a title under the pointer, and the little pictures of the desktop.
+pub const TICK_RADIUS: f32 = 1.0;
+pub const BAR_RADIUS: f32 = 4.0;
+pub const NAME_RADIUS: f32 = 6.0;
+pub const TITLE_RADIUS: f32 = 8.0;
+pub const SKETCH_INNER_RADIUS: f32 = 7.0;
+pub const SKETCH_RADIUS: f32 = 10.0;
+
+fn white(alpha: f32) -> Hsla {
+    gpui::white().opacity(alpha)
+}
+
+fn black(alpha: f32) -> Hsla {
+    gpui::black().opacity(alpha)
+}
+
+fn light() -> bool {
+    tone() == Tone::Light
+}
+
+/// White at its fullest: a glyph or words on a colour, a knob or a bead.
+pub fn pure_white() -> Hsla {
+    gpui::white()
+}
+
+/// Words on a white knob or pill: dark in either tone.
+pub fn on_white() -> Hsla {
+    rgb(0x1b1e24).into()
+}
+
+/// Words a step back from [`ink`]: a section's heading, a resting level.
+pub fn soft_ink() -> Hsla {
+    ink().opacity(0.8)
+}
+
+/// The words of what is not chosen, beside what is.
+pub fn unchosen() -> Hsla {
+    ink().opacity(0.6)
+}
+
+/// A signal's bar that is not reached.
+pub fn unlit() -> Hsla {
+    ink().opacity(0.3)
+}
+
+// The drawn imitation of glass, `ui::glass`.
+
+pub fn glass_fill() -> Hsla {
+    by_tone(white(0.11), white(0.5))
+}
+
+/// Glass under the pointer: a little more light in it.
+pub fn glass_lit() -> Hsla {
+    by_tone(white(0.18), white(0.72))
+}
+
+pub fn glass_shadows() -> Vec<BoxShadow> {
+    let (top, bottom, inner, drop) =
+        if light() { (0.8, 0.3, 0.14, 0.12) } else { (0.42, 0.1, 0.06, 0.28) };
+    vec![
+        BoxShadow::new(px(0.0), px(1.5), white(top)).inset(),
+        BoxShadow::new(px(0.0), px(-1.0), white(bottom)).inset(),
+        BoxShadow::new(px(0.0), px(0.0), white(inner)).blur_radius(px(12.0)).inset(),
+        BoxShadow::new(px(0.0), px(4.0), black(drop)).blur_radius(px(14.0)),
+    ]
+}
+
+/// The faint fill of a control under a real lens, which has its own rim.
+pub fn under_lens() -> f32 {
+    if light() { 0.16 } else { 0.08 }
+}
+
+/// [`under_lens`] with `more` light: under the pointer, or pressed.
+pub fn lens_fill(more: f32) -> Hsla {
+    white(under_lens() + more)
+}
+
+/// The shadows of a content card.
+pub fn card_shadows() -> Vec<BoxShadow> {
+    if light() {
+        vec![
+            BoxShadow::new(px(0.0), px(1.0), black(0.04)).blur_radius(px(2.0)),
+            BoxShadow::new(px(0.0), px(6.0), black(0.06)).blur_radius(px(18.0)),
+        ]
+    } else {
+        vec![BoxShadow::new(px(0.0), px(1.0), white(0.06)).inset()]
+    }
+}
+
+/// A sidebar's fill, on a window's glass.
+pub fn sidebar_fill() -> Hsla {
+    by_tone(white(0.06), white(0.55))
+}
+
+/// The Panel's rim as the shell draws it, on a sidebar and a popover.
+pub fn panel_rim() -> Vec<BoxShadow> {
+    let rim = if light() { 0.85 } else { 0.22 };
+    vec![
+        BoxShadow::new(px(0.0), px(1.0), white(rim)).inset(),
+        BoxShadow::new(px(0.0), px(0.0), white(rim * 0.35)).spread_radius(px(1.0)).inset(),
+    ]
+}
+
+/// A card floating over other things (a popover with no glass behind it, a
+/// dialog): nearly solid, so they never show through it.
+pub fn float_fill() -> Hsla {
+    by_tone(rgb(0x202329).into(), white(0.97))
+}
+
+/// The dimming behind a dialog inside a window.
+pub fn scrim() -> Hsla {
+    by_tone(black(0.4), black(0.18))
+}
+
+/// A switch's track when off.
+pub fn switch_off() -> Hsla {
+    by_tone(well(), Hsla::from(rgb(0x788296)).opacity(0.28))
+}
+
+/// A slider's track.
+pub fn slider_track() -> Hsla {
+    by_tone(well(), Hsla::from(rgb(0x788296)).opacity(0.25))
+}
+
+/// A knob, a bead or a pill in motion with no lens on it: its drawn glass.
+pub fn knob_moving() -> f32 {
+    if light() { 0.55 } else { 0.38 }
+}
+
+pub fn bead_moving() -> f32 {
+    if light() { 0.4 } else { 0.18 }
+}
+
+pub fn pill_moving() -> f32 {
+    if light() { 0.6 } else { 0.25 }
+}
+
+pub fn knob_shadows() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.0), px(2.0), black(0.2)).blur_radius(px(5.0)),
+        BoxShadow::new(px(0.0), px(1.0), pure_white()).inset(),
+    ]
+}
+
+pub fn bead_shadows() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.0), px(2.0), black(0.2)).blur_radius(px(6.0))]
+}
+
+/// The shadow of a chosen pill, and of a sheet of paper.
+pub fn pill_shadows() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.0), px(1.0), black(0.12)).blur_radius(px(3.0))]
+}
+
+/// The white pill of a view switch.
+pub fn view_pill() -> Hsla {
+    by_tone(white(0.9), white(1.0))
+}
+
+/// The primary button's rim and coloured drop.
+pub fn accent_shadows(accent: Hsla) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.0), px(1.5), white(0.5)).inset(),
+        BoxShadow::new(px(0.0), px(6.0), accent.opacity(0.38)).blur_radius(px(16.0)),
+    ]
+}
+
+/// The accent button, held or lit under the pointer by `lit` (0 to 1).
+pub fn accent_fill(accent: Hsla, held: bool, lit: f32) -> Hsla {
+    accent.opacity(if held { 0.8 } else { 1.0 - 0.08 * lit })
+}
+
+/// The soft ring round a dial's bead.
+pub fn bead_halo() -> Hsla {
+    black(0.12)
+}
+
+/// The fill of a field that is typed into.
+pub fn field_fill() -> Hsla {
+    by_tone(well(), white(0.75))
+}
+
+/// In the light a white field needs its edge, or it melts into the glass.
+pub fn search_shadows() -> Vec<BoxShadow> {
+    by_light(vec![BoxShadow::new(px(0.0), px(1.0), black(0.05)).blur_radius(px(3.0))])
+}
+
+pub fn typing_shadows() -> Vec<BoxShadow> {
+    by_light(vec![BoxShadow::new(px(0.0), px(1.0), black(0.1)).blur_radius(px(6.0))])
+}
+
+fn by_light(shadows: Vec<BoxShadow>) -> Vec<BoxShadow> {
+    if light() { shadows } else { Vec::new() }
+}
+
+/// The shadow of the chosen row's white pill, in the light.
+pub fn raised_shadows() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.0), px(2.0), black(0.08)).blur_radius(px(8.0))]
+}
+
+/// The light in the chosen row's pill of glass, in the dark.
+pub fn raised_glass() -> Hsla {
+    white(0.16)
+}
+
+// Files.
+
+/// What a drag is over: a place or a tab, and (stronger) a file's folder.
+pub fn drop_tint(accent: Hsla) -> Hsla {
+    accent.opacity(0.35)
+}
+
+pub fn drop_tint_item(accent: Hsla) -> Hsla {
+    accent.opacity(0.4)
+}
+
+/// The edge of the pane that has the keys, when there are two.
+pub fn split_edge(accent: Hsla) -> Hsla {
+    accent.opacity(0.45)
+}
+
+/// The box dragged round files.
+pub fn band_fill(accent: Hsla) -> Hsla {
+    accent.opacity(0.14)
+}
+
+pub fn band_edge(accent: Hsla) -> Hsla {
+    accent.opacity(0.6)
+}
+
+/// The part of a name that typing would replace.
+pub fn selection(accent: Hsla, typing: bool) -> Hsla {
+    accent.opacity(if typing { 0.45 } else { 0.2 })
+}
+
+/// The sheet of a file as Jelly draws it.
+pub fn paper() -> Hsla {
+    by_tone(white(0.92), pure_white())
+}
+
+pub fn folder_shadows() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow::new(px(0.0), px(1.5), white(0.4)).inset(),
+        BoxShadow::new(px(0.0), px(2.0), black(0.1)).blur_radius(px(6.0)),
+    ]
+}
+
+// Settings' little pictures of the desktop: the same in either tone.
+
+/// Where a wallpaper has no picture yet.
+pub fn sketch_wall() -> Hsla {
+    accent().opacity(0.35)
+}
+
+/// The Liquid pill in the picture of a look, and in the overview's tile.
+pub fn sketch_glass() -> Hsla {
+    white(0.4)
+}
+
+pub fn sketch_glass_small() -> Hsla {
+    white(0.45)
+}
+
+pub fn sketch_solid() -> Hsla {
+    rgb(0x2a2d33).into()
+}
+
+pub fn sketch_solid_edge() -> Hsla {
+    white(0.25)
+}
+
+pub fn sketch_minimal_edge() -> Hsla {
+    white(0.85)
+}
+
+pub fn sketch_window() -> Hsla {
+    rgb(0x202329).into()
+}
+
+/// The edge of a window or a monitor in a picture.
+pub fn sketch_edge() -> Hsla {
+    white(0.3)
+}
+
+/// The monitor chosen on the canvas of displays.
+pub fn monitor_chosen(accent: Hsla) -> Hsla {
+    accent.opacity(0.32)
+}
+
+/// The screenshot tool, over the frozen screen.
+pub mod shot {
+    use gpui::Hsla;
+
+    use super::{black, white};
+
+    /// The pen's colours, red first.
+    pub const COLOURS: [u32; 5] = [0xff5d6c, 0xffc94d, 0x5be3a8, 0x5ab0ff, 0xf4f6f5];
+
+    /// Around the part, `shown` 0 to 1 as it fades in.
+    pub fn shade(shown: f32) -> Hsla {
+        black(0.45 * shown)
+    }
+
+    /// The outline of what is being blocked out.
+    pub fn block_edge() -> Hsla {
+        white(0.8)
+    }
+
+    /// The chosen part's outline, its handles and the flash of taking it.
+    pub fn edge(shown: f32) -> Hsla {
+        white(0.92 * shown)
+    }
+
+    pub fn handle(shown: f32) -> Hsla {
+        white(shown)
+    }
+
+    /// Behind the part's size, and behind the words that say what to do.
+    pub fn size_fill(shown: f32) -> Hsla {
+        black(0.55 * shown)
+    }
+
+    pub fn hint_fill(shown: f32) -> Hsla {
+        black(0.5 * shown)
+    }
+
+    /// The tool in hand, and the ring round the colour in hand.
+    pub fn tool_on() -> Hsla {
+        white(0.2)
+    }
+
+    pub fn dot_ring() -> Hsla {
+        white(0.9)
+    }
+
+    /// The highlighter's see-through, and the line under words being typed.
+    pub fn marker(colour: Hsla) -> Hsla {
+        colour.opacity(0.4)
+    }
+
+    pub fn underline(colour: Hsla) -> Hsla {
+        colour.opacity(0.6)
+    }
+}
 
 /// The user's density, as `f32` bits: how much every space of the scale is.
 static SPACE: AtomicU32 = AtomicU32::new(0x3f80_0000);
@@ -213,11 +558,6 @@ pub fn well() -> Hsla {
     by_tone(gpui::white().opacity(0.1), Hsla::from(rgb(0x788296)).opacity(0.2))
 }
 
-/// A sidebar or card on a window's glass.
-pub fn pane() -> Hsla {
-    by_tone(gpui::white().opacity(0.06), gpui::white().opacity(0.55))
-}
-
 /// Where words are: a content card, near solid (design.md, "Solid content"),
 /// or frosted when the user asks, so the window's glass shows through.
 pub fn card_fill() -> Hsla {
@@ -236,8 +576,8 @@ pub fn rule() -> Hsla {
 }
 
 /// Where the keys are: one ring, the same everywhere.
-pub fn focus_ring(el: Div, on: bool, accent: Hsla) -> Div {
-    el.border_2().border_color(if on { accent.opacity(0.9) } else { gpui::transparent_black() })
+pub fn ring_edge(accent: Hsla) -> Hsla {
+    accent.opacity(0.9)
 }
 
 /// The frost over a window's glass, so words read on any wallpaper: smoke

@@ -19,7 +19,7 @@ use super::{
 use crate::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, LARGE, ROW_HIGHLIGHT_RADIUS, S1, S2, S3,
-        Tone, accent_text, chosen, ink, lit, quiet, sp, tx,
+        accent_text, chosen, ink, lit, quiet, sp, tx,
     },
     ui,
 };
@@ -61,7 +61,7 @@ impl FilesView {
             .flex()
             .flex_col()
             .rounded(px(CARD_RADIUS))
-            .when(split && active, |b| b.border_1().border_color(accent.opacity(0.45)))
+            .when(split && active, |b| b.border_1().border_color(theme::split_edge(accent)))
             .when(split && !active, |b| b.border_1().border_color(gpui::transparent_black()))
             .child(body)
             .on_mouse_down(
@@ -290,8 +290,8 @@ impl FilesView {
             Some(ExternalDragPayload::Files(FileDragPaths::new(dirs)))
         })
         .when(entry.dir, |el| {
-            el.drag_over::<Dragged>(move |s, _, _, _| s.bg(accent.opacity(0.4)))
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(accent.opacity(0.4)))
+            el.drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint_item(accent)))
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint_item(accent)))
                 .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                     cx.stop_propagation();
                     let paths = view.drag_paths(dragged);
@@ -326,7 +326,7 @@ impl FilesView {
         {
             return line_view(line)
                 .px(sp(S1))
-                .rounded(px(6.0))
+                .rounded(px(theme::NAME_RADIUS))
                 .bg(theme::card_fill())
                 .border_1()
                 .border_color(self.accent)

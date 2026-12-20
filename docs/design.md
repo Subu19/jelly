@@ -8,22 +8,35 @@ One island, and everything grows out of it. Glass is only for what floats; conte
 
 ## 1. Layers and materials
 
-From the bottom up: wallpaper, window bodies, content cards, controls, the island.
+The order it is being built in, and the contract behind it, are in [glass-system.md](glass-system.md). This section is the standard; where the shell does not do it yet, that page says which step brings it.
 
-Glass comes in named materials, picked by what the thing is for (`pane::style` in `crates/jelly/src/pane.rs`, numbers in `GlassStyle::lens/panel/window` in `crates/jelly-glass/src/lib.rs`):
+Four layers, each with one job:
+
+| Layer | What it is | Drawn as |
+|---|---|---|
+| **Body** | the window | Window glass plus smoke |
+| **Rests** | content: cards, tiles, lists, the preview pane, the tracks of sliders and switches, fields inside content | one flat fill, no rim, no shadow. Never glass |
+| **Floats** | what you press or navigate with: round buttons, toolbar capsules (back and forward, view switch, search, tabs), chips, capsule buttons, the sidebar | real glass at rest |
+| **Pours** | what comes and goes: menus, popovers, dialogs, notices, panels | Panel glass that pours out of what opened it and goes back into it, joined by a neck. Nothing just appears |
+
+What looks like glass is glass. In the Liquid look no part imitates glass with a fill and a drawn rim; Solid and Minimal draw the same shapes flat.
+
+Glass comes in named materials, picked by what the thing is for (`pane::style` in `crates/jelly/src/pane.rs`, numbers in `GlassStyle::lens/panel/window` in `crates/jelly-glass/src/lib.rs`). There is no new material: Window for bodies, Control for small floats, Panel for the sidebar and everything that pours, Lens for the bar.
 
 | Material | Used for | Face | Rim |
 |---|---|---|---|
 | **Lens** | the island pill, the centre blob, workspace and status chips | lightly frosted (blur 6), dark tint 22%, range 0.03–0.55, so the clock stays ≥7:1 | clearer rim (35% of the face's blur), strongest bend (48 px over a 36 px bevel), prism rim (iris 0.85) |
-| **Panel** | launcher, quick menus, popovers, notices, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
+| **Panel** | launcher, quick menus, popovers, notices, dialogs, sidebars, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
 | **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
-| **Control** | live lenses: a switch's knob, a slider's bead, the pill of a choice or tabs, only while touched or moving | clear: blur 0.3, white tint 5–10%, full range, so the track under it shows, bent | bend fitted to a thumb (14 px over 9 px), prism rim, small shadow |
+| **Control** | small floats; a switch's knob, a slider's bead and a chosen pill while touched or moving | clear: blur 0.3, white tint 5–10%, full range, so the track under it shows, bent | bend fitted to a thumb (14 px over 9 px), prism rim, small shadow |
 | **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may choose **Frosted** cards (`ui.cards`): white at 7% dark, white at 45% light, over the window's frost | none |
 
 The island is one piece of glass: it is a Lens and frosts into a Panel as a panel or notice pours out of it, and back.
 The bevel fits each piece: a small drop gets a smaller curve than the launcher it is fused with.
-A `lens_button` (the ⋯ of Files) is a real Control lens at rest too, so a menu pours out of the same glass it sits in. Other controls are drawn by the shell at rest; while one is touched or moves (bead dragged, knob sliding, pill moving) it becomes a real Control lens for those frames (`ui::lenses`, `Request::Lenses` for windows, knob kind 6 for panels), then hands back to the drawn look. Only when the compositor says it draws them (`State::lenses`, Liquid only).
-Inside a shell window, sidebars and toolbars imitate the Panel rim (lit on top, faint on the sides) in the shell's own drawing.
+
+A switch's knob, a slider's bead and a chosen pill are white at rest and turn to a lens while touched or moving.
+
+Until the steps of [glass-system.md](glass-system.md) are built: only `lens_button` (the ⋯ of Files) is a float with real glass at rest. Other floats, sidebars and toolbars still draw the Panel's rim in the shell (`ui::glass`), and dialogs still sit on a scrim.
 
 The user can tune the glass in Settings › Appearance › Customise (Liquid only; `[glass]` in the config). The knobs never change one material alone: each is a multiple applied to every material in `pane::style`, so a Lens stays clearer than a Panel and a Panel than a Window, whatever the setting. At their defaults (1.0, neutral) every material is exactly as in the table.
 
@@ -35,8 +48,8 @@ The user can tune the glass in Settings › Appearance › Customise (Liquid onl
 | `tint` | neutral, accent, warm | moves the tint's colour 25% toward the accent or a warm white; its strength stays |
 
 Rules:
-- No glass on glass. What sits on glass uses a fill (`rgba(255,255,255,.07)`), not more glass.
-- Group with layout and cards, not borders. A card has a fill and no border; rows inside it are split by a 1 px rule at 6% white.
+- No glass on glass. What sits on glass uses a fill (`theme::lit`, `theme::well`), not more glass.
+- Group with layout and cards, not borders. A card has a fill and no border; rows inside it are split by a 1 px rule (`theme::rule`).
 - Only the Liquid look bends the light. Solid and Minimal draw the same shapes, flat.
 
 ## 2. Everything comes from the island
@@ -74,9 +87,13 @@ Rules:
 
 ## 5. Shapes
 
+One shape scale. No radius and no control's height is typed as a number outside `theme.rs`.
+
 - Corners nest: the inner radius is the outer radius minus the gap (`theme::nested`). Window 26, sidebar 18 (`SIDEBAR_RADIUS`), card 14 (`CARD_RADIUS`), bento tile 22 (`TILE_RADIUS`), row highlight 10 (`ROW_HIGHLIGHT_RADIUS`). App windows still get the compositor's `corners` (14 by default).
-- Buttons, switches, search fields and chips are capsules.
+- Controls are capsules: buttons, switches, search fields and chips. 40 high in a toolbar (`CONTROL`), 32 inline (`INLINE`); a field is 36 (`FIELD_HEIGHT`).
 - Icon tiles are rounded squares, 24 px in the sidebar and 32 to 44 px in hero rows.
+
+One motion: `Blob` and `Spring` from `jelly-core` with the tunings that exist. A part swells under the pointer, squashes when pressed, pours and flows back. No part has timing numbers of its own.
 
 ## 6. Type
 
@@ -98,11 +115,17 @@ Inter (the system sans) throughout.
 
 ## 7. Colour
 
-- **Accent** (the user's choice, amber `#f2a65a` by default) marks the one main thing: the chosen item, switches that are on, the primary button. Never more than one accent button in view.
+One meaning per colour:
+
+- **Where you are** (sidebar item, tab, view switch): a neutral white pill.
+- **What you selected** (files, rows, picks): the accent as a tinted fill (`theme::chosen`). No outlines.
+- **Solid accent** only for the primary button, a switch that is on, a slider's fill and progress. Never more than one accent button in view. The accent is the user's choice, amber `#f2a65a` by default.
 - **Meanings, never decoration:** red `#ff453a` for recording and danger, orange `#ff9f0a` for the microphone, blue `#0a84ff` for remote control, green `#34c759` for live levels (`theme::recording/microphone/remote/live`).
 - **Jelly's palette** (`theme::PALETTE`): amber `#f2a65a`, rose `#ef6f8a`, lilac `#a98bf0`, sky `#5aa9f2`, mint `#52c7b0`, leaf `#7cc46a`, honey `#e3bd4e`, slate `#8b96a3`. The accents to choose from, and the pages' colours.
 - **Sidebar icon tiles** carry each page's colour, and that's the only place colour is used for identity.
 - Never: gradients on UI, glow, neon, coloured text on coloured fills, emoji as icons, a border plus a fill on the same chip.
+
+Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `rgb(0x` and `BoxShadow::new` in any other file of the shell.
 
 ## 8. Icons
 
@@ -130,7 +153,7 @@ Inter (the system sans) throughout.
 
 ## 11. Components
 
-The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALLERY` shows them all (pictures: `pictures_of_the_parts` in the session tests). Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.
+The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALLERY` shows them all in either tone (pictures: `pictures_of_the_parts` in the session tests). A screen draws no part of its own: it uses one of these, or adds one here. Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.
 
 | Part | Use for |
 |---|---|
@@ -156,7 +179,18 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `big_value(text, unit, size)` | the number a card is about, tabular |
 | `dial(id, value, caption)` `.on_change .size` | an amount as a 270° arc (volume) |
 | `meter(levels, colour, height)` | a live level, as bars |
-| `glass(el)` | the shell's imitation of glass on a control: lit rim, soft inner light |
+| `lens_button(id, icon, name)` | a `round_button` that is real glass at rest; a menu pours out of it |
+| `pick_row(id, picture, title, explain, chosen)` | one of a list to choose from |
+| `chip(text)` | a small quiet word beside something |
+| `typing_field(id, icon, text, placeholder)` | a line the keys type into now |
+| `dialog_head(title, explain)` | the top of a dialog |
+| `music_meter(levels, colour, height)` | music playing, beside what plays |
+| `progress_ring(done, size, colour)` | work under way |
+| `word_capsule(id, word, fill)` | a small word to press on a notice |
+| `bare_glyph(id, icon, size)` | a glyph that answers by fading |
+| `glass_capsule(id, height)` | a drawn capsule in a toolbar or on a page; a float from step 3 on |
+| `sketch_pill(width, height, fill)` | the Liquid pill in a little picture of the desktop |
+| `glass(el)` | the shell's imitation of glass; goes when the last window has lenses |
 
 Window roots set `.font_family(theme::font())`: Inter where installed, else a sans with real weights.
 

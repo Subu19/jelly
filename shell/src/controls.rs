@@ -35,8 +35,8 @@ use crate::{
     system::{self, System},
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_LARGE, ICON_SMALL, LABEL,
-        PANEL_INSET, S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, pane,
-        quiet, smoke, sp, tx, well,
+        PANEL_INSET, S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, quiet,
+        smoke, sp, tx, well,
     },
     ui, walls,
 };
@@ -1792,15 +1792,11 @@ impl ControlView {
                     Some(false) => theme::accent(),
                     None => quiet(),
                 };
-                let pill = ui::glass(div().id(("hello", at)))
+                let pill = ui::glass_capsule(("hello", at), theme::FIELD_HEIGHT)
                     .relative()
                     .flex_none()
-                    .h(px(36.0))
                     .px(sp(S4))
-                    .flex()
-                    .items_center()
                     .gap(sp(S2))
-                    .rounded_full()
                     .role(Role::Button)
                     .aria_label(update.clone())
                     .child(div().size(px(8.0)).rounded_full().bg(dot))
@@ -1991,7 +1987,7 @@ impl ControlView {
                 .rounded(px(nested(CARD_RADIUS, 4.0)))
                 .overflow_hidden()
                 // Ours is drawn by Jelly: its colours, roughly.
-                .bg(if picture.is_none() { theme::accent().opacity(0.35) } else { well() })
+                .bg(if picture.is_none() { theme::sketch_wall() } else { well() })
                 .when_some(thumb, |tile, thumb| {
                     tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
                 });
@@ -2094,9 +2090,9 @@ impl ControlView {
                     .w(px((w - 4.0).max(8.0)))
                     .h(px((h - 4.0).max(8.0)))
                     .rounded(px(nested(CARD_RADIUS, 6.0)))
-                    .bg(if here { accent.opacity(0.32) } else { well() })
+                    .bg(if here { theme::monitor_chosen(accent) } else { well() })
                     .border_1()
-                    .border_color(if here { accent } else { gpui::white().opacity(0.3) })
+                    .border_color(if here { accent } else { theme::sketch_edge() })
                     .when(!tile.on, |t| t.opacity(0.45))
                     .overflow_hidden()
                     .flex()
@@ -2207,29 +2203,27 @@ impl ControlView {
         let mut row = div().flex().gap(sp(S3)).p(sp(S3));
         for (i, (name, about)) in LOOKS.into_iter().enumerate() {
             let here = i == chosen;
-            let pill = div().w(px(46.0)).h(px(11.0)).rounded_full();
+            let plain = || div().w(px(46.0)).h(px(11.0)).rounded_full();
             let pill = match i {
-                0 => ui::glass(pill).bg(gpui::white().opacity(0.4)),
-                1 => pill
-                    .bg(gpui::rgb(0x2a2d33))
+                0 => ui::sketch_pill(46.0, 11.0, theme::sketch_glass()),
+                1 => plain()
+                    .bg(theme::sketch_solid())
                     .border_1()
-                    .border_color(gpui::white().opacity(0.25)),
-                _ => pill.border_1().border_color(gpui::white().opacity(0.85)),
+                    .border_color(theme::sketch_solid_edge()),
+                _ => plain().border_1().border_color(theme::sketch_minimal_edge()),
             };
             let window = div()
                 .w(relative(0.56))
                 .h(px(46.0))
-                .rounded(px(7.0))
-                .bg(gpui::rgb(0x202329))
-                .when(i == 0, |w| {
-                    w.opacity(0.88).border_1().border_color(gpui::white().opacity(0.3))
-                });
+                .rounded(px(theme::SKETCH_INNER_RADIUS))
+                .bg(theme::sketch_window())
+                .when(i == 0, |w| w.opacity(0.88).border_1().border_color(theme::sketch_edge()));
             let picture = div()
                 .relative()
                 .h(px(96.0))
-                .rounded(px(10.0))
+                .rounded(px(theme::SKETCH_RADIUS))
                 .overflow_hidden()
-                .bg(theme::accent().opacity(0.35))
+                .bg(theme::sketch_wall())
                 .when_some(thumb.clone(), |p, thumb| {
                     p.child(img(thumb).absolute().size_full().object_fit(ObjectFit::Cover))
                 })
@@ -2263,7 +2257,7 @@ impl ControlView {
                             .w_full()
                             .mb(sp(S2))
                             .p(px(3.0))
-                            .rounded(px(13.0))
+                            .rounded(px(theme::SKETCH_RADIUS + 3.0))
                             .border_2()
                             .border_color(if here {
                                 theme::accent()
@@ -2586,9 +2580,9 @@ impl ControlView {
                     .flex_none()
                     .w(px(110.0))
                     .h(px(64.0))
-                    .rounded(px(10.0))
+                    .rounded(px(theme::SKETCH_RADIUS))
                     .overflow_hidden()
-                    .bg(theme::accent().opacity(0.35))
+                    .bg(theme::sketch_wall())
                     .when_some(thumb, |p, thumb| {
                         p.child(img(thumb).absolute().size_full().object_fit(ObjectFit::Cover))
                     })
@@ -2600,10 +2594,7 @@ impl ControlView {
                             .right_0()
                             .flex()
                             .justify_center()
-                            .child(
-                                ui::glass(div().w(px(34.0)).h(px(9.0)).rounded_full())
-                                    .bg(gpui::white().opacity(0.45)),
-                            ),
+                            .child(ui::sketch_pill(34.0, 9.0, theme::sketch_glass_small())),
                     );
                 ui::card()
                     .id(("glance", at))
@@ -2937,7 +2928,7 @@ fn typed_field(typed: &str, hint: &str) -> gpui::Div {
         .relative()
         .flex_1()
         .min_w_0()
-        .h(px(36.0))
+        .h(px(theme::FIELD_HEIGHT))
         .px(px(S3 + 2.0))
         .rounded_full()
         .bg(well())
@@ -3023,11 +3014,11 @@ fn bars(n: u8, lock: bool) -> impl IntoElement {
     let mut row = div().flex().items_end().gap(px(2.0)).h(px(12.0));
     for (i, h) in [4.0, 7.0, 10.0, 12.0].into_iter().enumerate() {
         row = row.child(
-            div().w(px(3.0)).h(px(h)).rounded(px(1.0)).bg(ink().opacity(if (i as u8) < n {
-                1.0
+            div().w(px(3.0)).h(px(h)).rounded(px(theme::TICK_RADIUS)).bg(if (i as u8) < n {
+                ink()
             } else {
-                0.3
-            })),
+                theme::unlit()
+            }),
         );
     }
     div()

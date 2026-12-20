@@ -2,7 +2,7 @@
 //! colours, sheets that say their kind by colour and ending, and the
 //! Phosphor glyphs of the window's buttons and places.
 
-use gpui::{BoxShadow, Div, FontWeight, Hsla, div, prelude::*, px};
+use gpui::{Div, FontWeight, Hsla, div, prelude::*, px};
 
 use super::model::{Kind, extension};
 use crate::theme::color;
@@ -94,12 +94,7 @@ pub fn folder_art(size: f32, colour: Hsla) -> Div {
         .h(px(size * 0.64))
         .rounded(px((size * 0.13).max(2.5)))
         .bg(colour)
-        .when(size >= 32.0, |b| {
-            b.shadow(vec![
-                BoxShadow::new(px(0.0), px(1.5), gpui::white().opacity(0.4)).inset(),
-                BoxShadow::new(px(0.0), px(2.0), gpui::black().opacity(0.1)).blur_radius(px(6.0)),
-            ])
-        });
+        .when(size >= 32.0, |b| b.shadow(crate::theme::folder_shadows()));
     div()
         .relative()
         .flex_none()
@@ -122,11 +117,6 @@ pub fn folder_art(size: f32, colour: Hsla) -> Div {
 pub fn file_art(size: f32, name: &str, kind: Kind) -> Div {
     let ext = extension(name).to_uppercase();
     let words = (size >= 40.0 && !ext.is_empty() && ext.chars().count() <= 4).then_some(ext);
-    let paper = if crate::theme::tone() == crate::theme::Tone::Light {
-        gpui::white()
-    } else {
-        gpui::white().opacity(0.92)
-    };
     let sheet = div()
         .w(px(size * 0.64))
         .h(px(size * 0.8))
@@ -135,10 +125,8 @@ pub fn file_art(size: f32, name: &str, kind: Kind) -> Div {
         .justify_end()
         .overflow_hidden()
         .rounded(px((size * 0.1).max(2.0)))
-        .bg(paper)
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.12)).blur_radius(px(3.0)),
-        ])
+        .bg(crate::theme::paper())
+        .shadow(crate::theme::pill_shadows())
         .child(
             div()
                 .h(px(size * 0.36))
@@ -146,7 +134,7 @@ pub fn file_art(size: f32, name: &str, kind: Kind) -> Div {
                 .items_center()
                 .justify_center()
                 .bg(kind_colour(name, kind))
-                .text_color(gpui::white())
+                .text_color(crate::theme::pure_white())
                 .text_size(px((size * 0.12).max(9.0)))
                 .font_weight(FontWeight::BOLD)
                 .children(words),

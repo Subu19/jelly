@@ -35,10 +35,9 @@ pub const TOOLS_SIZE: (f32, f32) = (
 );
 pub const TOOLS_BELOW: f32 = 28.0;
 /// The ink colours to draw with.
-const COLORS: [u32; 5] = [0xff5d6c, 0xffc94d, 0x5be3a8, 0x5ab0ff, 0xf4f6f5];
+use crate::theme::shot::{self as looks, COLOURS as COLORS};
 const OPENS: Duration = Duration::from_millis(240);
 const CLOSES: Duration = Duration::from_millis(260);
-const DIM: f32 = 0.45;
 /// Pixelated blocks, in logical pixels.
 const BLOCK: f32 = 12.0;
 
@@ -544,7 +543,8 @@ fn paint_marks(marks: &[Mark], window: &mut Window) {
     for mark in marks {
         match mark {
             Mark::Line { points, color, wide } => {
-                let (width, color) = if *wide { (18.0, color.opacity(0.4)) } else { (4.0, *color) };
+                let (width, color) =
+                    if *wide { (18.0, looks::marker(*color)) } else { (4.0, *color) };
                 let last = points[points.len() - 1];
                 let mut line = PathBuilder::stroke(px(width));
                 line.move_to(at(points[0]));
@@ -624,7 +624,7 @@ impl Render for ShotView {
         if share(shot.chosen, OPENS) < 1.0 && !jelly_core::spring::reduced() {
             window.request_animation_frame();
         }
-        let shade = gpui::black().opacity(DIM * shown);
+        let shade = looks::shade(shown);
         let block = |x: f32, y: f32, bw: f32, bh: f32| {
             div().absolute().left(px(x)).top(px(y)).w(px(bw.max(0.0))).h(px(bh.max(0.0)))
         };
@@ -713,18 +713,17 @@ impl Render for ShotView {
                     .child(SharedString::from(text.clone()));
                 if typing {
                     let caret = crate::ui::caret(text, 30.0, *color);
-                    label = label.child(caret).border_b_2().border_color(color.opacity(0.6));
+                    label = label.child(caret).border_b_2().border_color(looks::underline(*color));
                 }
                 root = root.child(label);
             }
         }
         if let Some(r) = shot.blocking.filter(|_| chrome) {
-            root = root.child(
-                block(r.x, r.y, r.w, r.h).border_2().border_color(gpui::white().opacity(0.8)),
-            );
+            root =
+                root.child(block(r.x, r.y, r.w, r.h).border_2().border_color(looks::block_edge()));
         }
         if let Some(r) = shot.part.filter(|_| chrome) {
-            let edge = gpui::white().opacity(0.92 * shown);
+            let edge = looks::edge(shown);
             root = root.child(
                 block(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0).border_1().border_color(edge),
             );
@@ -738,7 +737,7 @@ impl Render for ShotView {
                 root = root.child(
                     block(cx_ - d / 2.0, cy - d / 2.0, d, d)
                         .rounded_full()
-                        .bg(gpui::white().opacity(shown))
+                        .bg(looks::handle(shown))
                         .shadow_md(),
                 );
             }
@@ -753,7 +752,7 @@ impl Render for ShotView {
                     .px(px(9.0))
                     .py(px(3.0))
                     .rounded_full()
-                    .bg(gpui::black().opacity(0.55 * shown))
+                    .bg(looks::size_fill(shown))
                     .text_size(tx(CAPTION))
                     .text_color(crate::theme::on_dark().opacity(shown))
                     .child(label),
@@ -765,7 +764,7 @@ impl Render for ShotView {
                         .px(px(18.0))
                         .py(px(9.0))
                         .rounded_full()
-                        .bg(gpui::black().opacity(0.5 * shown))
+                        .bg(looks::hint_fill(shown))
                         .text_size(px(14.0))
                         .text_color(crate::theme::on_dark().opacity(shown))
                         .child("Drag to choose  ·  Enter takes the whole screen  ·  Esc leaves"),
@@ -773,7 +772,8 @@ impl Render for ShotView {
             );
         }
         if let Some(r) = shot.part.filter(|_| flash > 0.0) {
-            root = root.child(block(r.x, r.y, r.w, r.h).bg(gpui::white().opacity(flash)));
+            root =
+                root.child(block(r.x, r.y, r.w, r.h).bg(crate::theme::pure_white().opacity(flash)));
         }
         root
     }
@@ -814,7 +814,7 @@ impl ToolsView {
             .justify_center()
             .rounded_full()
             .cursor_pointer()
-            .when(on, |b| b.bg(gpui::white().opacity(0.2)))
+            .when(on, |b| b.bg(looks::tool_on()))
             .hover(|b| b.bg(lit()))
             .active(|b| b.bg(pressed()))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -850,7 +850,7 @@ impl Render for ToolsView {
             let grown = if chosen { 18.0 } else { 13.0 };
             let mut spot = div().size(px(grown)).rounded_full().bg(each);
             if chosen {
-                spot = spot.border_2().border_color(gpui::white().opacity(0.9));
+                spot = spot.border_2().border_color(looks::dot_ring());
             }
             row = row.child(dot.child(spot));
         }

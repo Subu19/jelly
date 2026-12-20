@@ -81,7 +81,7 @@ fn poured(from: Rect, whole: Rect) -> Option<Rect> {
     let within = from.x >= whole.x - 1.0 && from.x + from.w <= whole.x + whole.w + 1.0;
     let top = from.h + POPOVER_GAP;
     (from.w >= 8.0 && (from.y - whole.y).abs() <= 1.0 && within && whole.h > top + 8.0)
-        .then(|| Rect { y: whole.y + top, h: whole.h - top, ..whole })
+        .then_some(Rect { y: whole.y + top, h: whole.h - top, ..whole })
 }
 
 /// How far glass of size `now` is from the button (0) to the menu (1).
