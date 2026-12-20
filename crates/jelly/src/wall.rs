@@ -32,7 +32,7 @@ use smithay::{
     reexports::calloop::channel::{Event, SyncSender, sync_channel},
     utils::{Physical, Rectangle, Size, Transform},
 };
-use tracing::warn;
+use tracing::{debug, info, warn};
 
 use crate::state::Jelly;
 
@@ -147,6 +147,7 @@ impl Wall {
         };
         self.live.wanted = false;
         self.live.plays += 1;
+        info!("playing the wallpaper");
         let looped = self.plays == Some(WallpaperPlays::Loop);
         let stop = Arc::new(AtomicBool::new(false));
         let (play, stopped) = (self.live.plays, stop.clone());
@@ -379,6 +380,7 @@ impl Jelly {
             .map(|screen| screen.id)
             .filter(|id| !self.placements.iter().any(|p| p.output == *id))
             .collect();
+        debug!(seen, ?bare, "the wallpaper");
         let wall = &mut self.wall;
         let again = (seen && !wall.seen) || bare.iter().any(|id| !wall.bare.contains(id));
         wall.bare = bare;
