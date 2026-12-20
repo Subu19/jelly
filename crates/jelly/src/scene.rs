@@ -839,7 +839,7 @@ impl Jelly {
                     p.scene.push(p.shaders.mark(mark, at, unit, look).into());
                     let lens = style(self.skin(), Material::Control, p.scale as f32);
                     let accent = paint(self.config.accent, lens.tint[3].max(0.5));
-                    let tint = std::array::from_fn(|at| {
+                    let tint: [f32; 4] = std::array::from_fn(|at| {
                         let from = lens.tint[at];
                         from + (accent[at] - from) * drop.accent
                     });
