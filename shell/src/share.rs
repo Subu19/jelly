@@ -54,6 +54,8 @@ struct Choice {
     key: String,
     name: SharedString,
     icon: Option<PathBuf>,
+    /// Jelly's own app, which has no desktop entry to find its picture by.
+    own: Option<Arc<gpui::Image>>,
     target: CastTarget,
 }
 
@@ -206,6 +208,7 @@ impl ShareView {
                         key: format!("m-{}", m.name),
                         name: name.into(),
                         icon: None,
+                        own: None,
                         target: CastTarget::Monitor(m.name.clone()),
                     }
                 })
@@ -227,6 +230,7 @@ impl ShareView {
                         key: format!("w-{}", w.id),
                         name: name.into(),
                         icon: owner.and_then(|app| app.icon.clone()),
+                        own: crate::own::of_window(&w.app_id),
                         target: CastTarget::Window(w.id),
                     }
                 })
@@ -307,14 +311,17 @@ impl ShareView {
             .when(here, |shot| shot.child(ui::ring(OUTER)));
         let badge = match &choice.icon {
             Some(path) => img(path.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
-            None => {
-                let glyph = if matches!(choice.target, CastTarget::Monitor(_)) {
-                    icons::PICTURE
-                } else {
-                    icons::WINDOW
-                };
-                icon(glyph, ICON_SMALL, if here { ink() } else { quiet() }).into_any_element()
-            }
+            None => match &choice.own {
+                Some(own) => img(own.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
+                None => {
+                    let glyph = if matches!(choice.target, CastTarget::Monitor(_)) {
+                        icons::PICTURE
+                    } else {
+                        icons::WINDOW
+                    };
+                    icon(glyph, ICON_SMALL, if here { ink() } else { quiet() }).into_any_element()
+                }
+            },
         };
         div()
             .id(("share", at))
@@ -597,6 +604,7 @@ struct Row {
     id: String,
     name: String,
     icon: Option<PathBuf>,
+    own: Option<Arc<gpui::Image>>,
 }
 
 /// The choices as the user knows them, and the one to start on: the last.
@@ -610,7 +618,8 @@ fn rows(choices: &[String], last: Option<&str>, apps: &[apps::AppEntry]) -> (Vec
             // `apps`, so they go by their id; read their files if that shows.
             let name = app.map(|a| a.name.clone());
             let name = name.unwrap_or_else(|| id.rsplit('.').next().unwrap_or(id).to_string());
-            Row { id: id.clone(), name, icon: app.and_then(|a| a.icon.clone()) }
+            let icon = app.and_then(|a| a.icon.clone());
+            Row { id: id.clone(), name, own: crate::own::of_window(id), icon }
         })
         .collect();
     let at = last.and_then(|last| rows.iter().position(|r| r.id == last)).unwrap_or(0);
@@ -676,7 +685,10 @@ impl Render for OpenWithView {
             let here = at == self.chosen;
             let badge = match &row.icon {
                 Some(path) => img(path.clone()).size(px(32.0)).flex_none().into_any_element(),
-                None => icon(icons::WINDOW, ICON_LARGE, quiet()).into_any_element(),
+                None => match &row.own {
+                    Some(own) => img(own.clone()).size(px(32.0)).flex_none().into_any_element(),
+                    None => icon(icons::WINDOW, ICON_LARGE, quiet()).into_any_element(),
+                },
             };
             list =
                 list.child(ui::pick_row(("app", at), badge, row.name.clone(), "", here).on_click(

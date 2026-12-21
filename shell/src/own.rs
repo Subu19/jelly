@@ -37,6 +37,19 @@ pub fn icon(app: &str) -> Option<Arc<Image>> {
     images.iter().find(|(known, _)| *known == name).map(|(_, image)| image.clone())
 }
 
+/// The picture of the Jelly app a window or desktop id belongs to. Exact ids
+/// only: a third-party "Files" is not ours, and a title never decides.
+pub fn of_window(app_id: &str) -> Option<Arc<Image>> {
+    let app_id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+    icon(match app_id {
+        "jelly-files" | "jelly-files-picker" => "files",
+        "jelly-settings" => "settings",
+        "jelly-reel" => "reel",
+        "jelly-terminal" => "terminal",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +61,16 @@ mod tests {
             let side = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
             assert_eq!((side(16), side(20)), (128, 128), "{name}");
             assert!(icon(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn windows_are_ours_by_their_exact_id_only() {
+        assert_eq!(of_window("jelly-files-picker"), icon("files"));
+        assert_eq!(of_window("jelly-settings"), icon("settings"));
+        assert_eq!(of_window("jelly-reel.desktop"), icon("reel"));
+        for other in ["Files", "files", "org.gnome.Files", "jelly-", "jelly", "jelly-files2", ""] {
+            assert!(of_window(other).is_none(), "{other}");
         }
     }
 

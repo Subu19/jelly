@@ -33,6 +33,10 @@ embedded (`shell/src/own.rs`, one line per app), so a notice from the app,
 or the launcher's own row for it, shows the picture on any build. A notice
 whose app sends only its name is matched to an installed app by that name,
 then to one of Jelly's own, and only then gets the plain bell.
+A window of the app (the launcher's window rows, the screen-share chooser) is
+matched by its exact `app_id` (`own::of_window`), never by its title. Files and
+Settings are shell windows with no listed desktop entry; there is no command
+that opens Settings, so it has no `.desktop` file yet.
 
 Cut a new icon from a square master of at least 1024 px: transparent outside
 the tile, the tile cropped with a small margin, then the eight sizes above.
