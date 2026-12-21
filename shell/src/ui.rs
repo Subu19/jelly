@@ -2781,6 +2781,21 @@ pub fn field_words(text: &str, placeholder: &str, at: Option<usize>, tall: f32) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_click_on_the_button_that_a_press_just_closed_does_not_open_it_again() {
+        // A press closed it: the click after it is the same press.
+        note_dismissed();
+        assert!(dismissed_just_now());
+        assert!(!dismissed_just_now(), "once only");
+        // A key or a choice closed it: the next click is a new one.
+        ON_PURPOSE.set(true);
+        note_dismissed();
+        assert!(!dismissed_just_now());
+        // A press long ago.
+        DISMISSED.set(Some(Instant::now() - SAME_PRESS * 2));
+        assert!(!dismissed_just_now());
+    }
+
     use super::*;
 
     #[test]
