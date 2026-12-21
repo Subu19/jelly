@@ -28,14 +28,12 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use super::{APP_ID, ReelView, SIZE, bus};
+use super::{APP_ID, ReelView, SIZE, bus, engine, mpris::Asked};
 use crate::{fileops::clip::from_uri, link, theme, ui};
-
-/// What the chooser offers.
-const VIDEOS: [&str; 9] = ["mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "ogv", "mpg"];
 
 enum Heard {
     Play(Vec<PathBuf>),
+    Asked(Asked),
     State(Box<State>),
 }
 
@@ -49,8 +47,9 @@ pub fn run(args: &[String]) -> i32 {
         unsafe { std::env::set_var("PIPEWIRE_ALSA", "{ application.name = \"Reel\" }") };
     }
     let (play, plays) = unbounded();
+    let (ask, asked) = unbounded();
     // Held for as long as Reel runs.
-    let _bus = match bus::serve(play.clone()) {
+    let _bus = match bus::serve(play.clone(), ask) {
         bus::Taken::Elsewhere => return bus::open(args),
         bus::Taken::Ours(bus) => Some(bus),
         bus::Taken::Alone => None,
@@ -58,6 +57,8 @@ pub fn run(args: &[String]) -> i32 {
     let _ = play.unbounded_send(args.iter().filter_map(|arg| bus::path(arg)).collect());
     let (heard, states) = unbounded();
     listen(heard);
+    // A small file, read before the window is there.
+    let left = super::Left::load();
     gpui_platform::application().run(move |cx: &mut App| {
         theme::choose_font(cx);
         cx.on_window_closed(|cx, _| {
@@ -83,7 +84,7 @@ pub fn run(args: &[String]) -> i32 {
                 window_background: WindowBackgroundAppearance::Blurred,
                 ..WindowOptions::default()
             },
-            |window, cx| cx.new(|cx| ReelView::new(window, cx)),
+            |window, cx| cx.new(|cx| ReelView::new(left, window, cx)),
         );
         cx.spawn(async move |cx| {
             let window = match opened.await {
@@ -94,18 +95,17 @@ pub fn run(args: &[String]) -> i32 {
                 }
             };
             let mut heard = futures::stream::select(
-                plays.map(Heard::Play),
+                futures::stream::select(plays.map(Heard::Play), asked.map(Heard::Asked)),
                 states.map(|state| Heard::State(Box::new(state))),
             );
             while let Some(news) = heard.next().await {
                 let gone = window.update(cx, |view, window, cx| match news {
-                    // One film at a time: of several, the last.
-                    Heard::Play(mut paths) => {
+                    Heard::Play(paths) => {
                         window.activate_window();
-                        if let Some(path) = paths.pop() {
-                            view.play(path, window, cx);
-                        }
+                        view.open(paths, false, window, cx);
                     }
+                    Heard::Asked(Asked::Raise) => window.activate_window(),
+                    Heard::Asked(asked) => view.asked(asked, window, cx),
                     Heard::State(state) => {
                         if look(&state) {
                             window.refresh();
@@ -201,9 +201,22 @@ pub fn hold(on: bool) {
     let _ = sender.send(on);
 }
 
-/// Asks the portal's file chooser for a video, and waits for the answer.
-/// Run on a thread of its own: the user may take their time.
-pub fn pick() -> Option<PathBuf> {
+/// What to ask the chooser for.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    /// Films and music, several at once.
+    Films,
+    /// One subtitles file.
+    Subtitles,
+}
+
+/// Asks the portal's file chooser for films or subtitles, and waits for the
+/// answer. Run on a thread of its own: the user may take their time.
+pub fn pick(kind: Kind) -> Vec<PathBuf> {
+    pick_in(kind).unwrap_or_default()
+}
+
+fn pick_in(kind: Kind) -> Option<Vec<PathBuf>> {
     let bus = Connection::session().ok()?;
     let me = bus.unique_name()?.trim_start_matches(':').replace('.', "_");
     let token = format!("reel{}", std::process::id());
@@ -219,11 +232,29 @@ pub fn pick() -> Option<PathBuf> {
         .build();
     // Listening before asking: the answer cannot come first.
     let mut answers = MessageIterator::for_match_rule(rule, &bus, Some(1)).ok()?;
-    let videos: Vec<(u32, String)> = VIDEOS.iter().map(|kind| (0, format!("*.{kind}"))).collect();
-    let filters = vec![("Videos".to_string(), videos)];
+    let globs = |kinds: &[&str]| -> Vec<(u32, String)> {
+        kinds.iter().map(|kind| (0, format!("*.{kind}"))).collect()
+    };
+    let (title, accept, multiple, filters) = match kind {
+        Kind::Films => {
+            let filters = vec![
+                (
+                    "Videos and music".to_string(),
+                    globs(&[&engine::VIDEOS[..], &engine::MUSIC[..]].concat()),
+                ),
+                ("Videos".to_string(), globs(&engine::VIDEOS)),
+                ("Music".to_string(), globs(&engine::MUSIC)),
+            ];
+            ("Open videos or music", "Play", true, filters)
+        }
+        Kind::Subtitles => {
+            ("Choose subtitles", "Choose", false, vec![("Subtitles".to_string(), globs(&["srt"]))])
+        }
+    };
     let options: HashMap<&str, Value> = HashMap::from([
         ("handle_token", Value::from(token.as_str())),
-        ("accept_label", Value::from("Play")),
+        ("accept_label", Value::from(accept)),
+        ("multiple", Value::from(multiple)),
         ("filters", Value::from(filters)),
     ]);
     let portal = "org.freedesktop.portal.Desktop";
@@ -233,7 +264,7 @@ pub fn pick() -> Option<PathBuf> {
         "/org/freedesktop/portal/desktop",
         chooser,
         "OpenFile",
-        &("", "Open a video", options),
+        &("", title, options),
     )
     .inspect_err(|error| log::warn!("reel: no file chooser: {error}"))
     .ok()?;
@@ -243,7 +274,7 @@ pub fn pick() -> Option<PathBuf> {
         return None;
     }
     let uris: Vec<String> = results.get("uris")?.try_clone().ok()?.try_into().ok()?;
-    uris.last().and_then(|uri| from_uri(uri))
+    Some(uris.iter().filter_map(|uri| from_uri(uri)).collect())
 }
 
 #[cfg(test)]
