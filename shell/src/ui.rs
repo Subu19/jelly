@@ -21,7 +21,10 @@ use gpui::{
     Render, Role, SharedString, Stateful, Toggled, Window, canvas, div, point, prelude::*, px,
     relative,
 };
-use jelly_core::spring::{Spring, Tuning};
+use jelly_core::{
+    feel::{self, Press, PressFrame, Thumb, ThumbFrame},
+    spring::{Spring, Tuning},
+};
 
 use crate::theme::{
     self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_SMALL, LABEL, ROW_HIGHLIGHT_RADIUS,
@@ -591,6 +594,54 @@ fn glassy(id: &ElementId, active: bool, window: &mut Window, cx: &mut App) -> f3
     g.value.clamp(0.0, 1.0)
 }
 
+/// `state` kept under `id`, stepped one frame on by `step` (told the time
+/// since the last frame), which says whether it still moves: then another
+/// frame is asked for, and none once it rests.
+fn stepped<T: Copy + 'static, F: Copy>(
+    id: ElementId,
+    start: impl FnOnce() -> T,
+    step: impl FnOnce(&mut T, f32) -> (F, bool),
+    window: &mut Window,
+    cx: &mut App,
+) -> F {
+    let state = window.use_keyed_state(id, cx, |_, _| (start(), Instant::now()));
+    let (mut kept, last) = *state.read(cx);
+    let now = Instant::now();
+    // A long pause between frames is not motion.
+    let dt = (now.duration_since(last).as_secs_f32() / slow()).min(1.0 / 30.0);
+    let (frame, moving) = step(&mut kept, dt);
+    if moving {
+        window.request_animation_frame();
+    }
+    state.update(cx, |state, _| *state = (kept, now));
+    frame
+}
+
+/// A thumb under `id` one frame on towards `target` (pixels along its
+/// track): it hops into the air when the target moves while not held.
+#[allow(clippy::too_many_arguments)]
+fn thumb(
+    id: ElementId,
+    target: f32,
+    follow: Tuning,
+    held: bool,
+    rest: [f32; 2],
+    lifted: [f32; 2],
+    window: &mut Window,
+    cx: &mut App,
+) -> ThumbFrame {
+    let start = || (Thumb::new(target), target);
+    let step = |(thumb, was): &mut (Thumb, f32), dt| {
+        if (*was - target).abs() > 0.5 && !held {
+            thumb.hop();
+        }
+        *was = target;
+        let frame = thumb.step(target, follow, held, rest, lifted, dt);
+        (frame, frame.moving)
+    };
+    stepped(id, start, step, window, cx)
+}
+
 /// A control between its drawn white (`g` 0) and its glass (1), both looks
 /// mixed so the hand-over has no step: `rest` is its white and `shadows`
 /// its shadows at rest, `moving` its fill as drawn glass. While `g` is above
@@ -633,7 +684,8 @@ struct Drag {
 type Measure = fn(Bounds<Pixels>, gpui::Point<Pixels>) -> f32;
 
 /// Makes `el` a drag area: it keeps its bounds, and while held reports
-/// every move through `change`. Returns it and whether it is held now.
+/// every move through `change`. Returns it, whether it is held now and its
+/// width last drawn (0 before that).
 fn draggable(
     id: ElementId,
     el: Stateful<Div>,
@@ -641,11 +693,12 @@ fn draggable(
     change: Option<Handler<f32>>,
     window: &mut Window,
     cx: &mut App,
-) -> (Stateful<Div>, bool) {
+) -> (Stateful<Div>, bool, f32) {
     let drag =
         window.use_keyed_state(id, cx, |_, _| Drag { bounds: Bounds::default(), held: false });
-    let held = drag.read(cx).held;
-    let Some(change) = change else { return (el, false) };
+    let Drag { held, bounds } = *drag.read(cx);
+    let width = f32::from(bounds.size.width);
+    let Some(change) = change else { return (el, false, width) };
     let (down, keep, track) = (drag.clone(), drag.clone(), drag);
     let pressed = change.clone();
     let el = el
@@ -682,7 +735,7 @@ fn draggable(
             .absolute()
             .size_full(),
         );
-    (el, held)
+    (el, held, width)
 }
 
 // Controls
@@ -731,17 +784,26 @@ impl Switch {
 
 impl RenderOnce for Switch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let target = if self.on { 1.0 } else { 0.0 };
-        let (at, stretch, g) = match self.pose {
-            Some((at, stretch)) => (at, stretch, f32::from(u8::from(stretch > 0.05))),
+        // The knob's centre runs from 19 to 27 px; pressed, it swells out
+        // of the track, and lands back in it with a wobble.
+        let (from, to) = (2.0 + KNOB_REST[0] / 2.0, 46.0 - 2.0 - KNOB_REST[0] / 2.0);
+        let target = if self.on { to } else { from };
+        // Held between press and let-go: measured, never acted on here.
+        let hold: Handler<f32> = Rc::new(|_, _, _| {});
+        let el = div().id(self.id.clone());
+        let (el, held, _) = draggable(part(&self.id, "hold"), el, across, Some(hold), window, cx);
+        let (at, [w, h], g) = match self.pose {
+            Some((at, stretch)) => {
+                let (w, h) = jelly_core::spring::stretched(34.0, 24.0, stretch, 6.0);
+                (from + at * (to - from), [w, h], f32::from(u8::from(stretch > 0.05)))
+            }
             None => {
-                let spring = follow(part(&self.id, "knob"), target, KNOB, window, cx);
-                let g = glassy(&self.id, stirring(spring, target), window, cx);
-                (spring.value, (spring.velocity.abs() / 6.0).min(1.0), g)
+                let id = part(&self.id, "knob");
+                let f = thumb(id, target, feel::HOME, held, KNOB_REST, KNOB_LIFTED, window, cx);
+                (f.at, f.size, glassy(&self.id, f.moving || held, window, cx))
             }
         };
-        let (w, h) = jelly_core::spring::stretched(34.0, 24.0, stretch, 6.0);
-        let left = 2.0 + at.clamp(0.0, 1.0) * (46.0 - 4.0 - w);
+        let left = at - w / 2.0;
         let off = theme::switch_off();
         let knob = div()
             .absolute()
@@ -754,9 +816,8 @@ impl RenderOnce for Switch {
         // where the compositor lays one on it.
         let knob = turning(knob, g, 1.0, theme::knob_moving(), theme::knob_shadows(), window);
         let on = self.on;
-        div()
-            .id(self.id)
-            .relative()
+        let at = ((at - from) / (to - from)).clamp(0.0, 1.0);
+        el.relative()
             .flex_none()
             .w(px(46.0))
             .h(px(28.0))
@@ -765,14 +826,7 @@ impl RenderOnce for Switch {
             .role(Role::Switch)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .when_some(self.name, |el, name| el.aria_label(name))
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded_full()
-                    .bg(theme::accent())
-                    .opacity(at.clamp(0.0, 1.0)),
-            )
+            .child(div().absolute().size_full().rounded_full().bg(theme::accent()).opacity(at))
             .child(knob)
             .when_some(self.toggle, |el, toggle| {
                 el.cursor_pointer()
@@ -783,8 +837,12 @@ impl RenderOnce for Switch {
     }
 }
 
+/// A switch's knob at rest, and swollen under a press.
+const KNOB_REST: [f32; 2] = [34.0, 24.0];
+const KNOB_LIFTED: [f32; 2] = [46.0, 34.0];
+
 /// Use for: an amount, under a row's title or across a card. Its bead is
-/// white at rest and turns to squashed glass while dragged. Say what the
+/// white at rest and swells to glass while dragged. Say what the
 /// ends mean beside it, never a bare number.
 pub fn slider(id: impl Into<ElementId>, value: f32) -> Slider {
     Slider {
@@ -841,6 +899,9 @@ impl Slider {
 
 /// The bead's half width: the track keeps clear of it at both ends.
 const BEAD: f32 = 11.0;
+/// The bead at rest, and swollen to glass while held.
+const BEAD_REST: [f32; 2] = [22.0, 22.0];
+const BEAD_LIFTED: [f32; 2] = [40.0, 28.0];
 
 fn across(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> f32 {
     let (x, w) = (f32::from(bounds.origin.x) + BEAD, f32::from(bounds.size.width) - 2.0 * BEAD);
@@ -861,22 +922,31 @@ impl RenderOnce for Slider {
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(1.0)
             .when_some(self.name, |el, name| el.aria_label(name));
-        let (el, held) = draggable(part(&self.id, "drag"), el, across, self.change, window, cx);
+        let (el, held, width) =
+            draggable(part(&self.id, "drag"), el, across, self.change, window, cx);
         let held = self.held.unwrap_or(held);
-        let (squash, g) = match self.held {
-            Some(_) => (f32::from(u8::from(held)), f32::from(u8::from(held))),
-            None => {
-                let held_now = f32::from(u8::from(held));
-                let squash = follow(part(&self.id, "bead"), held_now, KNOB, window, cx).value;
-                (squash, glassy(&self.id, held, window, cx))
+        // The track between the bead's two ends, in pixels; before it is
+        // first drawn, a share of whatever it turns out to be.
+        let long = (width - 2.0 * BEAD).max(0.0);
+        let (at, [w, h], g) = match (self.held, long > 0.0) {
+            (Some(_), _) | (None, false) => {
+                let k = f32::from(u8::from(held));
+                let size = [0, 1].map(|i| BEAD_REST[i] + (BEAD_LIFTED[i] - BEAD_REST[i]) * k);
+                (value, size, k)
+            }
+            (None, true) => {
+                // Tight under the finger, with a little bounce when let go.
+                let follow = if held { feel::DRAGGED } else { feel::HOME };
+                let id = part(&self.id, "bead");
+                let f = thumb(id, value * long, follow, held, BEAD_REST, BEAD_LIFTED, window, cx);
+                let g = glassy(&self.id, held || f.moving, window, cx);
+                ((f.at / long).clamp(0.0, 1.0), f.size, g)
             }
         };
-        let squash = squash.clamp(0.0, 1.2);
-        let (w, h) = (22.0 + 18.0 * squash, 22.0 + 4.0 * squash);
         let track = theme::slider_track();
         let bead = div()
             .absolute()
-            .left(relative(value))
+            .left(relative(at))
             .ml(px(-w / 2.0))
             .top(px((28.0 - h) / 2.0))
             .w(px(w))
@@ -897,7 +967,7 @@ impl RenderOnce for Slider {
                     .child(
                         div()
                             .h_full()
-                            .w(relative(value))
+                            .w(relative(at))
                             .rounded(px(theme::BAR_RADIUS))
                             .bg(self.colour.unwrap_or_else(theme::accent)),
                     ),
@@ -1044,14 +1114,8 @@ impl RenderOnce for Choice {
         }
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
-        let (at, g) = match self.pose {
-            Some(at) => (at, f32::from(u8::from((at - chosen as f32).abs() > 0.02))),
-            None => {
-                let spring = follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx);
-                (spring.value, glassy(&self.id, stirring(spring, chosen as f32), window, cx))
-            }
-        };
         let icons = matches!(self.items.first(), Some(Item::Icon(..)));
+        let pill_id = part(&self.id, "pill");
         // Equal parts, as wide as the longest words need, measured in the
         // font they are drawn in.
         let part = match icons {
@@ -1070,7 +1134,27 @@ impl RenderOnce for Choice {
         let (height, inset) = if icons { (44.0, 3.0) } else { (32.0, 0.0) };
         let part = part + 2.0 * inset;
         let share = 1.0 / n as f32;
-        let pill = div().size_full().rounded_full();
+        // The pill hops out of the capsule, swollen, for the trip to the
+        // chosen part, stretching on the way, and lands with a wobble.
+        let rest = [part - 2.0 * inset, height];
+        let lifted = [rest[0] * 1.07 + 4.0, height * 1.3];
+        let (at, [w, h], g) = match self.pose {
+            Some(at) => (at, rest, f32::from(u8::from((at - chosen as f32).abs() > 0.02))),
+            None => {
+                let id = pill_id;
+                let target = chosen as f32 * part;
+                let f = thumb(id, target, feel::HOME, false, rest, lifted, window, cx);
+                (f.at / part, f.size, glassy(&self.id, f.moving, window, cx))
+            }
+        };
+        let (dx, dy) = ((w - rest[0]) / 2.0, (h - rest[1]) / 2.0);
+        let pill = div()
+            .absolute()
+            .left(px(inset - dx))
+            .right(px(inset - dx))
+            .top(px(-dy))
+            .bottom(px(-dy))
+            .rounded_full();
         let rest = if icons { 0.9 } else { 1.0 };
         let pill = turning(pill, g, rest, theme::pill_moving(), theme::pill_shadows(), window);
         let pill = div()
@@ -1079,7 +1163,6 @@ impl RenderOnce for Choice {
             .left(relative(at.clamp(0.0, (n - 1) as f32) * share))
             .w(relative(share))
             .h(px(height))
-            .px(px(inset))
             .child(pill);
         let mut parts = div().relative().flex_auto().min_w_0().flex().child(pill);
         for (at_item, item) in self.items.into_iter().enumerate() {
@@ -1170,7 +1253,7 @@ fn words_width(words: &SharedString, window: &mut Window) -> f32 {
 }
 
 /// Use for: an action beside others: Cancel, Forget, Add. A glass capsule;
-/// pressed, it squashes and springs back.
+/// pressed, it swells after the pointer and springs back.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let (id, label) = (id.into(), label.into());
     capsule(id.clone())
@@ -1182,7 +1265,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
 }
 
 /// Use for: the one main action in view (Connect, Save): the accent.
-/// Never two at once. Pressed, it squashes and springs back.
+/// Never two at once. Pressed, it swells and springs back.
 pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let (id, label) = (id.into(), label.into());
     capsule(id.clone())
@@ -1212,7 +1295,7 @@ fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 /// Use for: an action shown as an icon (+, mute, the mic). `name` is what
-/// screen readers say. Pressed, it squashes.
+/// screen readers say. Pressed, it swells.
 pub fn round_button(
     id: impl Into<ElementId>,
     glyph: &'static [u8],
@@ -1256,9 +1339,9 @@ fn round(id: ElementId, glyph: &'static [u8], name: SharedString, look: Look) ->
 const ROUND: f32 = theme::CONTROL;
 
 /// A button's fill as a drop of jelly: it swells a little under the
-/// pointer, squashes wide and low when pressed and springs back when let
-/// go. Only the fill moves, never the icon or the words. No squash with
-/// reduced motion.
+/// pointer; pressed, it swells more and leans after the pointer, and springs
+/// back with a wobble when let go. Only the fill moves, never the icon or
+/// the words. Neither swell nor lean with reduced motion.
 #[derive(IntoElement)]
 struct Jelly {
     id: ElementId,
@@ -1273,7 +1356,7 @@ enum Look {
     Round,
     /// The same, as a real lens the compositor lays on it at rest.
     Lens,
-    /// A capsule's glass, and the accent: a short squash, 0.12 s.
+    /// A capsule's glass, and the accent.
     Capsule,
     Accent,
 }
@@ -1285,9 +1368,9 @@ enum Look {
 struct Touch {
     bounds: Bounds<Pixels>,
     held: bool,
-    /// Where the press went down, and how far it is pulled sideways since.
-    from: Pixels,
-    pull: f32,
+    /// Where the press went down, and how far it is pulled since.
+    from: gpui::Point<Pixels>,
+    pull: [f32; 2],
 }
 
 impl RenderOnce for Jelly {
@@ -1302,19 +1385,22 @@ impl RenderOnce for Jelly {
             window,
             cx,
         );
-        let tuning = if matches!(self.look, Look::Round | Look::Lens) { KNOB } else { Tuning::TAP };
-        let squashed = held && !jelly_core::spring::reduced();
-        let squash =
-            follow(part(&self.id, "squash"), f32::from(u8::from(squashed)), tuning, window, cx);
-        let (lit, squash) = (lit.value.clamp(0.0, 1.0), squash.value.clamp(-0.4, 1.3));
+        let lit = lit.value.clamp(0.0, 1.0);
+        let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
+        let step = |press: &mut Press, dt| {
+            let f = press.step(held, over, pull, size, dt);
+            (f, f.moving)
+        };
+        let f: PressFrame = stepped(part(&self.id, "press"), Press::default, step, window, cx);
         let fade = if held { Tuning::SNAP } else { Tuning::TAP };
         let glow = follow(part(&self.id, "glow"), f32::from(u8::from(held)), fade, window, cx);
-        let tilt = jelly_core::spring::rubber_band(pull, 14.0) * 0.018;
-        let press = [glow.value.clamp(0.0, 1.0), if held { tilt } else { 0.0 }];
-        // Swells 2 px under the pointer; pressed, 6 px wider and lower.
-        // As insets, so it fits a button of any size.
-        let swell = 2.0 * lit * (1.0 - squash.clamp(0.0, 1.0));
-        let (out_x, out_y) = ((swell + 6.0 * squash) / 2.0, (swell - 6.0 * squash) / 2.0);
+        let press = [glow.value.clamp(0.0, 1.0), f.bend];
+        // Swells 2 px under the pointer; pressed, it swells more and leans
+        // after the pointer, held back as by a rubber band. As insets, so it
+        // fits a button of any size.
+        let swell = 2.0 * lit * (1.0 - f.amount.clamp(0.0, 1.0));
+        let (out_x, out_y) = ((swell + f.grow[0]) / 2.0, (swell + f.grow[1]) / 2.0);
+        let [sx, sy] = f.shift;
         let (fill, shadows) = match (self.look, held) {
             (Look::Accent, _) => {
                 let accent = theme::accent();
@@ -1336,14 +1422,14 @@ impl RenderOnce for Jelly {
         let (keep, track) = (touch.clone(), touch);
         let glass = div()
             .absolute()
-            .left(px(-out_x))
-            .right(px(-out_x))
-            .top(px(-out_y))
-            .bottom(px(-out_y))
+            .left(px(sx - out_x))
+            .right(px(-sx - out_x))
+            .top(px(sy - out_y))
+            .bottom(px(-sy - out_y))
             .rounded_full()
             .bg(fill)
             .shadow(shadows)
-            // Inside the fill, so the lens squashes with it.
+            // Inside the fill, so the lens swells with it.
             .when(lens, |glass| glass.child(pressed_spot(1.0, None, Material::Control, press)));
         // The button's whole round, measured to tell hover and press.
         div().absolute().size_full().child(glass).child(
@@ -1353,19 +1439,20 @@ impl RenderOnce for Jelly {
                     let down = track.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                         let ours = down.read(cx).bounds.contains(&event.position);
-                        let at = event.position.x;
+                        let at = event.position;
                         if phase == gpui::DispatchPhase::Bubble && ours {
                             down.update(cx, |touch, cx| {
-                                (touch.held, touch.from, touch.pull) = (true, at, 0.0);
+                                (touch.held, touch.from, touch.pull) = (true, at, [0.0; 2]);
                                 cx.notify();
                             });
                         }
                     });
                     let pulled = track.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
-                        if lens && pulled.read(cx).held {
+                        if pulled.read(cx).held {
                             pulled.update(cx, |touch, cx| {
-                                touch.pull = f32::from(event.position.x - touch.from);
+                                let d = event.position - touch.from;
+                                touch.pull = [f32::from(d.x), f32::from(d.y)];
                                 cx.notify();
                             });
                         }
@@ -1445,7 +1532,7 @@ impl RenderOnce for Dial {
             .role(Role::Slider)
             .aria_label(self.caption.clone())
             .aria_numeric_value(f64::from(value));
-        let (el, _) = draggable(part(&self.id, "drag"), el, round_dial, self.change, window, cx);
+        let (el, ..) = draggable(part(&self.id, "drag"), el, round_dial, self.change, window, cx);
         el.child(
             canvas(
                 |_, _, _| {},
