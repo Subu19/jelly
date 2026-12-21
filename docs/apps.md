@@ -17,7 +17,7 @@ Every app follows this page, and so does every future one. Reel
 | Program | `/usr/local/bin/jelly-<app>`, a link to `jelly-shell`. `main()` picks the app by the name it was started as, before anything of the shell's starts | `jelly-reel` → `reel::app::run` |
 | Entry | `<app>::app::run(args) -> i32`: its own `gpui` application, one window, quits when the window closes | |
 | Window | `app_id` `jelly-<app>`, the `Blurred` background (Jelly's glass behind), a size of its own | `jelly-reel`, 960×600 |
-| Opening | as any app's window. Growing out of the island is for the shell's own windows: the compositor knows the shell by its process, not by a name an app could take | |
+| Opening | as any app's window. Growing out of the island is for Jelly's own windows: the compositor knows them by their program (the shell's binary), not by a name an app could take | |
 | One at a time | it takes `org.jelly.<App>` on the session bus with `DoNotQueue`. A second start hands all its files to the first over that name, in their order, and ends | `reel/bus.rs`: they join the playlist |
 | Icon | the freedesktop icon-theme layout: `dist/icons/hicolor/<size>x<size>/apps/jelly-<app>.png` for 16, 24, 32, 48, 64, 128, 256 and 512, installed into the system `hicolor` theme. The desktop entry says `Icon=jelly-<app>`. A tile with its body filling about 94% of the square and a transparent rest, one family look (a glass tile, one hue per app) | `jelly-reel.png` |
 | Launcher, Open with | `dist/jelly-<app>.desktop`, `Exec=jelly-<app> %F`, with its `MimeType=` list | `dist/jelly-reel.desktop` |
@@ -54,8 +54,17 @@ private ones.
   hold if the app dies.
 - **Colours, tone, look**: subscribe to the compositor (`link::connect`, then
   `"Subscribe"`) and apply `State` the way the shell does: `theme::set_tone`,
-  `theme::set_ui`, `ui::set_floats` and the rest. Only the shell places glass
-  lenses, so an app's parts draw their own glass (`ui::set_lenses` stays off).
+  `theme::set_ui`, `ui::set_lenses`, `ui::set_floats`, `ui::set_popover_glass`,
+  `ui::set_popover_pours` and the rest.
+- **Glass**: an app gets glass because it runs the `jelly-shell` binary (the
+  desktop entry's `jelly-<app>` is a link to it). The compositor knows Jelly's
+  own programs by their executable (`/proc/<pid>/exe` equals the shell's), not
+  by an `app_id` an app could claim, and trusts them to place lenses, to have
+  popovers poured out of their buttons, and to grow from the island. So the
+  app must set the `State` flags above and put `ui::lenses(...)` last in its
+  window's root, sending `ui::lens_request(APP_ID, &lenses)` over its own
+  connection to the compositor (see `reel/app.rs`). A floating pane is
+  `ui::float(.., Material::Panel, window)`.
 - **Being seen** (law 1): the same `State` lists every window with its `pid`
   and `shown`. The app's window is seen when `!state.unseen` and its own
   window (its `app_id` and `std::process::id()`) is `seen()`. A window not yet

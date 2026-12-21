@@ -153,9 +153,10 @@ fn take_lines(
                 Reply::Ok
             }
             // Glass over a window's controls is the shell's to place.
-            Ok(Request::Lenses { .. } | Request::Knobs(_))
-                if !jelly.options.test && !jelly.is_shell_process(stream) =>
-            {
+            Ok(Request::Lenses { .. }) if !jelly.options.test && !jelly.is_jelly_app(stream) => {
+                Reply::Error("only Jelly's own programs place lenses".into())
+            }
+            Ok(Request::Knobs(_)) if !jelly.options.test && !jelly.is_shell_process(stream) => {
                 Reply::Error("only Jelly's shell places lenses".into())
             }
             Ok(request) => jelly.answer(request),
