@@ -416,12 +416,12 @@ impl ReelView {
             .when(!has, |b| b.opacity(0.4))
             .on_click(cx.listener(move |view, _, window, cx| match view.has_captions() {
                 true => view.toggle_captions(cx),
-                false => view.open_menu(Menu::Captions, shut.under(), window, cx),
+                false => view.open_menu(Menu::Captions, shut.over(icons::CAPTIONS), window, cx),
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, _, window, cx| {
-                    view.open_menu(Menu::Captions, captions_place.under(), window, cx)
+                    view.open_menu(Menu::Captions, captions_place.over(icons::CAPTIONS), window, cx)
                 }),
             );
         let captions = lit(if has { captions.key("C") } else { captions }, has && self.captions);
@@ -456,7 +456,7 @@ impl ReelView {
         let more_place = self.more.clone();
         let more = ui::round_button("more", icons::DOTS, "More").child(self.more.keep()).on_click(
             cx.listener(move |view, _, window, cx| {
-                view.open_menu(Menu::More, more_place.under(), window, cx)
+                view.open_menu(Menu::More, more_place.over(icons::DOTS), window, cx)
             }),
         );
 
