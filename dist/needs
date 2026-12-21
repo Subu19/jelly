@@ -11,6 +11,7 @@ gvfs gvfs-mtp gvfs-smb
 xdg-utils
 polkit
 networkmanager
+iw
 bluez
 wireplumber
 libpulse
@@ -23,7 +24,7 @@ ffmpeg
 # The portals; what Jelly does not answer itself, GTK's portal does.
 # gvfs: drives, phones and network shares in Files.
 # xdg-utils: the default app for folders. polkit: the password dialog.
-# networkmanager, bluez: Wi-Fi and Bluetooth. wireplumber (wpctl), libpulse
+# networkmanager, bluez: Wi-Fi and Bluetooth. iw: the hotspot's interface. wireplumber (wpctl), libpulse
 # (pactl, parec): sound and the music. brightnessctl, power-profiles-daemon:
 # the screen and power settings. xwayland-satellite: X11 apps.
 # deepfilternet-ladspa, lsp-plugins-lv2: the studio mic's noise removal and

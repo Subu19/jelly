@@ -1,0 +1,3 @@
+# The hotspot's own interface, where the card can be on a network and an
+# access point at once. See jelly-hotspot.
+ACTION=="add", SUBSYSTEM=="ieee80211", KERNEL=="phy*", RUN+="/usr/local/bin/jelly-hotspot %k"

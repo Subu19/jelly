@@ -19,7 +19,7 @@ use zbus::{
 
 use crate::{
     link::{News, Teller},
-    radio::{self, Heard, Network, Security, Tree, WRONG_PASSWORD, Wifi, get, objects},
+    radio::{self, Heard, Hotspot, Network, Security, Tree, WRONG_PASSWORD, Wifi, get, objects},
 };
 
 const NM: &str = "org.freedesktop.NetworkManager";
@@ -34,6 +34,14 @@ const AP: &str = "org.freedesktop.NetworkManager.AccessPoint";
 const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
 const IP4: &str = "org.freedesktop.NetworkManager.IP4Config";
 const WIFI: &str = "802-11-wireless";
+const SECURITY: &str = "802-11-wireless-security";
+/// The saved connection of the hotspot.
+const HOTSPOT: &str = "Jelly Hotspot";
+/// The second Wi-Fi interface `dist/jelly-hotspot` makes where the card can
+/// be on a network and an access point at once.
+const AP0: &str = "ap0";
+/// NM_WIFI_DEVICE_CAP_AP: the card can be an access point.
+const CAP_AP: u32 = 0x1000;
 
 const NOT_RUNNING: &str = "NetworkManager is not running";
 /// How long joining may take before we give up.
@@ -80,10 +88,58 @@ fn devices(tree: &Tree, kind: u32) -> impl Iterator<Item = (&OwnedObjectPath, &P
         .filter(move |(_, device)| get::<u32>(device, "DeviceType") == Some(kind))
 }
 
+fn is_ap0(device: &Props) -> bool {
+    get::<String>(device, "Interface").as_deref() == Some(AP0)
+}
+
+/// The Wi-Fi device to join networks with: never the hotspot's own.
 fn wifi_device(tree: &Tree) -> Option<OwnedObjectPath> {
-    let mut found: Vec<_> = devices(tree, 2).map(|(path, _)| path.clone()).collect();
+    let mut found: Vec<_> =
+        devices(tree, 2).filter(|(_, d)| !is_ap0(d)).map(|(path, _)| path.clone()).collect();
     found.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     found.into_iter().next()
+}
+
+/// The device the hotspot runs on: `ap0` if there is one, else the Wi-Fi device.
+fn hotspot_device(tree: &Tree) -> Option<OwnedObjectPath> {
+    let own = devices(tree, 2).find(|(_, d)| is_ap0(d)).map(|(path, _)| path.clone());
+    own.or_else(|| wifi_device(tree))
+}
+
+/// The band and channel of a frequency, as NetworkManager's settings say them.
+fn channel(mhz: u32) -> Option<(&'static str, u32)> {
+    match mhz {
+        2484 => Some(("bg", 14)),
+        2412..2484 => Some(("bg", (mhz - 2407) / 5)),
+        5000..5900 => Some(("a", (mhz - 5000) / 5)),
+        _ => None,
+    }
+}
+
+/// The channel the Wi-Fi in use is on: an access point beside it must use the same.
+fn channel_in_use(tree: &Tree) -> Option<(&'static str, u32)> {
+    let device = wifi_device(tree)?;
+    if get::<u32>(at(tree, device.as_str(), DEVICE)?, "State") != Some(100) {
+        return None;
+    }
+    let ap: OwnedObjectPath = get(at(tree, device.as_str(), WIRELESS)?, "ActiveAccessPoint")?;
+    channel(get(at(tree, ap.as_str(), AP)?, "Frequency")?)
+}
+
+/// The hotspot as the tree shows it; `None` if no card here can be an access
+/// point. The password is read apart, only while it is on.
+fn hotspot_of(tree: &Tree, saved: &[Saved]) -> Option<Hotspot> {
+    let path = hotspot_device(tree)?;
+    let device = at(tree, path.as_str(), DEVICE)?;
+    let wireless = at(tree, path.as_str(), WIRELESS)?;
+    let shares_wifi = is_ap0(device);
+    if !shares_wifi && get::<u32>(wireless, "WirelessCapabilities")? & CAP_AP == 0 {
+        return None;
+    }
+    let on = get::<u32>(wireless, "Mode") == Some(3) && get::<u32>(device, "State") == Some(100);
+    let mine = saved.iter().find(|s| s.kind == WIFI && s.id == HOTSPOT);
+    let name = mine.filter(|_| on).map(|s| name(&s.ssid)).unwrap_or_default();
+    Some(Hotspot { on, shares_wifi, name, password: String::new() })
 }
 
 /// The access points of a device: path, SSID and its props.
@@ -160,6 +216,7 @@ pub fn wifi(tree: &Tree, saved: &[Saved]) -> Option<Wifi> {
         vpns,
         portal,
         details: Vec::new(),
+        hotspot: hotspot_of(tree, saved),
     };
     if state == 100 {
         wifi.details = details(tree, device, wireless, active_ap.as_ref());
@@ -246,7 +303,25 @@ fn saved(bus: &Connection) -> Vec<Saved> {
 
 /// What there is now; `None` without NetworkManager or Wi-Fi.
 pub fn read(bus: &Connection) -> Option<Wifi> {
-    wifi(&objects(bus, NM, ROOT)?, &saved(bus))
+    let saved = saved(bus);
+    reveal(bus, wifi(&objects(bus, NM, ROOT)?, &saved), &saved)
+}
+
+/// The hotspot's password, read from its saved connection while it is on.
+fn reveal(bus: &Connection, mut wifi: Option<Wifi>, saved: &[Saved]) -> Option<Wifi> {
+    if let Some(hotspot) = wifi.as_mut().and_then(|w| w.hotspot.as_mut()).filter(|h| h.on) {
+        let mine = saved.iter().find(|s| s.kind == WIFI && s.id == HOTSPOT);
+        hotspot.password = mine.and_then(|s| secret(bus, &s.path)).unwrap_or_default();
+    }
+    wifi
+}
+
+/// The password of a saved connection, if NetworkManager gives it.
+fn secret(bus: &Connection, path: &OwnedObjectPath) -> Option<String> {
+    let call =
+        bus.call_method(Some(NM), path.as_str(), Some(CONNECTION), "GetSecrets", &(SECURITY,));
+    let secrets: Settings = call.ok()?.body().deserialize().ok()?;
+    get(secrets.get(SECURITY)?, "psk")
 }
 
 /// Says what there is whenever NetworkManager says something changed. The
@@ -287,7 +362,7 @@ pub fn watch(bus: Connection, tell: Teller) {
             changed.store(true, Ordering::Relaxed);
             return None;
         };
-        wifi(&tree, &kept)
+        reveal(bus, wifi(&tree, &kept), &kept)
     };
     radio::follow(bus, NM, read, say);
 }
@@ -554,6 +629,96 @@ pub fn vpn(bus: &Connection, id: &str, on: bool) -> Result<(), String> {
         Some((active, _)) => deactivate(bus, active),
         None => Ok(()),
     }
+}
+
+/// A new password: ten lowercase letters and digits, easy to read out.
+fn new_password() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 10];
+    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+    read.map_err(|e| format!("no random numbers for a password: {e}"))?;
+    let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    Ok(bytes.iter().map(|b| alphabet[*b as usize % alphabet.len()] as char).collect())
+}
+
+/// This computer's name, which the hotspot is called; at most 32 bytes.
+fn hotspot_name() -> String {
+    let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    let host: String = host.trim().chars().take(32).collect();
+    if host.is_empty() { "Jelly".into() } else { host }
+}
+
+/// The settings of the hotspot: an access point with a password that shares
+/// what this computer has. On a channel when it must keep to that of the
+/// Wi-Fi in use.
+fn hotspot_settings(ssid: &str, password: &str, on: Option<(&str, u32)>) -> Settings {
+    let section = |pairs: Vec<(&str, OwnedValue)>| -> HashMap<String, OwnedValue> {
+        pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+    };
+    let mut wireless = vec![("ssid", owned(ssid.as_bytes().to_vec())), ("mode", owned("ap"))];
+    if let Some((band, number)) = on {
+        wireless.push(("band", owned(band)));
+        wireless.push(("channel", owned(number)));
+    }
+    Settings::from([
+        (
+            "connection".to_string(),
+            section(vec![
+                ("id", owned(HOTSPOT)),
+                ("type", owned(WIFI)),
+                ("autoconnect", owned(false)),
+            ]),
+        ),
+        (WIFI.to_string(), section(wireless)),
+        (
+            SECURITY.to_string(),
+            section(vec![("key-mgmt", owned("wpa-psk")), ("psk", owned(password))]),
+        ),
+        ("ipv4".to_string(), section(vec![("method", owned("shared"))])),
+        ("ipv6".to_string(), section(vec![("method", owned("ignore"))])),
+    ])
+}
+
+/// Turns the hotspot on or off. On, it is made anew each time, keeping its
+/// password, so its channel is always that of the Wi-Fi in use.
+pub fn hotspot(bus: &Connection, on: bool) -> Result<(), String> {
+    let tree = objects(bus, NM, ROOT).ok_or(NOT_RUNNING)?;
+    let device = hotspot_device(&tree).ok_or("there is no Wi-Fi here")?;
+    if !on {
+        return match active_of(&tree, &device) {
+            Some(active) => deactivate(bus, &active),
+            None => Ok(()),
+        };
+    }
+    let saved = saved(bus);
+    let old = saved.iter().find(|s| s.kind == WIFI && s.id == HOTSPOT);
+    let kept = old.and_then(|s| secret(bus, &s.path));
+    let password = match kept {
+        Some(password) if !password.is_empty() => password,
+        _ => new_password()?,
+    };
+    for old in saved.iter().filter(|s| s.kind == WIFI && s.id == HOTSPOT) {
+        delete(bus, &old.path)?;
+    }
+    // Beside the Wi-Fi in use, on its channel.
+    let beside = if is_ap0_at(&tree, &device) { channel_in_use(&tree) } else { None };
+    let settings = hotspot_settings(&hotspot_name(), &password, beside);
+    let states = states(bus, &device)?;
+    let body = (settings, &device, root());
+    let reply = bus
+        .call_method(Some(NM), NM_PATH, Some(NM), "AddAndActivateConnection", &body)
+        .map_err(plain)?;
+    let (created, _): (OwnedObjectPath, OwnedObjectPath) =
+        reply.body().deserialize().map_err(|e| e.to_string())?;
+    let result = wait(states);
+    if result.is_err() {
+        let _ = delete(bus, &created);
+    }
+    result
+}
+
+fn is_ap0_at(tree: &Tree, device: &OwnedObjectPath) -> bool {
+    at(tree, device.as_str(), DEVICE).is_some_and(is_ap0)
 }
 
 #[cfg(test)]
@@ -958,6 +1123,85 @@ mod tests {
         fake.set(NM_PATH, NM, "ScanNeedsAuth", v(false));
         assert_eq!(scan(&bus.connect()), Ok(()));
         assert!(late(), "it did not scan");
+    }
+
+    /// Wi-Fi devices as NetworkManager lists them: path, interface, mode, state, capabilities.
+    fn cards(cards: &[(&str, &str, u32, u32, u32)]) -> Tree {
+        let mut tree = Tree::new();
+        for (at, interface, mode, state, caps) in cards {
+            let device = HashMap::from([
+                ("DeviceType".to_string(), owned(2u32)),
+                ("Interface".to_string(), owned(*interface)),
+                ("State".to_string(), owned(*state)),
+            ]);
+            let wireless = HashMap::from([
+                ("Mode".to_string(), owned(*mode)),
+                ("WirelessCapabilities".to_string(), owned(*caps)),
+            ]);
+            let all =
+                HashMap::from([(DEVICE.to_string(), device), (WIRELESS.to_string(), wireless)]);
+            tree.insert(path(at), all);
+        }
+        tree
+    }
+
+    const WLAN: &str = "/org/freedesktop/NetworkManager/Devices/3";
+    const VIRTUAL: &str = "/org/freedesktop/NetworkManager/Devices/2";
+
+    #[test]
+    fn the_hotspot_is_on_when_a_card_is_an_access_point_and_connected() {
+        let none = |tree: &Tree| hotspot_of(tree, &[]);
+        let off = none(&cards(&[(WLAN, "wlan0", 2, 100, CAP_AP)])).unwrap();
+        assert!(!off.on && !off.shares_wifi);
+        let on = none(&cards(&[(WLAN, "wlan0", 3, 100, CAP_AP)])).unwrap();
+        assert!(on.on);
+        let starting = none(&cards(&[(WLAN, "wlan0", 3, 40, CAP_AP)])).unwrap();
+        assert!(!starting.on, "not until it is connected");
+        assert!(none(&cards(&[(WLAN, "wlan0", 2, 100, 0x1)])).is_none(), "a card that cannot");
+        assert!(none(&Tree::new()).is_none(), "no Wi-Fi device");
+    }
+
+    #[test]
+    fn ap0_is_the_hotspot_and_never_the_wifi() {
+        let tree = cards(&[(VIRTUAL, "ap0", 3, 100, 0), (WLAN, "wlan0", 2, 100, CAP_AP)]);
+        assert_eq!(wifi_device(&tree), Some(path(WLAN)));
+        assert_eq!(hotspot_device(&tree), Some(path(VIRTUAL)));
+        let hotspot = hotspot_of(&tree, &[]).unwrap();
+        assert!(hotspot.on && hotspot.shares_wifi);
+        let alone = cards(&[(WLAN, "wlan0", 2, 100, CAP_AP)]);
+        assert_eq!(hotspot_device(&alone), Some(path(WLAN)));
+    }
+
+    #[test]
+    fn a_hotspot_beside_the_wifi_keeps_to_its_channel() {
+        assert_eq!(channel(2412), Some(("bg", 1)));
+        assert_eq!(channel(2484), Some(("bg", 14)));
+        assert_eq!(channel(5180), Some(("a", 36)));
+        assert_eq!(channel(5955), None, "6 GHz is left to the card");
+    }
+
+    #[test]
+    fn a_new_hotspot_is_an_access_point_that_shares() {
+        let settings = hotspot_settings("laptop", "abc123abc1", Some(("a", 36)));
+        let text = |section: &str, key: &str| get::<String>(&settings[section], key);
+        assert_eq!(text("connection", "id").as_deref(), Some(HOTSPOT));
+        assert_eq!(get::<bool>(&settings["connection"], "autoconnect"), Some(false));
+        assert_eq!(text(WIFI, "mode").as_deref(), Some("ap"));
+        assert_eq!(get::<Vec<u8>>(&settings[WIFI], "ssid"), Some(b"laptop".to_vec()));
+        assert_eq!(text(WIFI, "band").as_deref(), Some("a"));
+        assert_eq!(get::<u32>(&settings[WIFI], "channel"), Some(36));
+        assert_eq!(text(SECURITY, "key-mgmt").as_deref(), Some("wpa-psk"));
+        assert_eq!(text(SECURITY, "psk").as_deref(), Some("abc123abc1"));
+        assert_eq!(text("ipv4", "method").as_deref(), Some("shared"));
+        assert_eq!(text("ipv6", "method").as_deref(), Some("ignore"));
+        assert!(!hotspot_settings("laptop", "x", None)[WIFI].contains_key("channel"));
+    }
+
+    #[test]
+    fn passwords_are_ten_readable_characters() {
+        let password = new_password().unwrap();
+        assert!(password.len() == 10 && password.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_eq!(password, password.to_lowercase());
     }
 
     #[test]

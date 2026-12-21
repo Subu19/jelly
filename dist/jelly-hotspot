@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run by udev (jelly-hotspot.rules) with a Wi-Fi card's phy name. Gives the
+# card a second, virtual interface, ap0, for the hotspot, but only if the card
+# can be on a network and an access point at once. Anything else: do nothing.
+# Never fatal.
+phy=${1:-}
+[ -n "$phy" ] || exit 0
+command -v iw >/dev/null 2>&1 || exit 0
+iw dev ap0 info >/dev/null 2>&1 && exit 0
+# One combination of `iw phy <phy> info`, which may wrap over two lines:
+#   * #{ managed } <= 1, #{ AP, P2P-client, P2P-GO } <= 1, #{ P2P-device } <= 1,
+#     total <= 3, #channels <= 1
+# qualifies: it lists managed and AP, and total <= 2 or more. One such as
+#   * #{ managed, AP } <= 1, total <= 1, #channels <= 1
+# does not.
+both=$(iw phy "$phy" info 2>/dev/null | awk '
+    function check(r) { if (r ~ /managed/ && r ~ /AP[ ,}]/ && match(r, /total <= [0-9]+/) && substr(r, RSTART + 9) + 0 >= 2) ok = 1 }
+    /valid interface combinations/ { on = 1; next }
+    on && /^\t[A-Za-z]/ { on = 0 }
+    on && /^[ \t]*\*/ { check(rec); rec = "" }
+    on { rec = rec $0 }
+    END { check(rec); print ok + 0 }')
+[ "$both" = 1 ] || exit 0
+iw phy "$phy" interface add ap0 type __ap >/dev/null 2>&1 || true
+exit 0

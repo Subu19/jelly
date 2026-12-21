@@ -85,6 +85,19 @@ pub struct Wifi {
     pub portal: Option<String>,
     /// What there is to know about the connection in use.
     pub details: Vec<(&'static str, String)>,
+    /// `None` where the card cannot be an access point.
+    pub hotspot: Option<Hotspot>,
+}
+
+/// This computer's own Wi-Fi network, for devices nearby.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hotspot {
+    pub on: bool,
+    /// A second interface exists, so the network it is on is shared too.
+    pub shares_wifi: bool,
+    /// Shown while on.
+    pub name: String,
+    pub password: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -336,6 +349,11 @@ impl Watch {
             if let (Some(on), Some(shown)) = (wifi, &mut shown.wifi) {
                 shown.on = on;
             }
+            if let Job::Hotspot(on) = job
+                && let Some(hotspot) = shown.wifi.as_mut().and_then(|w| w.hotspot.as_mut())
+            {
+                hotspot.on = *on;
+            }
             if let (Some(on), Some(shown)) = (bluetooth, &mut shown.bluetooth) {
                 shown.on = on;
             }
@@ -395,6 +413,8 @@ pub enum Job {
     Forget(String),
     Vpn(String, bool),
     Airplane(bool),
+    /// This computer's own network, for devices nearby.
+    Hotspot(bool),
     BluetoothPower(bool),
     /// Pairs, trusts and connects, by address.
     Pair(String),
@@ -415,6 +435,7 @@ impl std::fmt::Debug for Job {
             Job::Forget(ssid) => write!(f, "Forget({ssid})"),
             Job::Vpn(name, on) => write!(f, "Vpn({name}, {on})"),
             Job::Airplane(on) => write!(f, "Airplane({on})"),
+            Job::Hotspot(on) => write!(f, "Hotspot({on})"),
             Job::BluetoothPower(on) => write!(f, "BluetoothPower({on})"),
             Job::Pair(at) => write!(f, "Pair({at})"),
             Job::Connect(at) => write!(f, "Connect({at})"),
@@ -579,6 +600,7 @@ impl Radio {
             Job::Leave(ssid) => netman::leave(bus, ssid),
             Job::Forget(ssid) => netman::forget(bus, ssid),
             Job::Vpn(name, on) => netman::vpn(bus, name, *on),
+            Job::Hotspot(on) => netman::hotspot(bus, *on),
             Job::Airplane(on) => {
                 // A computer without Bluetooth still goes into airplane mode.
                 let _ = bluez::power(bus, !on, self.rfkill && !on);
