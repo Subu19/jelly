@@ -115,8 +115,7 @@ pub struct Press {
 pub struct PressFrame {
     /// How much wider and taller it is: [w, h] in pixels.
     pub grow: [f32; 2],
-    /// How far its centre moves after the pointer. With `grow`, the edge
-    /// pulled goes with the pointer and the far one nearly stays.
+    /// How far its centre moves after the pointer.
     pub shift: [f32; 2],
     /// 0 to 1: how pressed. Its light and shadow follow this.
     pub amount: f32,
@@ -129,8 +128,6 @@ pub struct PressFrame {
 
 /// How long a tap counts as held: most of the swell's way up.
 const TAP_HOLD: f32 = 0.1;
-/// How much of a pull the far edge gives: it nearly stays.
-const FAR: f32 = 0.12;
 
 impl Press {
     /// One frame of a button `size` big: `held` since a press, the pointer
@@ -151,11 +148,9 @@ impl Press {
         self.tap = (self.tap - dt).max(0.0);
         let down = held || self.tap > 0.0;
         let short = size[0].min(size[1]);
-        // Follows the hand one to one at first, then holds back: never
-        // further than a little over its own short side.
-        let lim = (short * 1.2).clamp(20.0, 72.0);
+        let lim = (size[1] * 0.42).clamp(8.0, 18.0);
         let pull = match held && !still {
-            true => pulled.map(|d| rubber_band(d / 0.55, lim)),
+            true => pulled.map(|d| rubber_band(d, lim)),
             false => [0.0; 2],
         };
         let goal = match (down, held && !inside) {
@@ -168,11 +163,7 @@ impl Press {
             true => Tuning { response: 0.24, damping: 0.78 },
             false => Tuning { response: 0.40, damping: 0.80 },
         };
-        // Tight under the hand; let go, it snaps back and wobbles.
-        let pulling = match held {
-            true => Tuning { response: 0.14, damping: 0.8 },
-            false => Tuning { response: 0.38, damping: 0.42 },
-        };
+        let pulling = Tuning { response: if held { 0.16 } else { 0.42 }, damping: 0.62 };
         let mut moving = self.press.step(goal, tuning, dt) | (self.tap > 0.0);
         let over = f32::from(u8::from(inside || held));
         moving |= self.hover.step(over, Tuning { response: 0.18, damping: 0.6 }, dt);
@@ -187,17 +178,15 @@ impl Press {
         let swell = (short * 0.06).clamp(2.0, 4.0) * self.hover.value;
         let grow = swell * (1.0 - amount.clamp(0.0, 1.0)) + (short * 0.16).min(7.0) * amount;
         let [px, py] = self.pull.map(|s| s.value);
-        // Thinner across a pull, at most 3 px a side.
-        let thin = |across: f32| (across.abs() * 0.15).min(6.0);
         PressFrame {
             grow: [
-                grow + px.abs() * (1.0 - FAR) - thin(py),
-                grow + py.abs() * (1.0 - FAR) - thin(px),
+                grow + px.abs() * 0.55 - py.abs() * 0.22,
+                grow + py.abs() * 0.55 - px.abs() * 0.22,
             ],
-            shift: [px, py].map(|p| p * (1.0 + FAR) / 2.0),
+            shift: [px * 0.5, py * 0.5],
             amount,
             lit,
-            bend: (px * 0.012).clamp(-0.35, 0.35),
+            bend: px * 0.018,
             moving,
         }
     }
@@ -239,20 +228,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pulled_press_stretches_after_the_pointer_from_a_far_edge_that_stays() {
+    fn a_press_swells_leans_after_the_pointer_and_springs_back() {
         let mut press = Press::default();
         let size = [80.0, 36.0];
         let held: Vec<_> = (0..60).map(|_| press.step(true, true, [40.0, 0.0], size, DT)).collect();
         let f = held.last().unwrap();
-        let (near, far) = (f.shift[0] + f.grow[0] / 2.0, f.shift[0] - f.grow[0] / 2.0);
-        assert!(near > 18.0 && near < 40.0, "follows, held back: {f:?}");
-        assert!(far.abs() < 6.0, "the far edge nearly stays: {far}");
-        assert!(f.grow[1] > 0.0 && f.grow[1] < f.grow[0], "thinner across: {f:?}");
-        let far_off = press.step(true, false, [4000.0, 0.0], size, DT);
-        assert!(far_off.shift[0] + far_off.grow[0] / 2.0 < 60.0, "never torn away");
+        assert!(f.grow[0] > f.grow[1] && f.grow[1] > 0.0, "swells, wider: {f:?}");
+        assert!(f.shift[0] > 0.0 && f.shift[0] < 10.0, "leans, held back: {f:?}");
         let gone: Vec<_> =
             (0..360).map(|_| press.step(false, false, [40.0, 0.0], size, DT)).collect();
-        assert!(gone.iter().any(|f| f.shift[0] < -0.5), "wobbles past rest");
         let end = gone.last().unwrap();
         assert_eq!((end.grow, end.shift, end.lit, end.moving), ([0.0; 2], [0.0; 2], 0.0, false));
     }

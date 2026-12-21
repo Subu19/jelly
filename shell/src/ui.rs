@@ -700,8 +700,6 @@ fn turning(
 struct Drag {
     bounds: Bounds<Pixels>,
     held: bool,
-    /// The pointer, while held.
-    at: gpui::Point<Pixels>,
 }
 
 /// The pointer over `bounds` as a value: across, or round a dial.
@@ -719,7 +717,7 @@ fn draggable(
     window: &mut Window,
     cx: &mut App,
 ) -> (Stateful<Div>, Drag) {
-    let still = Drag { bounds: Bounds::default(), held: false, at: Default::default() };
+    let still = Drag { bounds: Bounds::default(), held: false };
     let drag = window.use_keyed_state(id, cx, |_, _| still);
     let now = *drag.read(cx);
     let Some(change) = change else { return (el, Drag { held: false, ..now }) };
@@ -728,7 +726,7 @@ fn draggable(
     let el = el
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             let bounds = down.update(cx, |drag, cx| {
-                (drag.held, drag.at) = (true, event.position);
+                drag.held = true;
                 cx.notify();
                 drag.bounds
             });
@@ -750,11 +748,7 @@ fn draggable(
                     let moved = track.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == gpui::DispatchPhase::Bubble && event.dragging() {
-                            let bounds = moved.update(cx, |drag, cx| {
-                                drag.at = event.position;
-                                cx.notify();
-                                drag.bounds
-                            });
+                            let bounds = moved.read(cx).bounds;
                             change(&measure(bounds, event.position), window, cx);
                         }
                     });
@@ -770,38 +764,6 @@ fn draggable(
             .size_full(),
         );
     (el, now)
-}
-
-/// A thumb `size` big, pulled `p` past the end of its track ([x, y],
-/// rubber-banded): stretched after the pointer from a far edge that stays,
-/// thinner across. Its size, and how far its centre moves.
-fn past_end(size: [f32; 2], [px_, py]: [f32; 2]) -> ([f32; 2], [f32; 2]) {
-    let thin = |across: f32| (across.abs() * 0.15).min(4.0);
-    let size = [size[0] + px_.abs() - thin(py), size[1] + py.abs() - thin(px_)];
-    (size, [px_ / 2.0, py / 2.0])
-}
-
-/// How far a thumb under `id` is pulled `past` its track's end ([x, y] in
-/// pixels): after the pointer, held back as by a rubber band, while `held`;
-/// let go, it springs back with a wobble. None with reduced motion.
-fn pulled_past(
-    id: &ElementId,
-    past: [f32; 2],
-    held: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> [f32; 2] {
-    if jelly_core::spring::reduced() {
-        return [0.0; 2];
-    }
-    let tuning = match held {
-        true => feel::DRAGGED,
-        false => Tuning { response: 0.38, damping: 0.42 },
-    };
-    let to = |d: f32| if held { jelly_core::spring::rubber_band(d / 0.55, 26.0) } else { 0.0 };
-    let x = follow(part(id, "past-x"), to(past[0]), tuning, window, cx).value;
-    let y = follow(part(id, "past-y"), to(past[1]), tuning, window, cx).value;
-    [x, y]
 }
 
 // Controls
@@ -867,15 +829,7 @@ impl RenderOnce for Switch {
             None => {
                 let id = part(&self.id, "knob");
                 let f = thumb(id, target, feel::HOME, held, KNOB_REST, KNOB_LIFTED, window, cx);
-                // Pulled on past the end its knob is at, it stretches there.
-                let (left, right) = (drag.bounds.left() + px(2.0), drag.bounds.right() - px(2.0));
-                let past = match self.on {
-                    true => f32::from(drag.at.x - right).max(0.0),
-                    false => f32::from(drag.at.x - left).min(0.0),
-                };
-                let past = pulled_past(&self.id, [past, 0.0], held, window, cx);
-                let (size, [dx, _]) = past_end(f.size, past);
-                (f.at + dx, size, glassy(&self.id, f.moving || held || past[0] != 0.0, window, cx))
+                (f.at, f.size, glassy(&self.id, f.moving || held, window, cx))
             }
         };
         let left = at - w / 2.0;
@@ -1013,12 +967,8 @@ impl RenderOnce for Slider {
                 let follow = if held { feel::DRAGGED } else { feel::HOME };
                 let id = part(&self.id, "bead");
                 let f = thumb(id, value * long, follow, held, BEAD_REST, BEAD_LIFTED, window, cx);
-                // Pulled on past an end, it stretches there.
-                let x = f32::from(drag.at.x - drag.bounds.left()) - BEAD;
-                let past = pulled_past(&self.id, [x - x.clamp(0.0, long), 0.0], held, window, cx);
-                let (size, [dx, _]) = past_end(f.size, past);
-                let g = glassy(&self.id, held || f.moving || past[0] != 0.0, window, cx);
-                ((f.at / long).clamp(0.0, 1.0), size, g, dx)
+                let g = glassy(&self.id, held || f.moving, window, cx);
+                ((f.at / long).clamp(0.0, 1.0), f.size, g, 0.0)
             }
         };
         let track = theme::slider_track();
@@ -1650,21 +1600,6 @@ fn round_dial(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> f32 {
     }
 }
 
-/// How far the pointer is past a dial's end, in the gap at its bottom: from
-/// the end it holds to, in pixels. Nothing while it is over the arc.
-fn past_dial(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> [f32; 2] {
-    let c = bounds.center();
-    let (dx, dy) = (f32::from(at.x - c.x), f32::from(at.y - c.y));
-    let turned = (dy.atan2(dx).to_degrees() - ARC_FROM).rem_euclid(360.0);
-    if turned <= ARC_SPAN {
-        return [0.0; 2];
-    }
-    let size = f32::from(bounds.size.width);
-    let reach = size / 2.0 - (size / 18.0).round();
-    let end = (ARC_FROM + ARC_SPAN * round_dial(bounds, at)).to_radians();
-    [dx - reach * end.cos(), dy - reach * end.sin()]
-}
-
 impl RenderOnce for Dial {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let value = self.value.clamp(0.0, 1.0);
@@ -1691,19 +1626,16 @@ impl RenderOnce for Dial {
         let f =
             thumb(part(&self.id, "bead"), value * ARC_SPAN, follow, held, rest, lifted, window, cx);
         // Swells evenly: a stretch along the way would point the wrong way
-        // round most of the arc. Pulled on past an end, into the gap at the
-        // bottom, it stretches there after the pointer.
+        // round most of the arc.
         let across = (f.size[0] + f.size[1]) / 2.0;
-        let past = past_dial(drag.bounds, drag.at);
-        let past = pulled_past(&self.id, past, held, window, cx);
-        let ([w, h], [dx, dy]) = past_end([across; 2], past);
-        let g = glassy(&self.id, held || f.moving || past != [0.0; 2], window, cx);
+        let (w, h) = (across, across);
+        let g = glassy(&self.id, held || f.moving, window, cx);
         let (middle, turn) = (size / 2.0, (ARC_FROM + f.at).to_radians());
         let reach = size / 2.0 - stroke;
         let bead = div()
             .absolute()
-            .left(px(middle + reach * turn.cos() + dx - w / 2.0))
-            .top(px(middle + reach * turn.sin() + dy - h / 2.0))
+            .left(px(middle + reach * turn.cos() - w / 2.0))
+            .top(px(middle + reach * turn.sin() - h / 2.0))
             .w(px(w))
             .h(px(h))
             .rounded_full();
@@ -3056,28 +2988,6 @@ mod tests {
         assert_eq!(across(b, point(px(111.0), px(5.0))), 0.0);
         assert_eq!(across(b, point(px(211.0), px(5.0))), 0.5);
         assert_eq!(across(b, point(px(400.0), px(5.0))), 1.0);
-    }
-
-    #[test]
-    fn a_thumb_pulled_past_its_end_stretches_from_the_far_edge() {
-        let (size, [dx, dy]) = past_end([22.0, 22.0], [10.0, 0.0]);
-        assert_eq!((dx + size[0] / 2.0, dx - size[0] / 2.0), (21.0, -11.0), "near edge goes");
-        assert!(size[1] < 22.0 && dy == 0.0, "thinner across: {size:?}");
-        assert_eq!(past_end([22.0, 22.0], [0.0; 2]), ([22.0, 22.0], [0.0; 2]));
-    }
-
-    #[test]
-    fn a_dial_is_pulled_past_its_end_only_in_the_gap() {
-        let b = bounds();
-        let c = b.center();
-        let at = |dx: f32, dy: f32| past_dial(b, point(c.x + px(dx), c.y + px(dy)));
-        assert_eq!(at(0.0, -90.0), [0.0; 2], "over the arc");
-        // Just right of the bottom: past the end at the bottom right, back
-        // towards the middle and down.
-        let [x, y] = at(10.0, 100.0);
-        assert!(x < 0.0 && y > 0.0, "{x} {y}");
-        let [x, _] = at(-10.0, 100.0);
-        assert!(x > 0.0, "past the start, the other way: {x}");
     }
 
     #[test]

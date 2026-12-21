@@ -109,25 +109,6 @@ impl Popover {
             && y <= a.y + a.h
     }
 
-    /// The button it pours out of, pressed at `at` or let go with `None`:
-    /// its glass gives, and stretches after the hand while held. True if
-    /// anything changes.
-    pub fn press(&mut self, at: Option<[f32; 2]>) -> bool {
-        let Some(mouth) = self.mouth.as_mut() else { return false };
-        let a = self.anchor;
-        let on = |[x, y]: [f32; 2]| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
-        match at {
-            Some(at) if mouth.shown() && on(at) => mouth.press(Some(at)),
-            Some(_) => false,
-            None => mouth.press(None),
-        }
-    }
-
-    /// The hand holding its button moved to `to`. True if that changed.
-    pub fn pull(&mut self, to: [f32; 2]) -> bool {
-        self.mouth.as_mut().is_some_and(|mouth| mouth.pull(to))
-    }
-
     /// Its glass. A poured menu is one piece with its button, joined by a
     /// neck as the bar's blobs are with their panels: clear on the button,
     /// frosting into Panel glass as the menu grows, and clear again as the

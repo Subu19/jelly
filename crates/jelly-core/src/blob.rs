@@ -1,7 +1,7 @@
 //! The jelly motion of one piece of glass.
 
 use crate::geom::Rect;
-use crate::spring::{Spring, SpringRect, Tuning, reduced, rubber_band};
+use crate::spring::{Spring, SpringRect, Tuning};
 
 /// What the glass shader draws. `stretch` is a direction times an amount:
 /// the shape grows by `1 + s` along it and by `1 / (1 + s)` across it, which
@@ -46,12 +46,6 @@ const TUG: f32 = 3.4;
 const JOLT: f32 = 3.0;
 /// The most a press takes off each side, in pixels.
 const DENT: f32 = 6.0;
-/// How much of a pull the far side gives: it nearly stays. As a button's
-/// in `feel::Press`.
-const FAR: f32 = 0.12;
-/// Tight under the hand; let go, it snaps back and wobbles.
-const HELD: Tuning = Tuning { response: 0.14, damping: 0.8 };
-const LET_GO: Tuning = Tuning { response: 0.38, damping: 0.42 };
 
 /// How far glass moving at `velocity` (pixels per second) leans into its
 /// motion: what a blob's stretch settles on. For glass that moves on other
@@ -74,10 +68,6 @@ pub struct Blob {
     /// 1 while a finger or button holds it down.
     dent: Spring,
     pressed: bool,
-    /// How far the hand holding it has moved since it pressed, in pixels.
-    pulled: [f32; 2],
-    /// Follows `pulled`, rubber-banded, in pixels.
-    pull: [Spring; 2],
     jelly: f32,
 }
 
@@ -93,8 +83,6 @@ impl Blob {
             wobble: Spring::default(),
             dent: Spring::default(),
             pressed: false,
-            pulled: [0.0; 2],
-            pull: Default::default(),
             jelly: jelly.clamp(0.0, 1.0),
         }
     }
@@ -107,18 +95,7 @@ impl Blob {
     /// Held down, it gives a little; let go, it springs back.
     /// True if it changed.
     pub fn press(&mut self, down: bool) -> bool {
-        if !down {
-            self.pulled = [0.0; 2];
-        }
         std::mem::replace(&mut self.pressed, down) != down
-    }
-
-    /// Held down, the hand moved `by` pixels from where it pressed: the
-    /// glass stretches after it, held back as by a rubber band, its far
-    /// side nearly staying. Not held, nothing. True if it changed.
-    pub fn pull(&mut self, by: [f32; 2]) -> bool {
-        let by = if self.pressed { by } else { [0.0; 2] };
-        std::mem::replace(&mut self.pulled, by) != by
     }
 
     /// Something is pulled out of it toward `toward` (a direction): it
@@ -171,18 +148,6 @@ impl Blob {
         let dent = Tuning { response: 0.3, damping: 0.45 }.with_jelly(self.jelly);
         moving |= self.dent.step(f32::from(u8::from(self.pressed)), dent, dt);
 
-        // Follows the hand one to one at first, then holds back: never
-        // further than a little over its own short side.
-        let limit = (self.target.w.min(self.target.h) * 1.2).clamp(20.0, 72.0);
-        let held = self.pressed && self.jelly > 0.0 && !reduced();
-        let (goal, tuning) = match held {
-            true => (self.pulled.map(|d| rubber_band(d / 0.55, limit)), HELD),
-            false => ([0.0; 2], LET_GO.with_jelly(self.jelly)),
-        };
-        for (spring, goal) in self.pull.iter_mut().zip(goal) {
-            moving |= spring.step(goal, tuning, dt);
-        }
-
         // Moving stretches it a little; a tug can pull it further.
         for (spring, lean) in self.stretch.iter_mut().zip(lean(velocity, self.jelly)) {
             moving |= spring.step(lean / STRETCH_UNIT, Tuning::PRESS, dt);
@@ -191,30 +156,14 @@ impl Blob {
     }
 
     pub fn shape(&self) -> GlassShape {
-        self.shaped(self.pull.map(|s| s.value))
-    }
-
-    /// Its shape as if no hand pulled it: what it holds fits by this.
-    pub fn unpulled(&self) -> GlassShape {
-        self.shaped([0.0; 2])
-    }
-
-    fn shaped(&self, [px, py]: [f32; 2]) -> GlassShape {
         let rect = self.rect.rect();
         // A press takes a few pixels off every side, more off long ones.
         let give = |side: f32| (side * 0.5 - (side * 0.04).min(DENT) * self.dent.value).max(0.5);
-        // Longer along a pull, the edge pulled going with the hand; thinner
-        // across it, at most 3 pixels a side.
-        let thin = |across: f32| (across.abs() * 0.075).min(3.0);
-        let along = |p: f32, across: f32| p.abs() * (1.0 - FAR) / 2.0 - thin(across);
-        let half =
-            [(give(rect.w) + along(px, py)).max(0.5), (give(rect.h) + along(py, px)).max(0.5)];
-        let [cx, cy] = rect.center();
-        let center = [cx + px * (1.0 + FAR) / 2.0, cy + py * (1.0 + FAR) / 2.0];
+        let half = [give(rect.w), give(rect.h)];
         let short = half[0].min(half[1]);
         let most = MAX_WOBBLE.min(short * 0.2);
         GlassShape {
-            center,
+            center: rect.center(),
             half,
             radius: self.radius.value.clamp(0.0, short),
             stretch: self.stretch(),
@@ -270,53 +219,6 @@ mod tests {
         }
         assert!(widest > PILL.h / 2.0, "it bounces back past its size");
         assert_eq!(blob.shape().half, [PILL.w / 2.0, PILL.h / 2.0]);
-    }
-
-    /// Steps until it rests, never longer than two seconds.
-    fn rest(blob: &mut Blob) -> Vec<GlassShape> {
-        let mut frames = Vec::new();
-        while blob.step(DT) {
-            frames.push(blob.shape());
-            assert!(frames.len() < 330, "never came to rest");
-        }
-        frames
-    }
-
-    #[test]
-    fn held_and_pulled_it_stretches_after_the_hand_and_snaps_back_when_let_go() {
-        let mut blob = Blob::new(PILL, 22.0, 1.0);
-        assert!(!blob.pull([30.0, 0.0]), "not held, a pull is nothing");
-        blob.press(true);
-        assert!(blob.pull([0.0, 30.0]));
-        let held = rest(&mut blob);
-        assert!(!held.is_empty() && !blob.step(DT), "rests while held still");
-        let f = blob.shape();
-        let (near, far) = (f.center[1] + f.half[1], f.center[1] - f.half[1]);
-        let bottom = PILL.y + PILL.h;
-        assert!(near - bottom > 12.0 && near - bottom < 30.0, "follows, held back: {f:?}");
-        assert!(far - PILL.y < 6.0, "the far side nearly stays: {far}");
-        assert!(f.half[0] < PILL.w / 2.0, "thinner across: {f:?}");
-        assert!(blob.unpulled().half[1] < PILL.h / 2.0, "unpulled, only the dent");
-        // However far the hand goes, it never comes off.
-        blob.pull([0.0, 4000.0]);
-        let limit = PILL.h * 1.2;
-        for f in rest(&mut blob) {
-            assert!(f.center[1] + f.half[1] - bottom < limit, "past its limit: {f:?}");
-        }
-        blob.press(false);
-        let gone = rest(&mut blob);
-        assert!(gone.iter().any(|f| f.center[1] < PILL.center()[1] - 0.5), "wobbles past rest");
-        assert_eq!(blob.shape(), Blob::new(PILL, 22.0, 1.0).shape(), "exactly at rest");
-    }
-
-    #[test]
-    fn calm_jelly_is_not_pulled() {
-        let mut blob = Blob::new(PILL, 22.0, 0.0);
-        blob.press(true);
-        blob.pull([0.0, 40.0]);
-        rest(&mut blob);
-        let f = blob.shape();
-        assert_eq!(f.center, PILL.center(), "dented, never pulled");
     }
 
     #[test]

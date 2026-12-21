@@ -22,8 +22,6 @@ pub struct Pane {
     /// Flowing back into this, what it came out of, and gone once there.
     /// Its place stays where it was, so what it held fades as it shrinks.
     going: Option<Rect>,
-    /// Where a press that holds it went down, on the desktop.
-    held: Option<[f32; 2]>,
 }
 
 /// What a piece of glass is for, which decides how it looks.
@@ -215,7 +213,6 @@ impl Pane {
             show: Fade::new(0.0, 0.0),
             place: nothing,
             going: None,
-            held: None,
         }
     }
 
@@ -287,17 +284,9 @@ impl Pane {
         self.blob.jolt();
     }
 
-    /// Pressed at `at` on the desktop, or let go with `None`. True if it
-    /// changed.
-    pub fn press(&mut self, at: Option<[f32; 2]>) -> bool {
-        self.held = at;
-        self.blob.press(at.is_some())
-    }
-
-    /// The hand that holds it is at `to`: it stretches after it. True if
-    /// that changed.
-    pub fn pull(&mut self, [x, y]: [f32; 2]) -> bool {
-        self.held.is_some_and(|[hx, hy]| self.blob.pull([x - hx, y - hy]))
+    /// True if it changed.
+    pub fn press(&mut self, down: bool) -> bool {
+        self.blob.press(down)
     }
 
     pub fn shown(&self) -> bool {
@@ -316,8 +305,7 @@ impl Pane {
     /// Text shows while the glass is large enough to hold it, and comes as
     /// the glass grows to it.
     pub fn text(&self) -> f32 {
-        // A hand stretching it moves nothing on it.
-        let GlassShape { center: [x, y], half: [w, h], .. } = self.blob.unpulled();
+        let GlassShape { center: [x, y], half: [w, h], .. } = self.blob.shape();
         // How much of its place the glass covers, on the barer side.
         let p = self.place;
         let cover = |lo: f32, hi: f32, from: f32, size: f32| {

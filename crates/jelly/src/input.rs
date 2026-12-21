@@ -667,15 +667,8 @@ impl Jelly {
             self.caps_key.click();
         }
         let mut pressed = false;
-        // Under a fullscreen window the island's glass is not there to hold.
-        let ids = self.islands.keys().copied();
-        let covered: Vec<_> = ids.filter(|id| self.hides_panels(*id)).collect();
-        for (id, island) in &mut self.islands {
-            pressed |= island.press(at, down && !covered.contains(id));
-        }
-        let held = down.then_some([at.0, at.1]);
-        for popover in &mut self.popovers {
-            pressed |= popover.press(held);
+        for island in self.islands.values_mut() {
+            pressed |= island.press(at, down);
         }
         if pressed {
             self.queue_redraw();
@@ -783,22 +776,11 @@ impl Jelly {
         pointer.frame(self);
         self.update_constraint();
         self.drag_moved();
-        // Glass held down stretches after the hand, wherever it is drawn.
-        let mut pulled = false;
-        if self.lock.is_none() {
-            let at = (location.x as f32, location.y as f32);
-            for island in self.islands.values_mut() {
-                pulled |= island.pull(at);
-            }
-            for popover in &mut self.popovers {
-                pulled |= popover.pull([at.0, at.1]);
-            }
-        }
         // The screen the pointer left and the one it is on; all of them while
         // something is dragged, which may be drawn on any.
         let was = self.screen_at(before).map(|s| s.id);
         let now = self.screen_at(location).map(|s| s.id);
-        if pulled || self.drag.is_some() || self.drag_icon.is_some() || now.is_none() {
+        if self.drag.is_some() || self.drag_icon.is_some() || now.is_none() {
             self.queue_redraw();
         } else {
             self.queue_redraw_where(|screen| Some(screen) == was || Some(screen) == now);
