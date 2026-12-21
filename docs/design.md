@@ -156,6 +156,10 @@ Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `r
 
 ## 11. Components
 
+**Pull.** Anything held and pulled is drawn out toward the pointer as a second, smaller drop of itself joined on by a neck, and springs back with a wobble on let go. What stretches is the thing itself, never its hover light: a glass lens for a slider's bead, a switch's knob, the dial's bead, a tab bar's pill and the Settings sidebar's marker (`ui::drawn_out` gives the pull, the compositor draws it, `blob::pulled`); the body for a glass button (`blob::pulled_outline`, drawn by `Jelly`). Cards, rows and tab segments do not stretch. Reduced motion: none.
+
+**Sidebar.** `sidebar_pick` items under one `sidebar_marker`: the chosen page's glass slides between them. It takes its row's four edges.
+
 **Heights.** Every part that is pressed or typed into has one of three: small 28 px (`theme::SMALL`: a notice's words), default 40 px (`theme::CONTROL`: buttons, choices, tabs, search fields, capsules) and large 44 px (`theme::CONTROL_LARGE`: a field the keys type into now, a window's tab bar). A variant is a size from this list, never a number of its own.
 
 The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALLERY` shows them all in either tone (pictures: `pictures_of_the_parts` in the session tests). A screen draws no part of its own: it uses one of these, or adds one here. Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.

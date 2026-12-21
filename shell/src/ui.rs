@@ -1253,6 +1253,8 @@ impl RenderOnce for Choice {
         let chosen = self.chosen.min(n - 1);
         let icons = matches!(self.items.first(), Some(Item::Icon(..)));
         let pill_id = part(&self.id, "pill");
+        let hold_id = part(&self.id, "hold");
+        let out_id = self.id.clone();
         // Equal parts, as wide as the longest words need, measured in the
         // font they are drawn in.
         let large = icons && self.large;
@@ -1292,6 +1294,17 @@ impl RenderOnce for Choice {
             }
         };
         let (dx, dy) = ((w - rest[0]) / 2.0, (h - rest[1]) / 2.0);
+        // Held anywhere on the bar, the pill is drawn out after the pointer.
+        let hold: Handler<f32> = Rc::new(|_, _, _| {});
+        let pad = 4.0;
+        let bar = div().id(self.id.clone());
+        let (bar, drag) = draggable(hold_id, bar, across, Some(hold), window, cx);
+        let middle = (
+            f32::from(drag.bounds.left()) + pad - inset + (at + 0.5) * part,
+            f32::from(drag.bounds.top()) + pad + height / 2.0,
+        );
+        let pull = drawn_out(&out_id, from_middle(&drag, middle), drag.held, 30.0, window, cx);
+        let g = g.max((pull[0].abs() + pull[1].abs()).min(6.0) / 6.0);
         let pill = div()
             .absolute()
             .left(px(inset - dx))
@@ -1301,7 +1314,7 @@ impl RenderOnce for Choice {
             .rounded_full();
         let rest = if icons { 0.9 } else { 1.0 };
         let pill =
-            turning(pill, g, rest, theme::pill_moving(), theme::pill_shadows(), [0.0; 2], window);
+            turning(pill, g, rest, theme::pill_moving(), theme::pill_shadows(), pull, window);
         let pill = div()
             .absolute()
             .top(px(0.0))
@@ -1356,11 +1369,8 @@ impl RenderOnce for Choice {
                 div().relative().size_full().flex().items_center().justify_center().child(content),
             ));
         }
-        let pad = 4.0;
         glass(
-            div()
-                .id(self.id)
-                .relative()
+            bar.relative()
                 .flex()
                 // Its own width, so nothing beside it squeezes it; narrower
                 // (the words cut short) only where the row has less room.
@@ -1550,6 +1560,35 @@ fn claim(phase: gpui::DispatchPhase, under: bool) -> bool {
     }
 }
 
+/// A body drawn out toward `pull`: its outline as a path in `fill`, over the
+/// bounds it is put in.
+fn drawn_body(fill: Hsla, radius: Option<f32>, pull: [f32; 2]) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let half = [f32::from(bounds.size.width) / 2.0, f32::from(bounds.size.height) / 2.0];
+            let radius = radius.unwrap_or(half[0].min(half[1])).min(half[0]).min(half[1]);
+            let shape = jelly_core::blob::GlassShape { half, radius, ..Default::default() };
+            let outline = jelly_core::blob::pulled_outline(shape, pull, 72);
+            let c = bounds.center();
+            let mut path = PathBuilder::fill();
+            for (i, [x, y]) in outline.into_iter().enumerate() {
+                let p = point(c.x + px(x), c.y + px(y));
+                match i {
+                    0 => path.move_to(p),
+                    _ => path.line_to(p),
+                }
+            }
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, fill);
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 impl RenderOnce for Jelly {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let touch = window.use_keyed_state(part(&self.id, "touch"), cx, |_, _| Touch::default());
@@ -1569,6 +1608,13 @@ impl RenderOnce for Jelly {
             Look::Bare | Look::Fill(_) | Look::Flush => ([0.0; 2], [0.0; 2]),
         };
         let (out_x, out_y) = (gx / 2.0, gy / 2.0);
+        // A glass button's body is drawn out after the pointer: a second drop
+        // of it, joined on. Pulled, the outline is drawn as a path.
+        let drawn = match self.look {
+            Look::Round | Look::Lens | Look::Capsule | Look::Accent => f.drawn,
+            _ => [0.0; 2],
+        };
+        let (sx, sy) = (0.0, 0.0);
         let glass = theme::glass_fill().blend(theme::glass_lit().opacity(shine));
         let (fill, shadows) = match self.look {
             Look::Accent => {
@@ -1592,14 +1638,20 @@ impl RenderOnce for Jelly {
             true => (theme::lens_fill(0.08 * shine + (0.14 - 0.08 * shine) * amount), Vec::new()),
             false => (fill, shadows),
         };
+        let stretched = drawn.iter().any(|d| d.abs() > 0.5);
+        let body = match stretched {
+            true => gpui::transparent_black().into(),
+            false => fill,
+        };
         let glass = div()
             .absolute()
             .left(px(sx - out_x))
             .right(px(-sx - out_x))
             .top(px(sy - out_y))
             .bottom(px(-sy - out_y))
-            .bg(fill)
-            .shadow(shadows);
+            .bg(body)
+            .shadow(shadows)
+            .when(stretched, |el| el.child(drawn_body(fill, self.radius, drawn)));
         let glass = match self.radius {
             Some(r) => glass.rounded(px(r)),
             None => glass.rounded_full(),
@@ -1607,7 +1659,7 @@ impl RenderOnce for Jelly {
         // Inside the fill, so the lens swells with it.
         let press = [amount, f.bend];
         let glass = glass.when(lens, |glass| {
-            glass.child(pressed_spot(1.0, None, Material::Control, press, [0.0; 2]))
+            glass.child(pressed_spot(1.0, None, Material::Control, press, drawn))
         });
         let (keep, track) = (touch.clone(), touch);
         // Its whole shape, measured to tell hover and press, as GPUI's own
@@ -2020,6 +2072,10 @@ impl RenderOnce for SidebarMarker {
         let [x, y, w, h, ox, oy] =
             MARK.with_borrow(|marks| marks.get(&win).copied()).unwrap_or_default();
         let known = w > 0.0;
+        // The pointer, while it is held down on the sidebar: it draws the
+        // marker out toward it.
+        let hand = window.use_keyed_state(part(&self.id, "hand"), cx, |_, _| (false, [0.0f32; 2]));
+        let (held, at_hand) = *hand.read(cx);
         // Its room's corner: the next frame knows where it is.
         let room = canvas(
             move |bounds, _, _| {
@@ -2030,7 +2086,39 @@ impl RenderOnce for SidebarMarker {
                     }
                 });
             },
-            |_, _, _, _| {},
+            move |bounds, _, window, _| {
+                let on = |hand: gpui::Entity<(bool, [f32; 2])>,
+                          held: Option<bool>,
+                          at: gpui::Point<Pixels>,
+                          cx: &mut App| {
+                    hand.update(cx, |hand, cx| {
+                        hand.0 = held.unwrap_or(hand.0);
+                        hand.1 = [f32::from(at.x), f32::from(at.y)];
+                        cx.notify();
+                    });
+                };
+                let (down, moved, up) = (hand.clone(), hand.clone(), hand.clone());
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && bounds.contains(&event.position)
+                    {
+                        on(down.clone(), Some(true), event.position, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Bubble && moved.read(cx).0 {
+                        // A button let go where the window did not see it.
+                        let lost = event.pressed_button.is_none();
+                        on(moved.clone(), lost.then_some(false), event.position, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == gpui::DispatchPhase::Bubble && up.read(cx).0 {
+                        on(up.clone(), Some(false), event.position, cx);
+                    }
+                });
+            },
         )
         .absolute()
         .inset_0();
@@ -2046,12 +2134,17 @@ impl RenderOnce for SidebarMarker {
             .w(px((mw + 2.0 * MARK_OUT).max(0.0)))
             .h(px(mh.max(0.0)))
             .rounded(px(ROW_HIGHLIGHT_RADIUS));
+        let middle = (ox + mx + mw / 2.0, oy + my + mh / 2.0);
+        let away = [at_hand[0] - middle.0, at_hand[1] - middle.1];
+        let pull = drawn_out(&self.id, away, held, 30.0, window, cx);
         let pill = match (known, lenses_here(window)) {
             (false, _) => pill.invisible(),
-            (true, true) => pill.bg(theme::lens_fill(0.0)).child(lens_spot(
+            (true, true) => pill.bg(theme::lens_fill(0.0)).child(pressed_spot(
                 1.0,
                 Some(ROW_HIGHLIGHT_RADIUS),
                 Material::Control,
+                [0.0; 2],
+                pull,
             )),
             (true, false) => match light() {
                 true => pill.bg(theme::pure_white()).shadow(theme::raised_shadows()),

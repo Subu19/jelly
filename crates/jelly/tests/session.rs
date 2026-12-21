@@ -2854,6 +2854,25 @@ fn pictures_of_the_parts() {
         s.press("return");
         std::thread::sleep(Duration::from_millis(500));
         shoot(&mut s, "gallery-more-chosen");
+        // Held and pulled: a button's body, a tab bar's pill drawn out.
+        for (name, from, to) in
+            [("button-pulled", (225, 531), (300, 548)), ("tabs-pulled", (310, 622), (390, 640))]
+        {
+            // A move first: a button a popover took the release of lets go.
+            s.pointer(700, 700);
+            std::thread::sleep(Duration::from_millis(200));
+            s.pointer(from.0, from.1);
+            std::thread::sleep(Duration::from_millis(100));
+            s.button(LEFT, true);
+            for i in 1..=6 {
+                std::thread::sleep(Duration::from_millis(30));
+                s.pointer(from.0 + (to.0 - from.0) * i / 6, from.1 + (to.1 - from.1) * i / 6);
+            }
+            std::thread::sleep(Duration::from_millis(120));
+            shoot(&mut s, &format!("gallery-{name}"));
+            s.button(LEFT, false);
+            std::thread::sleep(Duration::from_millis(300));
+        }
         // Closed by a click on its own button: not left lit as pressed.
         click(&mut s, 166, MENU_Y);
         std::thread::sleep(Duration::from_millis(500));
@@ -2899,6 +2918,17 @@ fn pictures_of_the_parts() {
             std::thread::sleep(Duration::from_millis(900));
             shoot(&mut s, &format!("settings-{page}-rest"));
         }
+        // Held on a page of the sidebar: the marker is drawn out toward it.
+        s.pointer(400, 359);
+        std::thread::sleep(Duration::from_millis(100));
+        s.button(LEFT, true);
+        for i in 1..=6 {
+            std::thread::sleep(Duration::from_millis(30));
+            s.pointer(400 + 12 * i, 359 + 10 * i);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        shoot(&mut s, "settings-pulled");
+        s.button(LEFT, false);
         s.act("close");
         for panel in ["wifi", "power", "sound", "launcher"] {
             s.act(panel);

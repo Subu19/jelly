@@ -85,6 +85,52 @@ pub fn pulled(shape: GlassShape, pull: [f32; 2]) -> Vec<GlassShape> {
     vec![body, head]
 }
 
+/// The outline of a pane of glass held by a hand, as `n` points round it,
+/// from the pane's middle: what [`pulled`] draws, for a fill drawn in the
+/// shell (a button's body) and not by the compositor. The two drops are
+/// joined with a polynomial smooth minimum as far as `fuse` reaches.
+pub fn pulled_outline(shape: GlassShape, pull: [f32; 2], n: usize) -> Vec<[f32; 2]> {
+    let drops = pulled(shape, pull);
+    let box_at = |p: [f32; 2], s: &GlassShape| {
+        let r = s.radius.min(s.half[0]).min(s.half[1]);
+        let q = [
+            (p[0] - s.center[0]).abs() - (s.half[0] - r),
+            (p[1] - s.center[1]).abs() - (s.half[1] - r),
+        ];
+        q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0) - r
+    };
+    let dist = |p: [f32; 2]| {
+        drops.iter().fold(f32::MAX, |d, s| {
+            let b = box_at(p, s);
+            if d == f32::MAX || s.fuse <= 0.0 {
+                return d.min(b);
+            }
+            let h = (s.fuse - (d - b).abs()).max(0.0) / s.fuse;
+            d.min(b) - h * h * s.fuse * 0.25
+        })
+    };
+    let reach = drops
+        .iter()
+        .map(|s| s.center[0].abs().max(s.center[1].abs()) + s.half[0].max(s.half[1]))
+        .fold(0.0, f32::max);
+    let from = shape.center;
+    (0..n.max(3))
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / n.max(3) as f32;
+            let u = [a.cos(), a.sin()];
+            let (mut near, mut far) = (0.0, reach + 2.0 + from[0].abs().max(from[1].abs()));
+            for _ in 0..18 {
+                let t = (near + far) / 2.0;
+                match dist([from[0] + u[0] * t, from[1] + u[1] * t]) <= 0.0 {
+                    true => near = t,
+                    false => far = t,
+                }
+            }
+            [u[0] * near, u[1] * near]
+        })
+        .collect()
+}
+
 /// How far glass moving at `velocity` (pixels per second) leans into its
 /// motion: what a blob's stretch settles on. For glass that moves on other
 /// springs, as a window going back into the island, to move like a blob.
@@ -450,5 +496,22 @@ mod pulled_tests {
     fn the_drop_never_goes_past_a_rubber_bands_end() {
         let head = pulled(bead(), [900.0, 0.0])[1];
         assert!(head.center[0] - 100.0 <= 14.0 * 4.0 + 0.01, "{}", head.center[0]);
+    }
+
+    #[test]
+    fn the_outline_of_no_pull_is_the_rounded_box_and_a_pull_reaches_out_after_the_hand() {
+        let shape = GlassShape {
+            center: [0.0, 0.0],
+            half: [40.0, 18.0],
+            radius: 18.0,
+            ..Default::default()
+        };
+        let at = |o: &[[f32; 2]], a: usize, n: usize| o[a * o.len() / n];
+        let rest = pulled_outline(shape, [0.0, 0.0], 72);
+        assert!((at(&rest, 0, 4)[0] - 40.0).abs() < 0.5, "right end: {:?}", at(&rest, 0, 4));
+        assert!((at(&rest, 1, 4)[1] - 18.0).abs() < 0.5, "bottom: {:?}", at(&rest, 1, 4));
+        let drawn = pulled_outline(shape, [30.0, 0.0], 72);
+        assert!(at(&drawn, 0, 4)[0] > 55.0, "reaches after the hand: {:?}", at(&drawn, 0, 4));
+        assert!(at(&drawn, 2, 4)[0] > -41.0, "the far side stays: {:?}", at(&drawn, 2, 4));
     }
 }
