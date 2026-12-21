@@ -20,8 +20,8 @@ and lock screen of its own.
 picks it up from `rust-toolchain.toml`) and the development files of a few
 libraries:
 
-- Arch: `sudo pacman -S --needed base-devel seatd libinput libdrm mesa libdisplay-info libxkbcommon wayland pam fontconfig freetype2`
-- Debian, Ubuntu: `sudo apt install build-essential pkg-config libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libdisplay-info-dev libegl-dev libwayland-dev libxkbcommon-dev libpam0g-dev libfontconfig-dev libfreetype-dev`
+- Arch: `sudo pacman -S --needed base-devel seatd libinput libdrm mesa libdisplay-info libxkbcommon wayland pam fontconfig freetype2 nasm alsa-lib`
+- Debian, Ubuntu: `sudo apt install build-essential pkg-config libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libdisplay-info-dev libegl-dev libwayland-dev libxkbcommon-dev libpam0g-dev libfontconfig-dev libfreetype-dev nasm libasound2-dev`
 
 **To try it** next to the session you use now:
 

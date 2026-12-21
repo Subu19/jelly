@@ -19,6 +19,12 @@ lto = "thin"
 
 [dependencies]
 aes = "0.9"
+# Reel's video engine: decoding and sound, with no UI in it. Local files
+# only: no HTTP or HLS (and so no TLS). `native` (AV1's rav1d) needs `nasm`
+# to build; `audio-output` needs ALSA's headers (alsa-lib).
+alhazen-core = { version = "0.9", default-features = false, features = [
+    "native", "native-aac", "native-mp3", "audio-output", "ffmpeg-cli", "vaapi", "nvdec",
+] }
 base64 = "0.23"
 cbc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

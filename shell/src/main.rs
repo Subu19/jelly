@@ -31,6 +31,7 @@ mod pill;
 mod polkit;
 mod portal;
 mod radio;
+mod reel;
 mod remote;
 mod settings;
 mod share;
@@ -174,6 +175,11 @@ pub struct Model {
     ask_opens: bool,
     /// A request polkit took back before its dialog was up.
     refused: Option<String>,
+    /// The Reel window, and whether it is on its way; what to play in it
+    /// while it is.
+    reel: Option<WindowHandle<reel::ReelView>>,
+    reel_opens: bool,
+    reel_plays: Vec<PathBuf>,
     /// The Settings window, and whether it is on its way.
     settings: Option<WindowHandle<ControlView>>,
     settings_opens: bool,
@@ -322,6 +328,7 @@ impl Model {
                 crate::system::set_windows(&state.windows);
                 self.state = state;
                 files::set_shown(self.seen(files::APP_ID));
+                self.reel_seen(cx);
                 self.listen();
                 self.keep_video();
                 self.keep_pills(cx);
@@ -330,6 +337,7 @@ impl Model {
             News::Open(Panel::Settings) => return self.open_settings(None, cx),
             News::Open(panel) => return self.open_panel(panel, cx),
             News::Files => return self.open_files(cx),
+            News::Play(paths) => return self.open_reel(paths, cx),
             News::ShowFiles { paths, items } => {
                 self.files_shows.push((paths, items));
                 return self.open_files(cx);
@@ -1257,6 +1265,82 @@ impl Model {
         .detach();
     }
 
+    /// Reel is a window like Files: one, brought forward when asked again.
+    /// What it is asked to play waits while the window is on its way.
+    fn open_reel(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.reel_plays.extend(paths);
+        if self.reel_opens {
+            return;
+        }
+        if let Some(window) = self.reel
+            && window.update(cx, |_, _, _| ()).is_ok()
+        {
+            self.show_in_reel(cx);
+            let shown = self.state.windows.iter().find(|w| w.app_id == reel::APP_ID);
+            if let Some(shown) = shown {
+                self.requests.send(Request::FocusWindow(shown.id));
+            }
+            return;
+        }
+        self.reel_opens = true;
+        let (w, h) = reel::SIZE;
+        let tell = self.tell.clone();
+        let opened = cx.open_window(
+            WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Reel".into()),
+                    ..TitlebarOptions::default()
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: point(px(0.0), px(0.0)),
+                    size: Size::new(px(w), px(h)),
+                })),
+                kind: WindowKind::Normal,
+                app_id: Some(reel::APP_ID.into()),
+                // See-through, with Jelly's glass behind, as Files is.
+                window_background: WindowBackgroundAppearance::Blurred,
+                ..WindowOptions::default()
+            },
+            move |window, cx| cx.new(|cx| reel::ReelView::new(tell, window, cx)),
+        );
+        cx.spawn(async move |model, cx| {
+            let opened = opened.await;
+            let _ = model.update(cx, |model, cx| {
+                model.reel_opens = false;
+                match opened {
+                    Ok(window) => {
+                        model.reel = Some(window);
+                        model.show_in_reel(cx);
+                    }
+                    Err(error) => {
+                        log::error!("could not open Reel: {error}");
+                        model.reel_plays.clear();
+                        let icon = crate::theme::icons::PICTURE;
+                        let flash = Flash { icon, level: None, text: "Reel did not open".into() };
+                        model.hear(News::Flash(flash), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What was asked to play, into the Reel window that is open: one film
+    /// at a time, so of several the last.
+    fn show_in_reel(&mut self, cx: &mut Context<Self>) {
+        let Some(window) = self.reel else { return };
+        if let Some(path) = std::mem::take(&mut self.reel_plays).pop() {
+            let _ = window.update(cx, |view, window, cx| view.play(path, window, cx));
+        }
+    }
+
+    /// Reel's engine runs only while its window can be seen.
+    fn reel_seen(&mut self, cx: &mut Context<Self>) {
+        let Some(window) = self.reel else { return };
+        let seen = self.seen(reel::APP_ID);
+        let _ = window.update(cx, |view, window, cx| view.set_shown(seen, window, cx));
+    }
+
     /// A file chooser, for an app or for Settings: Files in a window of its
     /// own, one for each asking, which answers once and goes. Closed any
     /// way but its buttons, the answer is dropped, which is a cancel.
@@ -1669,6 +1753,10 @@ fn main() {
     if args.first().is_some_and(|arg| arg == "--open") {
         std::process::exit(files::bus::open(&args[1..]));
     }
+    // `jelly-shell --play [file]...`: asks the running shell to play them in Reel.
+    if args.first().is_some_and(|arg| arg == "--play") {
+        std::process::exit(reel::bus::open(&args[1..]));
+    }
     // Jelly hands its connection over without close-on-exec, so the shell
     // can take it; the programs the shell runs must not, or they keep it
     // open after the shell is gone.
@@ -1753,6 +1841,7 @@ fn main() {
         keyring::serve(tell.clone());
     }
     let _file_manager = files::bus::serve(tell.clone());
+    let _reel = reel::bus::serve(tell.clone());
     let engine = fileops::Engine::new(fileops::World::real());
     std::thread::spawn({
         let tell = tell.clone();
@@ -1820,6 +1909,9 @@ fn main() {
             files: None,
             files_opens: false,
             files_shows: Vec::new(),
+            reel: None,
+            reel_opens: false,
+            reel_plays: Vec::new(),
             engine,
             showing: None,
             panel_opens: false,

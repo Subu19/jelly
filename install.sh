@@ -18,6 +18,10 @@ portals=/usr/share/xdg-desktop-portal/jelly-portals.conf
 portal=/usr/share/xdg-desktop-portal/portals/jelly.portal
 # Files, offered for folders. Being offered does not make it the default.
 files=/usr/share/applications/jelly-files.desktop
+# Reel, the video player: its launcher tile, and "Open with" for videos.
+reel=/usr/share/applications/jelly-reel.desktop
+# Jelly's default apps (Reel for videos), read only in a Jelly session.
+mimeapps=/usr/share/applications/jelly-mimeapps.list
 ananicy=/etc/ananicy.d/jelly.rules
 # The hotspot gets a second Wi-Fi interface where the card can do both.
 hotspot_rules=/etc/udev/rules.d/80-jelly-hotspot.rules
@@ -79,6 +83,8 @@ install)
         install -Dm644 dist/jelly-portals.conf "$4"
         install -Dm644 dist/jelly.portal "$5"
         install -Dm644 dist/jelly-files.desktop "$6"
+        install -Dm644 dist/jelly-reel.desktop "${10}"
+        install -Dm644 dist/jelly-mimeapps.list "${11}"
         # ananicy (CachyOS) runs the login screen, and so every session, at
         # nice 16: this puts the compositor first again.
         [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
@@ -87,7 +93,7 @@ install)
         install -Dm644 dist/jelly-hotspot.policy /usr/share/polkit-1/actions/org.jelly.hotspot.policy
         for phy in /sys/class/ieee80211/*; do /usr/local/bin/jelly-hotspot "${phy##*/}"; done
         sh dist/needs
-    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules"
+    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules" "$reel" "$mimeapps"
     # What jelly-update compares the repository with.
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
     mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
@@ -119,7 +125,7 @@ install)
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
         /usr/local/bin/jelly-hotspot "$hotspot_rules" /usr/share/polkit-1/actions/org.jelly.hotspot.policy \
-        "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked"
+        "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$reel" "$mimeapps"
     systemctl --user daemon-reload || true
     ;;
 *)

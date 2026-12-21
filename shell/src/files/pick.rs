@@ -156,6 +156,18 @@ impl Ask {
         }
     }
 
+    /// Reel: one video to play.
+    pub fn video() -> Ask {
+        let kinds = ["*.mp4", "*.m4v", "*.mkv", "*.webm", "*.mov", "*.avi", "*.ts", "*.ogv"];
+        Ask {
+            app: "jelly-reel".into(),
+            title: "Open a video".into(),
+            accept: Some("Play".into()),
+            filters: vec![Filter::globs("Videos", &kinds)],
+            ..Ask::default()
+        }
+    }
+
     pub fn saving(&self) -> bool {
         self.save.is_some() || !self.files.is_empty()
     }

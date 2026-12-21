@@ -40,11 +40,13 @@ pub struct Holds {
     list: Vec<Hold>,
     /// A video plays in full screen.
     video: bool,
+    /// Reel plays a film where it can be seen.
+    film: bool,
 }
 
 impl Holds {
     const fn new() -> Self {
-        Holds { last: 0, list: Vec::new(), video: false }
+        Holds { last: 0, list: Vec::new(), video: false, film: false }
     }
 
     /// Cookies are never 0 and never in use twice.
@@ -86,6 +88,9 @@ impl Holds {
                 who.push(name.into());
             }
         }
+        if self.film {
+            who.push("Reel".into());
+        }
         if self.video && who.is_empty() {
             who.push("a video in full screen".into());
         }
@@ -121,6 +126,14 @@ fn tell() {
 /// count: the screens may lock while it plays in the background.
 pub fn video(playing: bool) {
     let changed = std::mem::replace(&mut holds().video, playing) != playing;
+    if changed {
+        tell();
+    }
+}
+
+/// Reel plays a film that can be seen, or stopped doing so.
+pub fn film(playing: bool) {
+    let changed = std::mem::replace(&mut holds().film, playing) != playing;
     if changed {
         tell();
     }
@@ -275,6 +288,15 @@ mod tests {
         assert!(holds.remove(":1.5", b));
         assert!(holds.who().is_empty());
         assert!(!holds.remove(":1.5", b), "twice is nothing");
+    }
+
+    #[test]
+    fn a_film_in_reel_holds_until_it_stops() {
+        let mut holds = Holds::new();
+        holds.film = true;
+        assert_eq!(holds.who(), ["Reel"]);
+        holds.film = false;
+        assert!(holds.who().is_empty());
     }
 
     #[test]
