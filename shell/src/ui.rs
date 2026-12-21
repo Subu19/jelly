@@ -594,6 +594,13 @@ fn glassy(id: &ElementId, active: bool, window: &mut Window, cx: &mut App) -> f3
     g.value.clamp(0.0, 1.0)
 }
 
+/// A chosen pill is glass at rest too where the window has real lenses, as
+/// rust-glass's thumbs are: it never turns white a moment after it lands.
+/// Without lenses it is drawn white at rest, and glass only on the move.
+fn rests_as_glass(g: f32, window: &Window) -> f32 {
+    if lenses_here(window) { 1.0 } else { g }
+}
+
 /// `state` kept under `id`, stepped one frame on by `step` (told the time
 /// since the last frame), which says whether it still moves: then another
 /// frame is asked for, and none once it rests.
@@ -1144,7 +1151,11 @@ impl RenderOnce for Choice {
                 let id = pill_id;
                 let target = chosen as f32 * part;
                 let f = thumb(id, target, feel::HOME, false, rest, lifted, window, cx);
-                (f.at / part, f.size, glassy(&self.id, f.moving, window, cx))
+                (
+                    f.at / part,
+                    f.size,
+                    rests_as_glass(glassy(&self.id, f.moving, window, cx), window),
+                )
             }
         };
         let (dx, dy) = ((w - rest[0]) / 2.0, (h - rest[1]) / 2.0);
@@ -1876,7 +1887,7 @@ impl RenderOnce for ViewSwitch {
         let target = chosen as f32 * PART;
         let id = part(&self.id, "pill");
         let f = thumb(id, target, feel::HOME, false, rest, lifted, window, cx);
-        let g = glassy(&self.id, f.moving, window, cx);
+        let g = rests_as_glass(glassy(&self.id, f.moving, window, cx), window);
         let [w, h] = f.size;
         let pill = div()
             .absolute()

@@ -494,7 +494,8 @@ impl FilesView {
             None
         };
         let field = ui::search_field_at("search", now, "Search", at, typing);
-        ui::float(field, None, ui::Material::Control, window)
+        // A field is a well, as everywhere: never a floating pane of glass.
+        field
             .w(px(240.0))
             .flex_none()
             .children(

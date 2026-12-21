@@ -123,7 +123,7 @@ pub fn glass_lit() -> Hsla {
 
 pub fn glass_shadows() -> Vec<BoxShadow> {
     let (top, bottom, inner, drop) =
-        if light() { (0.8, 0.3, 0.14, 0.12) } else { (0.42, 0.1, 0.06, 0.28) };
+        if light() { (0.55, 0.1, 0.08, 0.12) } else { (0.26, 0.0, 0.03, 0.28) };
     vec![
         BoxShadow::new(px(0.0), px(1.5), white(top)).inset(),
         BoxShadow::new(px(0.0), px(-1.0), white(bottom)).inset(),
