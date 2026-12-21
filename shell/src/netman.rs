@@ -39,7 +39,7 @@ const SECURITY: &str = "802-11-wireless-security";
 const HOTSPOT: &str = "Jelly Hotspot";
 /// The second Wi-Fi interface `dist/jelly-hotspot` makes where the card can
 /// be on a network and an access point at once.
-const AP0: &str = "ap0";
+const AP0: &str = "jellyap";
 /// NM_WIFI_DEVICE_CAP_AP: the card can be an access point.
 const CAP_AP: u32 = 0x40;
 
@@ -1170,7 +1170,7 @@ mod tests {
 
     #[test]
     fn ap0_is_the_hotspot_and_never_the_wifi() {
-        let tree = cards(&[(VIRTUAL, "ap0", 3, 100, 0), (WLAN, "wlan0", 2, 100, CAP_AP)]);
+        let tree = cards(&[(VIRTUAL, AP0, 3, 100, 0), (WLAN, "wlan0", 2, 100, CAP_AP)]);
         assert_eq!(wifi_device(&tree), Some(path(WLAN)));
         assert_eq!(hotspot_device(&tree), Some(path(VIRTUAL)));
         let hotspot = hotspot_of(&tree, &[]).unwrap();

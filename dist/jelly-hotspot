@@ -1,12 +1,15 @@
 #!/bin/sh
 # Run by udev (jelly-hotspot.rules) with a Wi-Fi card's phy name. Gives the
-# card a second, virtual interface, ap0, for the hotspot, but only if the card
+# card a second, virtual interface, jellyap, for the hotspot, but only if the card
 # can be on a network and an access point at once. Anything else: do nothing.
 # Never fatal.
 phy=${1:-}
 [ -n "$phy" ] || exit 0
 command -v iw >/dev/null 2>&1 || exit 0
-iw dev ap0 info >/dev/null 2>&1 && exit 0
+iw dev jellyap info >/dev/null 2>&1 && exit 0
+# Not "ap0": hotspot tools (create_ap) tell NetworkManager to leave ap0 to
+# ap59 alone. The ap0 an earlier Jelly made, never brought up, makes room.
+ip link show ap0 2>/dev/null | grep -q 'state DOWN' && iw dev ap0 del >/dev/null 2>&1
 # One combination of `iw phy <phy> info`, which may wrap over two lines:
 #   * #{ managed } <= 1, #{ AP, P2P-client, P2P-GO } <= 1, #{ P2P-device } <= 1,
 #     total <= 3, #channels <= 1
@@ -21,5 +24,5 @@ both=$(iw phy "$phy" info 2>/dev/null | awk '
     on { rec = rec $0 }
     END { check(rec); print ok + 0 }')
 [ "$both" = 1 ] || exit 0
-iw phy "$phy" interface add ap0 type __ap >/dev/null 2>&1 || true
+iw phy "$phy" interface add jellyap type __ap >/dev/null 2>&1 || true
 exit 0
