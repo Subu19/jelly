@@ -373,8 +373,7 @@ impl ReelView {
             ui::slider("seek", engine::fraction(film.at, film.total)).name("Position").on_change(
                 cx.listener(|view, at: &f32, window, cx| view.seek_fraction(*at, window, cx)),
             );
-        let seek =
-            ui::tipped(div().id("seek-zone").flex_1().min_w_0().child(seek), "Seek").key("← →");
+        let seek = div().flex_1().min_w_0().child(seek);
 
         let (play_icon, play_name) =
             if playing { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Play") };
@@ -389,13 +388,21 @@ impl ReelView {
         let next = step(ui::round_button("next", icons::NEXT, "Next").key("N"), self.can_next())
             .on_click(cx.listener(|view, _, window, cx| view.next(true, window, cx)));
 
-        let speed_place = self.speed_place.clone();
+        let nearest = (0..engine::SPEEDS.len())
+            .min_by(|a, b| {
+                let gap = |at: &usize| (engine::SPEEDS[*at] - self.speed).abs();
+                gap(a).total_cmp(&gap(b))
+            })
+            .unwrap_or(0);
         let speed = ui::tipped(
-            ui::button("speed", engine::speed_text(self.speed))
-                .child(self.speed_place.keep())
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_menu(Menu::Speed, speed_place.under(), window, cx)
-                })),
+            div().id("speed").child(
+                ui::choice("speed-choice", engine::SPEEDS.map(engine::speed_text), nearest)
+                    .on_change(cx.listener(|view, at: &usize, _, cx| {
+                        if let Some(speed) = engine::SPEEDS.get(*at) {
+                            view.set_speed(*speed, cx);
+                        }
+                    })),
+            ),
             "Speed",
         )
         .key("[ ]");
@@ -409,12 +416,12 @@ impl ReelView {
             .when(!has, |b| b.opacity(0.4))
             .on_click(cx.listener(move |view, _, window, cx| match view.has_captions() {
                 true => view.toggle_captions(cx),
-                false => view.open_menu(Menu::Captions, shut.under(), window, cx),
+                false => view.open_menu(Menu::Captions, shut.over(icons::CAPTIONS), window, cx),
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, _, window, cx| {
-                    view.open_menu(Menu::Captions, captions_place.under(), window, cx)
+                    view.open_menu(Menu::Captions, captions_place.over(icons::CAPTIONS), window, cx)
                 }),
             );
         let captions = lit(if has { captions.key("C") } else { captions }, has && self.captions);
@@ -449,7 +456,7 @@ impl ReelView {
         let more_place = self.more.clone();
         let more = ui::round_button("more", icons::DOTS, "More").child(self.more.keep()).on_click(
             cx.listener(move |view, _, window, cx| {
-                view.open_menu(Menu::More, more_place.under(), window, cx)
+                view.open_menu(Menu::More, more_place.over(icons::DOTS), window, cx)
             }),
         );
 
