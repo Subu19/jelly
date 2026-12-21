@@ -568,17 +568,68 @@ fn read(tell: Teller, trouble: Option<String>) {
     }
 }
 
+/// Changes that wait for the one thread that runs them, in the order they
+/// were asked for. A slider's newer level takes the place of its older one.
+struct Queue {
+    waiting: Vec<(Option<String>, String)>,
+    running: bool,
+}
+
+static QUEUE: std::sync::Mutex<Queue> =
+    std::sync::Mutex::new(Queue { waiting: Vec::new(), running: false });
+
+impl Queue {
+    /// Whether a thread has to be started to run it.
+    fn put(&mut self, key: Option<String>, command: String) -> bool {
+        let old = self.waiting.iter_mut().find(|(k, _)| key.is_some() && *k == key);
+        match old {
+            Some(old) => old.1 = command,
+            None => self.waiting.push((key, command)),
+        }
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    /// What to run now. Nothing: the thread ends.
+    fn take(&mut self) -> Vec<String> {
+        let now: Vec<_> = self.waiting.drain(..).map(|(_, command)| command).collect();
+        self.running = !now.is_empty();
+        now
+    }
+}
+
 /// Runs a command that changes something, then reads it all again.
 pub fn change(command: String, tell: Teller) {
+    queue(None, command, tell);
+}
+
+/// A level that follows a drag: only the newest for `key` is run. One
+/// process per step, all at once, ended in any order and read the system
+/// again each time, so a let go slider jumped back to an older level.
+pub fn slide(key: String, command: String, tell: Teller) {
+    queue(Some(key), command, tell);
+}
+
+fn queue(key: Option<String>, command: String, tell: Teller) {
+    let lock = || QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if !lock().put(key, command) {
+        return;
+    }
     std::thread::spawn(move || {
-        // What failed is said where the change was asked for.
-        let trouble = match crate::known::run("sh", &["-c", &command]) {
-            Ok(_) => None,
-            Err(error) => {
-                log::warn!("could not run {command}: {error}");
-                Some(error.trim_start_matches("sh: ").to_string())
+        let mut trouble = None;
+        loop {
+            let now = lock().take();
+            if now.is_empty() {
+                break;
             }
-        };
+            for command in now {
+                // What failed is said where the change was asked for.
+                if let Err(error) = crate::known::run("sh", &["-c", &command]) {
+                    log::warn!("could not run {command}: {error}");
+                    trouble = Some(error.trim_start_matches("sh: ").to_string());
+                }
+            }
+        }
+        // Once, when all of it is done: never a level from mid-drag.
         read(tell, trouble);
     });
 }
@@ -586,6 +637,20 @@ pub fn change(command: String, tell: Teller) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_runs_only_its_newest_level_and_in_order() {
+        let mut queue = Queue { waiting: Vec::new(), running: false };
+        let volume = || Some("Volume".to_string());
+        assert!(queue.put(volume(), "volume 10".into()), "the first starts the thread");
+        assert!(!queue.put(None, "mute toggle".into()));
+        assert!(!queue.put(volume(), "volume 60".into()));
+        // Two toggles are two changes: never one.
+        assert!(!queue.put(None, "mute toggle".into()));
+        assert_eq!(queue.take(), ["volume 60", "mute toggle", "mute toggle"]);
+        assert!(queue.take().is_empty());
+        assert!(queue.put(volume(), "volume 70".into()), "an ended thread is started again");
+    }
 
     const STATUS: &str = "PipeWire 'pipewire-0'
  └─ Clients:

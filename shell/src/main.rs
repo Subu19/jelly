@@ -833,6 +833,11 @@ impl Model {
         system::change(command, self.tell.clone());
     }
 
+    /// As `change`, for a level that follows a drag: see `system::slide`.
+    pub fn slide(&mut self, key: String, command: String) {
+        system::slide(key, command, self.tell.clone());
+    }
+
     /// Starts a Wi-Fi or Bluetooth job; the list comes again when it is done.
     /// The switch shows the new state at once and keeps it while the job
     /// runs; a click meanwhile waits its turn.
