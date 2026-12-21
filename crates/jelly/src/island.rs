@@ -785,8 +785,8 @@ impl Jelly {
         client.is_some_and(|c| c.get_data::<ClientState>().is_some_and(|data| data.shell))
     }
 
-    /// The shell's own window (Settings, Files…): it grows out of the island
-    /// and goes back into it. Anyone else's opens and closes as windows do.
+    /// The shell's own window (Settings, Files…): trusted with glass behind
+    /// its menus, and it grows out of the island even as a tile.
     pub fn shells_own(&self, window: &Window) -> bool {
         let client = window.toplevel().and_then(|t| t.wl_surface().client());
         let shell = client.is_some_and(|c| c.get_data::<ClientState>().is_some_and(|d| d.shell));
@@ -794,7 +794,14 @@ impl Jelly {
         shell || self.options.test && names(window).0.starts_with("jelly-")
     }
 
-    /// Where the shell's window `id` grows out of and goes back into: the
+    /// Whether window `id` grows out of the island and goes back into it:
+    /// the shell's own, and anyone's that floats, like a dialog. Not the
+    /// same as being the shell's, which also trusts it with menu glass.
+    pub fn grows(&self, id: WindowId, ours: bool) -> bool {
+        ours || self.desktop.floating(id)
+    }
+
+    /// Where the window `id` grows out of and goes back into: the
     /// master while it is down in the middle of the window's monitor, else
     /// the pill, which stretches after it.
     pub fn sprout(&mut self, id: WindowId) -> Option<(Rect, f32)> {

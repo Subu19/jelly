@@ -121,7 +121,8 @@ pub struct Win {
     pub haze: Id,
     /// What it showed last, for fading out.
     pub last: Vec<Still>,
-    /// The shell's own: it grows out of the island and goes back into it.
+    /// The shell's own: its menus get glass, and it grows out of the island
+    /// even as a tile. See [`Jelly::grows`] for the rest that grow.
     pub ours: bool,
 }
 

@@ -622,6 +622,13 @@ impl Desktop {
         window.own_size && window.rect.is_none() && window.size_hint.is_none_or(fits)
     }
 
+    /// Whether it floats on screen now: a dialog, or a window set afloat by
+    /// a rule or by hand. Such a window grows out of the island and goes
+    /// back into it; tiles, cards and full screen ones do not.
+    pub fn floating(&self, id: WindowId) -> bool {
+        self.placements().iter().any(|p| p.window == id && p.role == Role::Float)
+    }
+
     /// The window that gets the keys.
     pub fn focused(&self) -> Option<WindowId> {
         self.current?;
@@ -1723,6 +1730,19 @@ mod tests {
         d.open(NewWindow { float: true, size_hint: Some((9000, 600)), ..new(4) });
         let wide = self::place(&d, 4).unwrap().rect;
         assert!(wide.w <= 2560 && wide.h == 600, "{wide:?}");
+    }
+
+    #[test]
+    fn only_what_floats_on_screen_is_floating() {
+        let mut d = desktop(1);
+        d.open(NewWindow { parent: Some(w(1)), dialog: true, ..new(2) });
+        d.open(NewWindow { float: true, ..new(3) });
+        assert!(!d.floating(w(1)), "a tile");
+        assert!(d.floating(w(2)), "a dialog");
+        assert!(d.floating(w(3)), "afloat by a rule");
+        d.set_fullscreen(w(3), true);
+        assert!(!d.floating(w(3)), "full screen");
+        assert!(!d.floating(w(9)), "unknown");
     }
 
     #[test]

@@ -166,14 +166,17 @@ impl Jelly {
         let id = WindowId(self.next_id);
         self.desktop.open(self.describe(&window, id));
         let ours = self.shells_own(&window);
-        if ours && let Some((from, radius)) = self.sprout(id) {
-            self.stage.grow_from(id, from, radius);
-        }
         self.put_back(id, &crate::ipc::names(&window).0);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.float_plans.retain(|(known, _)| Some(known) != surface.as_ref());
         if window.toplevel().is_some_and(wants_fullscreen) {
             self.desktop.set_fullscreen(id, true);
+        }
+        // Asked once it is in its place: only what floats there grows.
+        if self.grows(id, ours)
+            && let Some((from, radius)) = self.sprout(id)
+        {
+            self.stage.grow_from(id, from, radius);
         }
         let (strip, halo, veil) = (Id::new(), Id::new(), Id::new());
         let (backdrop, haze) = (Id::new(), Id::new());
@@ -199,7 +202,7 @@ impl Jelly {
         let Some(at) = self.windows.iter().position(|win| win.surface() == surface) else { return };
         let win = self.windows.remove(at);
         // Read while the desktop still knows on which monitor it was.
-        let into = if win.ours { self.sprout(win.id) } else { None };
+        let into = if self.grows(win.id, win.ours) { self.sprout(win.id) } else { None };
         self.desktop.close(win.id);
         if self.stage.close(win.id, into) {
             let (title, size) = (title_of(&win.window), win.window.geometry().size);
