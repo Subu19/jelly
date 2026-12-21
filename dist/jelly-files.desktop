@@ -2,7 +2,7 @@
 Type=Application
 Name=Files
 Comment=Jelly's file manager
-Icon=system-file-manager
+Icon=jelly-files
 Exec=jelly-shell --open %U
 MimeType=inode/directory;
 Categories=System;FileTools;FileManager;

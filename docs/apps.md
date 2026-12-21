@@ -19,9 +19,23 @@ Every app follows this page, and so does every future one. Reel
 | Window | `app_id` `jelly-<app>`, the `Blurred` background (Jelly's glass behind), a size of its own | `jelly-reel`, 960×600 |
 | Opening | as any app's window. Growing out of the island is for the shell's own windows: the compositor knows the shell by its process, not by a name an app could take | |
 | One at a time | it takes `org.jelly.<App>` on the session bus with `DoNotQueue`. A second start hands its files to the first over that name and ends | `reel/bus.rs` |
+| Icon | the freedesktop icon-theme layout: `dist/icons/hicolor/<size>x<size>/apps/jelly-<app>.png` for 16, 24, 32, 48, 64, 128, 256 and 512, installed into the system `hicolor` theme. The desktop entry says `Icon=jelly-<app>`. A tile with its body filling about 94% of the square and a transparent rest, one family look (a glass tile, one hue per app) | `jelly-reel.png` |
 | Launcher, Open with | `dist/jelly-<app>.desktop`, `Exec=jelly-<app> %F`, with its `MimeType=` list | `dist/jelly-reel.desktop` |
 | Default for its files | its types in `dist/jelly-mimeapps.list`. That file is read only in a Jelly session (`XDG_CURRENT_DESKTOP=jelly`), and a default the user chose in `~/.config/mimeapps.list` still wins | video types → Reel |
 | Install | `install.sh` and `dist/jelly-update` install the desktop entry and the link, and `install.sh remove` takes them away | |
+
+## Its picture
+
+An app's icon is used by everything that names the app: the launcher and
+"Open with" (through the desktop entry), the file chooser, other toolkits,
+and notices. For the shell's own surfaces the 128 px picture is also
+embedded (`shell/src/own.rs`, one line per app), so a notice from the app,
+or the launcher's own row for it, shows the picture on any build. A notice
+whose app sends only its name is matched to an installed app by that name,
+then to one of Jelly's own, and only then gets the plain bell.
+
+Cut a new icon from a square master of at least 1024 px: transparent outside
+the tile, the tile cropped with a small margin, then the eight sizes above.
 
 ## How an app talks to the desktop
 
@@ -80,7 +94,7 @@ things".
 1. `shell/src/<app>/` with `app.rs` (`run`), `bus.rs` (one at a time), and
    pure rules with unit tests.
 2. `main.rs`: one line that sends `jelly-<app>` to `<app>::app::run`.
-3. `dist/jelly-<app>.desktop`, its types in `dist/jelly-mimeapps.list`, and
+3. `dist/icons/hicolor/*/apps/jelly-<app>.png` in the eight sizes, a line in `shell/src/own.rs`, `dist/jelly-<app>.desktop`, its types in `dist/jelly-mimeapps.list`, and
    the link and entry in `install.sh` (install and remove) and
    `dist/jelly-update`.
 4. A build dependency it adds is checked at the top of `jelly-update`, with
