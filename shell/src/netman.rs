@@ -690,6 +690,13 @@ pub fn hotspot(bus: &Connection, on: bool) -> Result<(), String> {
             None => Ok(()),
         };
     }
+    // On the only Wi-Fi interface it would cut the network it is to share.
+    let cable = devices(&tree, 1).any(|(_, wired)| get::<u32>(wired, "State") == Some(100));
+    if !is_ap0_at(&tree, &device) && !cable {
+        return Err("It cannot share the Wi-Fi this computer is on yet. Restart the \
+                    computer once; if this stays, the Wi-Fi card cannot do both."
+            .into());
+    }
     let saved = saved(bus);
     let old = saved.iter().find(|s| s.kind == WIFI && s.id == HOTSPOT);
     let kept = old.and_then(|s| secret(bus, &s.path));

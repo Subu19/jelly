@@ -189,6 +189,8 @@ install -Dm644 dist/jelly-locked.desktop /usr/share/wayland-sessions/jelly-locke
 [ ! -e /etc/pam.d/system-local-login ] || install -Dm644 dist/jelly.pam /etc/pam.d/jelly
 install -Dm755 dist/jelly-hotspot /usr/local/bin/jelly-hotspot
 install -Dm644 dist/jelly-hotspot.rules /etc/udev/rules.d/80-jelly-hotspot.rules
+# For the card that is there now: udev only tells of one that comes.
+for phy in /sys/class/ieee80211/*; do /usr/local/bin/jelly-hotspot "${phy##*/}"; done
 # And what Jelly newly needs from the system.
 sh dist/needs'
 portals_changed=
