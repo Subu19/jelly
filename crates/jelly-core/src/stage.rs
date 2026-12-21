@@ -181,6 +181,8 @@ pub struct Stage {
     moving_everywhere: bool,
     /// The shell's windows about to open, and the island each grows from.
     sprouts: HashMap<WindowId, (Rect, f32)>,
+    /// The monitors whose island a window went back into since asked.
+    landed: Vec<OutputId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -328,6 +330,7 @@ impl Stage {
             style,
             moving: false,
             moving_on: HashSet::new(),
+            landed: Vec::new(),
             shifting_on: HashSet::new(),
             moving_everywhere: false,
             sprouts: HashMap::new(),
@@ -794,6 +797,12 @@ impl Stage {
         self.held = held;
     }
 
+    /// The monitors whose island a window went back into since last asked:
+    /// it takes the drop in as it takes a panel, with a wobble.
+    pub fn landed(&mut self) -> Vec<OutputId> {
+        std::mem::take(&mut self.landed)
+    }
+
     pub fn held(&self) -> Option<WindowId> {
         self.held.map(|(window, _)| window)
     }
@@ -841,6 +850,9 @@ impl Stage {
                 // Once there it is gone, even if the island moves on and
                 // it falls behind again.
                 let gone = actor.alpha.target == 0.0 && actor.alpha.get() < 1.0;
+                if there && actor.alpha.target == 1.0 {
+                    self.landed.push(actor.output);
+                }
                 actor.alpha.target = f32::from(u8::from(!(there || gone)));
             }
             let fades = actor.alpha.step(dt);
@@ -1235,8 +1247,10 @@ mod tests {
         play.stage.step(DT);
         let leaving = play.find(1).unwrap();
         assert!(leaving.alpha == 1.0 && leaving.rect.h < grown.rect.h, "{leaving:?}");
+        assert!(play.stage.landed().is_empty(), "not there yet");
         play.rest();
         assert!(play.find(1).is_none(), "gone into the island");
+        assert_eq!(play.stage.landed().len(), 1, "landed once");
     }
 
     #[test]

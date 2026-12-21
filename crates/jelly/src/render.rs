@@ -283,6 +283,12 @@ impl Jelly {
     pub fn step(&mut self, time: Duration) {
         let dt = time.as_secs_f32();
         let stage = self.stage.step(dt);
+        // A window gone back into its island: the island takes the drop in.
+        for output in self.stage.landed() {
+            if let Some(island) = self.islands.get_mut(&output) {
+                island.take_in();
+            }
+        }
         // The panes are only drawn on the monitor with focus.
         let mut panes = self.keys_pane.step(dt) | self.hint_pane.step(dt);
         if let Some(lock) = &mut self.lock {

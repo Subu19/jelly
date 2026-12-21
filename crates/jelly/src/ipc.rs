@@ -188,8 +188,9 @@ pub fn names(window: &Window) -> (String, String) {
 
 /// More than any panel has controls.
 const MOST_KNOBS: usize = 64;
-/// A window's floats and the controls in motion on them.
-const MOST_LENSES: usize = 32;
+/// A window's floats and the controls in motion on them: as many as a
+/// panel has knobs, so a toolbar of lens buttons never loses its glass.
+const MOST_LENSES: usize = MOST_KNOBS;
 
 impl Jelly {
     fn answer(&mut self, request: Request) -> Reply {
