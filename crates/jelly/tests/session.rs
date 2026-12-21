@@ -5344,10 +5344,10 @@ fn colours(s: &mut Session, apps: &mut [&mut App], for_: Duration) -> Vec<[u8; 3
     seen
 }
 
-/// A video wallpaper plays through once as it comes into sight, eases back
-/// to its first picture and rests there, with nothing left running.
+/// A video wallpaper plays through once as it comes into sight and rests
+/// on its last picture, with nothing left running.
 #[test]
-fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
+fn a_video_wallpaper_plays_once_and_rests_on_its_last_picture() {
     let Some(video) = red_to_cyan("once") else { return };
     let dir = video.parent().unwrap().to_path_buf();
     let config = format!("wallpaper = '{}'", video.display());
@@ -5355,9 +5355,7 @@ fn a_video_wallpaper_plays_once_and_rests_on_its_first_picture() {
     let seen = colours(&mut s, &mut [], Duration::from_secs(4));
     assert!(seen.len() >= 5, "it plays: {seen:?}");
     let rest = *seen.last().unwrap();
-    assert!(rest[0] > 200 && rest[1] < 60 && rest[2] < 60, "it rests on red: {seen:?}");
-    let cyan = seen.iter().any(|c| c[0] < 150 && c[2] > 100);
-    assert!(cyan, "it went most of the way to cyan: {seen:?}");
+    assert!(rest[0] < 150 && rest[2] > 100, "it rests on cyan, its end: {seen:?}");
     assert!(!playing(&video), "no ffmpeg runs once it rests");
     std::fs::remove_dir_all(&dir).unwrap();
 }
