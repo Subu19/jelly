@@ -479,7 +479,7 @@ impl FilesView {
             .into_any_element()
     }
 
-    fn search_box(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn search_box(&mut self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = &self.pane().folder;
         let (at, now) = match &self.field {
             Some(Field::Search(line)) => (Some(line.cursor), line.text.clone()),
