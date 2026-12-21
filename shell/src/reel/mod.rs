@@ -540,9 +540,13 @@ impl ReelView {
             return words(icons::PICTURE, error).child(other).into_any_element();
         }
         match film.picture.clone() {
-            Some(picture) => {
-                img(picture).size_full().object_fit(ObjectFit::Contain).into_any_element()
-            }
+            // The stage clips to a rectangle only: the picture rounds its own
+            // corners, on the part `Contain` leaves showing.
+            Some(picture) => img(picture)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .rounded(px(CARD_RADIUS))
+                .into_any_element(),
             None => {
                 words(icons::PICTURE, format!("Opening {}", film.name).into()).into_any_element()
             }
