@@ -47,6 +47,16 @@ const JOLT: f32 = 3.0;
 /// The most a press takes off each side, in pixels.
 const DENT: f32 = 6.0;
 
+/// How far glass moving at `velocity` (pixels per second) leans into its
+/// motion: what a blob's stretch settles on. For glass that moves on other
+/// springs, as a window going back into the island, to move like a blob.
+pub fn lean(velocity: [f32; 2], jelly: f32) -> [f32; 2] {
+    let pull = MAX_STRETCH / FULL_STRETCH_SPEED * jelly.clamp(0.0, 1.0);
+    let fast = velocity[0].hypot(velocity[1]) * pull;
+    let calm = (MAX_STRETCH / fast.max(MAX_STRETCH)).min(1.0);
+    velocity.map(|v| v * pull * calm)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Blob {
     rect: SpringRect,
@@ -139,11 +149,8 @@ impl Blob {
         moving |= self.dent.step(f32::from(u8::from(self.pressed)), dent, dt);
 
         // Moving stretches it a little; a tug can pull it further.
-        let pull = MAX_STRETCH / FULL_STRETCH_SPEED * self.jelly / STRETCH_UNIT;
-        let fast = velocity[0].hypot(velocity[1]) * pull * STRETCH_UNIT;
-        let calm = (MAX_STRETCH / fast.max(MAX_STRETCH)).min(1.0);
-        for (spring, v) in self.stretch.iter_mut().zip(velocity) {
-            moving |= spring.step(v * pull * calm, Tuning::PRESS, dt);
+        for (spring, lean) in self.stretch.iter_mut().zip(lean(velocity, self.jelly)) {
+            moving |= spring.step(lean / STRETCH_UNIT, Tuning::PRESS, dt);
         }
         moving
     }
@@ -179,6 +186,16 @@ impl Blob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_glass_leans_into_its_motion_and_never_too_far() {
+        assert_eq!(lean([0.0, 0.0], 1.0), [0.0, 0.0]);
+        assert_eq!(lean([900.0, -400.0], 0.0), [0.0, 0.0], "no jelly, no lean");
+        let [x, y] = lean([2000.0, 0.0], 1.0);
+        assert!(x > 0.0 && x < MAX_STRETCH && y == 0.0, "{x} {y}");
+        let [x, y] = lean([-90000.0, 90000.0], 1.0);
+        assert!(x < 0.0 && y > 0.0 && x.hypot(y) <= MAX_STRETCH + 1e-4, "{x} {y}");
+    }
 
     const PILL: Rect = Rect { x: 1100.0, y: 8.0, w: 360.0, h: 44.0 };
     const LAUNCHER: Rect = Rect { x: 960.0, y: 8.0, w: 640.0, h: 420.0 };

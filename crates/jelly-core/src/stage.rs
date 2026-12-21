@@ -42,7 +42,9 @@ const FADE_UNIT: f32 = 0.1;
 /// The shell's own windows grow out of the island like its panels, and
 /// shrink back into it (`docs/design.md` §2 and §3).
 const SPROUT_OPEN: Tuning = Tuning { response: 0.34, damping: 0.78 };
-const SPROUT_CLOSE: Tuning = Tuning { response: 0.22, damping: 1.0 };
+/// Slower than a panel going back (0.22): a window is several times its
+/// size, and at a panel's pace it is gone before it is seen to flow in.
+const SPROUT_CLOSE: Tuning = Tuning { response: 0.3, damping: 1.0 };
 
 /// Where a window lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -734,6 +736,7 @@ impl Stage {
     ) -> Vec<GlassShape> {
         let views: Vec<_> = self.actors.iter().map(|a| self.view(output, a.home, area)).collect();
         let mut shapes = Vec::new();
+        let jelly = self.style.jelly;
         for (actor, view) in self.actors.iter_mut().zip(views) {
             let Some(into) = actor.sprout.filter(|_| actor.output == output) else { continue };
             if actor.closing {
@@ -754,6 +757,8 @@ impl Stage {
                 center: [x + w / 2.0, y + h / 2.0],
                 half: [w / 2.0, h / 2.0],
                 radius,
+                // It leans into its motion, as a panel's blob does.
+                stretch: crate::blob::lean(actor.rect.velocity(), jelly),
                 ..GlassShape::default()
             };
             shapes.push(shape);
