@@ -1,28 +1,120 @@
 #!/bin/sh
-# Run by udev (jelly-hotspot.rules) with a Wi-Fi card's phy name. Gives the
-# card a second, virtual interface, jellyap, for the hotspot, but only if the card
-# can be on a network and an access point at once. Anything else: do nothing.
-# Never fatal.
-phy=${1:-}
-[ -n "$phy" ] || exit 0
-command -v iw >/dev/null 2>&1 || exit 0
-iw dev jellyap info >/dev/null 2>&1 && exit 0
-# Not "ap0": hotspot tools (create_ap) tell NetworkManager to leave ap0 to
-# ap59 alone. The ap0 an earlier Jelly made, never brought up, makes room.
-ip link show ap0 2>/dev/null | grep -q 'state DOWN' && iw dev ap0 del >/dev/null 2>&1
-# One combination of `iw phy <phy> info`, which may wrap over two lines:
-#   * #{ managed } <= 1, #{ AP, P2P-client, P2P-GO } <= 1, #{ P2P-device } <= 1,
-#     total <= 3, #channels <= 1
-# qualifies: it lists managed and AP, and total <= 2 or more. One such as
-#   * #{ managed, AP } <= 1, total <= 1, #channels <= 1
-# does not.
-both=$(iw phy "$phy" info 2>/dev/null | awk '
-    function check(r) { if (r ~ /managed/ && r ~ /AP[ ,}]/ && match(r, /total <= [0-9]+/) && substr(r, RSTART + 9) + 0 >= 2) ok = 1 }
-    /valid interface combinations/ { on = 1; next }
-    on && /^\t[A-Za-z]/ { on = 0 }
-    on && /^[ \t]*\*/ { check(rec); rec = "" }
-    on { rec = rec $0 }
-    END { check(rec); print ok + 0 }')
-[ "$both" = 1 ] || exit 0
-iw phy "$phy" interface add jellyap type __ap >/dev/null 2>&1 || true
-exit 0
+# The hotspot beside the Wi-Fi this computer is on. NetworkManager cannot run
+# it: it starts every Wi-Fi interface as one that joins a network, and such a
+# card allows one of those plus one access point. So this does, as root:
+#
+#   jelly-hotspot <phy>   by udev and the installer: gives the card a second
+#                         interface, jellyap, if it can do both at once
+#   jelly-hotspot start   by the shell through pkexec: name, password, band
+#                         (bg or a) and channel, one a line on stdin
+#   jelly-hotspot stop
+#
+# hostapd is the access point, dnsmasq hands out addresses and answers names,
+# and the kernel forwards. Nothing of it runs while the hotspot is off.
+export LC_ALL=C
+ap=jellyap
+run=/run/jelly-hotspot
+net=10.42.76
+
+die() {
+    echo "$1" >&2
+    exit 1
+}
+
+make() {
+    phy=${1:-}
+    [ -n "$phy" ] || exit 0
+    command -v iw >/dev/null 2>&1 || exit 0
+    if ! iw dev $ap info >/dev/null 2>&1; then
+        # Not "ap0": hotspot tools (create_ap) tell NetworkManager to leave ap0
+        # to ap59 alone. The ap0 an earlier Jelly made, never up, makes room.
+        ip link show ap0 2>/dev/null | grep -q 'state DOWN' && iw dev ap0 del >/dev/null 2>&1
+        # One combination of `iw phy <phy> info`, which may wrap over two lines:
+        #   * #{ managed } <= 1, #{ AP, P2P-client, P2P-GO } <= 1, #{ P2P-device } <= 1,
+        #     total <= 3, #channels <= 1
+        # qualifies: it lists managed and AP, and total <= 2 or more. One such as
+        #   * #{ managed, AP } <= 1, total <= 1, #channels <= 1
+        # does not.
+        both=$(iw phy "$phy" info 2>/dev/null | awk '
+            function check(r) { if (r ~ /managed/ && r ~ /AP[ ,}]/ && match(r, /total <= [0-9]+/) && substr(r, RSTART + 9) + 0 >= 2) ok = 1 }
+            /valid interface combinations/ { on = 1; next }
+            on && /^\t[A-Za-z]/ { on = 0 }
+            on && /^[ \t]*\*/ { check(rec); rec = "" }
+            on { rec = rec $0 }
+            END { check(rec); print ok + 0 }')
+        [ "$both" = 1 ] || exit 0
+        iw phy "$phy" interface add $ap type __ap >/dev/null 2>&1 || exit 0
+    fi
+    # Or it tries to join networks with it every ten seconds, and fails.
+    nmcli device set $ap managed no >/dev/null 2>&1
+    exit 0
+}
+
+stop() {
+    for pid in "$run/hostapd.pid" "$run/dnsmasq.pid"; do
+        [ -r "$pid" ] && kill "$(cat "$pid")" 2>/dev/null
+    done
+    iptables -w -t nat -D POSTROUTING -s $net.0/24 ! -o $ap -j MASQUERADE 2>/dev/null
+    iptables -w -D FORWARD -i $ap -j ACCEPT 2>/dev/null
+    iptables -w -D FORWARD -o $ap -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null
+    iptables -w -D INPUT -i $ap -j ACCEPT 2>/dev/null
+    # Forwarding goes back off only if this turned it on.
+    [ "$(cat "$run/forward" 2>/dev/null)" = 0 ] && echo 0 >/proc/sys/net/ipv4/ip_forward
+    ip addr flush dev $ap 2>/dev/null
+    ip link set $ap down 2>/dev/null
+    rm -rf "$run"
+    return 0
+}
+
+start() {
+    IFS= read -r ssid || true
+    IFS= read -r pass || true
+    IFS= read -r band || true
+    IFS= read -r chan || true
+    # Any user may ask, and this runs as root: only what cannot write a
+    # line of its own into hostapd's file gets in.
+    case $ssid in '' | *[![:print:]]*) die "The hotspot's name cannot be used" ;; esac
+    case $pass in *[![:print:]]*) die "The hotspot's password cannot be used" ;; esac
+    [ ${#ssid} -le 32 ] || die "The hotspot's name is too long"
+    [ ${#pass} -ge 8 ] && [ ${#pass} -le 63 ] || die "The password must be 8 to 63 letters"
+    case $band in bg) mode=g ;; a) mode=a ;; *) die "No such Wi-Fi band" ;; esac
+    case $chan in '' | *[!0-9]* | ????*) die "No such Wi-Fi channel" ;; esac
+    for needed in iw hostapd dnsmasq iptables; do
+        command -v $needed >/dev/null 2>&1 || die "The hotspot needs $needed, which is not installed"
+    done
+    iw dev $ap info >/dev/null 2>&1 ||
+        die "This Wi-Fi card has no second interface. Restart the computer once"
+    stop
+    nmcli device set $ap managed no >/dev/null 2>&1
+    umask 077
+    mkdir -p "$run" && chmod 755 "$run" || die "No place to run the hotspot from"
+    printf '%s\n' "interface=$ap" driver=nl80211 "ssid=$ssid" "hw_mode=$mode" "channel=$chan" \
+        ieee80211n=1 wmm_enabled=1 auth_algs=1 wpa=2 wpa_key_mgmt=WPA-PSK rsn_pairwise=CCMP \
+        "wpa_passphrase=$pass" >"$run/hostapd.conf"
+    cat /proc/sys/net/ipv4/ip_forward >"$run/forward"
+    ip addr flush dev $ap 2>/dev/null
+    ip addr add $net.1/24 dev $ap || { stop; die "The hotspot's interface took no address"; }
+    if ! hostapd -B -P "$run/hostapd.pid" "$run/hostapd.conf" >"$run/hostapd.log" 2>&1; then
+        why=$(grep -v '^$' "$run/hostapd.log" | tail -n 1)
+        stop
+        die "The access point did not start: ${why:-hostapd says nothing}"
+    fi
+    if ! dnsmasq --conf-file=/dev/null --interface=$ap --bind-interfaces --except-interface=lo \
+        --dhcp-range=$net.10,$net.200,12h --dhcp-authoritative \
+        --dhcp-leasefile="$run/leases" --pid-file="$run/dnsmasq.pid" 2>"$run/dnsmasq.log"; then
+        why=$(tail -n 1 "$run/dnsmasq.log")
+        stop
+        die "No addresses to hand out: ${why:-dnsmasq says nothing}"
+    fi
+    echo 1 >/proc/sys/net/ipv4/ip_forward
+    iptables -w -t nat -A POSTROUTING -s $net.0/24 ! -o $ap -j MASQUERADE &&
+        iptables -w -I FORWARD -i $ap -j ACCEPT &&
+        iptables -w -I FORWARD -o $ap -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT &&
+        iptables -w -I INPUT -i $ap -j ACCEPT || { stop; die "The firewall did not take the hotspot's rules"; }
+}
+
+case ${1:-} in
+start) start ;;
+stop) stop ;;
+*) make "${1:-}" ;;
+esac
