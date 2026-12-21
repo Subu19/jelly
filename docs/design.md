@@ -71,13 +71,12 @@ Rules:
 | Content fading in | 0.2 s, after the shape is mostly there (about 45%) |
 | Hover, press | 0.12 s |
 | Wobble | only the glass outline wobbles, never text or icons |
-| Pull | glass that is grabbed and cannot go where it is pulled stretches after the pointer: the far edge nearly stays, the near one follows on a rubber band, never further than a little over its short side; let go, it snaps back with a wobble (`feel::Press`, `Blob::pull`) |
 
 - Every motion can be interrupted and reversed from where it is.
 - Reduce motion: shapes snap into place, content still fades.
 - The user's motion (Settings › Appearance › Customise, `[ui] motion` 0.5 calm – 2 snappy) divides every spring's response, in the compositor and the shell alike (`spring::set_motion`). `reduce_motion = true` makes every `SpringRect` jump while fades still play, takes the wobble away, and opens and closes windows in place instead of out of the island.
 - No bounce on content, no elastic easing on anything but the glass.
-- Glass that floats stretches (buttons, capsules, tabs, tiles, the bar, the island and its blobs, a menu's button). An open panel only gives under a press: a drag in it belongs to its sliders. What sits flush in a card or list (rows, lines, sidebar items) keeps its shape and only fades lit and pressed. A bead or knob stretches only past the end of its track.
+- Every pressable part moves through `ui::jelly`: floating glass swells under the pointer and under a press, leaning a few pixels after the pointer; what sits flush in a card or list (rows, lines, sidebar items) keeps its shape and only fades lit and pressed. Nothing stretches after a drag.
 - A tap plays a whole press: it never lets go before it shows.
 
 ## 4. Layout
@@ -177,7 +176,7 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `popover(hang, width, picks, chose)` | a menu or a list of choices: its own popup surface hanging from its control, or from the pointer for a right-click; `POPOVER_RADIUS` corners and the smoke fill. On Liquid the compositor lays Panel glass behind it and grows it out of the control; hung `Over` a button it pours out of that button as a panel does out of a blob on the bar: the button stays, glass comes on it, and the menu flows out under it joined by a neck, with the same springs |
 | `tabs(id, [(icon, name)], chosen)` | a window's few main places, as a tab bar |
 | `view_switch(id, [(icon, name)], chosen)` | a few ways of showing the same thing, in a toolbar (Files' icons, list, columns); 40 px like the buttons beside it |
-| `button(id, label)` | a plain action (Cancel); swells under the pointer, stretches after it when pulled and springs back |
+| `button(id, label)` | a plain action (Cancel); swells under the pointer and under a press, and springs back |
 | `primary_button(id, label)` | the one main action in view; moves as `button` does |
 | `round_button(id, icon, name)` | an action shown as an icon; moves as `button` does |
 | `big_value(text, unit, size)` | the number a card is about, tabular |
