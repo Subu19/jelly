@@ -13,6 +13,7 @@
 pub mod app;
 pub mod bus;
 pub mod engine;
+mod layout;
 mod look;
 pub mod mpris;
 pub mod playlist;
@@ -42,8 +43,6 @@ pub const APP_ID: &str = "jelly-reel";
 pub const SIZE: (f32, f32) = (960.0, 600.0);
 /// One press of the up or down arrow.
 const VOLUME_STEP: f32 = 0.05;
-/// How long the bar stays in full screen once the pointer is still.
-const CALM: Duration = Duration::from_secs(2);
 /// How long a word of news ("Saved") stays.
 const NEWS_FOR: Duration = Duration::from_secs(2);
 
@@ -164,6 +163,9 @@ enum Act {
     Snapshot,
     Info,
     Keys,
+    Mute,
+    FrameBack,
+    FrameOn,
     Nothing,
 }
 
@@ -191,8 +193,12 @@ pub struct ReelView {
     probing: bool,
     /// In full screen as last drawn.
     full: bool,
-    /// The bar is away: full screen, playing, the pointer still.
+    /// The controls are away: a film playing, the pointer and keys still.
     calm: bool,
+    /// The pointer is on the controls: they stay.
+    over_bar: bool,
+    /// The keys card shows.
+    keys: bool,
     stirred: Instant,
     calming: Option<Task<()>>,
     news: Option<SharedString>,
@@ -201,6 +207,7 @@ pub struct ReelView {
     hang: Option<ui::Hang>,
     more: ui::Place,
     speed_place: ui::Place,
+    captions_place: ui::Place,
     /// The compositor says the window can be seen: on a workspace on
     /// screen, not under a fullscreen window, not locked, screens on.
     shown: bool,
@@ -344,6 +351,8 @@ impl ReelView {
             probing: false,
             full: false,
             calm: false,
+            over_bar: false,
+            keys: false,
             stirred: Instant::now(),
             calming: None,
             news: None,
@@ -352,6 +361,7 @@ impl ReelView {
             hang: None,
             more: ui::Place::default(),
             speed_place: ui::Place::default(),
+            captions_place: ui::Place::default(),
             shown: true,
             visible: window.is_visible(),
             focus,
@@ -779,6 +789,8 @@ impl ReelView {
     }
 
     fn seek_fraction(&mut self, fraction: f32, window: &mut Window, cx: &mut Context<Self>) {
+        // A bar being dragged is the user still at it.
+        self.stirred = Instant::now();
         let total = self.film.as_ref().and_then(|film| film.total);
         if let Some(total) = total {
             self.seek(engine::at_fraction(fraction, total), window, cx);
@@ -918,6 +930,7 @@ impl ReelView {
     }
 
     fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        self.stirred = Instant::now();
         self.volume = volume.clamp(0.0, 1.0);
         if let Some(engine) = self.film.as_ref().and_then(|film| film.engine.as_ref()) {
             engine.player.set_volume(self.volume);
@@ -939,8 +952,13 @@ impl ReelView {
         cx.notify();
     }
 
+    /// Subtitles were found beside the film or chosen.
+    fn has_captions(&self) -> bool {
+        self.film.as_ref().is_some_and(|film| film.subtitles.is_some())
+    }
+
     fn toggle_captions(&mut self, cx: &mut Context<Self>) {
-        if self.film.as_ref().is_some_and(|film| film.subtitles.is_some()) {
+        if self.has_captions() {
             self.captions = !self.captions;
             cx.notify();
         }
@@ -1020,7 +1038,8 @@ impl ReelView {
         cx.notify();
     }
 
-    /// The pointer moved: the bar comes back, and goes again once it rests.
+    /// The pointer moved or a key was pressed: the controls come back, and
+    /// go again once everything rests.
     fn stirred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stirred = Instant::now();
         if self.calm {
@@ -1030,11 +1049,15 @@ impl ReelView {
         self.calm_later(window, cx);
     }
 
-    /// In full screen while it plays, the bar goes once the pointer has
-    /// been still for [`CALM`]. Anywhere else it stays, and nothing waits.
+    /// While a film plays in a window that is seen, the controls go once
+    /// nothing has moved for [`layout::STILL`], in a window as in full
+    /// screen, and never while a menu, the keys card or the pointer on them
+    /// holds them. Paused, music, hidden: they stay, and nothing waits.
     fn calm_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let playing = self.film.as_ref().is_some_and(Film::wants_to_play);
-        if !(self.full && playing) {
+        let film = self.film.as_ref();
+        let playing = film.is_some_and(Film::wants_to_play);
+        let music = film.is_some_and(|film| film.heard_only);
+        if !layout::runs(playing, self.seen(), music) {
             self.calming = None;
             if self.calm {
                 self.calm = false;
@@ -1047,16 +1070,19 @@ impl ReelView {
         }
         self.calming = Some(cx.spawn_in(window, async move |view, cx| {
             loop {
-                let still =
-                    view.read_with(cx, |view, _| CALM.saturating_sub(view.stirred.elapsed()));
-                let Ok(wait) = still else { return };
-                if wait.is_zero() {
+                let looked = view.update(cx, |view, cx| {
+                    let menu = view.menu.as_ref().is_some_and(|menu| menu.is_open(cx));
+                    (view.stirred.elapsed(), view.over_bar || view.keys || menu)
+                });
+                let Ok((still, held)) = looked else { return };
+                if layout::goes(still, held) {
                     break;
                 }
-                // cost: one wake per 2 s of a still pointer, only in full
-                // screen while playing; it ends once the bar is away, and
-                // is dropped on leaving full screen or pausing.
-                cx.background_executor().timer(wait).await;
+                // cost: one wake per 2 s of stillness (or per whole 2 s while
+                // a menu or the pointer holds the controls), only while a
+                // film plays where it can be seen; it ends once the controls
+                // are away, and is dropped on a pause, a hide or a stir.
+                cx.background_executor().timer(layout::wait(still, held)).await;
             }
             let _ = view.update(cx, |view, cx| {
                 view.calming = None;
@@ -1114,7 +1140,7 @@ impl ReelView {
     }
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let hang = self.hang.clone().unwrap_or_else(|| self.more.over(crate::theme::icons::MORE));
+        let hang = self.hang.clone().unwrap_or_else(|| self.more.under());
         match act {
             Act::Open => self.choose(window, cx),
             Act::Subtitles => self.choose_subtitles(window, cx),
@@ -1130,18 +1156,39 @@ impl ReelView {
             Act::Side => self.toggle_side(window, cx),
             Act::Snapshot => self.snapshot(window, cx),
             Act::Info => self.open_menu(look::Menu::Info, hang, window, cx),
-            Act::Keys => self.open_menu(look::Menu::Keys, hang, window, cx),
+            Act::Keys => {
+                self.keys = true;
+                cx.notify();
+            }
+            Act::Mute => self.toggle_mute(window, cx),
+            Act::FrameBack => self.step(false, window, cx),
+            Act::FrameOn => self.step(true, window, cx),
             Act::Nothing => {}
         }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
+        self.stirred(window, cx);
         if keys.modifiers.control && keys.key == "o" {
             return self.choose(window, cx);
         }
         if keys.modifiers.control || keys.modifiers.alt || keys.modifiers.platform {
             return;
+        }
+        // The keys card takes Esc and its own key; no other key goes on under it.
+        if self.keys {
+            if matches!(keys.key.as_str(), "escape" | "enter")
+                || keys.key_char.as_deref() == Some("?")
+            {
+                self.keys = false;
+                cx.notify();
+            }
+            return;
+        }
+        if keys.key_char.as_deref() == Some("?") || keys.key == "f1" {
+            self.keys = true;
+            return cx.notify();
         }
         match keys.key.as_str() {
             "space" => self.toggle(window, cx),
@@ -1162,7 +1209,7 @@ impl ReelView {
             "s" => self.snapshot(window, cx),
             "l" => self.toggle_side(window, cx),
             "i" if self.film.is_some() => {
-                let hang = self.more.over(crate::theme::icons::MORE);
+                let hang = self.more.under();
                 self.open_menu(look::Menu::Info, hang, window, cx)
             }
             "delete" => {
