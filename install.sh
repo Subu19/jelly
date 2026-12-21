@@ -84,6 +84,7 @@ install)
         [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
         install -Dm755 dist/jelly-hotspot /usr/local/bin/jelly-hotspot
         install -Dm644 dist/jelly-hotspot.rules "$9"
+        for phy in /sys/class/ieee80211/*; do /usr/local/bin/jelly-hotspot "${phy##*/}"; done
         sh dist/needs
     ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules"
     # What jelly-update compares the repository with.
