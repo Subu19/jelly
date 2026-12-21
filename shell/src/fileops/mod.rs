@@ -22,6 +22,7 @@ pub mod drives;
 mod job;
 pub mod kind;
 pub mod open;
+pub mod thumbs;
 pub mod trash;
 pub mod undo;
 mod work;

@@ -12,12 +12,25 @@ pub fn from_name(name: &OsStr) -> Option<String> {
     (!unsure).then(|| mime.into())
 }
 
+/// The best guess from the name, sure or not (".ogg" is unsure: audio or video).
+pub fn guess_name(name: &OsStr) -> String {
+    gio::content_type_guess(Some(name), None).0.into()
+}
+
 /// The type of a file: folders are folders, else what its name says.
 pub fn guess(path: &Path) -> String {
     if std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()) {
         return FOLDER.into();
     }
     gio::content_type_guess(path.file_name(), None).0.into()
+}
+
+pub fn is_video(mime: &str) -> bool {
+    mime.starts_with("video/")
+}
+
+pub fn is_audio(mime: &str) -> bool {
+    mime.starts_with("audio/")
 }
 
 /// What people call it: "PNG image", "Folder".

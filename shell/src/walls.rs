@@ -57,7 +57,7 @@ pub fn thumb(path: &Path) -> Option<Arc<gpui::Image>> {
 /// a video replaced gets a new one.
 fn poster_path(cache: &Path, video: &Path, mtime: u64) -> PathBuf {
     use md5::{Digest, Md5};
-    let key = format!("{}#{mtime}", crate::files::thumbs::uri(video));
+    let key = format!("{}#{mtime}", crate::fileops::thumbs::uri(video));
     let hash: String = Md5::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     cache.join("jelly/walls").join(format!("{hash}.png"))
 }
@@ -66,7 +66,7 @@ fn poster_path(cache: &Path, video: &Path, mtime: u64) -> PathBuf {
 /// video it cannot read: none, and the video is not offered.
 fn poster(video: &Path) -> Option<PathBuf> {
     let cache = crate::files::places::Dirs::from_env().cache;
-    let poster = poster_path(&cache, video, crate::files::thumbs::mtime(video)?);
+    let poster = poster_path(&cache, video, crate::fileops::thumbs::mtime(video)?);
     if poster.is_file() {
         return Some(poster);
     }
