@@ -2881,6 +2881,9 @@ fn pictures_of_the_parts() {
         for page in 1..4 {
             s.press("down");
             shoot(&mut s, &format!("settings-{page}"));
+            // The marker has come to rest on its page.
+            std::thread::sleep(Duration::from_millis(900));
+            shoot(&mut s, &format!("settings-{page}-rest"));
         }
         s.act("close");
         for panel in ["wifi", "power", "sound", "launcher"] {
