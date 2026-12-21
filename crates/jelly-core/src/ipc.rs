@@ -45,6 +45,11 @@ pub enum Request {
         /// Each one's highlights turned, in radians; missing is none.
         #[serde(default)]
         tilt: Vec<f32>,
+        /// How far a hand holding each one has drawn it, in layout pixels
+        /// `[x, y]`: a second drop follows the hand, fused to it; missing is
+        /// none.
+        #[serde(default)]
+        pull: Vec<[f32; 2]>,
     },
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),

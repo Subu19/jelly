@@ -553,8 +553,13 @@ impl Jelly {
                         }
                         let capsule = rect.w.min(rect.h) / 2.0;
                         let radius = lens.radius.map_or(capsule, |r| (r * sx.min(sy)).min(capsule));
-                        let shape = backdrop_shape(rect, radius);
-                        let shape = on_output(shape, p.corner, p.scale as f32);
+                        // Held by a hand, a second drop follows it, fused on.
+                        let pull = [lens.pull[0] * sx, lens.pull[1] * sy];
+                        let shapes: Vec<_> =
+                            jelly_core::blob::pulled(backdrop_shape(rect, radius), pull)
+                                .into_iter()
+                                .map(|shape| on_output(shape, p.corner, p.scale as f32))
+                                .collect();
                         let material = match lens.panel {
                             true => Material::Panel,
                             false => Material::Control,
@@ -579,7 +584,8 @@ impl Jelly {
                         };
                         let look = GlassStyle { opacity, shadow, glow, tilt: lens.tilt, ..look };
                         let id = lens.id.clone();
-                        let element = glass(p.shaders, id, vec![shape], 0.0, look, p.rung);
+                        let neck = shapes.iter().map(|s| s.fuse).fold(0.0, f32::max);
+                        let element = glass(p.shaders, id, shapes, neck, look, p.rung);
                         match lens.panel {
                             true => behind.push(element.into()),
                             false => p.scene.push(element.into()),

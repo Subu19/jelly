@@ -1952,6 +1952,7 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
         material: vec![],
         glow: vec![],
         tilt: vec![],
+        pull: vec![],
     };
     assert_eq!(s.ask(&lens(vec![[40.0, 40.0, 40.0, 26.0]])), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -1966,6 +1967,7 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
         material: vec![],
         glow: vec![],
         tilt: vec![],
+        pull: vec![],
     };
     assert_eq!(s.ask(&faded), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -1992,6 +1994,7 @@ fn a_float_has_the_corner_it_asks_for() {
             material: vec![0],
             glow: vec![],
             tilt: vec![],
+            pull: vec![],
         };
         assert_eq!(s.ask(&float), Reply::Ok);
         s.rest(&mut [&mut app]);
@@ -2011,6 +2014,7 @@ fn a_float_has_the_corner_it_asks_for() {
         material: vec![1],
         glow: vec![],
         tilt: vec![],
+        pull: vec![],
     };
     assert_eq!(s.ask(&panel), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -2033,6 +2037,7 @@ fn a_press_lights_the_glass_where_it_fell() {
             material: vec![],
             glow: vec![glow],
             tilt: vec![],
+            pull: vec![],
         };
         assert_eq!(s.ask(&lens), Reply::Ok);
         s.rest(&mut [&mut app]);
@@ -2824,6 +2829,11 @@ fn pictures_of_the_parts() {
         }
         std::thread::sleep(Duration::from_millis(100));
         shoot(&mut s, "gallery-dragging");
+        // Yanked: the pointer far past where the bead can follow, and a
+        // picture the moment after, while the bead is still being drawn out.
+        s.pointer(130, 250);
+        std::thread::sleep(Duration::from_millis(40));
+        shoot(&mut s, "gallery-yanked");
         s.button(LEFT, false);
         click(&mut s, 976, 622);
         s.pointer(1500, 860);

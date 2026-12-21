@@ -230,6 +230,8 @@ pub struct Lens {
     pub glow: f32,
     /// Its highlights turned, in radians.
     pub tilt: f32,
+    /// How far a hand holding it has drawn it, in layout pixels.
+    pub pull: [f32; 2],
 }
 
 #[derive(Default)]

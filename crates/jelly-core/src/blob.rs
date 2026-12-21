@@ -47,6 +47,44 @@ const JOLT: f32 = 3.0;
 /// The most a press takes off each side, in pixels.
 const DENT: f32 = 6.0;
 
+/// A pane of glass held by a hand `pull` pixels from where it lies, as a
+/// finger holds a drop of jelly: the glass stays, a second, a little smaller
+/// drop of it follows the hand, and the two are fused into one with a neck.
+/// The neck grows as the pull does, so a pull of nothing is the glass as it
+/// was, and no more than a short side's reach is ever drawn.
+pub fn pulled(shape: GlassShape, pull: [f32; 2]) -> Vec<GlassShape> {
+    let length = pull[0].hypot(pull[1]);
+    let short = shape.half[0].min(shape.half[1]);
+    if !length.is_finite() || length < 0.5 {
+        return vec![shape];
+    }
+    // 0 to 1 over the first half of a short side: the neck is there at once
+    // once it is a pull, but never swells the glass at a touch.
+    let ease = (length / (short * 0.5)).min(1.0);
+    let ease = ease * ease * (3.0 - 2.0 * ease);
+    // The head goes no further than two short sides: a rubber band's end.
+    let reach = length.min(short * 4.0) / length;
+    let head_size = 0.86;
+    let head = GlassShape {
+        center: [shape.center[0] + pull[0] * reach, shape.center[1] + pull[1] * reach],
+        half: shape.half.map(|h| (h * head_size).max(0.5)),
+        radius: (shape.radius * head_size).min(short * head_size),
+        fuse: short * 1.1 * ease,
+        ..shape
+    };
+    // The body gives a little, across the pull, as it is drawn out.
+    let across = 1.0 - 0.1 * ease;
+    let (dx, dy) = (pull[0] / length, pull[1] / length);
+    let body = GlassShape {
+        half: [
+            shape.half[0] * (1.0 - (1.0 - across) * dy.abs()),
+            shape.half[1] * (1.0 - (1.0 - across) * dx.abs()),
+        ],
+        ..shape
+    };
+    vec![body, head]
+}
+
 /// How far glass moving at `velocity` (pixels per second) leans into its
 /// motion: what a blob's stretch settles on. For glass that moves on other
 /// springs, as a window going back into the island, to move like a blob.
@@ -373,5 +411,44 @@ mod tests {
         let (shape, content) = (blob.shape(), blob.content());
         assert_eq!((content.center, content.stretch), (shape.center, shape.stretch));
         assert!(length(content.stretch) > 0.0);
+    }
+}
+
+#[cfg(test)]
+mod pulled_tests {
+    use super::*;
+
+    fn bead() -> GlassShape {
+        GlassShape { center: [100.0, 50.0], half: [20.0, 14.0], radius: 14.0, ..Default::default() }
+    }
+
+    #[test]
+    fn no_pull_is_the_glass_as_it_was() {
+        assert_eq!(pulled(bead(), [0.0, 0.0]), vec![bead()]);
+        assert_eq!(pulled(bead(), [f32::NAN, 0.0]), vec![bead()], "not a number is no pull");
+    }
+
+    #[test]
+    fn a_pull_is_a_smaller_drop_after_the_hand_fused_to_the_glass_that_stays() {
+        let shapes = pulled(bead(), [30.0, 0.0]);
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(shapes[0].center, [100.0, 50.0], "the glass stays");
+        let head = shapes[1];
+        assert_eq!(head.center, [130.0, 50.0], "the drop follows the hand");
+        assert!(head.half[0] < 20.0 && head.fuse > 10.0, "smaller, with a neck: {head:?}");
+        assert!(shapes[0].half[1] < 14.0 && shapes[0].half[0] == 20.0, "thinner across the pull");
+    }
+
+    #[test]
+    fn the_neck_grows_from_nothing_so_a_touch_does_not_swell_the_glass() {
+        let fuse = |d: f32| pulled(bead(), [d, 0.0]).get(1).map_or(0.0, |s| s.fuse);
+        assert!(fuse(0.6) < 1.0, "{}", fuse(0.6));
+        assert!(fuse(2.0) < fuse(6.0) && fuse(6.0) <= fuse(40.0));
+    }
+
+    #[test]
+    fn the_drop_never_goes_past_a_rubber_bands_end() {
+        let head = pulled(bead(), [900.0, 0.0])[1];
+        assert!(head.center[0] - 100.0 <= 14.0 * 4.0 + 0.01, "{}", head.center[0]);
     }
 }

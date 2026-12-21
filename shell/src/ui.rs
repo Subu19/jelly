@@ -672,6 +672,7 @@ fn turning(
     rest: f32,
     moving: f32,
     shadows: Vec<BoxShadow>,
+    pull: [f32; 2],
     window: &Window,
 ) -> Div {
     let live = g > 0.0 && lenses_here(window);
@@ -688,7 +689,10 @@ fn turning(
         all.extend(fade(theme::glass_shadows(), g));
     }
     let el = el.bg(theme::pure_white().opacity(rest + (moving - rest) * g)).shadow(all);
-    if live { el.child(lens_spot(g, None, Material::Control)) } else { el }
+    match live {
+        true => el.child(pressed_spot(g, None, Material::Control, [0.0; 2], pull)),
+        false => el,
+    }
 }
 
 /// Where a press or drag falls on a control, `0..=1` across (or by angle
@@ -697,6 +701,8 @@ fn turning(
 struct Drag {
     bounds: Bounds<Pixels>,
     held: bool,
+    /// The pointer, while held.
+    at: gpui::Point<Pixels>,
 }
 
 /// The pointer over `bounds` as a value: across, or round a dial.
@@ -714,7 +720,7 @@ fn draggable(
     window: &mut Window,
     cx: &mut App,
 ) -> (Stateful<Div>, Drag) {
-    let still = Drag { bounds: Bounds::default(), held: false };
+    let still = Drag { bounds: Bounds::default(), held: false, at: Default::default() };
     let drag = window.use_keyed_state(id, cx, |_, _| still);
     let now = *drag.read(cx);
     let Some(change) = change else { return (el, Drag { held: false, ..now }) };
@@ -723,7 +729,7 @@ fn draggable(
     let el = el
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             let bounds = down.update(cx, |drag, cx| {
-                drag.held = true;
+                (drag.held, drag.at) = (true, event.position);
                 cx.notify();
                 drag.bounds
             });
@@ -748,7 +754,11 @@ fn draggable(
                             return;
                         }
                         if event.dragging() {
-                            let bounds = moved.read(cx).bounds;
+                            let bounds = moved.update(cx, |drag, cx| {
+                                drag.at = event.position;
+                                cx.notify();
+                                drag.bounds
+                            });
                             change(&measure(bounds, event.position), window, cx);
                         } else {
                             // Let go where the window did not see it.
@@ -770,6 +780,37 @@ fn draggable(
             .size_full(),
         );
     (el, now)
+}
+
+/// How far a held thumb is drawn out from where it lies, `away` being the
+/// pointer from its middle, in pixels: after the pointer, held back as by a
+/// rubber band `reach` long; let go, it is drawn back with a wobble. The
+/// compositor draws it as a second drop fused to the thumb's glass. None
+/// with reduced motion.
+fn drawn_out(
+    id: &ElementId,
+    away: [f32; 2],
+    held: bool,
+    reach: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> [f32; 2] {
+    if jelly_core::spring::reduced() {
+        return [0.0; 2];
+    }
+    let tuning = match held {
+        true => Tuning { response: 0.1, damping: 0.85 },
+        false => Tuning { response: 0.4, damping: 0.4 },
+    };
+    let to = |d: f32| if held { jelly_core::spring::rubber_band(d / 0.55, reach) } else { 0.0 };
+    let x = follow(part(id, "out-x"), to(away[0]), tuning, window, cx).value;
+    let y = follow(part(id, "out-y"), to(away[1]), tuning, window, cx).value;
+    [x, y]
+}
+
+/// The pointer from the middle `(x, y)` of a thumb, in the window.
+fn from_middle(drag: &Drag, (x, y): (f32, f32)) -> [f32; 2] {
+    [f32::from(drag.at.x) - x, f32::from(drag.at.y) - y]
 }
 
 // Controls
@@ -827,6 +868,7 @@ impl RenderOnce for Switch {
         let el = div().id(self.id.clone());
         let (el, drag) = draggable(part(&self.id, "hold"), el, across, Some(hold), window, cx);
         let held = drag.held;
+        let mut pull = [0.0; 2];
         let (at, [w, h], g) = match self.pose {
             Some((at, stretch)) => {
                 let (w, h) = jelly_core::spring::stretched(34.0, 24.0, stretch, 6.0);
@@ -835,7 +877,11 @@ impl RenderOnce for Switch {
             None => {
                 let id = part(&self.id, "knob");
                 let f = thumb(id, target, feel::HOME, held, KNOB_REST, KNOB_LIFTED, window, cx);
-                (f.at, f.size, glassy(&self.id, afloat(&f, held), window, cx))
+                let middle =
+                    (f32::from(drag.bounds.left()) + f.at, f32::from(drag.bounds.top()) + 14.0);
+                pull = drawn_out(&self.id, from_middle(&drag, middle), held, 36.0, window, cx);
+                let active = afloat(&f, held) || pull.iter().any(|p| p.abs() > 0.4);
+                (f.at, f.size, glassy(&self.id, active, window, cx))
             }
         };
         let left = at - w / 2.0;
@@ -849,7 +895,7 @@ impl RenderOnce for Switch {
             .rounded_full();
         // At rest a white knob; on the move it turns to glass, a real lens
         // where the compositor lays one on it.
-        let knob = turning(knob, g, 1.0, theme::knob_moving(), theme::knob_shadows(), window);
+        let knob = turning(knob, g, 1.0, theme::knob_moving(), theme::knob_shadows(), pull, window);
         let on = self.on;
         let at = ((at - from) / (to - from)).clamp(0.0, 1.0);
         el.relative()
@@ -962,6 +1008,7 @@ impl RenderOnce for Slider {
         // The track between the bead's two ends, in pixels; before it is
         // first drawn, a share of whatever it turns out to be.
         let long = (f32::from(drag.bounds.size.width) - 2.0 * BEAD).max(0.0);
+        let mut pull = [0.0; 2];
         let (at, [w, h], g, dx) = match (self.held, long > 0.0) {
             (Some(_), _) | (None, false) => {
                 let k = f32::from(u8::from(held));
@@ -973,7 +1020,13 @@ impl RenderOnce for Slider {
                 let follow = if held { feel::DRAGGED } else { feel::HOME };
                 let id = part(&self.id, "bead");
                 let f = thumb(id, value * long, follow, held, BEAD_REST, BEAD_LIFTED, window, cx);
-                let g = glassy(&self.id, afloat(&f, held), window, cx);
+                let middle = (
+                    f32::from(drag.bounds.left()) + BEAD + f.at.clamp(0.0, long),
+                    f32::from(drag.bounds.top()) + 14.0,
+                );
+                pull = drawn_out(&self.id, from_middle(&drag, middle), held, 34.0, window, cx);
+                let active = afloat(&f, held) || pull.iter().any(|p| p.abs() > 0.4);
+                let g = glassy(&self.id, active, window, cx);
                 ((f.at / long).clamp(0.0, 1.0), f.size, g, 0.0)
             }
         };
@@ -986,7 +1039,7 @@ impl RenderOnce for Slider {
             .w(px(w))
             .h(px(h))
             .rounded_full();
-        let bead = turning(bead, g, 1.0, theme::bead_moving(), theme::bead_shadows(), window);
+        let bead = turning(bead, g, 1.0, theme::bead_moving(), theme::bead_shadows(), pull, window);
         el.cursor_pointer()
             .hover(|s| s.opacity(0.9))
             .child(
@@ -1212,7 +1265,8 @@ impl RenderOnce for Choice {
             .bottom(px(-dy))
             .rounded_full();
         let rest = if icons { 0.9 } else { 1.0 };
-        let pill = turning(pill, g, rest, theme::pill_moving(), theme::pill_shadows(), window);
+        let pill =
+            turning(pill, g, rest, theme::pill_moving(), theme::pill_shadows(), [0.0; 2], window);
         let pill = div()
             .absolute()
             .top(px(0.0))
@@ -1517,8 +1571,9 @@ impl RenderOnce for Jelly {
         };
         // Inside the fill, so the lens swells with it.
         let press = [amount, f.bend];
-        let glass = glass
-            .when(lens, |glass| glass.child(pressed_spot(1.0, None, Material::Control, press)));
+        let glass = glass.when(lens, |glass| {
+            glass.child(pressed_spot(1.0, None, Material::Control, press, [0.0; 2]))
+        });
         let (keep, track) = (touch.clone(), touch);
         // Its whole shape, measured to tell hover and press, as GPUI's own
         // `.hover` does: what lies over it in the window covers it.
@@ -1658,9 +1713,15 @@ impl RenderOnce for Dial {
         // round most of the arc.
         let across = (f.size[0] + f.size[1]) / 2.0;
         let (w, h) = (across, across);
-        let g = glassy(&self.id, afloat(&f, held), window, cx);
         let (middle, turn) = (size / 2.0, (ARC_FROM + f.at).to_radians());
         let reach = size / 2.0 - stroke;
+        let centre = (
+            f32::from(drag.bounds.left()) + middle + reach * turn.cos(),
+            f32::from(drag.bounds.top()) + middle + reach * turn.sin(),
+        );
+        let pull = drawn_out(&self.id, from_middle(&drag, centre), held, 36.0, window, cx);
+        let active = afloat(&f, held) || pull.iter().any(|p| p.abs() > 0.4);
+        let g = glassy(&self.id, active, window, cx);
         let bead = div()
             .absolute()
             .left(px(middle + reach * turn.cos() - w / 2.0))
@@ -1668,7 +1729,7 @@ impl RenderOnce for Dial {
             .w(px(w))
             .h(px(h))
             .rounded_full();
-        let bead = turning(bead, g, 1.0, theme::bead_moving(), theme::bead_shadows(), window);
+        let bead = turning(bead, g, 1.0, theme::bead_moving(), theme::bead_shadows(), pull, window);
         el.child(
             canvas(
                 |_, _, _| {},
@@ -2532,9 +2593,9 @@ static POPOVER_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 static POPOVER_POURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// One lens: `[x, y, w, h, shown, radius, material, glow, tilt]` from the window's
+/// One lens: `[x, y, w, h, shown, radius, material, glow, tilt, pull x, pull y]` from the window's
 /// corner; a negative radius is a capsule.
-pub type Lens = [f32; 9];
+pub type Lens = [f32; 11];
 
 static FLOATS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -2557,6 +2618,7 @@ pub fn lens_request(app: &str, lenses: &[Lens]) -> jelly_core::ipc::Request {
         material: lenses.iter().map(|l| l[6] as u8).collect(),
         glow: lenses.iter().map(|l| l[7]).collect(),
         tilt: lenses.iter().map(|l| l[8]).collect(),
+        pull: lenses.iter().map(|l| [l[9], l[10]]).collect(),
     }
 }
 
@@ -2733,7 +2795,7 @@ fn lenses_here(window: &Window) -> bool {
 /// Where a control in motion lies, for its real lens, which shows so much
 /// (0 to 1): its place goes to the compositor through [`lenses`].
 fn lens_spot(shown: f32, radius: Option<f32>, material: Material) -> impl IntoElement {
-    pressed_spot(shown, radius, material, [0.0; 2])
+    pressed_spot(shown, radius, material, [0.0; 2], [0.0; 2])
 }
 
 /// A [`lens_spot`] lit by a press, `[glow, tilt]`.
@@ -2742,6 +2804,7 @@ fn pressed_spot(
     radius: Option<f32>,
     material: Material,
     [glow, tilt]: [f32; 2],
+    pull: [f32; 2],
 ) -> impl IntoElement {
     let (radius, material) = (radius.unwrap_or(-1.0), f32::from(material as u8));
     canvas(
@@ -2752,7 +2815,7 @@ fn pressed_spot(
             if let Some(lens) = clip([x, y, w, h].map(f32::from), mask.map(f32::from)) {
                 let id = window.window_handle().window_id().as_u64();
                 let [x, y, w, h] = lens;
-                let lens = [x, y, w, h, shown, radius, material, glow, tilt];
+                let lens = [x, y, w, h, shown, radius, material, glow, tilt, pull[0], pull[1]];
                 LIVE.with_borrow_mut(|live| live.push((id, lens)));
             }
         },
@@ -2785,10 +2848,10 @@ fn lenses_to_send(id: u64) -> (Option<Vec<Lens>>, bool) {
         let mine = live.iter().filter(|(of, _)| *of == id);
         // Half pixels, and how much it shows in 64ths: a spring's last
         // creep is not worth a message.
-        let round = |[x, y, w, h, shown, radius, material, glow, tilt]: Lens| {
-            let [x, y, w, h] = [x, y, w, h].map(|v| (v * 2.0).round() / 2.0);
+        let round = |[x, y, w, h, shown, radius, material, glow, tilt, px, py]: Lens| {
+            let [x, y, w, h, px, py] = [x, y, w, h, px, py].map(|v| (v * 2.0).round() / 2.0);
             let [shown, glow, tilt] = [shown, glow, tilt].map(|v| (v * 64.0).round() / 64.0);
-            [x, y, w, h, shown, radius, material, glow, tilt]
+            [x, y, w, h, shown, radius, material, glow, tilt, px, py]
         };
         let mine = mine.filter(|_| !covered(id)).map(|(_, lens)| round(*lens)).collect();
         live.clear();
@@ -2964,30 +3027,30 @@ mod tests {
         // A new window clears whatever an earlier one left.
         assert_eq!(lenses_to_send(7), (Some(vec![]), true));
         assert_eq!(lenses_to_send(7).0, None, "nothing moves: nothing to say");
-        push(7, [10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0, 0.0, 0.0]);
-        push(8, [1.0; 9]);
+        push(7, [10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        push(8, [1.0; 11]);
         assert_eq!(
             lenses_to_send(7).0,
-            Some(vec![[10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0, 0.0, 0.0]]),
+            Some(vec![[10.0, 20.0, 40.0, 26.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]),
             "only its own"
         );
-        push(7, [10.2, 20.0, 40.0, 26.0, 0.999, -1.0, 0.0, 0.0, 0.0]);
+        push(7, [10.2, 20.0, 40.0, 26.0, 0.999, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(lenses_to_send(7).0, None, "a creep under half a pixel");
         assert_eq!(lenses_to_send(7).0, Some(vec![]), "settled: cleared");
     }
 
     #[test]
     fn a_covered_window_sends_no_lens() {
-        let push = || LIVE.with_borrow_mut(|live| live.push((9, [1.0; 9])));
+        let push = || LIVE.with_borrow_mut(|live| live.push((9, [1.0; 11])));
         lenses_to_send(9);
         push();
-        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 9]]));
+        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 11]]));
         set_cover(9, true);
         push();
         assert_eq!(lenses_to_send(9).0, Some(vec![]), "cleared");
         set_cover(9, false);
         push();
-        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 9]]), "back");
+        assert_eq!(lenses_to_send(9).0, Some(vec![[1.0; 11]]), "back");
     }
 
     #[test]

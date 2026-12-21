@@ -227,7 +227,7 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
-            Request::Lenses { app, lenses, shown, radius, material, glow, tilt } => {
+            Request::Lenses { app, lenses, shown, radius, material, glow, tilt, pull } => {
                 // Each is a pane of glass: a real size, and not without end.
                 let fine =
                     |l: &[f32; 4]| l.iter().all(|v| v.is_finite()) && l[2] > 0.0 && l[3] > 0.0;
@@ -255,6 +255,10 @@ impl Jelly {
                             panel: material.get(at) == Some(&1),
                             glow: finite(&glow, at).clamp(0.0, 1.0),
                             tilt: finite(&tilt, at).clamp(-0.5, 0.5),
+                            // However far a shell says, a hand's reach is short.
+                            pull: pull.get(at).map_or([0.0; 2], |p| {
+                                p.map(|v| if v.is_finite() { v.clamp(-400.0, 400.0) } else { 0.0 })
+                            }),
                         }
                     })
                     .collect();
