@@ -3,9 +3,9 @@
 //! `pictures_of_the_parts` in the compositor's session tests.
 
 use gpui::{
-    App, AppContext, Bounds, Context, FontWeight, IntoElement, Render, Size, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point,
-    prelude::*, px,
+    App, AppContext, Bounds, Context, FontWeight, IntoElement, MouseButton, Render, Size,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    div, point, prelude::*, px,
 };
 
 use crate::{
@@ -14,11 +14,11 @@ use crate::{
         icons, quiet, smoke, sp, tx,
     },
     ui::{
-        Pick, bare_glyph, big_value, button, card, chip, choice, dial, dialog_head, glass_capsule,
-        hero_row, icon_tile, lens_button, lenses, list, meter, music_meter, page_title, pick,
-        pick_row, popover_picture, primary_button, progress_ring, round_button, row, search_field,
-        section, sidebar, sidebar_item, sketch_pill, slider, switch, tabs, tile, typing_field,
-        view_switch, word_capsule,
+        Hang, Pick, Place, bare_glyph, big_value, button, card, chip, choice, dial, dialog_head,
+        glass_capsule, hero_row, icon_tile, lens_button, lenses, list, meter, music_meter,
+        page_title, pick, pick_row, popover, primary_button, progress_ring, round_button, row,
+        search_field, section, sidebar, sidebar_item, sketch_pill, slider, switch, tabs, tile,
+        typing_field, view_switch, word_capsule,
     },
 };
 
@@ -33,6 +33,8 @@ struct Gallery {
     volume: f32,
     page: usize,
     sort: usize,
+    /// What a menu's last line chosen said.
+    said: &'static str,
 }
 
 pub fn open(requests: crate::link::Requests, cx: &mut App) {
@@ -57,16 +59,20 @@ pub fn open(requests: crate::link::Requests, cx: &mut App) {
             volume: 0.62,
             page: 1,
             sort: 0,
+            said: "nothing yet",
         })
     };
     cx.open_window(options, gallery).detach_and_log_err(cx);
 }
 
 /// A line of the left half: what it is, then its states, each named.
-fn line(name: &str, states: Vec<(gpui::AnyElement, &'static str)>) -> impl IntoElement {
-    let mut line = div().flex().items_start().gap(sp(S6)).child(
+fn line<'a>(name: &str, states: Vec<(gpui::AnyElement, &'a str)>) -> impl IntoElement {
+    // Wraps when its states do not fit side by side: nothing runs under the
+    // next column.
+    let mut line = div().flex().flex_wrap().items_start().gap_x(sp(S6)).gap_y(sp(S3)).child(
         div()
             .w(px(64.0))
+            .flex_none()
             .pt(sp(S2))
             .text_size(tx(CAPTION))
             .text_color(quiet())
@@ -80,7 +86,7 @@ fn line(name: &str, states: Vec<(gpui::AnyElement, &'static str)>) -> impl IntoE
                 .items_center()
                 .gap(sp(S2))
                 .child(el)
-                .child(div().text_size(px(11.0)).text_color(quiet()).child(said)),
+                .child(div().text_size(px(11.0)).text_color(quiet()).child(said.to_string())),
         );
     }
     line
@@ -91,11 +97,51 @@ impl Render for Gallery {
         let requests = self.requests.clone();
         let tone = if theme::tone() == Tone::Light { "Light" } else { "Dark" };
         let looks = ["Liquid", "Solid", "Minimal"];
+        let said = self.said;
+        let menu_lines = ["Open", "Rename", "Share", "Delete"];
+        let menu = move |me: gpui::Entity<Gallery>| {
+            move |at: &usize, _: &mut Window, cx: &mut App| {
+                let line = menu_lines[*at % menu_lines.len()];
+                me.update(cx, |view, cx| {
+                    view.said = line;
+                    cx.notify();
+                });
+            }
+        };
+        let picks = || -> Vec<Pick> {
+            vec![
+                pick("Open", "Enter"),
+                pick("Rename", "F2"),
+                Pick { on: false, ..pick("Share", "") },
+                pick("Delete", "Del"),
+            ]
+        };
+        // Poured out of its own button: the menu hangs over it and carries its glyph.
+        let more = Place::default();
+        let (here, again) = (cx.entity(), cx.entity());
+        let menu_button = {
+            let place = more.clone();
+            lens_button("menu", crate::files::icons::glyph::DOTS, "More")
+                .child(more.keep())
+                .on_click(move |_, window, cx| {
+                    let hang = place.over(crate::files::icons::glyph::DOTS);
+                    let _ = popover(hang, 200.0, picks(), menu(here.clone()), window, cx);
+                })
+        };
+        // At the pointer, where a right-click was.
+        let right_click = glass_capsule("right-click", theme::CONTROL)
+            .px(px(S4))
+            .child("Right-click me")
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let at = Hang::At(event.position);
+                let _ = popover(at, 200.0, picks(), menu(again.clone()), window, cx);
+            });
         let controls = div()
             .flex()
             .flex_col()
-            .gap(px(26.0))
-            .w(px(600.0))
+            .gap(px(16.0))
+            .w(px(640.0))
+            .flex_none()
             .child(page_title(tone))
             .child(line(
                 "Switch",
@@ -165,6 +211,23 @@ impl Render for Gallery {
                 ],
             ))
             .child(line(
+                "Popover",
+                vec![
+                    // More choices than fit side by side: a pop-up of them.
+                    (
+                        choice("sort", ["Name", "Size", "Modified", "Kind"], self.sort)
+                            .on_change(cx.listener(|view, at: &usize, _, cx| {
+                                view.sort = *at;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        "pop-up",
+                    ),
+                    (menu_button.into_any_element(), said),
+                    (right_click.into_any_element(), "at the pointer"),
+                ],
+            ))
+            .child(line(
                 "Buttons",
                 vec![
                     (round_button("add", icons::PLUS, "Add").into_any_element(), "round"),
@@ -205,7 +268,6 @@ impl Render for Gallery {
                         .into_any_element(),
                         "meter",
                     ),
-                    (big_value("21:40", "", theme::HUGE).into_any_element(), "huge"),
                 ],
             ))
             .child(line(
@@ -231,20 +293,6 @@ impl Render for Gallery {
                         "round",
                     ),
                 ],
-            ))
-            .child(line(
-                "Palette",
-                vec![(
-                    div()
-                        .flex()
-                        .gap(sp(S2))
-                        .children(
-                            theme::PALETTE
-                                .map(|hue| div().size(px(22.0)).rounded_full().bg(color(hue))),
-                        )
-                        .into_any_element(),
-                    "amber is the accent",
-                )],
             ));
         let pages = [
             (icons::GRID, SLATE, "Overview"),
@@ -268,35 +316,25 @@ impl Render for Gallery {
                 ),
             );
         }
-        // A popover: a choice of more than fit side by side opens one; under
-        // it, one drawn still, its second line under the pointer.
-        let sorts = ["Name", "Size", "Modified", "Kind"];
-        let still: Vec<Pick> = vec![
-            Pick { chosen: true, ..pick("Name", "") },
-            pick("Size", ""),
-            pick("Modified", ""),
-            Pick { on: false, ..pick("Kind", "") },
-            pick("Show hidden files", "Ctrl+H"),
-        ];
-        let side = div()
+        let swatches =
+            div().flex().flex_wrap().gap(sp(S2)).children(
+                theme::PALETTE.map(|hue| div().size(px(22.0)).rounded_full().bg(color(hue))),
+            );
+        let middle = div()
+            .w(px(236.0))
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(sp(S3))
-            .child(side.flex_1())
-            .child(div().text_size(tx(CAPTION)).text_color(quiet()).child("Popover"))
-            .child(div().flex().child(choice("sort", sorts, self.sort).on_change(cx.listener(
-                |view, at: &usize, _, cx| {
-                    view.sort = *at;
-                    cx.notify();
-                },
-            ))))
-            .child(popover_picture(&still, Some(1), 236.0));
+            .gap(sp(S4))
+            .child(side)
+            .child(line("Palette", vec![(swatches.into_any_element(), "amber is the accent")]))
+            .child(dialog_head("Forget Home?", "It asks again next time"));
         let on = self.on;
         let tiles = div()
             .flex()
             .gap(sp(S4))
             .child(
-                div().flex_1().child(
+                div().flex_1().min_w(px(0.0)).child(
                     tile("wifi", icons::WIFI, color(SKY))
                         .corner(switch("wifi-on", on).name("Wi-Fi").on_toggle(cx.listener(
                             |view, on: &bool, _, cx| {
@@ -309,7 +347,7 @@ impl Render for Gallery {
                 ),
             )
             .child(
-                div().flex_1().child(
+                div().flex_1().min_w(px(0.0)).child(
                     tile("power", icons::CHARGE, color(LEAF))
                         .focused(self.page == 5)
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -344,7 +382,7 @@ impl Render for Gallery {
             .items_center()
             .gap(sp(S6))
             .p(sp(S4))
-            .child(dial("volume", self.volume, "Volume").size(180.0).on_change(cx.listener(
+            .child(dial("volume", self.volume, "Volume").size(150.0).on_change(cx.listener(
                 |view, volume: &f32, _, cx| {
                     view.volume = *volume;
                     cx.notify();
@@ -367,7 +405,7 @@ impl Render for Gallery {
             );
         // The parts the screens above do not show: under the rest, so nothing
         // the tests click moves.
-        let line = || div().flex().items_center().gap(sp(S3));
+        let line = || div().flex().flex_wrap().items_center().gap(sp(S3));
         let small = line()
             .child(lens_button("lens", icons::PLUS, "Real glass"))
             .child(view_switch("views", [(icons::GRID, "Icons"), (icons::CLOCK, "Recent")], 0))
@@ -380,8 +418,11 @@ impl Render for Gallery {
             .child(sketch_pill(46.0, 11.0, theme::sketch_glass()))
             .child(music_meter([0.2, 0.6, 1.0, 0.7, 0.5, 0.8, 0.4, 0.2], color(ROSE), 24.0))
             .child(progress_ring(Some(0.6), 24.0, theme::accent()));
-        let wide = line()
-            .child(typing_field("typing", Some(icons::FIND), "jel", "Search").w(px(180.0)))
+        let wide = div()
+            .flex()
+            .flex_col()
+            .gap(sp(S3))
+            .child(typing_field("typing", Some(icons::FIND), "jel", "Search").w_full())
             .child(
                 pick_row(
                     "pick",
@@ -390,7 +431,7 @@ impl Render for Gallery {
                     "Folders",
                     true,
                 )
-                .w(px(180.0)),
+                .w_full(),
             )
             .child(
                 pick_row(
@@ -400,11 +441,12 @@ impl Render for Gallery {
                     "",
                     false,
                 )
-                .w(px(160.0)),
-            )
-            .child(dialog_head("Forget Home?", "It asks again next time"));
+                .w_full(),
+            );
+        let side = middle.child(wide);
         let content = div()
             .flex_1()
+            .min_w(px(0.0))
             .flex()
             .flex_col()
             .gap(sp(S4))
@@ -418,10 +460,12 @@ impl Render for Gallery {
             .child(tiles)
             .child(rows)
             .child(sound)
-            .child(small)
-            .child(wide);
+            .child(small);
         div()
+            .id("parts")
             .size_full()
+            // However small the window, it scrolls: nothing is cut off.
+            .overflow_y_scroll()
             .font_family(theme::font())
             .bg(smoke())
             .text_color(theme::ink())

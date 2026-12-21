@@ -2813,21 +2813,45 @@ fn pictures_of_the_parts() {
             s.button(LEFT, false);
             std::thread::sleep(Duration::from_millis(150));
         };
-        click(&mut s, 283, 153);
-        click(&mut s, 307, 320);
-        s.pointer(238, 233);
+        click(&mut s, 284, 144);
+        click(&mut s, 329, 290);
+        s.pointer(238, 214);
         std::thread::sleep(Duration::from_millis(100));
         s.button(LEFT, true);
         for x in (160..238).rev().step_by(13) {
             std::thread::sleep(Duration::from_millis(50));
-            s.pointer(x, 236);
+            s.pointer(x, 217);
         }
         std::thread::sleep(Duration::from_millis(100));
         shoot(&mut s, "gallery-dragging");
         s.button(LEFT, false);
-        click(&mut s, 951, 647);
+        click(&mut s, 976, 622);
         s.pointer(1500, 860);
         shoot(&mut s, "gallery-used");
+        const MENU_Y: i32 = 440;
+        // A menu poured out of its pop-up button, chosen from, and the button
+        // after: lit by the pointer, not pressed, and white once it moves on.
+        click(&mut s, 166, MENU_Y);
+        shoot(&mut s, "gallery-menu-open");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(500));
+        shoot(&mut s, "gallery-menu-closed");
+        s.pointer(450, 600);
+        shoot(&mut s, "gallery-menu-away");
+        click(&mut s, 268, MENU_Y);
+        shoot(&mut s, "gallery-more-open");
+        s.press("down");
+        s.press("return");
+        std::thread::sleep(Duration::from_millis(500));
+        shoot(&mut s, "gallery-more-chosen");
+        // Closed by a click on its own button: not left lit as pressed.
+        click(&mut s, 166, MENU_Y);
+        std::thread::sleep(Duration::from_millis(500));
+        click(&mut s, 166, MENU_Y);
+        std::thread::sleep(Duration::from_millis(300));
+        shoot(&mut s, "gallery-menu-clicked-shut");
+        s.pointer(168, MENU_Y + 2);
+        shoot(&mut s, "gallery-menu-clicked-shut-moved");
         // Changed while it runs: the glass and the words flip together.
         let other = if tone == "dark" { "light" } else { "dark" };
         std::fs::write(s.dir.join("config.toml"), config.replace(tone, other)).unwrap();

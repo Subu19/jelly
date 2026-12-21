@@ -580,9 +580,6 @@ pub(crate) fn follow_from(
     spring
 }
 
-/// The jelly of a switch's knob: quick, a little bounce.
-const KNOB: Tuning = Tuning { response: 0.32, damping: 0.72 };
-
 /// Slow motion for pictures of controls moving, frame by frame:
 /// `JELLY_TEST_SLOW=10` plays their springs ten times slower.
 fn slow() -> f32 {
@@ -593,18 +590,18 @@ fn slow() -> f32 {
     })
 }
 
-/// A knob's spring still on its way: how far it could still swing, from
-/// where it is and how fast, is over 2 % of a step. Dies away once, unlike
-/// its distance or its speed alone, which both pass zero as it bounces.
-fn stirring(spring: Spring, target: f32) -> bool {
-    let swing = spring.velocity * KNOB.response / std::f32::consts::TAU;
-    (spring.value - target).hypot(swing) > 0.02
+/// A thumb is glass while held or still in the air: not for the whole of
+/// its wobble, so it is back to white as soon as it lands.
+fn afloat(f: &ThumbFrame, held: bool) -> bool {
+    held || f.lift > 0.3
 }
 
 /// How far a control has turned to glass, 0 drawn white to 1 glass, eased
-/// without bounce over about 170 ms either way, so its fill never steps.
+/// without bounce: in over about 140 ms, back to white in about 100, so its
+/// fill never steps and white is there the moment it lands.
 fn glassy(id: &ElementId, active: bool, window: &mut Window, cx: &mut App) -> f32 {
-    let g = follow(part(id, "glassy"), f32::from(u8::from(active)), Tuning::SNAP, window, cx);
+    let tuning = Tuning { response: if active { 0.14 } else { 0.1 }, damping: 1.0 };
+    let g = follow(part(id, "glassy"), f32::from(u8::from(active)), tuning, window, cx);
     g.value.clamp(0.0, 1.0)
 }
 
@@ -747,9 +744,18 @@ fn draggable(
                     }
                     let moved = track.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                        if phase == gpui::DispatchPhase::Bubble && event.dragging() {
+                        if phase != gpui::DispatchPhase::Bubble {
+                            return;
+                        }
+                        if event.dragging() {
                             let bounds = moved.read(cx).bounds;
                             change(&measure(bounds, event.position), window, cx);
+                        } else {
+                            // Let go where the window did not see it.
+                            moved.update(cx, |drag, cx| {
+                                drag.held = false;
+                                cx.notify();
+                            });
                         }
                     });
                     window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
@@ -829,7 +835,7 @@ impl RenderOnce for Switch {
             None => {
                 let id = part(&self.id, "knob");
                 let f = thumb(id, target, feel::HOME, held, KNOB_REST, KNOB_LIFTED, window, cx);
-                (f.at, f.size, glassy(&self.id, f.moving || held, window, cx))
+                (f.at, f.size, glassy(&self.id, afloat(&f, held), window, cx))
             }
         };
         let left = at - w / 2.0;
@@ -967,7 +973,7 @@ impl RenderOnce for Slider {
                 let follow = if held { feel::DRAGGED } else { feel::HOME };
                 let id = part(&self.id, "bead");
                 let f = thumb(id, value * long, follow, held, BEAD_REST, BEAD_LIFTED, window, cx);
-                let g = glassy(&self.id, held || f.moving, window, cx);
+                let g = glassy(&self.id, afloat(&f, held), window, cx);
                 ((f.at / long).clamp(0.0, 1.0), f.size, g, 0.0)
             }
         };
@@ -1175,7 +1181,7 @@ impl RenderOnce for Choice {
                 (
                     f.at / part,
                     f.size,
-                    rests_as_glass(glassy(&self.id, f.moving, window, cx), window),
+                    rests_as_glass(glassy(&self.id, afloat(&f, false), window, cx), window),
                 )
             }
         };
@@ -1511,12 +1517,14 @@ impl RenderOnce for Jelly {
                             return;
                         }
                         let now = *moved.read(cx);
+                        // The release may have gone to a popover that grabbed
+                        // the pointer: no button down now is no press.
+                        let held = now.held && event.pressed_button.is_some();
                         let d = event.position - now.from;
-                        let pull =
-                            if now.held { [f32::from(d.x), f32::from(d.y)] } else { now.pull };
-                        if (over, pull) != (now.over, now.pull) {
+                        let pull = if held { [f32::from(d.x), f32::from(d.y)] } else { now.pull };
+                        if (over, pull, held) != (now.over, now.pull, now.held) {
                             moved.update(cx, |touch, cx| {
-                                (touch.over, touch.pull) = (over, pull);
+                                (touch.over, touch.pull, touch.held) = (over, pull, held);
                                 cx.notify();
                             });
                         }
@@ -1629,7 +1637,7 @@ impl RenderOnce for Dial {
         // round most of the arc.
         let across = (f.size[0] + f.size[1]) / 2.0;
         let (w, h) = (across, across);
-        let g = glassy(&self.id, held || f.moving, window, cx);
+        let g = glassy(&self.id, afloat(&f, held), window, cx);
         let (middle, turn) = (size / 2.0, (ARC_FROM + f.at).to_radians());
         let reach = size / 2.0 - stroke;
         let bead = div()
@@ -1985,7 +1993,7 @@ impl RenderOnce for ViewSwitch {
         let target = chosen as f32 * PART;
         let id = part(&self.id, "pill");
         let f = thumb(id, target, feel::HOME, false, rest, lifted, window, cx);
-        let g = rests_as_glass(glassy(&self.id, f.moving, window, cx), window);
+        let g = rests_as_glass(glassy(&self.id, afloat(&f, false), window, cx), window);
         let [w, h] = f.size;
         let pill = div()
             .absolute()
@@ -2426,16 +2434,6 @@ fn pick_line(at: usize, pick: &Pick, lit_now: bool) -> Stateful<Div> {
     line.child(div().flex_1().min_w_0().truncate().child(pick.words.clone()))
         .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(pick.keys.clone()))
         .when(pick.chosen, |line| line.child(icon(icons::CHECK, ICON_SMALL, ink())))
-}
-
-/// Use for: a still picture of a popover in a window, as the gallery
-/// shows it: `hover` lit.
-pub fn popover_picture(picks: &[Pick], hover: Option<usize>, width: f32) -> Div {
-    let mut surface = popover_surface().w(px(width));
-    for (at, pick) in picks.iter().enumerate() {
-        surface = surface.child(pick_line(at, pick, hover == Some(at)));
-    }
-    surface
 }
 
 // Live lenses
@@ -2915,36 +2913,29 @@ mod tests {
     }
 
     #[test]
-    fn a_flipped_switch_turns_to_glass_once_and_back_without_a_step() {
-        // Its bouncy knob, one place over, and the glass eased after it,
-        // a frame at a time.
-        let (mut knob, mut glass, dt) = (Spring::new(0.0), Spring::new(0.0), 1.0 / 60.0);
-        let (mut flips, mut was) = (0, false);
-        let (mut old_flips, mut old_was) = (0, false);
-        let mut g = Vec::new();
-        for _ in 0..90 {
-            knob.step(1.0, KNOB, dt);
-            let moving = stirring(knob, 1.0);
-            (flips, was) = (flips + usize::from(moving != was), moving);
-            glass.step(f32::from(u8::from(moving)), Tuning::SNAP, dt);
-            g.push(glass.value.clamp(0.0, 1.0));
-            // What it went by before: the distance, which passes zero as it bounces.
-            let then = (knob.value - 1.0).abs() > 0.02;
-            (old_flips, old_was) = (old_flips + usize::from(then != old_was), then);
-        }
-        assert!(old_flips > 2, "the old way strobed white mid-bounce: {old_flips}");
-        assert_eq!(flips, 2, "moving once, then still for good");
-        let top = g.iter().copied().fold(0.0, f32::max);
-        let peak = g.iter().position(|&v| v == top).unwrap();
-        assert!(top > 0.95, "it does become glass: {top}");
-        assert!(g[..=peak].windows(2).all(|w| w[1] >= w[0]), "up, never back");
-        assert!(g[peak..].windows(2).all(|w| w[1] <= w[0]), "down, never back: {g:?}");
-        assert!(g.windows(2).all(|w| (w[1] - w[0]).abs() < 0.2), "no frame steps: {g:?}");
-        // The lens goes with the last of the glass, over a fill already white.
-        let gone = g.iter().rposition(|&v| v > 0.0).unwrap();
-        assert!(g[gone] < 0.03 && gone + 1 < g.len(), "cleared over white: {}", g[gone]);
-        let rest_at = g.iter().position(|&v| v > 0.5).unwrap();
-        assert!(rest_at <= 8, "glass within ~130 ms of the flip: frame {rest_at}");
+    fn a_thumb_is_glass_only_while_held_or_in_the_air_and_white_again_at_once() {
+        const REST: [f32; 2] = [22.0, 22.0];
+        const LIFTED: [f32; 2] = [40.0, 28.0];
+        let dt = 1.0 / 120.0;
+        let mut thumb = Thumb::new(0.0);
+        let run = |thumb: &mut Thumb, held: bool, target: f32, frames: usize| -> Vec<bool> {
+            (0..frames)
+                .map(|_| afloat(&thumb.step(target, feel::HOME, held, REST, LIFTED, dt), held))
+                .collect()
+        };
+        let held = run(&mut thumb, true, 0.0, 60);
+        assert!(held.iter().skip(20).all(|&a| a), "glass all the while it is held");
+        // Let go: white within a quarter of a second, once, never strobing.
+        let gone = run(&mut thumb, false, 0.0, 240);
+        let flips = gone.windows(2).filter(|w| w[0] != w[1]).count();
+        let white = gone.iter().position(|&a| !a).unwrap();
+        assert!(white < 30, "white again within 250 ms of letting go: frame {white}");
+        assert_eq!(flips, 1, "glass to white once, through all its wobble");
+        // A tap that moves it: in the air for the trip, and landed white.
+        thumb.hop();
+        let trip = run(&mut thumb, false, 200.0, 360);
+        assert!(trip[..10].iter().all(|&a| a) && !trip.last().unwrap(), "up, then down");
+        assert_eq!(trip.windows(2).filter(|w| w[0] != w[1]).count(), 1, "one landing");
     }
 
     #[test]
