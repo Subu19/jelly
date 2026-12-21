@@ -1545,7 +1545,8 @@ impl RenderOnce for Jelly {
         let (keep, track) = (touch.clone(), touch);
         // Its whole shape, measured to tell hover and press, as GPUI's own
         // `.hover` does: what lies over it in the window covers it.
-        div().absolute().size_full().child(glass).child(
+        // Pinned to the corner: unpinned, it starts inside its parent's padding.
+        div().absolute().top_0().left_0().size_full().child(glass).child(
             canvas(
                 move |bounds, window, cx| {
                     keep.update(cx, |touch, _| touch.bounds = bounds);
