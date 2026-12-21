@@ -29,6 +29,8 @@ pub enum Act {
     Unnamed,
     /// A command that changes something; then everything is read again.
     Change(String),
+    /// Opens a window of every part, to look at and try.
+    Parts,
     /// Lets the microphone in use go louder than 100%, or not, and keeps
     /// that for it.
     Boost(bool),
@@ -1029,6 +1031,11 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             lines.push(switch(doc, "Hot corner", "Hot corner", about));
             let words = "Pointer · Jelly's lens of glass, in every shape, or the system's theme";
             lines.extend(choose(doc, "Pointer", words, &["Jelly", "System"]));
+            lines.push(label_line("Parts"));
+            lines.push(Line::Note(
+                "A window of every control, in every state, to look at and try".into(),
+            ));
+            lines.push(Line::Buttons(vec![(icons::CHECK, "Open the parts", Act::Parts)]));
             lines.extend(customise(doc));
         }
         "Wi-Fi" => lines = own(wifi(world.radios)),
