@@ -6,6 +6,7 @@ pub mod centre;
 pub mod config;
 pub mod desktop;
 pub mod dwindle;
+pub mod feel;
 pub mod geom;
 pub mod goo;
 pub mod ipc;
