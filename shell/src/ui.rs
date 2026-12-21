@@ -1923,7 +1923,8 @@ impl RenderOnce for ViewSwitch {
                     .child(icon(
                         glyph,
                         ICON_SMALL,
-                        if here { theme::on_white() } else { theme::unchosen() },
+                        // Dark on white, light on glass, never in one step.
+                        if here { mix(theme::on_white(), ink(), g) } else { theme::unchosen() },
                     )),
             );
         }
