@@ -316,6 +316,10 @@ impl Model {
                     | crate::ui::set_floats(state.floats)
                     | crate::ui::set_popover_glass(state.popovers)
                     | crate::ui::set_popover_pours(state.pours)
+                    | {
+                        crate::ui::set_room(&state.windows);
+                        false
+                    }
                     | theme::set_ui(&state.ui)
                     | theme::set_unseen(state.unseen)
                 {

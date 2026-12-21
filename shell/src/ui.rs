@@ -1251,7 +1251,7 @@ impl Choice {
             .child(place.keep())
             .child(capsule_face(shown.clone()))
             // A press anywhere else in the window closes its popover.
-            .on_mouse_down_out(|_, _, cx| close_popovers(cx))
+            .on_mouse_down_out(|_, _, cx| dismiss_popovers(cx))
             .when_some(self.change, |el, change| {
                 el.on_click(move |_, window, cx| {
                     let picks = words
@@ -2618,11 +2618,28 @@ pub fn popover(
     let any = Fit::FLIP_X | Fit::FLIP_Y | Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_Y;
     let (anchor_rect, anchor, gravity, gap, fit, tall, mouth) = match hang {
         Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0, any, lines, None),
-        // Its popup covers the button, so it only ever shortens.
+        // Its popup covers the button, so it only ever shortens; it goes
+        // up when the window's screen has no room under it.
         Hang::Over(bounds, face) => {
             let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
-            let mouth = Some((bounds.size, face));
-            (bounds, PopupAnchor::TopRight, Leftward, 0.0, Fit::RESIZE_Y, tall, mouth)
+            let high = f32::from(window.viewport_size().height);
+            let span = [f32::from(bounds.top()), f32::from(bounds.bottom())];
+            let up = room().is_some_and(|[above, below]| {
+                jelly_core::geom::menu_goes_up(above, below, high, span, tall)
+            });
+            let mouth = Some((bounds.size, face, up));
+            match up {
+                true => (
+                    bounds,
+                    PopupAnchor::BottomRight,
+                    PopupGravity::TopLeft,
+                    0.0,
+                    Fit::RESIZE_Y,
+                    tall,
+                    mouth,
+                ),
+                false => (bounds, PopupAnchor::TopRight, Leftward, 0.0, Fit::RESIZE_Y, tall, mouth),
+            }
         }
         Hang::At(at) => {
             let point = Bounds::new(at, gpui::size(px(1.0), px(1.0)));
@@ -2706,6 +2723,14 @@ pub fn close_popovers(cx: &mut App) {
     }
 }
 
+/// Closes the popover that is open, if any, because of a press outside it:
+/// the click that ends that press must not open it again.
+pub fn dismiss_popovers(cx: &mut App) {
+    if let Some(open) = SHOWN.with_borrow_mut(Option::take) {
+        open.dismiss(cx);
+    }
+}
+
 /// A [`popover`] on its way, then open, until it closes.
 #[derive(Clone, Default)]
 pub struct Open(Rc<Opening>);
@@ -2719,11 +2744,22 @@ pub struct Opening {
 
 impl Open {
     pub fn close(&self, cx: &mut App) {
+        self.end(true, cx);
+    }
+
+    /// Closed by a press: its button's click, which follows, is the same press.
+    pub fn dismiss(&self, cx: &mut App) {
+        self.end(false, cx);
+    }
+
+    fn end(&self, on_purpose: bool, cx: &mut App) {
         self.0.closed.set(true);
         if let Some(pop) = self.0.pop.take() {
-            // Ours to close, not a press on its button.
-            ON_PURPOSE.set(true);
-            let _ = pop.update(cx, |_, window, _| window.remove_window());
+            ON_PURPOSE.set(on_purpose);
+            // Already gone: nobody will read the flag, so it must not linger.
+            if pop.update(cx, |_, window, _| window.remove_window()).is_err() {
+                ON_PURPOSE.set(false);
+            }
         }
     }
 
@@ -2753,7 +2789,8 @@ pub struct Popover {
     focus: gpui::FocusHandle,
     /// The button it pours out of, which its window covers: its size and
     /// glyph, drawn at the top right.
-    mouth: Option<(gpui::Size<Pixels>, Face)>,
+    /// Whether the menu went up, the button then at the bottom.
+    mouth: Option<(gpui::Size<Pixels>, Face, bool)>,
 }
 
 impl Popover {
@@ -2837,7 +2874,8 @@ impl Render for Popover {
             surface = surface.child(line);
         }
         // The button again, on its glass; a press on it or beside it closes.
-        let top = self.mouth.clone().map(|(size, face)| {
+        let up = self.mouth.as_ref().is_some_and(|(_, _, up)| *up);
+        let top = self.mouth.clone().map(|(size, face, _)| {
             let face = match face {
                 Face::Glyph(glyph) => icon(glyph, ICON, ink()).into_any_element(),
                 Face::Words(words) => capsule_face(words).into_any_element(),
@@ -2848,6 +2886,7 @@ impl Render for Popover {
                 .h(size.height + px(jelly_core::theme::POPOVER_GAP))
                 .flex()
                 .justify_end()
+                .when(up, |el| el.items_end())
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.remove_window())
                 .child(
                     div()
@@ -2859,7 +2898,10 @@ impl Render for Popover {
                         .child(face),
                 )
         });
-        div().size_full().flex().flex_col().children(top).child(surface)
+        match up {
+            true => div().size_full().flex().flex_col().child(surface).children(top),
+            false => div().size_full().flex().flex_col().children(top).child(surface),
+        }
     }
 }
 
@@ -2927,6 +2969,23 @@ thread_local! {
 }
 
 static POPOVER_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The room the compositor says this process's window has above and below
+/// it on its screen; none until told, which means menus open down.
+static ROOM: std::sync::Mutex<Option<[f32; 2]>> = std::sync::Mutex::new(None);
+
+/// Told with every state: reads the room of this process's own window.
+pub fn set_room(windows: &[jelly_core::ipc::WindowName]) {
+    let me = std::process::id();
+    let room = windows.iter().find(|w| w.pid == Some(me) && w.room.is_some()).and_then(|w| w.room);
+    if let Ok(mut kept) = ROOM.lock() {
+        *kept = room;
+    }
+}
+
+fn room() -> Option<[f32; 2]> {
+    ROOM.lock().ok().and_then(|room| *room)
+}
 
 static POPOVER_POURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -3354,6 +3413,12 @@ mod tests {
         ON_PURPOSE.set(true);
         note_dismissed();
         assert!(!dismissed_just_now());
+        // Dismissed by a press, with no purpose flag left behind: the click
+        // on its button is the same press, and the press after it is new.
+        ON_PURPOSE.set(false);
+        note_dismissed();
+        assert!(dismissed_just_now());
+        assert!(!ON_PURPOSE.get(), "no flag lingers");
         // A press long ago.
         DISMISSED.set(Some(Instant::now() - SAME_PRESS * 2));
         assert!(!dismissed_just_now());

@@ -151,6 +151,7 @@ fn place_lenses() -> mpsc::Sender<Request> {
 /// shell's program, so the compositor trusts it with glass: its parts are
 /// lenses where the look is Liquid.
 fn look(state: &State) -> bool {
+    ui::set_room(&state.windows);
     theme::set_tone(state.tone, state.accent)
         | ui::set_lenses(state.lenses)
         | ui::set_floats(state.floats)
@@ -315,6 +316,7 @@ mod tests {
             app_id: APP_ID.into(),
             pid: Some(pid),
             shown: Some(shown),
+            room: None,
             id: 1,
             title: "Reel".into(),
         };

@@ -76,16 +76,22 @@ fn anchor_radius(anchor: Rect) -> f32 {
 /// Half the height of the tallest control that is round at its ends.
 const ROUND_UP_TO: f32 = 22.0;
 
-/// A menu whose popup also covers the button that opened it, along its top,
-/// pours out of that button as a panel pours out of the bar: where the menu
-/// itself lies, under the button and [`POPOVER_GAP`]. A right-click's point
-/// is no button.
+/// A menu whose popup also covers the button that opened it, along its top
+/// or its bottom, pours out of that button as a panel pours out of the bar:
+/// where the menu itself lies, under the button (or above it) and
+/// [`POPOVER_GAP`]. A right-click's point is no button.
 fn poured(from: Rect, whole: Rect) -> Option<Rect> {
     // A pixel of slack: the positioner rounds.
     let within = from.x >= whole.x - 1.0 && from.x + from.w <= whole.x + whole.w + 1.0;
     let top = from.h + POPOVER_GAP;
-    (from.w >= 8.0 && (from.y - whole.y).abs() <= 1.0 && within && whole.h > top + 8.0)
-        .then_some(Rect { y: whole.y + top, h: whole.h - top, ..whole })
+    let down = (from.y - whole.y).abs() <= 1.0;
+    let up = (from.y + from.h - whole.y - whole.h).abs() <= 1.0;
+    let room = from.w >= 8.0 && within && whole.h > top + 8.0;
+    match (room, down, up) {
+        (true, true, _) => Some(Rect { y: whole.y + top, h: whole.h - top, ..whole }),
+        (true, _, true) => Some(Rect { h: whole.h - top, ..whole }),
+        _ => None,
+    }
 }
 
 /// How far glass of size `now` is from the button (0) to the menu (1).
@@ -206,7 +212,7 @@ impl Jelly {
                             let mut mouth = Pane::new();
                             mouth.start_from(from, anchor_radius(from), jelly);
                             // What it pours out of stretches after it.
-                            mouth.tug([0.0, 1.0]);
+                            mouth.tug([0.0, if to.y < from.y { -1.0 } else { 1.0 }]);
                             mouth
                         });
                         if still {
@@ -308,6 +314,10 @@ mod tests {
         let menu = poured(button, whole).unwrap();
         assert_eq!(menu, Rect { y: 146.0, h: 300.0, ..whole });
         assert!(poured(button, Rect { y: 146.0, ..whole }).is_none(), "hung under it");
+        // At the bottom of the screen it pours up: the button at its foot.
+        let low = Rect { y: 900.0, ..button };
+        let whole = Rect { y: 900.0 + 40.0 - 346.0, ..whole };
+        assert_eq!(poured(low, whole), Some(Rect { h: 300.0, ..whole }));
         assert!(poured(Rect { w: 1.0, h: 1.0, ..button }, whole).is_none(), "a right-click");
         assert_eq!(anchor_radius(button), 20.0, "a circle");
         assert_eq!(grown([40.0, 40.0], button, menu), 0.0);
