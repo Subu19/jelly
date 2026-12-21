@@ -206,7 +206,6 @@ pub struct ReelView {
     menu: Option<ui::Open>,
     hang: Option<ui::Hang>,
     more: ui::Place,
-    speed_place: ui::Place,
     captions_place: ui::Place,
     /// The compositor says the window can be seen: on a workspace on
     /// screen, not under a fullscreen window, not locked, screens on.
@@ -360,7 +359,6 @@ impl ReelView {
             menu: None,
             hang: None,
             more: ui::Place::default(),
-            speed_place: ui::Place::default(),
             captions_place: ui::Place::default(),
             shown: true,
             visible: window.is_visible(),
