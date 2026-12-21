@@ -908,20 +908,27 @@ fn label_line(label: &str) -> Line {
     Line::Label(label.into())
 }
 
-/// The user's own glass, type, space, font and motion: Jelly's design
-/// tokens scaled, never one screen changed alone.
-fn customise(doc: &Doc) -> Vec<Line> {
-    let mut lines = vec![label_line("Customise")];
-    // Only Liquid glass bends and frosts; Solid and Minimal have none.
-    if doc.choice("Look") == 0 {
-        let words = "Glass clarity · Every glass, from frosted to clear";
-        lines.extend(slider(doc, "Clarity", words, ["Frosted", "Clear"]));
-        let words = "Glass bend · How much its edge bends what is behind";
-        lines.extend(slider(doc, "Bend", words, ["Flat", "Strong"]));
-        lines.extend(slider(doc, "Shine", "Glass shine · Its bright rim", ["None", "Bright"]));
-        let words = "Glass tint · Leans a little to a colour";
-        lines.extend(choose(doc, "Glass tint", words, &["Neutral", "Accent", "Warm"]));
+/// Only Liquid glass bends and frosts; Solid and Minimal have none.
+fn glass(doc: &Doc) -> Vec<Line> {
+    if doc.choice("Look") != 0 {
+        return Vec::new();
     }
+    let mut lines = vec![label_line("Glass")];
+    let words = "Frost · Sharp to soft behind the glass";
+    lines.extend(slider(doc, "Clarity", words, ["Sharp", "Soft"]));
+    lines.extend(slider(doc, "Tint", "Tint · Clear to milky", ["Clear", "Milky"]));
+    let words = "Colour · What the glass leans to";
+    lines.extend(choose(doc, "Glass tint", words, &["Neutral", "Accent", "Warm"]));
+    let words = "Bend · How much the edge bends light";
+    lines.extend(slider(doc, "Bend", words, ["Flat", "Strong"]));
+    lines.extend(slider(doc, "Shine", "Edge light · The rim and its colours", ["None", "Bright"]));
+    lines
+}
+
+/// The user's own type, space and font: Jelly's design tokens scaled,
+/// never one screen changed alone.
+fn customise(doc: &Doc) -> Vec<Line> {
+    let mut lines = vec![label_line("Text and room")];
     let words = "Text size · Every word, in the same steps";
     lines.extend(choose(doc, "Text size", words, &["Smaller", "Default", "Larger"]));
     let words = "Density · The room between things";
@@ -934,9 +941,6 @@ fn customise(doc: &Doc) -> Vec<Line> {
         let tail = if font == own { Tail::Check } else { Tail::None };
         lines.push(row(name, "", tail, Some(Act::Font(font.to_string()))));
     }
-    lines.extend(slider(doc, "Motion", "Motion · How quick things move", ["Calm", "Snappy"]));
-    let about = "Things fade where they would grow, slide or wobble";
-    lines.push(switch(doc, "Reduce motion", "Reduce motion", about));
     lines.push(Line::Sep);
     let about = "Jelly's own glass, text, room, font and motion";
     lines.push(row("Reset appearance", about, Tail::None, Some(Act::ResetCustomise)));
@@ -960,6 +964,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
     match PAGES[page % PAGES.len()].1 {
         "Overview" => lines = overview(doc, world, 0, ""),
         "Appearance" => {
+            lines.push(label_line("Theme"));
             lines.push(label_line("Look"));
             lines.push(Line::Looks(doc.choice("Look")));
             lines.extend(choose(
@@ -968,12 +973,14 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 "Tone · Dark or light glass and words",
                 &["Dark", "Light"],
             ));
-            lines.extend(choose(
-                doc,
-                "Cards",
-                "Cards · Solid reads best; frosted lets the glass through",
-                &["Solid", "Frosted"],
-            ));
+            lines.push(label_line("Accent colour · Buttons, switches and the chosen row"));
+            lines.push(Line::Swatches {
+                colors: doc.colors("Accent"),
+                // A colour of the user's own is none of these.
+                chosen: doc.accent_is_own().then(|| doc.choice("Accent")),
+            });
+            let (hex, act) = (doc.command("accent"), Some(Act::Type(Typing::Command("accent"))));
+            lines.push(row("Own colour…", "Any colour, like #5aa9f2", Tail::Text(hex), act));
             lines.push(label_line("Wallpaper"));
             let now = doc.wallpaper();
             let mut pictures = vec![None];
@@ -988,21 +995,25 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 let words = "Live wallpaper · Plays when it comes into sight, or over and over";
                 lines.extend(choose(doc, "Live wallpaper", words, &["Play once", "Loop"]));
             }
-            lines.push(label_line("Colour and motion"));
-            lines.push(label_line("Accent colour · Buttons, switches and the chosen row"));
-            lines.push(Line::Swatches {
-                colors: doc.colors("Accent"),
-                // A colour of the user's own is none of these.
-                chosen: doc.accent_is_own().then(|| doc.choice("Accent")),
-            });
-            let (hex, act) = (doc.command("accent"), Some(Act::Type(Typing::Command("accent"))));
-            lines.push(row("Own colour…", "Any colour, like #5aa9f2", Tail::Text(hex), act));
+            lines.extend(glass(doc));
+            lines.push(label_line("Cards"));
+            lines.extend(slider(doc, "Cards", "Cards · Solid to clear", ["Solid", "Clear"]));
+            lines.push(label_line("Motion"));
             lines.extend(slider(
                 doc,
                 "Jelly",
                 "Jelly · How much things wobble",
                 ["Calm", "Wobbly"],
             ));
+            lines.extend(slider(
+                doc,
+                "Motion",
+                "Speed · How quick things move",
+                ["Calm", "Snappy"],
+            ));
+            let about = "Things fade where they would grow, slide or wobble";
+            lines.push(switch(doc, "Reduce motion", "Reduce motion", about));
+            lines.push(label_line("Windows"));
             lines.extend(slider(
                 doc,
                 "Corners",

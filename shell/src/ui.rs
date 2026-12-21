@@ -1328,8 +1328,7 @@ impl RenderOnce for Jelly {
         };
         // Under a real lens only a faint fill, lit by the pointer: the lens
         // has its own rim and shadow.
-        let floats = matches!(self.look, Look::Round | Look::Capsule) && floats_drawn();
-        let lens = (self.look == Look::Lens || floats) && lenses_here(window);
+        let lens = self.look == Look::Lens && lenses_here(window);
         let (fill, shadows) = match lens {
             true => (theme::lens_fill(if held { 0.14 } else { 0.08 * lit }), Vec::new()),
             false => (fill, shadows),

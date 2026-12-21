@@ -84,6 +84,8 @@ fn tuned(style: GlassStyle, glass: Glass, light: bool, accent: [u8; 3]) -> Glass
     let mut tint = style.tint;
     // A little more tint with more frost, as frosted glass is whiter.
     tint[3] = (tint[3] * (1.0 + 0.2 * (frost - 1.0))).min(1.0);
+    // The user's own strength of tint: 0.5 is as designed, 0 clear.
+    tint[3] = (tint[3] * glass.milk * 2.0).min(1.0);
     let lean = match glass.tint {
         GlassTint::Neutral => None,
         GlassTint::Accent => Some(accent.map(|v| f32::from(v) / 255.0)),
@@ -138,19 +140,30 @@ pub fn style(skin: Skin, material: Material, scale: f32) -> GlassStyle {
             Material::Lens => GlassStyle::lens(),
             Material::Panel => GlassStyle::panel(),
             Material::Window => GlassStyle::window(),
+            // Calm frosted glass at rest: no prism, a thin quiet rim.
             Material::Control => GlassStyle {
-                refraction: 14.0,
-                depth: 9.0,
-                outer_refraction: 2.0,
-                outer_depth: 2.0,
-                blur: 0.3,
+                refraction: 17.0,
+                depth: 13.0,
+                outer_refraction: 3.0,
+                outer_depth: 4.0,
+                dispersion: 0.08,
+                blur: 4.2,
                 rim_blur: 0.0,
-                range: (0.0, 1.0),
-                saturation: 1.2,
-                inner_glow: 0.12,
+                range: if light { (0.62, 1.0) } else { (0.06, 0.52) },
+                saturation: 1.45,
+                rim: 0.6,
+                rim_width: 0.8,
+                rim_base: 0.34,
+                dark_edge: 0.22,
+                light_spill: 0.18,
+                inner_glow: 0.16,
+                inner_shadow: 0.05,
+                // Small: a wide shadow under every control is heavy to look
+                // at and to draw.
                 shadow: 0.14,
                 shadow_radius: 8.0,
                 shadow_y: 3.0,
+                iris: 0.0,
                 tint: [1.0, 1.0, 1.0, if light { 0.10 } else { 0.05 }],
                 darkness: 0.0,
                 ..GlassStyle::lens()
@@ -442,7 +455,13 @@ mod tests {
             assert!(at(Material::Lens) < at(Material::Panel), "{clarity}");
         }
         // Solid and Minimal are not glass: the knobs leave them.
-        let frosted = Glass { clarity: 0.5, bend: 1.5, shine: 0.0, tint: GlassTint::Warm };
+        let frosted = Glass {
+            clarity: 0.5,
+            bend: 1.5,
+            shine: 0.0,
+            tint: GlassTint::Warm,
+            ..Glass::default()
+        };
         for look in [Look::Solid, Look::Minimal] {
             let own = style(Skin::plain(look, Tone::Dark), Material::Panel, 1.0);
             assert_eq!(
@@ -452,6 +471,23 @@ mod tests {
                     1.0
                 ),
                 own
+            );
+        }
+    }
+
+    #[test]
+    fn milk_sets_the_strength_of_every_materials_tint() {
+        for material in MATERIALS {
+            let at = |milk| {
+                let glass = Glass { milk, ..Glass::default() };
+                style(Skin { glass, ..Skin::plain(Look::Liquid, Tone::Dark) }, material, 1.0).tint
+                    [3]
+            };
+            assert_eq!(at(0.0), 0.0, "{material:?} clear");
+            assert!(at(1.0) >= at(0.5), "{material:?} milky");
+            assert_eq!(
+                at(0.5),
+                style(Skin::plain(Look::Liquid, Tone::Dark), material, 1.0).tint[3]
             );
         }
     }
