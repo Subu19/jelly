@@ -142,12 +142,14 @@ pub fn style(skin: Skin, material: Material, scale: f32) -> GlassStyle {
             Material::Window => GlassStyle::window(),
             // Calm frosted glass at rest: no prism, a thin quiet rim.
             Material::Control => GlassStyle {
-                refraction: 17.0,
-                depth: 13.0,
-                outer_refraction: 3.0,
-                outer_depth: 4.0,
+                refraction: 14.0,
+                depth: 9.0,
+                outer_refraction: 2.0,
+                outer_depth: 2.0,
                 dispersion: 0.08,
-                blur: 4.2,
+                // A control's glass lies over its own icon and words: it must never
+                // blur them. Its frost is the window's glass under it.
+                blur: 0.3,
                 rim_blur: 0.0,
                 range: if light { (0.62, 1.0) } else { (0.06, 0.52) },
                 saturation: 1.45,
