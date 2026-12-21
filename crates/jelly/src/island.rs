@@ -1322,6 +1322,15 @@ impl Jelly {
         self.listeners.iter().any(|(_, shell, _)| *shell)
     }
 
+    /// What its screen leaves above and below a window, in layout pixels.
+    fn room(&self, id: jelly_core::dwindle::WindowId) -> Option<[f32; 2]> {
+        let place = self.placements.iter().find(|p| p.window == id)?;
+        let screen = self.screens.iter().find(|s| s.id == place.output)?.area();
+        let above = place.rect.y - screen.loc.y;
+        let below = screen.loc.y + screen.size.h - place.rect.bottom();
+        Some([above.max(0) as f32, below.max(0) as f32])
+    }
+
     /// Tells the shell what changed since the last time.
     pub fn tell_state(&mut self) {
         if !std::mem::take(&mut self.state_changed) || self.listeners.is_empty() {
@@ -1347,7 +1356,9 @@ impl Jelly {
             let shown = self.placements.iter().find(on_screen).is_some_and(|p| {
                 p.role == jelly_core::desktop::Role::Fullscreen || !self.hides_panels(p.output)
             });
-            WindowName { id: win.id.0, app_id, title, pid, shown: Some(shown) }
+            // The room its screen leaves it, for menus that need to go up.
+            let room = win.ours.then(|| self.room(win.id)).flatten();
+            WindowName { id: win.id.0, app_id, title, pid, shown: Some(shown), room }
         };
         let state = State {
             monitors: self.screens.iter().map(monitor).collect(),

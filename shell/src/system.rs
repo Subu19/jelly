@@ -814,7 +814,14 @@ Video
         {"index":9,"properties":{}}]"#;
 
     fn window(id: u64, app_id: &str, title: &str, pid: u32) -> WindowName {
-        WindowName { id, app_id: app_id.into(), title: title.into(), pid: Some(pid), shown: None }
+        WindowName {
+            id,
+            app_id: app_id.into(),
+            title: title.into(),
+            pid: Some(pid),
+            shown: None,
+            room: None,
+        }
     }
 
     #[test]

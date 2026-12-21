@@ -430,6 +430,11 @@ pub struct WindowName {
     /// may be: take it as shown.
     #[serde(default)]
     pub shown: Option<bool>,
+    /// The room its screen leaves above and below it, for the shell's own
+    /// windows: where a menu has room to open. Missing from an older
+    /// compositor, and for other apps' windows: menus open down.
+    #[serde(default)]
+    pub room: Option<[f32; 2]>,
 }
 
 impl WindowName {

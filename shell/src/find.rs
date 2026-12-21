@@ -364,6 +364,7 @@ mod tests {
             title: "notes".into(),
             pid: None,
             shown: None,
+            room: None,
         }];
         let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
         let ago = |s| now - std::time::Duration::from_secs(s);
@@ -457,6 +458,7 @@ mod tests {
                 title: (*title).into(),
                 pid: None,
                 shown: None,
+                room: None,
             })
             .collect();
         let from = Sources {
@@ -520,6 +522,7 @@ mod tests {
             title: "x".into(),
             pid: None,
             shown: None,
+            room: None,
         };
         let windows = [window("jelly-files"), window("files")];
         let from = Sources {
@@ -539,8 +542,14 @@ mod tests {
     #[test]
     fn shift_enter_starts_a_new_one() {
         let apps = [app("Zen", "")];
-        let windows =
-            [WindowName { id: 3, app_id: "zen".into(), title: "x".into(), pid: None, shown: None }];
+        let windows = [WindowName {
+            id: 3,
+            app_id: "zen".into(),
+            title: "x".into(),
+            pid: None,
+            shown: None,
+            room: None,
+        }];
         let from = Sources {
             apps: &apps,
             used: &|_| 0,
