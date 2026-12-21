@@ -395,7 +395,10 @@ impl Island {
     /// The hand holding glass moved to `at`: what it holds stretches after
     /// it. True if anything changes.
     pub fn pull(&mut self, (x, y): (f32, f32)) -> bool {
-        self.held_glass().fold(false, |any, pane| pane.pull([x, y]) | any)
+        // Not the panel: a drag in it is a slider's or a selection's, and
+        // the compositor cannot tell which.
+        let sats = self.sats.iter_mut().map(|(_, pane)| pane);
+        std::iter::once(&mut self.pane).chain(sats).fold(false, |any, p| p.pull([x, y]) | any)
     }
 
     /// The glass a hand can hold.

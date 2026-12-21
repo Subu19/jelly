@@ -77,7 +77,7 @@ Rules:
 - Reduce motion: shapes snap into place, content still fades.
 - The user's motion (Settings › Appearance › Customise, `[ui] motion` 0.5 calm – 2 snappy) divides every spring's response, in the compositor and the shell alike (`spring::set_motion`). `reduce_motion = true` makes every `SpringRect` jump while fades still play, takes the wobble away, and opens and closes windows in place instead of out of the island.
 - No bounce on content, no elastic easing on anything but the glass.
-- Glass that floats stretches (buttons, capsules, tabs, tiles, the bar, the island, panels, popovers). What sits flush in a card or list (rows, lines, sidebar items) keeps its shape and only fades lit and pressed. A bead or knob stretches only past the end of its track.
+- Glass that floats stretches (buttons, capsules, tabs, tiles, the bar, the island and its blobs, a menu's button). An open panel only gives under a press: a drag in it belongs to its sliders. What sits flush in a card or list (rows, lines, sidebar items) keeps its shape and only fades lit and pressed. A bead or knob stretches only past the end of its track.
 - A tap plays a whole press: it never lets go before it shows.
 
 ## 4. Layout
@@ -194,6 +194,8 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `bare_glyph(id, icon, size)` | a glyph that answers by fading |
 | `glass_capsule(id, height)` | a drawn capsule in a toolbar or on a page; a float from step 3 on |
 | `sketch_pill(width, height, fill)` | the Liquid pill in a little picture of the desktop |
+| `jelly(el, look, radius)` | makes anything pressable move as `button` does; `Look::Flush` for what sits in a card |
+| `lifted(el, chosen)` | `raised`, laid under the content so it can fade on the springs |
 | `glass(el)` | the shell's imitation of glass; goes when the last window has lenses |
 
 Window roots set `.font_family(theme::font())`: Inter where installed, else a sans with real weights.
