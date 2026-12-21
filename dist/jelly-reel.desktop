@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Reel
+Comment=Jelly's video player
+Icon=video-x-generic
+Exec=jelly-reel %F
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/mp2t;video/x-m4v;
+Categories=AudioVideo;Video;Player;
+StartupNotify=false

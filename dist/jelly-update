@@ -137,6 +137,10 @@ if ls /sys/class/power_supply/*/online >/dev/null 2>&1 && ! grep -qx 1 /sys/clas
     say "On battery" "the build takes a while, plug in if you can"
 fi
 
+# Reel's AV1 decoder is assembled with nasm, and its sound needs ALSA's
+# headers: said now, not as "the build failed".
+command -v nasm >/dev/null || fail "the build needs nasm now: install it (sudo pacman -S nasm) and update again"
+pkg-config --exists alsa 2>/dev/null || fail "the build needs ALSA's headers now: install alsa-lib and update again"
 say "Updating Jelly" "building, this takes a while"
 # Cargo draws its bar into the log as well: the shell reads N/M from it.
 # Two builds, said apart, so the shell shows one bar over both. Not with
@@ -179,10 +183,14 @@ for new in target/release/jelly target/release/jelly-shell target/jelly-update; 
     [ ! -e "$to" ] || ln -f "$to" "$to.old"
     mv -f "$to.new" "$to"
 done
+# The apps of Jelly are this one program under their own names.
+ln -sf jelly-shell /usr/local/bin/jelly-reel
 # New portals and apps come with an update too, not only programs.
 install -Dm644 dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf
 install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal
 install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop
+install -Dm644 dist/jelly-reel.desktop /usr/share/applications/jelly-reel.desktop
+install -Dm644 dist/jelly-mimeapps.list /usr/share/applications/jelly-mimeapps.list
 install -Dm644 dist/jelly.desktop /usr/share/wayland-sessions/jelly.desktop
 install -Dm644 dist/jelly-locked.desktop /usr/share/wayland-sessions/jelly-locked.desktop
 # The rules of the lock screen build on those of Arch, as in install.sh.

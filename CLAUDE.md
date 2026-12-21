@@ -12,6 +12,7 @@ You are probably an agent. These rules are the same for every agent and every hu
 | `crates/jelly-glass` | the lens shader and its quality ladder (`Rung`) | |
 | `crates/jelly` | the compositor. Carries out what core decides | session tests in `tests/session.rs` |
 | `shell/` | the GPUI shell, a Cargo workspace of its own | parts in `ui.rs`, tokens in `theme.rs` |
+| `shell/src/<app>/` | Jelly's apps (Reel; Files next): real apps in their own process, `jelly-<app>` | follow [docs/apps.md](docs/apps.md) |
 | `dist/`, `install.sh` | what gets installed, and the updater | `main` is what `jelly-update` installs on real laptops |
 
 Find code with CodeGraph (`codegraph_explore`, or `codegraph explore "<question>"`) before grep, when `.codegraph/` exists.

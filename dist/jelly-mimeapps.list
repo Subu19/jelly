@@ -1,0 +1,12 @@
+# Jelly's own defaults, read only in a Jelly session (XDG_CURRENT_DESKTOP=jelly).
+# A default the user sets in ~/.config/mimeapps.list still comes first.
+[Default Applications]
+video/mp4=jelly-reel.desktop
+video/x-matroska=jelly-reel.desktop
+video/webm=jelly-reel.desktop
+video/quicktime=jelly-reel.desktop
+video/x-msvideo=jelly-reel.desktop
+video/mpeg=jelly-reel.desktop
+video/ogg=jelly-reel.desktop
+video/mp2t=jelly-reel.desktop
+video/x-m4v=jelly-reel.desktop
