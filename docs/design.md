@@ -36,6 +36,8 @@ The bevel fits each piece: a small drop gets a smaller curve than the launcher i
 
 A switch's knob, a slider's bead and a chosen pill are white at rest and turn to a lens while touched or moving.
 
+Reel's control pane is a float of Panel glass over the picture (it bends the film behind it); on Solid and Minimal it is the flat fill.
+
 Until the steps of [glass-system.md](glass-system.md) are built: only `lens_button` (the ⋯ of Files) is a float with real glass at rest. Other floats, sidebars and toolbars still draw the Panel's rim in the shell (`ui::glass`), and dialogs still sit on a scrim.
 
 The user can tune the glass in Settings › Appearance › Glass (Liquid only; `[glass]` in the config). The knobs never change one material alone: each is a multiple applied to every material in `pane::style`, so a Lens stays clearer than a Panel and a Panel than a Window, whatever the setting. At their defaults (1.0, milk 0.5, neutral) every material is exactly as in the table.

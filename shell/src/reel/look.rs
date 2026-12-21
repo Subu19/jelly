@@ -340,7 +340,12 @@ impl ReelView {
     /// films before and after, and, as far as there is room for them, the
     /// speed, captions, volume, playlist, full screen and the rest. Every
     /// one says what it is when the pointer rests on it.
-    fn controls(&self, room: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn controls(
+        &self,
+        room: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let film = self.film.as_ref().filter(|film| film.failed.is_none())?;
         let fit = layout::fit(room);
         let accent = theme::accent();
@@ -484,8 +489,11 @@ impl ReelView {
             .child(full)
             .child(more);
         Some(
-            ui::glass(div().id("controls"))
-                .bg(theme::float_fill().opacity(0.92))
+            // Panel glass that bends the picture behind it (the sidebar's
+            // material: dark enough for white text). Solid and Minimal keep
+            // the flat fill.
+            ui::float(div().id("controls"), Some(TILE_RADIUS), ui::Material::Panel, window)
+                .when(!ui::liquid(), |pane| pane.bg(theme::float_fill().opacity(0.92)))
                 .absolute()
                 .left(sp(S3))
                 .right(sp(S3))
@@ -494,7 +502,6 @@ impl ReelView {
                 .flex_col()
                 .gap(sp(S1))
                 .p(sp(S2))
-                .rounded(px(TILE_RADIUS))
                 .text_color(ink())
                 .on_hover(cx.listener(|view, over: &bool, window, cx| {
                     view.over_bar = *over;
@@ -660,7 +667,9 @@ impl Render for ReelView {
             - if side { ui::SIDEBAR_WIDTH + f32::from(sp(S1)) } else { 0.0 }
             - 2.0 * f32::from(sp(S3))
             - 2.0 * f32::from(sp(S2));
-        let controls = self.controls(room, cx).filter(|_| !self.calm);
+        // The keys card lies over the pane, and a lens lies above all it draws.
+        ui::cover(window, self.keys);
+        let controls = self.controls(room, window, cx).filter(|_| !self.calm);
         let lifted = controls.is_some();
         let stage = div()
             .id("stage")
@@ -703,5 +712,11 @@ impl Render for ReelView {
             )
             .child(main)
             .children(side.then(|| self.sidebar(window, cx)))
+            .child({
+                let requests = self.requests.clone();
+                ui::lenses(move |lenses| {
+                    let _ = requests.send(ui::lens_request(super::APP_ID, &lenses));
+                })
+            })
     }
 }

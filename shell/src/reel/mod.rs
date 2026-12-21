@@ -170,6 +170,8 @@ enum Act {
 }
 
 pub struct ReelView {
+    /// To the compositor, for the glass lenses of this window.
+    requests: std::sync::mpsc::Sender<jelly_core::ipc::Request>,
     film: Option<Film>,
     list: Playlist,
     repeat: Repeat,
@@ -326,7 +328,12 @@ fn cover(data: &[u8], track: u64) -> (Option<Arc<RenderImage>>, Option<PathBuf>)
 }
 
 impl ReelView {
-    pub fn new(left: Left, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        left: Left,
+        requests: std::sync::mpsc::Sender<jelly_core::ipc::Request>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let weak = cx.weak_entity();
@@ -335,6 +342,7 @@ impl ReelView {
             let _ = weak.update(cx, |view, cx| view.set_visible(visible, window, cx));
         });
         ReelView {
+            requests,
             film: None,
             list: Playlist::default(),
             repeat: Repeat::Off,

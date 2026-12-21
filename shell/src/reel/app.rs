@@ -20,7 +20,7 @@ use gpui::{
     App, AppContext, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
     WindowKind, WindowOptions, point, px,
 };
-use jelly_core::ipc::{Event, State};
+use jelly_core::ipc::{Event, Request, State};
 use zbus::{
     MatchRule,
     blocking::{Connection, MessageIterator},
@@ -59,6 +59,7 @@ pub fn run(args: &[String]) -> i32 {
     listen(heard);
     // A small file, read before the window is there.
     let left = super::Left::load();
+    let lenses = place_lenses();
     gpui_platform::application().run(move |cx: &mut App| {
         theme::choose_font(cx);
         cx.on_window_closed(|cx, _| {
@@ -84,7 +85,7 @@ pub fn run(args: &[String]) -> i32 {
                 window_background: WindowBackgroundAppearance::Blurred,
                 ..WindowOptions::default()
             },
-            |window, cx| cx.new(|cx| ReelView::new(left, window, cx)),
+            |window, cx| cx.new(|cx| ReelView::new(left, lenses, window, cx)),
         );
         cx.spawn(async move |cx| {
             let window = match opened.await {
@@ -123,10 +124,35 @@ pub fn run(args: &[String]) -> i32 {
     0
 }
 
-/// Jelly's tone, accent and look, as the shell takes them. Glass lenses
-/// are the shell's alone to place, so Reel's parts draw their own glass.
+/// Where Reel's window lenses go to the compositor, which lays glass where
+/// they say, for Jelly's own programs only (it knows them by their program,
+/// not by the app id). Nothing is sent but changes, and nothing while the
+/// window is hidden: it draws no frames then.
+fn place_lenses() -> mpsc::Sender<Request> {
+    let (sender, asked) = mpsc::channel::<Request>();
+    // cost: none: it sleeps on the channel until a lens moves, and ends
+    // with Reel.
+    std::thread::spawn(move || {
+        let Ok(stream) = link::connect() else { return };
+        let Ok(mut reader) = stream.try_clone().map(BufReader::new) else { return };
+        let mut stream = stream;
+        for request in asked {
+            let Ok(line) = serde_json::to_string(&request) else { continue };
+            let mut reply = String::new();
+            if writeln!(stream, "{line}").is_err() || reader.read_line(&mut reply).is_err() {
+                return;
+            }
+        }
+    });
+    sender
+}
+
+/// Jelly's tone, accent and look, as the shell takes them. Reel runs the
+/// shell's program, so the compositor trusts it with glass: its parts are
+/// lenses where the look is Liquid.
 fn look(state: &State) -> bool {
     theme::set_tone(state.tone, state.accent)
+        | ui::set_lenses(state.lenses)
         | ui::set_floats(state.floats)
         | ui::set_popover_glass(state.popovers)
         | ui::set_popover_pours(state.pours)

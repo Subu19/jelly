@@ -624,6 +624,16 @@ impl Island {
     }
 }
 
+/// Whether two `/proc/<pid>/exe` links are one program. A program replaced
+/// by an update reads "... (deleted)" in the processes still running it.
+pub fn same_program(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let bare = |path: &std::path::Path| {
+        let text = path.to_string_lossy();
+        text.strip_suffix(" (deleted)").unwrap_or(&text).to_owned()
+    };
+    bare(a) == bare(b)
+}
+
 /// Finds the program: next to our own, else installed.
 pub fn program(testing: bool) -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("JELLY_SHELL") {
@@ -789,9 +799,17 @@ impl Jelly {
     /// its menus, and it grows out of the island even as a tile.
     pub fn shells_own(&self, window: &Window) -> bool {
         let client = window.toplevel().and_then(|t| t.wl_surface().client());
-        let shell = client.is_some_and(|c| c.get_data::<ClientState>().is_some_and(|d| d.shell));
+        let shell =
+            client.as_ref().is_some_and(|c| c.get_data::<ClientState>().is_some_and(|d| d.shell));
         // A session under test has no shell: its own windows stand in.
-        shell || self.options.test && names(window).0.starts_with("jelly-")
+        if shell || self.options.test && names(window).0.starts_with("jelly-") {
+            return true;
+        }
+        // trust: the executable is the boundary, not the app id: a client that
+        // only claims `jelly-reel` gets nothing. Jelly's apps run the shell's
+        // own binary (`jelly-reel` is a link to it). Asked once, as it maps.
+        let pid = client.and_then(|c| c.get_credentials(&self.dh).ok()).map(|c| c.pid as u32);
+        pid.is_some_and(|pid| self.runs_shell_program(pid))
     }
 
     /// Whether window `id` grows out of the island and goes back into it:
@@ -1220,6 +1238,22 @@ impl Jelly {
         command.inspect(|command| self.spawn(command));
     }
 
+    /// Whether process `pid` runs the same program as the shell we started.
+    /// Unreadable means no.
+    pub fn runs_shell_program(&self, pid: u32) -> bool {
+        let exe = |pid: u32| std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+        let Some(shell) = self.shell_pid else { return false };
+        matches!((exe(pid), exe(shell)), (Some(a), Some(b)) if same_program(&a, &b))
+    }
+
+    /// Whether the other end of a connection is the shell or one of Jelly's
+    /// apps (the same program): trusted to place its own lenses, nothing more.
+    pub fn is_jelly_app(&self, stream: &UnixStream) -> bool {
+        self.is_shell_process(stream)
+            || socket_peercred(stream)
+                .is_ok_and(|peer| self.runs_shell_program(peer.pid.as_raw_nonzero().get() as u32))
+    }
+
     /// Whether the other end of a connection is the shell that we started.
     pub fn is_shell_process(&self, stream: &UnixStream) -> bool {
         let peer = socket_peercred(stream).ok();
@@ -1340,6 +1374,14 @@ impl Jelly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_replaced_by_an_update_is_still_the_same_program() {
+        let p = std::path::Path::new;
+        assert!(same_program(p("/usr/bin/jelly-shell"), p("/usr/bin/jelly-shell")));
+        assert!(same_program(p("/usr/bin/jelly-shell (deleted)"), p("/usr/bin/jelly-shell")));
+        assert!(!same_program(p("/usr/bin/evil"), p("/usr/bin/jelly-shell")));
+    }
 
     #[test]
     fn knobs_slide_within_a_control_and_jump_to_another() {
