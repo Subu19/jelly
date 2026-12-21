@@ -246,6 +246,8 @@ pub const FLOATING: &[&str] = &[
     "float-me",
     "jelly-settings",
     "jelly-files",
+    // Jelly's apps float, so they grow out of the island like the shell's.
+    "jelly-reel",
     // Files as an app's Open or Save dialog.
     "jelly-files-picker",
 ];
@@ -1459,6 +1461,7 @@ mod tests {
             "pavucontrol",
             "zenity",
             "jelly-files",
+            "jelly-reel",
             "jelly-files-picker",
         ]) {
             assert!(config.floats(id, "x"), "{id}");

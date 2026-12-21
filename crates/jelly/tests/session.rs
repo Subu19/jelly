@@ -1374,6 +1374,41 @@ fn the_shells_own_window_grows_out_of_the_island_and_back() {
     assert_eq!(s.screenshot().at(middle.0, middle.1), wall.at(middle.0, middle.1), "gone");
 }
 
+/// Another app's window that floats, a file picker here, grows out of the
+/// island and goes back into it, as the shell's windows do.
+#[test]
+fn a_floating_window_grows_out_of_the_island_and_back() {
+    let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(2000);
+    let wall = s.screenshot();
+    let picker = app.window(&mut s, "Open File");
+    assert_eq!(s.window("Open File").role, "float", "floats by the default rules");
+    let [x, y, w, h] = s.window("Open File").rect.unwrap();
+    let (middle, low) = ((x + w / 2, y + h / 2), (x + w / 2, y + h - 30));
+    idle(&mut [&mut app], Duration::from_millis(60));
+    s.step(30);
+    let early = s.screenshot();
+    assert_eq!(early.at(low.0, low.1), wall.at(low.0, low.1), "it starts up at the island");
+    assert_ne!(early.at(middle.0, middle.1), RED, "its content waits for its glass");
+    s.step(2000);
+    assert_eq!(s.screenshot().at(middle.0, middle.1), RED, "and then it is all there");
+    app.close(picker);
+    wait(&mut [&mut app], || s.windows().is_empty());
+    idle(&mut [&mut app], Duration::from_millis(30));
+    s.step(60);
+    assert_ne!(s.screenshot().at(middle.0, middle.1), RED, "its content goes first");
+    s.step(400);
+    let going = s.screenshot();
+    assert_eq!(going.at(low.0, low.1), wall.at(low.0, low.1), "it goes up, not out where it was");
+    s.step(2000);
+    assert_eq!(s.screenshot().at(middle.0, middle.1), wall.at(middle.0, middle.1), "gone");
+}
+
 /// A menu of the shell's own window has glass behind it, grown out of
 /// what opened it, and goes back into it; another app's menu is drawn as it
 /// is.
