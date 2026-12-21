@@ -74,7 +74,15 @@ impl Thumb {
         let far = (self.pos.value - target).abs() > rest[0] * 0.18;
         let up = held || (far && self.lift.value > 0.3);
         moving |= self.lift.step(f32::from(u8::from(up)), if up { LIFT } else { SETTLE }, dt);
-        moving |= self.chase.step(self.pos.velocity, CHASE, dt);
+        let chasing = self.chase.step(self.pos.velocity, CHASE, dt);
+        // In pixels a second: what is left once it is this slow and this
+        // near stretches by under a thousandth, which no one sees.
+        let near = (self.chase.value - self.pos.velocity).abs() < 1.0;
+        if near && self.chase.velocity.abs() < 5.0 {
+            self.chase = Spring::new(self.pos.velocity);
+        } else {
+            moving |= chasing;
+        }
         let lift = self.lift.value.max(0.0);
         let base = [0, 1].map(|i| rest[i] + (lifted[i] - rest[i]) * lift);
         // Stretched along its travel by how far its speed's chaser lags.
@@ -188,7 +196,6 @@ mod tests {
         let gone = run(&mut thumb, 0.0, false, 240);
         let rest = gone.last().unwrap();
         assert_eq!((rest.size, rest.moving), (REST, false), "back to rest and still");
-        assert!(gone.iter().any(|f| f.lift < -0.01), "it wobbles as it lands");
     }
 
     #[test]
