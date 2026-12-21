@@ -1485,7 +1485,7 @@ impl RenderOnce for Jelly {
 }
 
 /// Use for: an amount as an arc, the volume on the Sound page: 270° of
-/// track, the accent up to `value`, a white bead at its end, and a big
+/// track, the accent up to `value`, a slider's bead at its end, and a big
 /// value inside. Drag round it to change it.
 pub fn dial(id: impl Into<ElementId>, value: f32, caption: impl Into<SharedString>) -> Dial {
     Dial { id: id.into(), value, caption: caption.into(), size: 220.0, change: None }
@@ -1543,7 +1543,29 @@ impl RenderOnce for Dial {
             .role(Role::Slider)
             .aria_label(self.caption.clone())
             .aria_numeric_value(f64::from(value));
-        let (el, ..) = draggable(part(&self.id, "drag"), el, round_dial, self.change, window, cx);
+        let (el, held, _) =
+            draggable(part(&self.id, "drag"), el, round_dial, self.change, window, cx);
+        // The bead is the slider's: it swells when held, follows the finger
+        // tightly, wobbles into place and turns to glass as it moves. Its
+        // place is an angle, so it runs round the arc.
+        let (bead_rest, bead_lifted) = (stroke + 10.0, stroke + 22.0);
+        let (rest, lifted) = ([bead_rest; 2], [bead_lifted; 2]);
+        let follow = if held { feel::DRAGGED } else { feel::HOME };
+        let f =
+            thumb(part(&self.id, "bead"), value * ARC_SPAN, follow, held, rest, lifted, window, cx);
+        let g = glassy(&self.id, held || f.moving, window, cx);
+        // Swells evenly: a stretch along the way would point the wrong way
+        // round most of the arc.
+        let across = (f.size[0] + f.size[1]) / 2.0;
+        let (middle, turn) = (size / 2.0, (ARC_FROM + f.at).to_radians());
+        let reach = size / 2.0 - stroke;
+        let bead = div()
+            .absolute()
+            .left(px(middle + reach * turn.cos() - across / 2.0))
+            .top(px(middle + reach * turn.sin() - across / 2.0))
+            .size(px(across))
+            .rounded_full();
+        let bead = turning(bead, g, 1.0, theme::bead_moving(), theme::bead_shadows(), window);
         el.child(
             canvas(
                 |_, _, _| {},
@@ -1583,14 +1605,12 @@ impl RenderOnce for Dial {
                         window.paint_path(path, fill);
                     }
                     dot(window, 0.0, stroke, if value > 0.0 { fill } else { track });
-                    let bead = stroke + 14.0;
-                    dot(window, value, bead + 2.0, theme::bead_halo());
-                    dot(window, value, bead, theme::pure_white());
                 },
             )
             .absolute()
             .size_full(),
         )
+        .child(bead)
         .child(
             div()
                 .absolute()

@@ -219,11 +219,6 @@ pub fn accent_fill(accent: Hsla, held: bool, lit: f32) -> Hsla {
     accent.opacity(if held { 0.8 } else { 1.0 - 0.08 * lit })
 }
 
-/// The soft ring round a dial's bead.
-pub fn bead_halo() -> Hsla {
-    black(0.12)
-}
-
 /// The fill of a field that is typed into.
 pub fn field_fill() -> Hsla {
     by_tone(well(), white(0.75))
