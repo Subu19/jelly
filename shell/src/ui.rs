@@ -1153,7 +1153,7 @@ fn capsule_face(words: SharedString) -> Div {
 impl Choice {
     /// More than fit side by side: a capsule with the chosen one's words,
     /// whose click hangs a popover of them all under it.
-    fn pop_up(self, window: &mut Window) -> AnyElement {
+    fn pop_up(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let words: Vec<SharedString> = self
             .items
             .into_iter()
@@ -1167,9 +1167,11 @@ impl Choice {
         let width = longest + 2.0 * f32::from(sp(S3)) + f32::from(sp(S2)) + ICON_SMALL + 8.0;
         let place = Place::default();
         let shown = words.get(chosen).cloned().unwrap_or_default();
-        // As wide as its longest words, whichever is chosen: the menu then
-        // pours back into the same shape it came out of.
-        let wide = longest + 2.0 * 16.0 + f32::from(sp(S2)) + ICON_SMALL;
+        // As wide as the chosen words, and glides to the new width when
+        // another is chosen (the pick is told once the menu is back in).
+        let target = words_width(&shown, window) + 2.0 * 16.0 + f32::from(sp(S2)) + ICON_SMALL;
+        let glide = Tuning { response: 0.25, damping: 0.85 };
+        let wide = follow(part(&self.id, "wide"), target, glide, window, cx).value;
         capsule(self.id.clone())
             .h(px(theme::CONTROL))
             .w(px(wide))
@@ -1212,7 +1214,7 @@ impl RenderOnce for Choice {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Too many to sit side by side: a pop-up of them.
         if self.items.len() > 3 && matches!(self.items.first(), Some(Item::Words(_))) {
-            return self.pop_up(window);
+            return self.pop_up(window, cx);
         }
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
@@ -1958,11 +1960,12 @@ fn mark_here() -> impl IntoElement {
         |_, _, _, _| {},
     )
     .absolute()
-    .size_full()
+    // All four edges, not a size: a row's padding is not part of its room.
+    .inset_0()
 }
 
 /// How far the marker reaches past the page it marks, each side.
-const MARK_OUT: f32 = 4.0;
+const MARK_OUT: f32 = 0.0;
 
 /// Use for: the first child of a sidebar with [`sidebar_pick`]s: a pane of
 /// clear glass behind the chosen page, which slides to the page chosen next
@@ -1997,14 +2000,12 @@ impl RenderOnce for SidebarMarker {
             |_, _, _, _| {},
         )
         .absolute()
-        .size_full();
+        .inset_0();
         let slide = Tuning { response: 0.3, damping: 0.78 };
         let mut at =
             |name: &'static str, to: f32| follow(part(&self.id, name), to, slide, window, cx).value;
         let (mx, my) = (at("x", x - ox), at("y", y - oy));
         let (mw, mh) = (at("w", w), at("h", h));
-        // A little wider than the page: its icon lies in the clear middle of
-        // the glass, not under the bent edge.
         let pill = div()
             .absolute()
             .left(px(mx - MARK_OUT))
@@ -2024,7 +2025,7 @@ impl RenderOnce for SidebarMarker {
                 false => pill.bg(theme::raised_glass()),
             },
         };
-        div().absolute().top_0().left_0().size_full().child(room).child(pill)
+        div().absolute().inset_0().child(room).child(pill)
     }
 }
 
@@ -2449,10 +2450,23 @@ impl Popover {
         }
         ON_PURPOSE.set(true);
         window.remove_window();
-        // Told in the window it hangs from, once this one is gone.
+        // Told in the window it hangs from, once this one is gone; for glass
+        // poured out of its button, once it is back in, so the button does
+        // not change size under it.
         let (chose, parent) = (self.chose.clone(), self.parent);
+        let wait = self.mouth.is_some();
         App::defer(cx, move |cx| {
-            let _ = parent.update(cx, |_, window, cx| chose(&at, window, cx));
+            if !wait {
+                let _ = parent.update(cx, |_, window, cx| chose(&at, window, cx));
+                return;
+            }
+            // cost: one timer per choice made from a pop-up, fires once
+            // after the menu's close spring, 0.3 s; nothing repeats.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                let _ = parent.update(cx, |_, window, cx| chose(&at, window, cx));
+            })
+            .detach();
         });
     }
 }
