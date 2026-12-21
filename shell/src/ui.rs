@@ -703,6 +703,8 @@ struct Drag {
     held: bool,
     /// The pointer, while held.
     at: gpui::Point<Pixels>,
+    /// Where it went down.
+    from: gpui::Point<Pixels>,
 }
 
 /// The pointer over `bounds` as a value: across, or round a dial.
@@ -720,7 +722,12 @@ fn draggable(
     window: &mut Window,
     cx: &mut App,
 ) -> (Stateful<Div>, Drag) {
-    let still = Drag { bounds: Bounds::default(), held: false, at: Default::default() };
+    let still = Drag {
+        bounds: Bounds::default(),
+        held: false,
+        at: Default::default(),
+        from: Default::default(),
+    };
     let drag = window.use_keyed_state(id, cx, |_, _| still);
     let now = *drag.read(cx);
     let Some(change) = change else { return (el, Drag { held: false, ..now }) };
@@ -729,7 +736,7 @@ fn draggable(
     let el = el
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             let bounds = down.update(cx, |drag, cx| {
-                (drag.held, drag.at) = (true, event.position);
+                (drag.held, drag.at, drag.from) = (true, event.position, event.position);
                 cx.notify();
                 drag.bounds
             });
@@ -808,6 +815,30 @@ fn drawn_out(
     [x, y]
 }
 
+/// Whether a press went down on the glass itself: within `size` round its
+/// middle `(x, y)` (and a finger's width more). Only then is it pulled: a
+/// press beside it, on its track or its bar, takes hold of nothing.
+fn grabbed(drag: &Drag, (x, y): (f32, f32), size: [f32; 2]) -> bool {
+    let (dx, dy) = (f32::from(drag.from.x) - x, f32::from(drag.from.y) - y);
+    drag.held && dx.abs() <= size[0] / 2.0 + 4.0 && dy.abs() <= size[1] / 2.0 + 4.0
+}
+
+/// Latches `on` when `held` begins and keeps it until let go: where the
+/// glass was when the press went down decides, not where it goes after.
+fn latched(id: ElementId, held: bool, on: bool, window: &mut Window, cx: &mut App) -> bool {
+    let state = window.use_keyed_state(id, cx, |_, _| (false, false));
+    let (was, kept) = *state.read(cx);
+    let now = match (held, was) {
+        (true, false) => on,
+        (true, true) => kept,
+        (false, _) => false,
+    };
+    if (held, now) != (was, kept) {
+        state.update(cx, |state, _| *state = (held, now));
+    }
+    now
+}
+
 /// The pointer from the middle `(x, y)` of a thumb, in the window.
 fn from_middle(drag: &Drag, (x, y): (f32, f32)) -> [f32; 2] {
     [f32::from(drag.at.x) - x, f32::from(drag.at.y) - y]
@@ -879,7 +910,9 @@ impl RenderOnce for Switch {
                 let f = thumb(id, target, feel::HOME, held, KNOB_REST, KNOB_LIFTED, window, cx);
                 let middle =
                     (f32::from(drag.bounds.left()) + f.at, f32::from(drag.bounds.top()) + 14.0);
-                pull = drawn_out(&self.id, from_middle(&drag, middle), held, 36.0, window, cx);
+                let on = grabbed(&drag, middle, KNOB_REST);
+                let grab = latched(part(&self.id, "grab"), held, on, window, cx);
+                pull = drawn_out(&self.id, from_middle(&drag, middle), grab, 36.0, window, cx);
                 let active = afloat(&f, held) || pull.iter().any(|p| p.abs() > 0.4);
                 (f.at, f.size, glassy(&self.id, active, window, cx))
             }
@@ -1024,7 +1057,9 @@ impl RenderOnce for Slider {
                     f32::from(drag.bounds.left()) + BEAD + f.at.clamp(0.0, long),
                     f32::from(drag.bounds.top()) + 14.0,
                 );
-                pull = drawn_out(&self.id, from_middle(&drag, middle), held, 34.0, window, cx);
+                let on = grabbed(&drag, middle, BEAD_REST);
+                let grab = latched(part(&self.id, "grab"), held, on, window, cx);
+                pull = drawn_out(&self.id, from_middle(&drag, middle), grab, 34.0, window, cx);
                 let active = afloat(&f, held) || pull.iter().any(|p| p.abs() > 0.4);
                 let g = glassy(&self.id, active, window, cx);
                 ((f.at / long).clamp(0.0, 1.0), f.size, g, 0.0)
@@ -1151,35 +1186,36 @@ fn capsule_face(words: SharedString) -> Div {
 }
 
 thread_local! {
-    /// A pop-up button's words before its last choice, and when it was made.
-    static CLOSING: std::cell::RefCell<std::collections::HashMap<ElementId, (SharedString, Instant)>> =
+    /// When each pop-up button was last chosen from: for a moment after, it
+    /// says where it lies, so its menu's glass goes back into its new shape.
+    static CHOSEN: std::cell::RefCell<std::collections::HashMap<ElementId, Instant>> =
         Default::default();
 }
 
-/// How long a menu takes to pour back into its button.
-const POUR_BACK: f32 = 0.7;
-
-/// The words a pop-up button keeps showing while its menu pours back in, if
-/// it still is; asks for frames until then.
-fn closing(id: &ElementId, window: &mut Window) -> Option<SharedString> {
-    if jelly_core::spring::reduced() {
-        return None;
-    }
-    CLOSING.with_borrow_mut(|all| {
-        let (old, at) = all.get(id)?.clone();
-        if at.elapsed().as_secs_f32() < POUR_BACK {
-            window.request_animation_frame();
-            return Some(old);
-        }
-        all.remove(id);
-        None
-    })
+/// Where a pop-up button lies, told to the compositor with the window's
+/// lenses (material 2 is no lens: it is the closing popover's way home).
+fn home_spot() -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let id = window.window_handle().window_id().as_u64();
+            let [x, y, w, h] =
+                [bounds.left(), bounds.top(), bounds.size.width, bounds.size.height].map(f32::from);
+            let home = [x, y, w, h, 0.0, -1.0, HOME, 0.0, 0.0, 0.0, 0.0];
+            LIVE.with_borrow_mut(|live| live.push((id, home)));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
+
+/// A [`Lens`]'s material that marks a popover's way home, not glass.
+const HOME: f32 = 2.0;
 
 impl Choice {
     /// More than fit side by side: a capsule with the chosen one's words,
     /// whose click hangs a popover of them all under it.
-    fn pop_up(self, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn pop_up(self, window: &mut Window) -> AnyElement {
         let words: Vec<SharedString> = self
             .items
             .into_iter()
@@ -1193,16 +1229,14 @@ impl Choice {
         let width = longest + 2.0 * f32::from(sp(S3)) + f32::from(sp(S2)) + ICON_SMALL + 8.0;
         let place = Place::default();
         let shown = words.get(chosen).cloned().unwrap_or_default();
-        // While the menu pours back in, the button still says (and is as wide
-        // as) what it did: the glass goes back into that shape.
-        let shown = closing(&self.id, window).unwrap_or(shown);
-        // As wide as the chosen words, and glides to the new width after.
-        let target = words_width(&shown, window) + 2.0 * 16.0 + f32::from(sp(S2)) + ICON_SMALL;
-        let glide = Tuning { response: 0.25, damping: 0.85 };
-        let wide = follow(part(&self.id, "wide"), target, glide, window, cx).value;
+        // Just chosen from: its menu's glass is told where it lies now.
+        let homing = lenses_here(window)
+            && CHOSEN.with_borrow(|all| {
+                all.get(&self.id).is_some_and(|at| at.elapsed().as_secs_f32() < 1.0)
+            });
         capsule(self.id.clone())
             .h(px(theme::CONTROL))
-            .w(px(wide))
+            .when(homing, |el| el.child(home_spot()))
             .px(px(16.0))
             .gap(sp(S2))
             .text_size(tx(LABEL))
@@ -1224,10 +1258,9 @@ impl Choice {
                         .collect();
                     let change = change.clone();
                     let width = width.max(f32::from(place.under_width()));
-                    let (held, old) = (self.id.clone(), shown.clone());
+                    let held = self.id.clone();
                     let chose = move |at: &usize, w: &mut Window, cx: &mut App| {
-                        let note = (old.clone(), Instant::now());
-                        CLOSING.with_borrow_mut(|all| all.insert(held.clone(), note));
+                        CHOSEN.with_borrow_mut(|all| all.insert(held.clone(), Instant::now()));
                         change(at, w, cx)
                     };
                     // Out of its own glass where it is one; else under it.
@@ -1247,13 +1280,14 @@ impl RenderOnce for Choice {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Too many to sit side by side: a pop-up of them.
         if self.items.len() > 3 && matches!(self.items.first(), Some(Item::Words(_))) {
-            return self.pop_up(window, cx);
+            return self.pop_up(window);
         }
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
         let icons = matches!(self.items.first(), Some(Item::Icon(..)));
         let pill_id = part(&self.id, "pill");
         let hold_id = part(&self.id, "hold");
+        let grab_id = part(&self.id, "grab");
         let out_id = self.id.clone();
         // Equal parts, as wide as the longest words need, measured in the
         // font they are drawn in.
@@ -1303,7 +1337,9 @@ impl RenderOnce for Choice {
             f32::from(drag.bounds.left()) + pad - inset + (at + 0.5) * part,
             f32::from(drag.bounds.top()) + pad + height / 2.0,
         );
-        let pull = drawn_out(&out_id, from_middle(&drag, middle), drag.held, 30.0, window, cx);
+        let on = grabbed(&drag, middle, rest);
+        let grab = latched(grab_id, drag.held, on, window, cx);
+        let pull = drawn_out(&out_id, from_middle(&drag, middle), grab, 30.0, window, cx);
         let g = g.max((pull[0].abs() + pull[1].abs()).min(6.0) / 6.0);
         let pill = div()
             .absolute()
@@ -1560,35 +1596,6 @@ fn claim(phase: gpui::DispatchPhase, under: bool) -> bool {
     }
 }
 
-/// A body drawn out toward `pull`: its outline as a path in `fill`, over the
-/// bounds it is put in.
-fn drawn_body(fill: Hsla, radius: Option<f32>, pull: [f32; 2]) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let half = [f32::from(bounds.size.width) / 2.0, f32::from(bounds.size.height) / 2.0];
-            let radius = radius.unwrap_or(half[0].min(half[1])).min(half[0]).min(half[1]);
-            let shape = jelly_core::blob::GlassShape { half, radius, ..Default::default() };
-            let outline = jelly_core::blob::pulled_outline(shape, pull, 72);
-            let c = bounds.center();
-            let mut path = PathBuilder::fill();
-            for (i, [x, y]) in outline.into_iter().enumerate() {
-                let p = point(c.x + px(x), c.y + px(y));
-                match i {
-                    0 => path.move_to(p),
-                    _ => path.line_to(p),
-                }
-            }
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, fill);
-            }
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
 impl RenderOnce for Jelly {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let touch = window.use_keyed_state(part(&self.id, "touch"), cx, |_, _| Touch::default());
@@ -1603,18 +1610,25 @@ impl RenderOnce for Jelly {
         // Swells under the pointer; pressed, it swells more and stretches
         // after the pointer, held back as by a rubber band. As insets, so it
         // fits anything of any size.
-        let ([gx, gy], [sx, sy]) = match self.look {
-            Look::Round | Look::Lens | Look::Capsule | Look::Accent => (f.grow, f.shift),
-            Look::Bare | Look::Fill(_) | Look::Flush => ([0.0; 2], [0.0; 2]),
+        let [gx, gy] = match self.look {
+            Look::Round | Look::Lens | Look::Capsule | Look::Accent => f.grow,
+            Look::Bare | Look::Fill(_) | Look::Flush => [0.0; 2],
         };
-        let (out_x, out_y) = (gx / 2.0, gy / 2.0);
-        // A glass button's body is drawn out after the pointer: a second drop
-        // of it, joined on. Pulled, the outline is drawn as a path.
-        let drawn = match self.look {
+        // A glass button's own body is drawn out after the pointer: the side
+        // toward it reaches out, the far side stays, and it thins a little
+        // across, as one smooth shape.
+        let [px_, py_] = match self.look {
             Look::Round | Look::Lens | Look::Capsule | Look::Accent => f.drawn,
             _ => [0.0; 2],
         };
-        let (sx, sy) = (0.0, 0.0);
+        // The swell alone: the pull is the reach below, not a widening.
+        let (gx, gy) = match (px_, py_) == (0.0, 0.0) {
+            true => (gx, gy),
+            false => {
+                (gx - px_.abs() * 0.55 + py_.abs() * 0.22, gy - py_.abs() * 0.55 + px_.abs() * 0.22)
+            }
+        };
+        let (out_x, out_y) = (gx / 2.0 - py_.abs() * 0.07, gy / 2.0 - px_.abs() * 0.07);
         let glass = theme::glass_fill().blend(theme::glass_lit().opacity(shine));
         let (fill, shadows) = match self.look {
             Look::Accent => {
@@ -1638,20 +1652,14 @@ impl RenderOnce for Jelly {
             true => (theme::lens_fill(0.08 * shine + (0.14 - 0.08 * shine) * amount), Vec::new()),
             false => (fill, shadows),
         };
-        let stretched = drawn.iter().any(|d| d.abs() > 0.5);
-        let body = match stretched {
-            true => gpui::transparent_black().into(),
-            false => fill,
-        };
         let glass = div()
             .absolute()
-            .left(px(sx - out_x))
-            .right(px(-sx - out_x))
-            .top(px(sy - out_y))
-            .bottom(px(-sy - out_y))
-            .bg(body)
-            .shadow(shadows)
-            .when(stretched, |el| el.child(drawn_body(fill, self.radius, drawn)));
+            .left(px(-out_x + px_.min(0.0)))
+            .right(px(-out_x - px_.max(0.0)))
+            .top(px(-out_y + py_.min(0.0)))
+            .bottom(px(-out_y - py_.max(0.0)))
+            .bg(fill)
+            .shadow(shadows);
         let glass = match self.radius {
             Some(r) => glass.rounded(px(r)),
             None => glass.rounded_full(),
@@ -1659,7 +1667,7 @@ impl RenderOnce for Jelly {
         // Inside the fill, so the lens swells with it.
         let press = [amount, f.bend];
         let glass = glass.when(lens, |glass| {
-            glass.child(pressed_spot(1.0, None, Material::Control, press, drawn))
+            glass.child(pressed_spot(1.0, None, Material::Control, press, [0.0; 2]))
         });
         let (keep, track) = (touch.clone(), touch);
         // Its whole shape, measured to tell hover and press, as GPUI's own
@@ -1806,7 +1814,9 @@ impl RenderOnce for Dial {
             f32::from(drag.bounds.left()) + middle + reach * turn.cos(),
             f32::from(drag.bounds.top()) + middle + reach * turn.sin(),
         );
-        let pull = drawn_out(&self.id, from_middle(&drag, centre), held, 36.0, window, cx);
+        let on = grabbed(&drag, centre, rest);
+        let grab = latched(part(&self.id, "grab"), held, on, window, cx);
+        let pull = drawn_out(&self.id, from_middle(&drag, centre), grab, 36.0, window, cx);
         let active = afloat(&f, held) || pull.iter().any(|p| p.abs() > 0.4);
         let g = glassy(&self.id, active, window, cx);
         let bead = div()
@@ -2099,9 +2109,14 @@ impl RenderOnce for SidebarMarker {
                 };
                 let (down, moved, up) = (hand.clone(), hand.clone(), hand.clone());
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    // Only a press on the marker's own glass takes hold of it.
+                    let [x, y, w, h, ..] =
+                        MARK.with_borrow(|marks| marks.get(&win).copied()).unwrap_or_default();
+                    let glass = Bounds::new(point(px(x), px(y)), gpui::size(px(w), px(h)));
+                    let _ = bounds;
                     if phase == gpui::DispatchPhase::Bubble
                         && event.button == MouseButton::Left
-                        && bounds.contains(&event.position)
+                        && glass.contains(&event.position)
                     {
                         on(down.clone(), Some(true), event.position, cx);
                     }
@@ -2737,9 +2752,12 @@ fn floats_drawn() -> bool {
 
 /// The message that lays `lenses` on the window of app `app`.
 pub fn lens_request(app: &str, lenses: &[Lens]) -> jelly_core::ipc::Request {
+    let home = lenses.iter().find(|l| l[6] == HOME).map(|&[x, y, w, h, ..]| [x, y, w, h]);
+    let lenses: Vec<_> = lenses.iter().filter(|l| l[6] != HOME).collect();
     jelly_core::ipc::Request::Lenses {
         app: app.into(),
-        lenses: lenses.iter().map(|&[x, y, w, h, ..]| [x, y, w, h]).collect(),
+        home,
+        lenses: lenses.iter().map(|&&[x, y, w, h, ..]| [x, y, w, h]).collect(),
         shown: lenses.iter().map(|l| l[4]).collect(),
         radius: lenses.iter().map(|l| l[5]).collect(),
         material: lenses.iter().map(|l| l[6] as u8).collect(),

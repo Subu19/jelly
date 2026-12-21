@@ -156,7 +156,9 @@ Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `r
 
 ## 11. Components
 
-**Pull.** Anything held and pulled is drawn out toward the pointer as a second, smaller drop of itself joined on by a neck, and springs back with a wobble on let go. What stretches is the thing itself, never its hover light: a glass lens for a slider's bead, a switch's knob, the dial's bead, a tab bar's pill and the Settings sidebar's marker (`ui::drawn_out` gives the pull, the compositor draws it, `blob::pulled`); the body for a glass button (`blob::pulled_outline`, drawn by `Jelly`). Cards, rows and tab segments do not stretch. Reduced motion: none.
+**Pull.** Glass held and pulled is drawn out toward the pointer and springs back with a wobble on let go. What stretches is the thing itself, never its hover light, and only when the press went down on it: a press beside a bead, on a tab bar away from its pill, or on another page of the sidebar takes hold of nothing (`ui::grabbed`). A lens (a slider's bead, a switch's knob, the dial's bead, a tab bar's pill, the Settings sidebar's marker) grows a second, smaller drop joined on by a neck (`ui::drawn_out`, drawn by the compositor, `blob::pulled`). A glass button's own body reaches out on the side toward the pointer as one smooth shape, its far side staying put (`Jelly`, from `PressFrame.drawn`); nothing is drawn over it. Cards, rows and tab segments do not stretch. Reduced motion: none.
+
+**Pop-up.** A pop-up button changes its words and width at once when chosen from, and tells the compositor where it lies now (`home` in `Lenses`), so the closing menu's glass goes back into its new shape.
 
 **Sidebar.** `sidebar_pick` items under one `sidebar_marker`: the chosen page's glass slides between them. It takes its row's four edges.
 

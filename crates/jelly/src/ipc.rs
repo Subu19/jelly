@@ -227,7 +227,10 @@ impl Jelly {
                 self.queue_redraw();
                 Reply::Ok
             }
-            Request::Lenses { app, lenses, shown, radius, material, glow, tilt, pull } => {
+            Request::Lenses { app, lenses, shown, radius, material, glow, tilt, pull, home } => {
+                if let Some(home) = home.filter(|h| h.iter().all(|v| v.is_finite())) {
+                    self.popover_home(&app, home);
+                }
                 // Each is a pane of glass: a real size, and not without end.
                 let fine =
                     |l: &[f32; 4]| l.iter().all(|v| v.is_finite()) && l[2] > 0.0 && l[3] > 0.0;

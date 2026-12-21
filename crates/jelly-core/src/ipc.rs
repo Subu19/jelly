@@ -50,6 +50,11 @@ pub enum Request {
         /// none.
         #[serde(default)]
         pull: Vec<[f32; 2]>,
+        /// Where the button this window's closing popover came out of lies
+        /// now, `[x, y, w, h]`: the popover's glass goes back into that;
+        /// missing is where it was when it opened.
+        #[serde(default)]
+        home: Option<[f32; 4]>,
     },
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
