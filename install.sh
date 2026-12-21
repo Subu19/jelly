@@ -74,6 +74,8 @@ install)
             [ ! -e "$to" ] || ln -f "$to" "$to.old"
             mv -f "$to.new" "$to"
         done
+        # The apps of Jelly are this one program under their own names.
+        ln -sf jelly-shell /usr/local/bin/jelly-reel
         install -Dm644 dist/jelly.desktop "$1"
         install -Dm644 dist/jelly-locked.desktop "$8"
         # Our rules build on those of Arch. Elsewhere the lock screen uses
@@ -123,7 +125,7 @@ install)
     fi
     ;;
 remove)
-    sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
+    sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update /usr/local/bin/jelly-reel \
         /usr/local/bin/jelly-hotspot "$hotspot_rules" /usr/share/polkit-1/actions/org.jelly.hotspot.policy \
         "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$reel" "$mimeapps"
     systemctl --user daemon-reload || true

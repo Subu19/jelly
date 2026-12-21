@@ -147,7 +147,8 @@ pub fn streams(
         let ours = [says("application.name"), says("application.process.binary")]
             .into_iter()
             .flatten()
-            .any(|name| name.starts_with("jelly"));
+            // Not apps of Jelly's own, such as Reel, which play like any app.
+            .any(|name| matches!(name, "jelly" | "jelly-shell"));
         if props["node.virtual"] == "true" || ours || v["corked"] == true {
             return None;
         }

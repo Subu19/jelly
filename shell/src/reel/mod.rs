@@ -1,5 +1,5 @@
-//! Reel, Jelly's video player: a window like Files and Settings that plays
-//! one file at a time with alhazen-core's engine.
+//! Reel, Jelly's video player: an app of its own ([`app`]) built from
+//! Jelly's parts, that plays one file at a time with alhazen-core's engine.
 //!
 //! The engine runs only while [`engine::wanted`]: playing in a window that
 //! can be seen, or making one picture after opening or a seek. Paused,
@@ -8,6 +8,7 @@
 //! stream, no timer. The last picture stays on screen, and the film opens
 //! again from where it was.
 
+pub mod app;
 pub mod bus;
 pub mod engine;
 
@@ -25,9 +26,6 @@ use gpui::{
 };
 
 use crate::{
-    awake,
-    files::pick::Ask,
-    link::{News, Teller},
     theme::{BODY, CARD_RADIUS, ICON_SMALL, LABEL, S1, S3, icon, icons, quiet, sp, tabular, tx},
     ui,
 };
@@ -80,7 +78,6 @@ struct Film {
 
 pub struct ReelView {
     film: Option<Film>,
-    tell: Teller,
     /// Opens so far, to number each.
     opens: u64,
     /// Kept from film to film.
@@ -158,7 +155,7 @@ fn frames(
 }
 
 impl ReelView {
-    pub fn new(tell: Teller, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let weak = cx.weak_entity();
@@ -168,7 +165,6 @@ impl ReelView {
         });
         ReelView {
             film: None,
-            tell,
             opens: 0,
             volume: 1.0,
             muted: false,
@@ -230,12 +226,12 @@ impl ReelView {
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let seen = self.seen();
         let Some(film) = self.film.as_mut() else {
-            awake::film(false);
+            app::hold(false);
             cx.notify();
             return;
         };
         let playing = film.playing && !film.ended && film.failed.is_none();
-        awake::film(playing && seen);
+        app::hold(playing && seen);
         let wanted = film.failed.is_none() && engine::wanted(playing, seen, film.needs_picture);
         if !wanted {
             shut(film);
@@ -483,15 +479,12 @@ impl ReelView {
         self.settle(window, cx);
     }
 
-    /// Asks Files for a video, in a chooser of its own.
+    /// Asks the portal's file chooser (Jelly's Files) for a video.
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (answer, picked) = oneshot::channel();
-        if self.tell.unbounded_send(News::Pick(Box::new(Ask::video()), answer)).is_err() {
-            return;
-        }
+        std::thread::spawn(move || answer.send(app::pick()));
         cx.spawn_in(window, async move |view, cx| {
-            let Ok(Some(picked)) = picked.await else { return };
-            let Some(path) = picked.paths.into_iter().last() else { return };
+            let Ok(Some(path)) = picked.await else { return };
             let _ = view.update_in(cx, |view, window, cx| view.play(path, window, cx));
         })
         .detach();
@@ -643,6 +636,6 @@ impl Drop for ReelView {
         if let Some(mut film) = self.film.take() {
             shut(&mut film);
         }
-        awake::film(false);
+        app::hold(false);
     }
 }

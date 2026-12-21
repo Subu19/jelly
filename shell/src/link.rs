@@ -35,9 +35,6 @@ pub enum News {
         paths: Vec<std::path::PathBuf>,
         items: bool,
     },
-    /// Play these in Reel: the first plays, the others replace it. None:
-    /// Reel, empty, or brought forward.
-    Play(Vec<std::path::PathBuf>),
     /// An app asks for a file: Files answers, in a window of its own.
     Pick(Box<crate::files::pick::Ask>, crate::files::pick::Answer),
     Adjust(Adjust),

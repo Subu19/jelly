@@ -183,6 +183,8 @@ for new in target/release/jelly target/release/jelly-shell target/jelly-update; 
     [ ! -e "$to" ] || ln -f "$to" "$to.old"
     mv -f "$to.new" "$to"
 done
+# The apps of Jelly are this one program under their own names.
+ln -sf jelly-shell /usr/local/bin/jelly-reel
 # New portals and apps come with an update too, not only programs.
 install -Dm644 dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf
 install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal
