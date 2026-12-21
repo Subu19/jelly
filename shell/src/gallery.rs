@@ -18,7 +18,7 @@ use crate::{
         glass_capsule, hero_row, icon_tile, lens_button, lenses, list, meter, music_meter,
         page_title, pick, pick_row, popover, primary_button, progress_ring, round_button, row,
         search_field, section, sidebar, sidebar_item, sketch_pill, slider, switch, tabs, tile,
-        typing_field, view_switch, word_capsule,
+        typing_field, word_capsule,
     },
 };
 
@@ -241,19 +241,43 @@ impl Render for Gallery {
             ))
             .child(line(
                 "Tabs",
-                vec![(
-                    tabs(
-                        "tabs",
-                        [(icons::HOME, "Home"), (icons::CLOCK, "Recent"), (icons::SAVED, "Saved")],
-                        self.tab,
-                    )
-                    .on_change(cx.listener(|view, at: &usize, _, cx| {
-                        view.tab = *at;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                    "tab bar",
-                )],
+                vec![
+                    (
+                        tabs(
+                            "tabs",
+                            [
+                                (icons::HOME, "Home"),
+                                (icons::CLOCK, "Recent"),
+                                (icons::SAVED, "Saved"),
+                            ],
+                            self.tab,
+                        )
+                        .on_change(cx.listener(|view, at: &usize, _, cx| {
+                            view.tab = *at;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                        "default, 40",
+                    ),
+                    (
+                        tabs(
+                            "tabs-large",
+                            [
+                                (icons::HOME, "Home"),
+                                (icons::CLOCK, "Recent"),
+                                (icons::SAVED, "Saved"),
+                            ],
+                            self.tab,
+                        )
+                        .large()
+                        .on_change(cx.listener(|view, at: &usize, _, cx| {
+                            view.tab = *at;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                        "large, 44",
+                    ),
+                ],
             ))
             .child(line(
                 "Values",
@@ -268,6 +292,7 @@ impl Render for Gallery {
                         .into_any_element(),
                         "meter",
                     ),
+                    (big_value("21:40", "", theme::HUGE).into_any_element(), "huge"),
                 ],
             ))
             .child(line(
@@ -408,7 +433,7 @@ impl Render for Gallery {
         let line = || div().flex().flex_wrap().items_center().gap(sp(S3));
         let small = line()
             .child(lens_button("lens", icons::PLUS, "Real glass"))
-            .child(view_switch("views", [(icons::GRID, "Icons"), (icons::CLOCK, "Recent")], 0))
+            .child(tabs("views", [(icons::GRID, "Icons"), (icons::CLOCK, "Recent")], 0))
             .child(glass_capsule("capsule", theme::CONTROL).px(px(S4)).child("Capsule"))
             .child(chip("Alt 2"))
             .child(icon_tile(icons::BELL, color(HONEY), 32.0))

@@ -59,7 +59,9 @@ pub const ROW_HIGHLIGHT_RADIUS: f32 = nested(CARD_RADIUS, S1);
 /// a field, one inline, and the smaller rounds beside a sidebar's rows, in
 /// the tab strip and on a notice.
 pub const CONTROL: f32 = 40.0;
-pub const FIELD_HEIGHT: f32 = 36.0;
+pub const FIELD_HEIGHT: f32 = CONTROL;
+/// The large height: a field the keys type into now, a tab bar.
+pub const CONTROL_LARGE: f32 = 44.0;
 pub const INLINE: f32 = 32.0;
 pub const TAB_ROUND: f32 = 34.0;
 pub const SMALL: f32 = 28.0;
