@@ -14,7 +14,6 @@ pub mod model;
 pub mod pick;
 pub mod places;
 mod preview;
-pub mod thumbs;
 mod view;
 mod watch;
 
@@ -46,7 +45,7 @@ use crate::{
     copies::{Copy, Keeper},
     fileops::{
         Answer, Choice, Clash, Engine, Failure, JobId, JobInfo, State, Task, clip::FileCopy,
-        drives::Drive, trash::TrashItem,
+        drives::Drive, thumbs, trash::TrashItem,
     },
     link::Requests,
     theme::color,
@@ -310,6 +309,10 @@ pub struct FilesView {
     thumbs: HashMap<PathBuf, Thumb>,
     thumb_queue: Vec<PathBuf>,
     thumbs_running: usize,
+    /// Films and songs waiting for a thumbnail, and whether one is being
+    /// made: one at a time, being slow and heavy.
+    media_queue: Vec<PathBuf>,
+    media_running: bool,
     peek: Option<(PathBuf, Peek)>,
     look_zoom: f32,
     watch: Option<Watch>,
@@ -417,6 +420,8 @@ impl FilesView {
             thumbs: HashMap::new(),
             thumb_queue: Vec::new(),
             thumbs_running: 0,
+            media_queue: Vec::new(),
+            media_running: false,
             peek: None,
             look_zoom: 1.0,
             watch,
@@ -1932,8 +1937,9 @@ impl FilesView {
 
     // Thumbnails.
 
-    /// Asks for a picture's thumbnail; at most three are made at once, the
-    /// most recently asked for first, which is what is on screen now.
+    /// Asks for a picture's, film's or song's thumbnail; at most three
+    /// pictures and one film or song are made at once, the most recently
+    /// asked for first, which is what is on screen now.
     fn want_thumb(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<PathBuf> {
         match self.thumbs.get(&path) {
             Some(Thumb::Ready(thumb)) => return Some(thumb.clone()),
@@ -1941,9 +1947,17 @@ impl FilesView {
             None => {}
         }
         self.thumbs.insert(path.clone(), Thumb::Coming);
-        self.thumb_queue.push(path);
-        if self.thumb_queue.len() > 300 {
-            for old in self.thumb_queue.drain(..100) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // Films wait few: those scrolled past are dropped, and asked for
+        // again if they come back on screen.
+        let (queue, most) = match thumbs::media(&name) {
+            Some(_) => (&mut self.media_queue, 64),
+            None => (&mut self.thumb_queue, 300),
+        };
+        queue.push(path);
+        if queue.len() > most {
+            let old = queue.len() - most * 2 / 3;
+            for old in queue.drain(..old) {
                 self.thumbs.remove(&old);
             }
         }
@@ -1951,10 +1965,39 @@ impl FilesView {
         None
     }
 
+    /// The next thumbnail to make, and whether it is a film's or song's.
+    /// One from a folder no longer shown is dropped, to be asked again.
+    fn next_thumb(&mut self) -> Option<(PathBuf, bool)> {
+        if self.thumbs_running < 3
+            && let Some(path) = self.thumb_queue.pop()
+        {
+            return Some((path, false));
+        }
+        if self.media_running {
+            return None;
+        }
+        while let Some(path) = self.media_queue.pop() {
+            let shown = self.tabs[self.tab].panes.iter().any(|pane| {
+                pane.folder.listed()
+                    || [&pane.folder, &pane.above, &pane.inside]
+                        .iter()
+                        .any(|folder| path.parent() == Some(folder.dir.as_path()))
+            });
+            if shown {
+                return Some((path, true));
+            }
+            self.thumbs.remove(&path);
+        }
+        None
+    }
+
     fn pump_thumbs(&mut self, cx: &mut Context<Self>) {
-        while self.thumbs_running < 3 {
-            let Some(path) = self.thumb_queue.pop() else { return };
-            self.thumbs_running += 1;
+        while let Some((path, media)) = self.next_thumb() {
+            if media {
+                self.media_running = true;
+            } else {
+                self.thumbs_running += 1;
+            }
             let (cache, large) = (self.dirs.cache.clone(), self.prefs.icon > 128.0);
             let source = path.clone();
             let work =
@@ -1962,7 +2005,11 @@ impl FilesView {
             cx.spawn(async move |view, cx| {
                 let thumb = work.await;
                 let _ = view.update(cx, |view, cx| {
-                    view.thumbs_running -= 1;
+                    if media {
+                        view.media_running = false;
+                    } else {
+                        view.thumbs_running -= 1;
+                    }
                     view.thumbs.insert(path, thumb.map_or(Thumb::None, Thumb::Ready));
                     view.pump_thumbs(cx);
                     cx.notify();

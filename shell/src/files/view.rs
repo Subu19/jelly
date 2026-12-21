@@ -193,10 +193,12 @@ impl FilesView {
             return folder_art(size, folder_colour(entry.shown())).into_any_element();
         }
         let path = entry.path_in(&dir);
+        let media = crate::fileops::thumbs::media(&entry.name);
         let source = match entry.kind {
-            Kind::Image if size < 32.0 => None,
+            _ if size < 32.0 => None,
             Kind::Image if entry.name.to_lowercase().ends_with(".svg") => Some(path),
             Kind::Image => self.want_thumb(path, cx),
+            _ if media.is_some() => self.want_thumb(path, cx),
             _ => None,
         };
         match source {
