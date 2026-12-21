@@ -9,11 +9,11 @@
 use std::{
     collections::HashMap,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -21,6 +21,7 @@ use std::{
 use jelly_core::{
     config::{WallpaperPlays, is_video},
     desktop::OutputId,
+    loopwall,
 };
 
 use smithay::{
@@ -62,6 +63,28 @@ enum Msg {
     /// A picture of the play numbered so; older plays' are let go.
     Frame(u64, Vec<u8>),
     Ended(u64),
+    /// A looping video's seamless copy is made (`None`: none, or not needed).
+    Baked(PathBuf, Option<PathBuf>),
+}
+
+/// A running bake: killed once this is dropped.
+#[derive(Default)]
+struct Bake {
+    stop: AtomicBool,
+    pid: AtomicI32,
+}
+
+struct Baking(Arc<Bake>);
+
+impl Drop for Baking {
+    fn drop(&mut self) {
+        self.0.stop.store(true, Ordering::Relaxed);
+        let pid = self.0.pid.load(Ordering::Relaxed);
+        if pid > 0 {
+            // SAFETY: a signal to the bake's own ffmpeg, which is still waited on.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    }
 }
 
 /// The thread of a play stops its `ffmpeg` once this is dropped.
@@ -101,18 +124,25 @@ pub struct Wall {
     /// Whether it can be seen anywhere, and the monitors it lies bare on.
     seen: bool,
     bare: Vec<OutputId>,
+    /// The loop's seamless copy being made, and the one that is made.
+    baking: Option<Baking>,
+    baked: Option<PathBuf>,
+    /// Videos whose copy failed or was not needed: not tried again.
+    no_bake: Vec<PathBuf>,
 }
 
 impl Wall {
     pub fn set_path(&mut self, path: Option<PathBuf>, plays: WallpaperPlays) {
-        if self.path != path {
+        let changed = self.path != path;
+        if changed {
             let version = self.version + 1;
             let (seen, bare) = (self.seen, std::mem::take(&mut self.bare));
+            let no_bake = std::mem::take(&mut self.no_bake);
             // Plays are never numbered the same, so an old one's last
             // pictures are never taken for the new one's.
             let live = Live { plays: self.live.plays, ..Live::default() };
             let sender = self.sender.take();
-            *self = Wall { path, sender, version, seen, bare, live, ..Wall::default() };
+            *self = Wall { path, sender, version, seen, bare, live, no_bake, ..Wall::default() };
             // A new one shows itself, as it does when the session starts.
             self.play();
         }
@@ -122,6 +152,45 @@ impl Wall {
             }
             self.see(self.seen, plays == WallpaperPlays::Loop);
         }
+        if self.plays == Some(WallpaperPlays::Loop) {
+            self.bake();
+        } else {
+            self.baking = None;
+            if changed {
+                // Another wallpaper, so the old copies go.
+                std::thread::spawn(|| sweep(None));
+            }
+        }
+    }
+
+    /// Makes the seamless copy of a looping video, once, in the background.
+    fn bake(&mut self) {
+        let (Some(path), Some(poster), Some(sender)) =
+            (self.video().cloned(), self.live.poster.clone(), self.sender.clone())
+        else {
+            return;
+        };
+        if self.baking.is_some() || self.baked.is_some() || self.no_bake.contains(&path) {
+            return;
+        }
+        let shared = Arc::new(Bake::default());
+        let (job, size) = (shared.clone(), (poster.w, poster.h));
+        let rate = poster.rate;
+        // cost: one thread and one niced ffmpeg, once per wallpaper and size;
+        // it ends with the copy made, or killed when the wallpaper changes or
+        // stops looping. Nothing is made when the copy is already there.
+        std::thread::spawn(move || {
+            let made = bake(&path, size, rate, &job);
+            if job.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let copy = made.unwrap_or_else(|error| {
+                warn!("no seamless loop for {}: {error}", path.display());
+                None
+            });
+            let _ = sender.send(Msg::Baked(path, copy));
+        });
+        self.baking = Some(Baking(shared));
     }
 
     fn video(&self) -> Option<&PathBuf> {
@@ -161,6 +230,8 @@ impl Wall {
         let looped = self.plays == Some(WallpaperPlays::Loop);
         let stop = Arc::new(AtomicBool::new(false));
         let (play, stopped) = (self.live.plays, stop.clone());
+        // The seamless copy, once it is made; the original until then.
+        let path = self.baked.clone().filter(|_| looped).unwrap_or(path);
         std::thread::spawn(move || {
             let ended = run(&path, &poster, looped, &stopped, |pixels| {
                 sender.send(Msg::Frame(play, pixels)).is_ok()
@@ -182,6 +253,17 @@ impl Wall {
                 self.live.poster = Some(poster);
                 if std::mem::take(&mut self.live.wanted) {
                     self.play();
+                }
+                if self.plays == Some(WallpaperPlays::Loop) {
+                    self.bake();
+                }
+            }
+            Msg::Baked(path, copy) if Some(&path) == self.path.as_ref() => {
+                self.baking = None;
+                match copy {
+                    // Played from the next play on.
+                    Some(copy) => self.baked = Some(copy),
+                    None => self.no_bake.push(path),
                 }
             }
             Msg::Frame(play, pixels) if play == self.live.plays && self.live.player.is_some() => {
@@ -268,6 +350,84 @@ impl Wall {
         self.textures.retain(|(w, h), _| sizes.contains(&(*w, *h).into()));
         self.asked.retain(|size| sizes.contains(size));
     }
+}
+
+fn walls_dir() -> Option<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
+    Some(cache.join("jelly/walls"))
+}
+
+/// Removes every copy and half-made copy but `keep`'s. The shell's posters
+/// in the same folder are not ours.
+fn sweep(keep: Option<&Path>) {
+    let Some(entries) = walls_dir().and_then(|dir| std::fs::read_dir(dir).ok()) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = matches!(path.extension().and_then(|e| e.to_str()), Some("mp4" | "part"));
+        if ours && Some(path.as_path()) != keep {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
+/// Bakes the seamless copy of `path` at `size` (see `loopwall`) into the
+/// cache, and says where it is. `None` when the clip is too short.
+fn bake(path: &Path, size: (i32, i32), rate: f64, job: &Bake) -> Res<Option<PathBuf>> {
+    let dir = walls_dir().ok_or("no cache folder")?;
+    std::fs::create_dir_all(&dir)?;
+    let mtime = std::fs::metadata(path)?
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let key = loopwall::cache_key(path, mtime, size.0, size.1);
+    let (copy, part) = (dir.join(format!("{key}.mp4")), dir.join(format!("{key}.part")));
+    sweep(Some(&copy));
+    if copy.is_file() {
+        return Ok(Some(copy));
+    }
+    let probed = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    let secs: f64 = String::from_utf8_lossy(&probed.stdout).trim().parse()?;
+    let Some(args) = loopwall::bake_args(path, &part, secs, rate, size.0, size.1) else {
+        return Ok(None);
+    };
+    let mut command = Command::new("nice");
+    command.args(["-n", "19"]);
+    if on_path("ionice") {
+        command.args(["ionice", "-c", "3"]);
+    }
+    let mut child = command
+        .arg("ffmpeg")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    job.pid.store(child.id() as i32, Ordering::Relaxed);
+    if job.stop.load(Ordering::Relaxed) {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    job.pid.store(0, Ordering::Relaxed);
+    if job.stop.load(Ordering::Relaxed) || !status.is_ok_and(|s| s.success()) {
+        let _ = std::fs::remove_file(&part);
+        return Err("it was stopped or ffmpeg failed".into());
+    }
+    std::fs::rename(&part, &copy)?;
+    info!("the wallpaper's seamless loop is made");
+    Ok(Some(copy))
 }
 
 /// Fills `size` with the middle of the picture.

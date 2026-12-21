@@ -10,6 +10,7 @@ pub mod feel;
 pub mod geom;
 pub mod goo;
 pub mod ipc;
+pub mod loopwall;
 pub mod night;
 pub mod outputs;
 pub mod session;
