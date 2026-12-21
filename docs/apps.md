@@ -86,6 +86,12 @@ things".
 - Both tones and the accent, from `State`.
 - Every state has a face: empty (what to do first, with the action), loading,
   error (why, and the way out), and full.
+- An app that shows a picture (Reel) lets it fill the window and floats its
+  controls over the bottom as a pane: they go once the pointer and keys have
+  rested for 2 s while it plays, in a window as in full screen, and come back
+  on any move or key, when paused, or while a menu or the pointer holds them.
+  Every control says what it is in a tooltip, with its key. What does not fit
+  a narrow window collapses into a "More" menu, least important first.
 - Keyboard for everything the pointer does, and the usual keys: Ctrl+O opens,
   Escape leaves full screen, Ctrl+W or the window's close button ends it.
 

@@ -133,7 +133,7 @@ Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `r
 ## 8. Icons
 
 - One set, [Phosphor Icons](https://phosphoricons.com) (MIT, licence in `shell/PHOSPHOR-LICENSE`), in `theme::icons`: each a filled path on a 256 square, so `icon()` tints it. Regular weight in rows, the bar, the island and toolbars; Fill for media controls and for the glyph of a chosen item where the part can show one. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
-- An icon-only button always has a name for screen readers.
+- An icon-only button always has a name for screen readers, and the name is its tooltip (see Tooltips).
 
 ## 9. Dialogs and alerts
 
@@ -200,11 +200,23 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `bare_glyph(id, icon, size)` | a glyph that answers by fading |
 | `glass_capsule(id, height)` | a drawn capsule in a toolbar or on a page; a float from step 3 on |
 | `sketch_pill(width, height, fill)` | the Liquid pill in a little picture of the desktop |
+| `tipped(el, words)`, `.key("F")` | a tooltip on a control, and the key it shows (see Tooltips) |
 | `jelly(el, look, radius)` | makes anything pressable move as `button` does; `Look::Flush` for what sits in a card |
 | `lifted(el, chosen)` | `raised`, laid under the content so it can fade on the springs |
 | `glass(el)` | the shell's imitation of glass; goes when the last window has lenses |
 
 Window roots set `.font_family(theme::font())`: Inter where installed, else a sans with real weights.
+
+### Tooltips
+
+Every icon-only control has one: a tiny glass-faced pill of words under it.
+
+- **Words** say what pressing does, in sentence case, in the form the control is in now: "Pause" while it plays, "Leave full screen" in full screen, "No captions found" when it is dimmed because it has nothing to show. No full stop, no "Click to".
+- **Key**, when a key does the same, as a chip at the right end: "Full screen" and `F`. Typed as the key is written in the keys help (`Space`, `← →`, `[ ]`).
+- **When**: after the pointer has rested on the control for 0.5 s; it goes the moment the pointer leaves, and never shows while a button is down or something is being dragged. Reduced motion or not it only fades in (0.12 s); nothing grows.
+- **Where**: under the control, centred on it; above it when there is no room under (a bar at the bottom of a window); never past the window's edge, and never over the control it names.
+- **Make**: `round_button`, `lens_button` and the icons of `tabs` get theirs from their name, so there is nothing to add. `.key("F")` (`ui::Keyed`) adds the key; `ui::tipped(el, words)` gives one to any other control that has an id (a labelled button, a slider in a wrapper).
+- A control with words of its own that say all (Cancel, Connect) has none. The tooltip is for what the pointer cannot read.
 
 ## 12. Checklist for a new surface
 

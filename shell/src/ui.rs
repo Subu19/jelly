@@ -13,11 +13,11 @@
 //! `cx.listener`'s, so a view writes
 //! `switch("wifi", on).on_toggle(cx.listener(|view, on: &bool, _, cx| …))`.
 
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc, time::Duration, time::Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    AnyElement, AnyView, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight,
+    Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
     PathBuilder, Pixels, Render, Role, SharedString, Stateful, Toggled, Window, canvas, div, point,
     prelude::*, px, relative,
 };
@@ -207,12 +207,15 @@ pub fn page_title(title: impl Into<SharedString>) -> Div {
     div().text_size(tx(TITLE)).font_weight(FontWeight::BOLD).text_color(ink()).child(title.into())
 }
 
+/// How wide a [`sidebar`] is.
+pub const SIDEBAR_WIDTH: f32 = 236.0;
+
 /// Use for: the left column of a Settings-style window, holding a
 /// [`search_field`] and [`sidebar_item`]s: a floating pane of Panel glass,
 /// behind what the window draws. What scrolls goes in a child, so the glass
 /// stays put.
 pub fn sidebar(window: &Window) -> Div {
-    let pane = div().relative().flex().flex_col().gap(px(2.0)).p(px(10.0)).w(px(236.0));
+    let pane = div().relative().flex().flex_col().gap(px(2.0)).p(px(10.0)).w(px(SIDEBAR_WIDTH));
     if floats_drawn() && lenses_here(window) {
         float(pane, Some(SIDEBAR_RADIUS), Material::Panel, window)
     } else {
@@ -1391,8 +1394,9 @@ impl RenderOnce for Choice {
                 .px(px(inset))
                 .text_color(words)
                 .role(if icons { Role::Tab } else { Role::RadioButton })
-                .aria_label(name)
+                .aria_label(name.clone())
                 .aria_selected(here);
+            let tip_name = name;
             // The others are drops of jelly under the pointer; the chosen one
             // has its pill.
             let segment = match (here, change) {
@@ -1401,9 +1405,11 @@ impl RenderOnce for Choice {
                     .on_click(move |_, window, cx| change(&at_item, window, cx)),
                 _ => segment,
             };
-            parts = parts.child(segment.child(
+            let segment = segment.child(
                 div().relative().size_full().flex().items_center().justify_center().child(content),
-            ));
+            );
+            // A segment of glyphs says what it is on hover.
+            parts = parts.child(if icons { tipped(segment, tip_name) } else { segment });
         }
         glass(
             bar.relative()
@@ -1504,7 +1510,7 @@ pub fn lens_button(
 }
 
 fn round(id: ElementId, glyph: &'static [u8], name: SharedString, look: Look) -> Stateful<Div> {
-    div()
+    let button = div()
         .id(id.clone())
         .relative()
         .flex_none()
@@ -1514,9 +1520,198 @@ fn round(id: ElementId, glyph: &'static [u8], name: SharedString, look: Look) ->
         .justify_center()
         .cursor_pointer()
         .role(Role::Button)
-        .aria_label(name)
+        .aria_label(name.clone())
         .child(Jelly { id: part(&id, "jelly"), look, radius: None })
-        .child(icon(glyph, ICON, ink()))
+        .child(icon(glyph, ICON, ink()));
+    tipped(button, name)
+}
+
+// Tooltips
+
+/// How long the pointer rests on a control before its tooltip shows.
+const TIP_AFTER: Duration = Duration::from_millis(500);
+/// How long a tooltip takes to fade in: the hover and press time.
+const TIP_FADE: Duration = Duration::from_millis(120);
+/// Between a control and its tooltip, and the least left to a window's edge.
+const TIP_GAP: f32 = 8.0;
+const TIP_EDGE: f32 = 6.0;
+
+/// Where a tooltip's top left goes: under the control (`x y w h`) and
+/// centred on it, above it when there is no room under, and never past the
+/// window's edges. All in the window's pixels.
+fn tip_origin(
+    [x, y, w, h]: [f32; 4],
+    [tip_w, tip_h]: [f32; 2],
+    [win_w, win_h]: [f32; 2],
+) -> [f32; 2] {
+    let left = (x + (w - tip_w) / 2.0).clamp(TIP_EDGE, (win_w - tip_w - TIP_EDGE).max(TIP_EDGE));
+    let below = y + h + TIP_GAP;
+    let above = y - TIP_GAP - tip_h;
+    let top = if below + tip_h + TIP_EDGE <= win_h || above < TIP_EDGE { below } else { above };
+    [left, top]
+}
+
+/// How much of a tooltip shows `shown` after it came, 0 to 1. Reduced
+/// motion or not, it only fades: nothing grows.
+fn tip_alpha(shown: Duration) -> f32 {
+    (shown.as_secs_f32() / TIP_FADE.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+thread_local! {
+    /// The key each control was told to show in its tooltip this frame,
+    /// taken by the tooltip when it is built.
+    static TIP_KEYS: std::cell::RefCell<std::collections::HashMap<ElementId, SharedString>> =
+        Default::default();
+    /// A button is down: no tooltip shows meanwhile.
+    static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Use for: telling a control the key that does the same, shown in its
+/// tooltip: `round_button("full", icons::EXPAND, "Full screen").key("F")`.
+pub trait Keyed: Sized {
+    fn key(self, key: impl Into<SharedString>) -> Self;
+}
+
+impl Keyed for Stateful<Div> {
+    fn key(mut self, key: impl Into<SharedString>) -> Self {
+        if let Some(id) = self.interactivity().element_id.clone() {
+            TIP_KEYS.with_borrow_mut(|keys| keys.insert(id, key.into()));
+        }
+        self
+    }
+}
+
+/// Use for: a tooltip on a control that has an id: `words` says what it
+/// does, in sentence case. Every icon-only part has one already (from its
+/// name); this is for the rest: a labelled button, a slider in a wrapper.
+/// It shows after the pointer rests, under the control (above it near the
+/// bottom), and goes as the pointer leaves or a button goes down.
+pub fn tipped(mut el: Stateful<Div>, words: impl Into<SharedString>) -> Stateful<Div> {
+    let words = words.into();
+    let Some(id) = el.interactivity().element_id.clone().filter(|_| !words.is_empty()) else {
+        return el;
+    };
+    el.child(Tip { id, words })
+}
+
+/// The overlay that carries a control's tooltip: it covers the control,
+/// takes no events and has no look.
+#[derive(IntoElement)]
+struct Tip {
+    id: ElementId,
+    words: SharedString,
+}
+
+impl RenderOnce for Tip {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let key = TIP_KEYS.with_borrow_mut(|keys| keys.remove(&self.id));
+        let place = Place::default();
+        let (words, at) = (self.words, place.clone());
+        div()
+            .id(part(&self.id, "tip"))
+            .absolute()
+            .size_full()
+            .child(
+                canvas(
+                    {
+                        let place = place.0.clone();
+                        move |bounds, _, _| place.set(bounds)
+                    },
+                    |_, _, window, _| {
+                        window.on_mouse_event(|event: &MouseMoveEvent, phase, _, _| {
+                            if phase == gpui::DispatchPhase::Capture {
+                                PRESSED.set(event.pressed_button.is_some());
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .tooltip_show_delay(TIP_AFTER)
+            .tooltip(move |window, cx| {
+                show_tip(words.clone(), key.clone(), at.bounds(), window, cx)
+            })
+    }
+}
+
+/// The tooltip for the control at `at`, made when the pointer has rested.
+fn show_tip(
+    words: SharedString,
+    key: Option<SharedString>,
+    at: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    // The words' width, to centre them under the control.
+    let key_width = key.as_ref().map(|key| words_width(key, window) * CAPTION / LABEL);
+    let pad = f32::from(sp(S3));
+    let width = 2.0 * pad
+        + words_width(&words, window)
+        + key_width.map_or(0.0, |key| f32::from(sp(S2)) * 3.0 + key);
+    let [x, y, w, h] = [at.origin.x, at.origin.y, at.size.width, at.size.height].map(f32::from);
+    let [left, top] = tip_origin([x, y, w, h], [width, theme::SMALL], {
+        let size = window.viewport_size();
+        [f32::from(size.width), f32::from(size.height)]
+    });
+    // gpui puts the tooltip's top left a pixel off the pointer; it holds
+    // an empty box there and the pill is laid from it.
+    let anchor = window.mouse_position() + point(px(1.0), px(1.0));
+    let hidden = PRESSED.get() || cx.has_active_drag();
+    cx.new(|_| TipView {
+        words,
+        key,
+        at: point(px(left) - anchor.x, px(top) - anchor.y),
+        width,
+        born: Instant::now(),
+        hidden,
+    })
+    .into()
+}
+
+/// A tooltip: a small pill of words and, if there is one, the key as a
+/// chip, fading in.
+struct TipView {
+    words: SharedString,
+    key: Option<SharedString>,
+    /// Its top left from the empty box gpui places at the pointer.
+    at: gpui::Point<Pixels>,
+    width: f32,
+    born: Instant,
+    /// A button was down when it came: it shows nothing.
+    hidden: bool,
+}
+
+impl Render for TipView {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let alpha = tip_alpha(self.born.elapsed());
+        if alpha < 1.0 {
+            window.request_animation_frame();
+        }
+        let pill = (!self.hidden).then(|| {
+            glass(div())
+                .bg(theme::float_fill())
+                .absolute()
+                .left(self.at.x)
+                .top(self.at.y)
+                .w(px(self.width))
+                .h(px(theme::SMALL))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(sp(S2))
+                .rounded_full()
+                .whitespace_nowrap()
+                .opacity(alpha)
+                .font_family(theme::font())
+                .text_size(tx(LABEL))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink())
+                .child(self.words.clone())
+                .children(self.key.clone().map(chip))
+        });
+        div().w(px(0.0)).h(px(0.0)).children(pill)
+    }
 }
 
 /// A round button's size at rest.
@@ -3222,6 +3417,32 @@ mod tests {
         let trip = run(&mut thumb, false, 200.0, 360);
         assert!(trip[..10].iter().all(|&a| a) && !trip.last().unwrap(), "up, then down");
         assert_eq!(trip.windows(2).filter(|w| w[0] != w[1]).count(), 1, "one landing");
+    }
+
+    #[test]
+    fn a_tooltip_lies_under_its_control_and_above_it_near_the_bottom() {
+        let (tip, window) = ([80.0, 28.0], [960.0, 600.0]);
+        // Under, centred.
+        let at = tip_origin([100.0, 100.0, 40.0, 40.0], tip, window);
+        assert_eq!(at, [80.0, 100.0 + 40.0 + TIP_GAP]);
+        // Near the bottom edge: above, never over the control.
+        let at = tip_origin([100.0, 540.0, 40.0, 40.0], tip, window);
+        assert_eq!(at[1], 540.0 - TIP_GAP - 28.0);
+        assert!(at[1] + 28.0 <= 540.0, "clear of the control");
+        // Never past the sides.
+        assert_eq!(tip_origin([0.0, 100.0, 40.0, 40.0], tip, window)[0], TIP_EDGE);
+        assert_eq!(tip_origin([930.0, 100.0, 40.0, 40.0], tip, window)[0], 960.0 - 80.0 - TIP_EDGE);
+        // No room either way: under it, cut by the window, not over it.
+        let at = tip_origin([10.0, 10.0, 40.0, 60.0], tip, [200.0, 90.0]);
+        assert_eq!(at[1], 10.0 + 60.0 + TIP_GAP);
+    }
+
+    #[test]
+    fn a_tooltip_waits_half_a_second_and_then_fades_in_without_growing() {
+        assert_eq!(TIP_AFTER, Duration::from_millis(500));
+        assert_eq!(tip_alpha(Duration::ZERO), 0.0);
+        assert!((tip_alpha(TIP_FADE / 2) - 0.5).abs() < 1e-6);
+        assert_eq!(tip_alpha(TIP_FADE * 3), 1.0);
     }
 
     #[test]
