@@ -16,7 +16,7 @@ use super::{
     chrome::{Act, Item},
     model::{Line, Mode},
 };
-use crate::theme::{LABEL, S2, S3, lit, pressed, quiet, sp, tx};
+use crate::theme::{LABEL, S2, S3, quiet, sp, tx};
 
 /// Its own app id, so the compositor floats it at its size.
 pub const APP_ID: &str = "jelly-files-picker";
@@ -549,15 +549,9 @@ impl FilesView {
         let accent = self.accent;
         // A choice that opens a menu: a glass capsule, as `ui::button` is.
         let pill = |id: SharedString| {
-            crate::ui::glass_capsule(id, crate::theme::CONTROL)
-                .relative()
-                .flex_none()
-                .gap(sp(S2))
-                .px(px(16.0))
-                .cursor_pointer()
-                .text_size(tx(LABEL))
-                .hover(|b| b.bg(lit()))
-                .active(|b| b.bg(pressed()))
+            let pill = div().id(id).relative().h(px(crate::theme::CONTROL)).flex().items_center();
+            let pill = pill.flex_none().gap(sp(S2)).px(px(16.0)).cursor_pointer();
+            crate::ui::jelly(pill.text_size(tx(LABEL)), crate::ui::Look::Capsule, None)
         };
         let mut bar = div().h(px(52.0)).flex_none().flex().items_center().gap(sp(S2)).pb(sp(S2));
         if ask.save.is_some() {

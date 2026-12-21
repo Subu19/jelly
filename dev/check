@@ -52,6 +52,18 @@ typed_looks() {
     '
 }
 
+# Law 4: a pressed look comes from the parts in ui.rs (`ui::jelly`), never
+# from a raw `.active(` on a screen. Reads the same diff; prints offenders.
+raw_presses() {
+    awk '
+        /^\+\+\+ / { file = substr($0, 7); next }
+        /^\+/ && $0 !~ /^\+[ \t]*\/\// && $0 ~ /\.active\(/ \
+            && file ~ /^shell\/src\/.*\.rs$/ && file != "shell/src/ui.rs" {
+            print file ": " substr($0, 2)
+        }
+    '
+}
+
 case "${1:-}" in
 selftest)
     out=$(printf '%s\n' '+++ b/shell/src/a.rs' '@@ -1 +1,5 @@' \
@@ -74,6 +86,11 @@ crates/jelly/src/b.rs:     let got = take.recv_timeout(SOON);"
     want="shell/src/files/a.rs:     .bg(gpui::rgb(0x202329))
 shell/src/files/a.rs:     BoxShadow::new(x, y, c)"
     [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
+    out=$(printf '%s\n' '+++ b/shell/src/ui.rs' '+    .active(|s| s.bg(pressed()))' \
+        '+++ b/shell/src/bar.rs' '+    // .active( in words' '+        .active(|b| b.bg(pressed()))' \
+        '-        .active(|b| b.opacity(0.4))' | raw_presses)
+    want="shell/src/bar.rs:         .active(|b| b.bg(pressed()))"
+    [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
     echo "ok"
     exit 0
     ;;
@@ -87,6 +104,7 @@ sweep)
             sed -n '/^#\[cfg(test)\]/q; s/^/+/p' "$f"
         done | tee "${TMPDIR:-/tmp}/jelly-sweep.$$" | unexplained
     typed_looks <"${TMPDIR:-/tmp}/jelly-sweep.$$"
+    raw_presses <"${TMPDIR:-/tmp}/jelly-sweep.$$"
     rm -f "${TMPDIR:-/tmp}/jelly-sweep.$$"
     exit 0
     ;;
@@ -120,6 +138,13 @@ fi
 bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | typed_looks)
 if [ -n "$bad" ]; then
     echo "A colour or shadow typed outside theme.rs and ui.rs (docs/design.md):" >&2
+    echo "$bad" >&2
+    exit 1
+fi
+
+bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | raw_presses)
+if [ -n "$bad" ]; then
+    echo "A pressed look made outside ui.rs: use ui::jelly (CLAUDE.md, law 4):" >&2
     echo "$bad" >&2
     exit 1
 fi

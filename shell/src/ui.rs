@@ -17,9 +17,9 @@ use std::{rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
-    Render, Role, SharedString, Stateful, Toggled, Window, canvas, div, point, prelude::*, px,
-    relative,
+    IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, Pixels, Render, Role, SharedString, Stateful, Toggled, Window, canvas, div, point,
+    prelude::*, px, relative,
 };
 use jelly_core::{
     feel::{self, Press, PressFrame, Thumb, ThumbFrame},
@@ -48,6 +48,18 @@ fn mix(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let (a, b) = (a.to_rgb(), b.to_rgb());
     let at = |a: f32, b: f32| a + (b - a) * t.clamp(0.0, 1.0);
     gpui::Rgba { r: at(a.r, b.r), g: at(a.g, b.g), b: at(a.b, b.b), a: at(a.a, b.a) }.into()
+}
+
+/// `own` lit `shine` and pressed `amount` (0 to 1) over it, as a tint lies
+/// on it: a clear `own` is only the tint.
+fn lit_over(own: Hsla, shine: f32, amount: f32) -> Hsla {
+    let over = |top: Hsla| {
+        let (b, t) = (own.to_rgb(), top.to_rgb());
+        let a = t.a + b.a * (1.0 - t.a);
+        let at = |bc: f32, tc: f32| (tc * t.a + bc * b.a * (1.0 - t.a)) / a.max(1e-6);
+        gpui::Rgba { r: at(b.r, t.r), g: at(b.g, t.g), b: at(b.b, t.b), a }.into()
+    };
+    mix(over(lit().opacity(shine)), over(pressed()), amount)
 }
 
 // Surfaces
@@ -123,14 +135,13 @@ pub fn sketch_pill(wide: f32, tall: f32, fill: Hsla) -> Div {
     glass(div().w(px(wide)).h(px(tall)).rounded_full()).bg(fill)
 }
 
-/// Use for: a bare glyph that answers the pointer by fading, as Apple's do,
-/// on a notice or in the music's controls.
+/// Use for: a bare glyph to press, on a notice or in the music's controls:
+/// a drop of jelly lights round it under the pointer and stretches after
+/// a press. It takes no more room than the glyph.
 pub fn bare_glyph(id: &'static str, picture: &'static [u8], size: f32) -> Stateful<Div> {
-    div().id(id).cursor_pointer().hover(|b| b.opacity(0.6)).active(|b| b.opacity(0.4)).child(icon(
-        picture,
-        size,
-        ink(),
-    ))
+    // The jelly reaches a little past the glyph, in room it gives back.
+    let el = div().id(id).relative().flex_none().p(px(4.0)).m(px(-4.0)).cursor_pointer();
+    jelly(el.role(Role::Button), Look::Bare, None).child(icon(picture, size, ink()))
 }
 
 /// Use for: a small capsule for a word to press on a notice; `fill` is
@@ -140,21 +151,19 @@ pub fn word_capsule(
     name: impl Into<SharedString>,
     fill: Hsla,
 ) -> Stateful<Div> {
-    div()
+    let el = div()
         .id(id.into())
+        .relative()
         .flex_none()
         .h(px(theme::SMALL))
         .px(px(S3))
         .flex()
         .items_center()
-        .rounded_full()
-        .bg(fill)
         .cursor_pointer()
-        .hover(|b| b.opacity(0.6))
-        .active(|b| b.opacity(0.4))
+        .role(Role::Button)
         .text_size(px(LABEL))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(name.into())
+        .font_weight(FontWeight::SEMIBOLD);
+    jelly(el, Look::Fill(fill), None).child(name.into())
 }
 
 /// Use for: content, the words and rows of a page. Near solid, no border;
@@ -344,7 +353,7 @@ impl RenderOnce for Row {
             .children(self.explain.map(|text| {
                 div().text_size(tx(CAPTION)).text_color(quiet()).truncate().child(text)
             }));
-        div()
+        let row = div()
             .id(self.id)
             .relative()
             .flex()
@@ -354,17 +363,18 @@ impl RenderOnce for Row {
             .px(sp(S4))
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .role(if self.click.is_some() { Role::Button } else { Role::ListItem })
-            .aria_label(self.title)
-            .children(self.glyph.map(|glyph| icon(glyph, ICON, quiet())))
+            .aria_label(self.title);
+        // Flush in its card: lit and pressed, never moved.
+        let row = match self.click {
+            Some(click) => jelly(row, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS))
+                .cursor_pointer()
+                .on_click(move |event, window, cx| click(event, window, cx)),
+            None => row,
+        };
+        row.children(self.glyph.map(|glyph| icon(glyph, ICON, quiet())))
             .child(words)
             .children(self.end)
             .when(self.opens, |row| row.child(icon(icons::MORE, ICON_SMALL, quiet())))
-            .when_some(self.click, |row, click| {
-                row.cursor_pointer()
-                    .hover(|s| s.bg(lit()))
-                    .active(|s| s.bg(pressed()))
-                    .on_click(move |event, window, cx| click(event, window, cx))
-            })
             .when(self.focused, |row| row.child(ring(ROW_HIGHLIGHT_RADIUS)))
     }
 }
@@ -495,9 +505,18 @@ impl RenderOnce for Tile {
                 .children(self.caption.map(|text| {
                     div().text_size(tx(LABEL)).text_color(quiet()).truncate().child(text)
                 }));
-        solid(div().id(self.id))
-            .relative()
-            .min_h(px(150.0))
+        // Pressed, the tile's own fill is the jelly.
+        let tile = match self.click {
+            Some(click) => jelly(
+                div().id(self.id).relative(),
+                Look::Fill(theme::card_fill()),
+                Some(TILE_RADIUS),
+            )
+            .cursor_pointer()
+            .on_click(move |event, window, cx| click(event, window, cx)),
+            None => solid(div().id(self.id)).relative(),
+        };
+        tile.min_h(px(150.0))
             .p(px(18.0))
             .rounded(px(TILE_RADIUS))
             .role(Role::Group)
@@ -516,11 +535,6 @@ impl RenderOnce for Tile {
                     })),
             )
             .child(bottom)
-            .when_some(self.click, |tile, click| {
-                tile.cursor_pointer()
-                    .hover(|s| s.opacity(0.92))
-                    .on_click(move |event, window, cx| click(event, window, cx))
-            })
             .when(self.focused, |tile| tile.child(ring(TILE_RADIUS)))
     }
 }
@@ -682,17 +696,21 @@ fn turning(
 
 /// Where a press or drag falls on a control, `0..=1` across (or by angle
 /// for a dial), told on every move until the button is let go.
+#[derive(Clone, Copy)]
 struct Drag {
     bounds: Bounds<Pixels>,
     held: bool,
+    /// The pointer, while held.
+    at: gpui::Point<Pixels>,
 }
 
 /// The pointer over `bounds` as a value: across, or round a dial.
 type Measure = fn(Bounds<Pixels>, gpui::Point<Pixels>) -> f32;
 
 /// Makes `el` a drag area: it keeps its bounds, and while held reports
-/// every move through `change`. Returns it, whether it is held now and its
-/// width last drawn (0 before that).
+/// every move through `change`. Returns it, and where it was last drawn,
+/// whether it is held now and where the pointer is. Under the pointer, it
+/// is the control there: a jelly around it (a row) is not lit with it.
 fn draggable(
     id: ElementId,
     el: Stateful<Div>,
@@ -700,18 +718,17 @@ fn draggable(
     change: Option<Handler<f32>>,
     window: &mut Window,
     cx: &mut App,
-) -> (Stateful<Div>, bool, f32) {
-    let drag =
-        window.use_keyed_state(id, cx, |_, _| Drag { bounds: Bounds::default(), held: false });
-    let Drag { held, bounds } = *drag.read(cx);
-    let width = f32::from(bounds.size.width);
-    let Some(change) = change else { return (el, false, width) };
+) -> (Stateful<Div>, Drag) {
+    let still = Drag { bounds: Bounds::default(), held: false, at: Default::default() };
+    let drag = window.use_keyed_state(id, cx, |_, _| still);
+    let now = *drag.read(cx);
+    let Some(change) = change else { return (el, Drag { held: false, ..now }) };
     let (down, keep, track) = (drag.clone(), drag.clone(), drag);
     let pressed = change.clone();
     let el = el
         .on_mouse_down(MouseButton::Left, move |event, window, cx| {
             let bounds = down.update(cx, |drag, cx| {
-                drag.held = true;
+                (drag.held, drag.at) = (true, event.position);
                 cx.notify();
                 drag.bounds
             });
@@ -720,14 +737,24 @@ fn draggable(
         .child(
             canvas(
                 move |bounds, _, cx| keep.update(cx, |drag, _| drag.bounds = bounds),
-                move |_, _, window, cx| {
+                move |bounds, _, window, cx| {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
+                        claim(phase, bounds.contains(&event.position));
+                    });
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
+                        claim(phase, bounds.contains(&event.position));
+                    });
                     if !track.read(cx).held {
                         return;
                     }
                     let moved = track.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == gpui::DispatchPhase::Bubble && event.dragging() {
-                            let bounds = moved.read(cx).bounds;
+                            let bounds = moved.update(cx, |drag, cx| {
+                                drag.at = event.position;
+                                cx.notify();
+                                drag.bounds
+                            });
                             change(&measure(bounds, event.position), window, cx);
                         }
                     });
@@ -742,7 +769,39 @@ fn draggable(
             .absolute()
             .size_full(),
         );
-    (el, held, width)
+    (el, now)
+}
+
+/// A thumb `size` big, pulled `p` past the end of its track ([x, y],
+/// rubber-banded): stretched after the pointer from a far edge that stays,
+/// thinner across. Its size, and how far its centre moves.
+fn past_end(size: [f32; 2], [px_, py]: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    let thin = |across: f32| (across.abs() * 0.15).min(4.0);
+    let size = [size[0] + px_.abs() - thin(py), size[1] + py.abs() - thin(px_)];
+    (size, [px_ / 2.0, py / 2.0])
+}
+
+/// How far a thumb under `id` is pulled `past` its track's end ([x, y] in
+/// pixels): after the pointer, held back as by a rubber band, while `held`;
+/// let go, it springs back with a wobble. None with reduced motion.
+fn pulled_past(
+    id: &ElementId,
+    past: [f32; 2],
+    held: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> [f32; 2] {
+    if jelly_core::spring::reduced() {
+        return [0.0; 2];
+    }
+    let tuning = match held {
+        true => feel::DRAGGED,
+        false => Tuning { response: 0.38, damping: 0.42 },
+    };
+    let to = |d: f32| if held { jelly_core::spring::rubber_band(d / 0.55, 26.0) } else { 0.0 };
+    let x = follow(part(id, "past-x"), to(past[0]), tuning, window, cx).value;
+    let y = follow(part(id, "past-y"), to(past[1]), tuning, window, cx).value;
+    [x, y]
 }
 
 // Controls
@@ -798,7 +857,8 @@ impl RenderOnce for Switch {
         // Held between press and let-go: measured, never acted on here.
         let hold: Handler<f32> = Rc::new(|_, _, _| {});
         let el = div().id(self.id.clone());
-        let (el, held, _) = draggable(part(&self.id, "hold"), el, across, Some(hold), window, cx);
+        let (el, drag) = draggable(part(&self.id, "hold"), el, across, Some(hold), window, cx);
+        let held = drag.held;
         let (at, [w, h], g) = match self.pose {
             Some((at, stretch)) => {
                 let (w, h) = jelly_core::spring::stretched(34.0, 24.0, stretch, 6.0);
@@ -807,7 +867,15 @@ impl RenderOnce for Switch {
             None => {
                 let id = part(&self.id, "knob");
                 let f = thumb(id, target, feel::HOME, held, KNOB_REST, KNOB_LIFTED, window, cx);
-                (f.at, f.size, glassy(&self.id, f.moving || held, window, cx))
+                // Pulled on past the end its knob is at, it stretches there.
+                let (left, right) = (drag.bounds.left() + px(2.0), drag.bounds.right() - px(2.0));
+                let past = match self.on {
+                    true => f32::from(drag.at.x - right).max(0.0),
+                    false => f32::from(drag.at.x - left).min(0.0),
+                };
+                let past = pulled_past(&self.id, [past, 0.0], held, window, cx);
+                let (size, [dx, _]) = past_end(f.size, past);
+                (f.at + dx, size, glassy(&self.id, f.moving || held || past[0] != 0.0, window, cx))
             }
         };
         let left = at - w / 2.0;
@@ -929,32 +997,35 @@ impl RenderOnce for Slider {
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(1.0)
             .when_some(self.name, |el, name| el.aria_label(name));
-        let (el, held, width) =
-            draggable(part(&self.id, "drag"), el, across, self.change, window, cx);
-        let held = self.held.unwrap_or(held);
+        let (el, drag) = draggable(part(&self.id, "drag"), el, across, self.change, window, cx);
+        let held = self.held.unwrap_or(drag.held);
         // The track between the bead's two ends, in pixels; before it is
         // first drawn, a share of whatever it turns out to be.
-        let long = (width - 2.0 * BEAD).max(0.0);
-        let (at, [w, h], g) = match (self.held, long > 0.0) {
+        let long = (f32::from(drag.bounds.size.width) - 2.0 * BEAD).max(0.0);
+        let (at, [w, h], g, dx) = match (self.held, long > 0.0) {
             (Some(_), _) | (None, false) => {
                 let k = f32::from(u8::from(held));
                 let size = [0, 1].map(|i| BEAD_REST[i] + (BEAD_LIFTED[i] - BEAD_REST[i]) * k);
-                (value, size, k)
+                (value, size, k, 0.0)
             }
             (None, true) => {
                 // Tight under the finger, with a little bounce when let go.
                 let follow = if held { feel::DRAGGED } else { feel::HOME };
                 let id = part(&self.id, "bead");
                 let f = thumb(id, value * long, follow, held, BEAD_REST, BEAD_LIFTED, window, cx);
-                let g = glassy(&self.id, held || f.moving, window, cx);
-                ((f.at / long).clamp(0.0, 1.0), f.size, g)
+                // Pulled on past an end, it stretches there.
+                let x = f32::from(drag.at.x - drag.bounds.left()) - BEAD;
+                let past = pulled_past(&self.id, [x - x.clamp(0.0, long), 0.0], held, window, cx);
+                let (size, [dx, _]) = past_end(f.size, past);
+                let g = glassy(&self.id, held || f.moving || past[0] != 0.0, window, cx);
+                ((f.at / long).clamp(0.0, 1.0), size, g, dx)
             }
         };
         let track = theme::slider_track();
         let bead = div()
             .absolute()
             .left(relative(at))
-            .ml(px(-w / 2.0))
+            .ml(px(dx - w / 2.0))
             .top(px((28.0 - h) / 2.0))
             .w(px(w))
             .h(px(h))
@@ -1085,7 +1156,7 @@ impl Choice {
             .text_color(ink())
             .role(Role::ComboBox)
             .aria_label(shown.clone())
-            .child(Jelly { id: part(&self.id, "jelly"), look: Look::Capsule })
+            .child(Jelly { id: part(&self.id, "jelly"), look: Look::Capsule, radius: None })
             .child(place.keep())
             .child(capsule_face(shown.clone()))
             // A press anywhere else in the window closes its popover.
@@ -1195,34 +1266,29 @@ impl RenderOnce for Choice {
                 Item::Icon(glyph, name) => (div().child(icon(glyph, ICON_LARGE_TAB, words)), name),
             };
             let change = self.change.clone();
-            parts = parts.child(
-                div()
-                    .id(at_item)
-                    .flex_1()
-                    .flex_basis(px(part))
-                    .min_w_0()
-                    .h(px(height))
-                    .px(px(inset))
-                    .text_color(words)
-                    .role(if icons { Role::Tab } else { Role::RadioButton })
-                    .aria_label(name)
-                    .aria_selected(here)
-                    .when_some(change, |el, change| {
-                        el.cursor_pointer().on_click(move |_, window, cx| {
-                            change(&at_item, window, cx);
-                        })
-                    })
-                    .child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .when(!here, |el| el.hover(|s| s.bg(lit())))
-                            .child(content),
-                    ),
-            );
+            let segment = div()
+                .id(at_item)
+                .relative()
+                .flex_1()
+                .flex_basis(px(part))
+                .min_w_0()
+                .h(px(height))
+                .px(px(inset))
+                .text_color(words)
+                .role(if icons { Role::Tab } else { Role::RadioButton })
+                .aria_label(name)
+                .aria_selected(here);
+            // The others are drops of jelly under the pointer; the chosen one
+            // has its pill.
+            let segment = match (here, change) {
+                (false, Some(change)) => jelly(segment, Look::Bare, None)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| change(&at_item, window, cx)),
+                _ => segment,
+            };
+            parts = parts.child(segment.child(
+                div().relative().size_full().flex().items_center().justify_center().child(content),
+            ));
         }
         let pad = if icons { 6.0 } else { 4.0 };
         glass(
@@ -1271,7 +1337,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .px(px(18.0))
         .text_color(ink())
         .aria_label(label.clone())
-        .child(Jelly { id: part(&id, "jelly"), look: Look::Capsule })
+        .child(Jelly { id: part(&id, "jelly"), look: Look::Capsule, radius: None })
         .child(div().relative().child(label))
 }
 
@@ -1283,7 +1349,7 @@ pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) 
         .px(px(20.0))
         .text_color(theme::on_accent())
         .aria_label(label.clone())
-        .child(Jelly { id: part(&id, "jelly"), look: Look::Accent })
+        .child(Jelly { id: part(&id, "jelly"), look: Look::Accent, radius: None })
         .child(div().relative().child(label))
 }
 
@@ -1300,8 +1366,6 @@ fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
         .text_size(tx(BODY))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        // GPUI redraws as the pointer comes and goes; the jelly reads it.
-        .hover(|s| s.cursor_pointer())
         .role(Role::Button)
 }
 
@@ -1339,131 +1403,189 @@ fn round(id: ElementId, glyph: &'static [u8], name: SharedString, look: Look) ->
         .cursor_pointer()
         .role(Role::Button)
         .aria_label(name)
-        // Draws nothing itself: GPUI redraws as the pointer comes and goes,
-        // and the jelly below reads it.
-        .hover(|s| s.cursor_pointer())
-        .child(Jelly { id: part(&id, "jelly"), look })
+        .child(Jelly { id: part(&id, "jelly"), look, radius: None })
         .child(icon(glyph, ICON, ink()))
 }
 
 /// A round button's size at rest.
 const ROUND: f32 = theme::CONTROL;
 
-/// A button's fill as a drop of jelly: it swells a little under the
-/// pointer; pressed, it swells more and leans after the pointer, and springs
-/// back with a wobble when let go. Only the fill moves, never the icon or
-/// the words. Neither swell nor lean with reduced motion.
+/// Use for: anything pressed that is not one of the parts above (the bar's
+/// items, a toolbar's glyphs, a tile, a menu's lines): `el`, `.relative()`
+/// with an id and before its content, answers the pointer as one jelly in
+/// `look`, a capsule or `radius` corners. Floating, it swells under the
+/// pointer, stretches after it from a far edge that stays when pressed and
+/// pulled, and springs back with a wobble; [`Look::Flush`] keeps its shape
+/// and only fades lit and pressed. Only the fill moves, never the words or
+/// the icon. A jelly inside another (a button in a row) is the only one lit
+/// or pressed under the pointer.
+pub fn jelly(mut el: Stateful<Div>, look: Look, radius: Option<f32>) -> Stateful<Div> {
+    let id = el.interactivity().element_id.clone().unwrap_or_else(|| "jelly".into());
+    el.child(Jelly { id: part(&id, "jelly"), look, radius })
+}
+
+/// A pressed thing's fill as a drop of jelly. Neither swell nor lean with
+/// reduced motion: `feel::Press` says so.
 #[derive(IntoElement)]
 struct Jelly {
     id: ElementId,
     look: Look,
+    radius: Option<f32>,
 }
 
-/// Which button a [`Jelly`] fills.
+/// What a [`jelly`] is filled with.
 #[derive(Clone, Copy, PartialEq)]
-enum Look {
-    /// A round button's glass: springs back with a wobble, as the
-    /// switches' knobs do.
+pub enum Look {
+    /// A round button's glass.
     Round,
     /// The same, as a real lens the compositor lays on it at rest.
     Lens,
     /// A capsule's glass, and the accent.
     Capsule,
     Accent,
+    /// Nothing at rest; lit under the pointer, more under a press: a bare
+    /// glyph, a segment, the bar's items.
+    Bare,
+    /// Its own fill, lit and pressed over: a tile, a notice's word.
+    Fill(Hsla),
+    /// Flush in a card or list (a row, a menu's line): never moves, only
+    /// fades lit and pressed.
+    Flush,
 }
-
-/// A capsule's press: short, as `docs/design.md` has hover and press.
 
 /// Where a jelly is and whether it is held, kept between frames.
 #[derive(Clone, Copy, Default)]
 struct Touch {
     bounds: Bounds<Pixels>,
     held: bool,
+    /// Under the pointer, and no jelly inside it is.
+    over: bool,
     /// Where the press went down, and how far it is pulled since.
     from: gpui::Point<Pixels>,
     pull: [f32; 2],
 }
 
+thread_local! {
+    /// The pointer's event has been taken by a jelly (or a switch, a
+    /// slider) inside the ones that hear it next: those are not under it.
+    /// The innermost hears it first, as events bubble.
+    static CLAIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the jelly told `phase` of an event under it is the innermost:
+/// every event starts unclaimed, and the first under it takes it.
+fn claim(phase: gpui::DispatchPhase, under: bool) -> bool {
+    match phase {
+        gpui::DispatchPhase::Capture => {
+            CLAIMED.set(false);
+            false
+        }
+        gpui::DispatchPhase::Bubble => under && !CLAIMED.replace(true),
+    }
+}
+
 impl RenderOnce for Jelly {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let touch = window.use_keyed_state(part(&self.id, "touch"), cx, |_, _| Touch::default());
-        let Touch { bounds, held, pull, .. } = *touch.read(cx);
-        let over = bounds.contains(&window.mouse_position());
-        let lit = follow(
-            part(&self.id, "lit"),
-            f32::from(u8::from(over || held)),
-            Tuning::SNAP,
-            window,
-            cx,
-        );
-        let lit = lit.value.clamp(0.0, 1.0);
+        let Touch { bounds, held, over, pull, .. } = *touch.read(cx);
         let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
         let step = |press: &mut Press, dt| {
             let f = press.step(held, over, pull, size, dt);
             (f, f.moving)
         };
         let f: PressFrame = stepped(part(&self.id, "press"), Press::default, step, window, cx);
-        let fade = if held { Tuning::SNAP } else { Tuning::TAP };
-        let glow = follow(part(&self.id, "glow"), f32::from(u8::from(held)), fade, window, cx);
-        let press = [glow.value.clamp(0.0, 1.0), f.bend];
-        // Swells 2 px under the pointer; pressed, it swells more and leans
+        let (shine, amount) = (f.lit, f.amount.clamp(0.0, 1.0));
+        // Swells under the pointer; pressed, it swells more and stretches
         // after the pointer, held back as by a rubber band. As insets, so it
-        // fits a button of any size.
-        let swell = 2.0 * lit * (1.0 - f.amount.clamp(0.0, 1.0));
-        let (out_x, out_y) = ((swell + f.grow[0]) / 2.0, (swell + f.grow[1]) / 2.0);
-        let [sx, sy] = f.shift;
-        let (fill, shadows) = match (self.look, held) {
-            (Look::Accent, _) => {
+        // fits anything of any size.
+        let ([gx, gy], [sx, sy]) = match self.look {
+            Look::Flush => ([0.0; 2], [0.0; 2]),
+            _ => (f.grow, f.shift),
+        };
+        let (out_x, out_y) = (gx / 2.0, gy / 2.0);
+        let glass = theme::glass_fill().blend(theme::glass_lit().opacity(shine));
+        let (fill, shadows) = match self.look {
+            Look::Accent => {
                 let accent = theme::accent();
-                (theme::accent_fill(accent, held, lit), theme::accent_shadows(accent))
+                let [rest, down] =
+                    [false, true].map(|held| theme::accent_fill(accent, held, shine));
+                (mix(rest, down, amount), theme::accent_shadows(accent))
             }
-            (_, true) => (pressed(), theme::glass_shadows()),
-            (_, false) => {
-                let fill = theme::glass_fill().blend(theme::glass_lit().opacity(lit));
-                (fill, theme::glass_shadows())
+            Look::Round | Look::Lens | Look::Capsule => {
+                (mix(glass, pressed(), amount), theme::glass_shadows())
+            }
+            Look::Fill(own) => (lit_over(own, shine, amount), Vec::new()),
+            Look::Bare | Look::Flush => {
+                (lit_over(gpui::transparent_black(), shine, amount), Vec::new())
             }
         };
         // Under a real lens only a faint fill, lit by the pointer: the lens
         // has its own rim and shadow.
         let lens = self.look == Look::Lens && lenses_here(window);
         let (fill, shadows) = match lens {
-            true => (theme::lens_fill(if held { 0.14 } else { 0.08 * lit }), Vec::new()),
+            true => (theme::lens_fill(0.08 * shine + (0.14 - 0.08 * shine) * amount), Vec::new()),
             false => (fill, shadows),
         };
-        let (keep, track) = (touch.clone(), touch);
         let glass = div()
             .absolute()
             .left(px(sx - out_x))
             .right(px(-sx - out_x))
             .top(px(sy - out_y))
             .bottom(px(-sy - out_y))
-            .rounded_full()
             .bg(fill)
-            .shadow(shadows)
-            // Inside the fill, so the lens swells with it.
+            .shadow(shadows);
+        let glass = match self.radius {
+            Some(r) => glass.rounded(px(r)),
+            None => glass.rounded_full(),
+        };
+        // Inside the fill, so the lens swells with it.
+        let press = [amount, f.bend];
+        let glass = glass
             .when(lens, |glass| glass.child(pressed_spot(1.0, None, Material::Control, press)));
-        // The button's whole round, measured to tell hover and press.
-        div().absolute().size_full().child(glass).child(
+        let (keep, track) = (touch.clone(), touch);
+        // Its whole shape, measured to tell hover and press, as GPUI's own
+        // `.hover` does: what lies over it in the window covers it.
+        // Pinned to the corner: unpinned, it starts inside its parent's padding.
+        div().absolute().top_0().left_0().size_full().child(glass).child(
             canvas(
-                move |bounds, _, cx| keep.update(cx, |touch, _| touch.bounds = bounds),
-                move |_, _, window, _| {
-                    let down = track.clone();
-                    window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                        let ours = down.read(cx).bounds.contains(&event.position);
-                        let at = event.position;
-                        if phase == gpui::DispatchPhase::Bubble && ours {
-                            down.update(cx, |touch, cx| {
-                                (touch.held, touch.from, touch.pull) = (true, at, [0.0; 2]);
+                move |bounds, window, cx| {
+                    keep.update(cx, |touch, _| touch.bounds = bounds);
+                    window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+                },
+                move |_, hitbox, window, _| {
+                    let (moved, down, gone, hit) =
+                        (track.clone(), track.clone(), track.clone(), hitbox.clone());
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        let over = claim(phase, hit.is_hovered(window));
+                        if phase == gpui::DispatchPhase::Capture {
+                            return;
+                        }
+                        let now = *moved.read(cx);
+                        let d = event.position - now.from;
+                        let pull =
+                            if now.held { [f32::from(d.x), f32::from(d.y)] } else { now.pull };
+                        if (over, pull) != (now.over, now.pull) {
+                            moved.update(cx, |touch, cx| {
+                                (touch.over, touch.pull) = (over, pull);
                                 cx.notify();
                             });
                         }
                     });
-                    let pulled = track.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
-                        if pulled.read(cx).held {
-                            pulled.update(cx, |touch, cx| {
-                                let d = event.position - touch.from;
-                                touch.pull = [f32::from(d.x), f32::from(d.y)];
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        let under = event.button == MouseButton::Left && hitbox.is_hovered(window);
+                        if claim(phase, under) {
+                            let at = event.position;
+                            down.update(cx, |touch, cx| {
+                                (touch.held, touch.over, touch.from) = (true, true, at);
+                                touch.pull = [0.0; 2];
+                                cx.notify();
+                            });
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
+                        if gone.read(cx).over {
+                            gone.update(cx, |touch, cx| {
+                                touch.over = false;
                                 cx.notify();
                             });
                         }
@@ -1528,6 +1650,21 @@ fn round_dial(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> f32 {
     }
 }
 
+/// How far the pointer is past a dial's end, in the gap at its bottom: from
+/// the end it holds to, in pixels. Nothing while it is over the arc.
+fn past_dial(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) -> [f32; 2] {
+    let c = bounds.center();
+    let (dx, dy) = (f32::from(at.x - c.x), f32::from(at.y - c.y));
+    let turned = (dy.atan2(dx).to_degrees() - ARC_FROM).rem_euclid(360.0);
+    if turned <= ARC_SPAN {
+        return [0.0; 2];
+    }
+    let size = f32::from(bounds.size.width);
+    let reach = size / 2.0 - (size / 18.0).round();
+    let end = (ARC_FROM + ARC_SPAN * round_dial(bounds, at)).to_radians();
+    [dx - reach * end.cos(), dy - reach * end.sin()]
+}
+
 impl RenderOnce for Dial {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let value = self.value.clamp(0.0, 1.0);
@@ -1543,8 +1680,8 @@ impl RenderOnce for Dial {
             .role(Role::Slider)
             .aria_label(self.caption.clone())
             .aria_numeric_value(f64::from(value));
-        let (el, held, _) =
-            draggable(part(&self.id, "drag"), el, round_dial, self.change, window, cx);
+        let (el, drag) = draggable(part(&self.id, "drag"), el, round_dial, self.change, window, cx);
+        let held = drag.held;
         // The bead is the slider's: it swells when held, follows the finger
         // tightly, wobbles into place and turns to glass as it moves. Its
         // place is an angle, so it runs round the arc.
@@ -1553,17 +1690,22 @@ impl RenderOnce for Dial {
         let follow = if held { feel::DRAGGED } else { feel::HOME };
         let f =
             thumb(part(&self.id, "bead"), value * ARC_SPAN, follow, held, rest, lifted, window, cx);
-        let g = glassy(&self.id, held || f.moving, window, cx);
         // Swells evenly: a stretch along the way would point the wrong way
-        // round most of the arc.
+        // round most of the arc. Pulled on past an end, into the gap at the
+        // bottom, it stretches there after the pointer.
         let across = (f.size[0] + f.size[1]) / 2.0;
+        let past = past_dial(drag.bounds, drag.at);
+        let past = pulled_past(&self.id, past, held, window, cx);
+        let ([w, h], [dx, dy]) = past_end([across; 2], past);
+        let g = glassy(&self.id, held || f.moving || past != [0.0; 2], window, cx);
         let (middle, turn) = (size / 2.0, (ARC_FROM + f.at).to_radians());
         let reach = size / 2.0 - stroke;
         let bead = div()
             .absolute()
-            .left(px(middle + reach * turn.cos() - across / 2.0))
-            .top(px(middle + reach * turn.sin() - across / 2.0))
-            .size(px(across))
+            .left(px(middle + reach * turn.cos() + dx - w / 2.0))
+            .top(px(middle + reach * turn.sin() + dy - h / 2.0))
+            .w(px(w))
+            .h(px(h))
             .rounded_full();
         let bead = turning(bead, g, 1.0, theme::bead_moving(), theme::bead_shadows(), window);
         el.child(
@@ -1716,21 +1858,15 @@ pub fn sidebar_item(
         .cursor_pointer()
         .role(Role::Tab)
         .aria_selected(chosen)
-        .aria_label(label.clone())
-        .child(icon_tile(glyph, colour, 26.0))
-        .child(
-            div()
-                .text_size(tx(BODY))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink())
-                .truncate()
-                .child(label),
-        );
-    match (chosen, light()) {
-        (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
-        (true, false) => el.bg(theme::raised_glass()),
-        (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
-    }
+        .aria_label(label.clone());
+    lifted(el, chosen).child(icon_tile(glyph, colour, 26.0)).child(
+        div()
+            .text_size(tx(BODY))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink())
+            .truncate()
+            .child(label),
+    )
 }
 
 /// Use for: one of a list to choose from (the launcher's results, the apps
@@ -1767,24 +1903,34 @@ pub fn pick_row(
         .cursor_pointer()
         .role(Role::ListBoxOption)
         .aria_selected(chosen)
-        .aria_label(title)
+        .aria_label(title);
+    lifted(el, chosen)
         .child(
             div().flex_none().size(px(32.0)).flex().items_center().justify_center().child(picture),
         )
-        .child(words);
-    raised(el, chosen)
+        .child(words)
 }
 
 /// How tall a [`pick_row`] is.
 pub const PICK_ROW: f32 = 48.0;
 
 /// The chosen thing's raised pill: white in the light, glass in the dark;
-/// the others only light up under the pointer.
+/// the others only light up under the pointer. Laid on what has its
+/// content already; [`lifted`] is the same laid before it.
 pub fn raised(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
+    match chosen {
+        true => lifted(el, true),
+        false => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
+    }
+}
+
+/// Use for: [`raised`] on a line (`.relative()`, rounded as a row's
+/// highlight) before its content: the others are flush jellies.
+pub fn lifted(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
     match (chosen, light()) {
         (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
         (true, false) => el.bg(theme::raised_glass()),
-        (false, _) => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
+        (false, _) => jelly(el, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
     }
 }
 
@@ -1922,31 +2068,28 @@ impl RenderOnce for ViewSwitch {
         let mut parts = div().relative().flex().child(pill);
         for (at_item, (glyph, name)) in self.items.into_iter().enumerate() {
             let here = at_item == chosen;
-            let change = self.change.clone();
-            parts = parts.child(
-                div()
-                    .id(at_item)
-                    .size(px(PART))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .role(Role::Tab)
-                    .aria_label(SharedString::from(name))
-                    .aria_selected(here)
-                    .when(!here, |el| el.hover(|s| s.bg(lit())))
-                    .when_some(change, |el, change| {
-                        el.cursor_pointer().on_click(move |_, window, cx| {
-                            change(&at_item, window, cx);
-                        })
-                    })
-                    .child(icon(
-                        glyph,
-                        ICON_SMALL,
-                        // Dark on white, light on glass, never in one step.
-                        if here { mix(theme::on_white(), ink(), g) } else { theme::unchosen() },
-                    )),
-            );
+            let segment = div()
+                .id(at_item)
+                .relative()
+                .size(px(PART))
+                .flex()
+                .items_center()
+                .justify_center()
+                .role(Role::Tab)
+                .aria_label(SharedString::from(name))
+                .aria_selected(here);
+            let segment = match (here, self.change.clone()) {
+                (false, Some(change)) => jelly(segment, Look::Bare, None)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| change(&at_item, window, cx)),
+                _ => segment,
+            };
+            parts = parts.child(segment.child(icon(
+                glyph,
+                ICON_SMALL,
+                // Dark on white, light on glass, never in one step.
+                if here { mix(theme::on_white(), ink(), g) } else { theme::unchosen() },
+            )));
         }
         let capsule = div().id(self.id).relative().flex_none().p(px(4.0)).role(Role::TabList);
         float(capsule, None, Material::Control, window).child(parts)
@@ -2096,7 +2239,7 @@ pub fn popover(
             window.focus(&focus, cx);
             // However it ends, but a key or a choice, a press has done it.
             cx.on_release(|_, _| note_dismissed()).detach();
-            Popover { picks, hover: None, chose, parent, focus, mouth }
+            Popover { picks, hover: None, keyed: false, chose, parent, focus, mouth }
         })
     });
     let open = Open::default();
@@ -2187,6 +2330,8 @@ impl Open {
 pub struct Popover {
     picks: Vec<Pick>,
     hover: Option<usize>,
+    /// The keys lit `hover`, not the pointer, whose line lights itself.
+    keyed: bool,
     chose: Handler<usize>,
     parent: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
@@ -2214,6 +2359,7 @@ impl Popover {
             }
             _ => return false,
         }
+        self.keyed = true;
         cx.notify();
         true
     }
@@ -2262,10 +2408,11 @@ impl Render for Popover {
             .min_h_0()
             .overflow_y_scroll();
         for (at, pick) in self.picks.iter().enumerate() {
-            let line = pick_line(at, pick, self.hover == Some(at)).when(pick.on, |line| {
+            let keyed = self.keyed && self.hover == Some(at);
+            let line = pick_line(at, pick, keyed).when(pick.on, |line| {
                 line.on_hover(cx.listener(move |pop, over: &bool, _, cx| {
-                    if *over && pop.hover != Some(at) {
-                        pop.hover = Some(at);
+                    if *over && (pop.hover != Some(at) || pop.keyed) {
+                        (pop.hover, pop.keyed) = (Some(at), false);
                         cx.notify();
                     }
                 }))
@@ -2321,10 +2468,13 @@ fn popover_surface() -> Div {
         .text_color(ink())
 }
 
+/// A popover's line, `lit_now` by the keys; under the pointer it is a flush
+/// jelly, lit and pressed.
 fn pick_line(at: usize, pick: &Pick, lit_now: bool) -> Stateful<Div> {
     let radius = jelly_core::theme::nested(jelly_core::theme::POPOVER_RADIUS, S1);
-    div()
+    let line = div()
         .id(("pick", at))
+        .relative()
         .flex_none()
         .h(px(POP_LINE))
         .flex()
@@ -2336,10 +2486,12 @@ fn pick_line(at: usize, pick: &Pick, lit_now: bool) -> Stateful<Div> {
         .aria_label(pick.words.clone())
         .aria_selected(pick.chosen)
         .text_color(if pick.on { ink() } else { theme::disabled() })
-        .when(pick.on, |line| {
-            line.cursor_pointer().when(lit_now, |l| l.bg(lit())).active(|l| l.bg(pressed()))
-        })
-        .child(div().flex_1().min_w_0().truncate().child(pick.words.clone()))
+        .when(lit_now, |l| l.bg(lit()));
+    let line = match pick.on {
+        true => jelly(line, Look::Flush, Some(radius)).cursor_pointer(),
+        false => line,
+    };
+    line.child(div().flex_1().min_w_0().truncate().child(pick.words.clone()))
         .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(pick.keys.clone()))
         .when(pick.chosen, |line| line.child(icon(icons::CHECK, ICON_SMALL, ink())))
 }
@@ -2904,6 +3056,51 @@ mod tests {
         assert_eq!(across(b, point(px(111.0), px(5.0))), 0.0);
         assert_eq!(across(b, point(px(211.0), px(5.0))), 0.5);
         assert_eq!(across(b, point(px(400.0), px(5.0))), 1.0);
+    }
+
+    #[test]
+    fn a_thumb_pulled_past_its_end_stretches_from_the_far_edge() {
+        let (size, [dx, dy]) = past_end([22.0, 22.0], [10.0, 0.0]);
+        assert_eq!((dx + size[0] / 2.0, dx - size[0] / 2.0), (21.0, -11.0), "near edge goes");
+        assert!(size[1] < 22.0 && dy == 0.0, "thinner across: {size:?}");
+        assert_eq!(past_end([22.0, 22.0], [0.0; 2]), ([22.0, 22.0], [0.0; 2]));
+    }
+
+    #[test]
+    fn a_dial_is_pulled_past_its_end_only_in_the_gap() {
+        let b = bounds();
+        let c = b.center();
+        let at = |dx: f32, dy: f32| past_dial(b, point(c.x + px(dx), c.y + px(dy)));
+        assert_eq!(at(0.0, -90.0), [0.0; 2], "over the arc");
+        // Just right of the bottom: past the end at the bottom right, back
+        // towards the middle and down.
+        let [x, y] = at(10.0, 100.0);
+        assert!(x < 0.0 && y > 0.0, "{x} {y}");
+        let [x, _] = at(-10.0, 100.0);
+        assert!(x > 0.0, "past the start, the other way: {x}");
+    }
+
+    #[test]
+    fn a_clear_jelly_is_only_its_tint_and_a_filled_one_stays_solid() {
+        let clear = gpui::transparent_black();
+        assert_eq!(lit_over(clear, 0.0, 0.0).a, 0.0, "nothing at rest");
+        assert!((lit_over(clear, 1.0, 0.0).a - lit().a).abs() < 1e-4, "lit as a row is");
+        let solid = gpui::white();
+        assert!((lit_over(solid, 1.0, 1.0).a - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn only_the_innermost_under_the_pointer_takes_it() {
+        use gpui::DispatchPhase::{Bubble, Capture};
+        // A button in a row: both see the event begin, the button first.
+        claim(Capture, true);
+        claim(Capture, true);
+        assert!(claim(Bubble, true), "the button");
+        assert!(!claim(Bubble, true), "not the row too");
+        // The next event starts over; the pointer beside the button.
+        claim(Capture, false);
+        assert!(!claim(Bubble, false));
+        assert!(claim(Bubble, true), "the row");
     }
 
     #[test]

@@ -364,20 +364,47 @@ impl Island {
         moving || hidden && !covered
     }
 
-    /// The glass under a press gives a little; a release lets all go.
-    /// True if anything changes.
+    /// The glass under a press gives a little, and stretches after the
+    /// hand while held; a release lets all go. True if anything changes.
     pub fn press(&mut self, (x, y): (f32, f32), down: bool) -> bool {
-        let inside = |r: Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
-        let mut any = false;
-        let mut push = |pane: &mut Pane| {
-            if !down || pane.shown() && inside(pane.place()) {
-                any |= pane.press(down);
-            }
+        if !down {
+            return self.held_glass().fold(false, |any, pane| pane.press(None) | any);
+        }
+        let hit = |pane: &Pane| {
+            let r = pane.place();
+            pane.shown() && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
         };
-        // The island's glass, on the bar or as the master in the middle.
-        push(&mut self.pane);
-        self.sats.iter_mut().for_each(|(_, pane)| push(pane));
+        // Only the top glass under it: the open panel, but not on one of its
+        // controls, which give by themselves.
+        if hit(&self.panel) {
+            let control = self.knob_panes.iter().any(|(knob, _)| hit(knob));
+            return !control && self.panel.press(Some([x, y]));
+        }
+        // Else the island's, on the bar or as the master in the middle, or
+        // one of its blobs.
+        let mut any = false;
+        let sats = self.sats.iter_mut().map(|(_, pane)| pane);
+        for pane in std::iter::once(&mut self.pane).chain(sats) {
+            if hit(pane) {
+                any |= pane.press(Some([x, y]));
+            }
+        }
         any
+    }
+
+    /// The hand holding glass moved to `at`: what it holds stretches after
+    /// it. True if anything changes.
+    pub fn pull(&mut self, (x, y): (f32, f32)) -> bool {
+        // Not the panel: a drag in it is a slider's or a selection's, and
+        // the compositor cannot tell which.
+        let sats = self.sats.iter_mut().map(|(_, pane)| pane);
+        std::iter::once(&mut self.pane).chain(sats).fold(false, |any, p| p.pull([x, y]) | any)
+    }
+
+    /// The glass a hand can hold.
+    fn held_glass(&mut self) -> impl Iterator<Item = &mut Pane> {
+        let sats = self.sats.iter_mut().map(|(_, pane)| pane);
+        [&mut self.pane, &mut self.panel].into_iter().chain(sats)
     }
 
     /// A panel gone back into what it came out of shows nothing any more.

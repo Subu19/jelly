@@ -16,7 +16,7 @@ use jelly_core::{geom::Rect, ipc::Request, spring::Tuning};
 
 use crate::{
     link::Requests,
-    theme::{CAPTION, ICON, S2, icon, icons, ink, lit, pressed, rule, tx},
+    theme::{CAPTION, ICON, S2, icon, icons, ink, rule, tx},
 };
 
 /// The glass toolbar, centred near the bottom of the screen.
@@ -805,25 +805,27 @@ impl ToolsView {
         act: impl Fn(&mut Shot, &mut Context<Shot>) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
         let shot = self.shot.clone();
-        div()
+        let button = div()
             .id(id)
+            .relative()
             .size(px(TOOL))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .when(on, |b| b.bg(looks::tool_on()))
-            .hover(|b| b.bg(lit()))
-            .active(|b| b.bg(pressed()))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            .cursor_pointer();
+        // The one on is filled; any is a drop of jelly under the pointer.
+        let fill = if on { looks::tool_on() } else { gpui::transparent_black() };
+        crate::ui::jelly(button, crate::ui::Look::Fill(fill), None).on_mouse_down(
+            MouseButton::Left,
+            move |_, _, cx| {
                 shot.update(cx, |shot, cx| {
                     act(shot, cx);
                     cx.notify();
                 });
                 cx.stop_propagation();
-            })
+            },
+        )
     }
 }
 
