@@ -408,6 +408,15 @@ pub fn find_icon(notice: &mut Notice, apps: &[AppEntry]) {
         None => desktop,
         known => known,
     };
+    // An app that sends only its name: the installed app of that name, else
+    // one of Jelly's own.
+    if notice.icon.is_none() {
+        let named = apps.iter().find(|app| app.name.eq_ignore_ascii_case(&notice.app));
+        notice.icon = named
+            .and_then(|app| app.icon.clone())
+            .map(Icon::File)
+            .or_else(|| crate::own::icon(&notice.app).map(Icon::Pixels));
+    }
 }
 
 #[interface(name = "org.freedesktop.Notifications")]
@@ -606,6 +615,33 @@ mod tests {
             Notice { icon: Some(Icon::Name("dialog-information".into())), ..Default::default() };
         find_icon(&mut n, &apps);
         assert_eq!(n.icon, None);
+    }
+
+    #[test]
+    fn an_app_that_sends_only_its_name_still_has_its_picture() {
+        let firefox = AppEntry {
+            id: "org.mozilla.firefox.desktop".into(),
+            name: "Firefox".into(),
+            about: String::new(),
+            keywords: String::new(),
+            command: String::new(),
+            class: String::new(),
+            terminal: false,
+            icon: Some("/icons/firefox.svg".into()),
+            mimes: Vec::new(),
+        };
+        let from = |app: &str| Notice { app: app.into(), ..Notice::default() };
+        let (mut installed, mut ours, mut other) = (from("firefox"), from("Reel"), from("Mail"));
+        for n in [&mut installed, &mut ours, &mut other] {
+            find_icon(n, std::slice::from_ref(&firefox));
+        }
+        assert_eq!(installed.icon, Some(Icon::File("/icons/firefox.svg".into())));
+        assert!(matches!(ours.icon, Some(Icon::Pixels(_))), "Jelly's own apps");
+        assert_eq!(other.icon, None, "the bell, for what is not known");
+        // What an app sent is never replaced.
+        let mut sent = Notice { icon: Some(Icon::File("/mine.png".into())), ..from("Reel") };
+        find_icon(&mut sent, &[]);
+        assert_eq!(sent.icon, Some(Icon::File("/mine.png".into())));
     }
 
     #[test]

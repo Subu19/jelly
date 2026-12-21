@@ -25,6 +25,7 @@ mod media;
 mod mic;
 mod netman;
 mod notices;
+mod own;
 mod pages;
 mod panel;
 mod pill;

@@ -26,6 +26,11 @@ install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.por
 install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop
 install -Dm644 dist/jelly-reel.desktop /usr/share/applications/jelly-reel.desktop
 install -Dm644 dist/jelly-mimeapps.list /usr/share/applications/jelly-mimeapps.list
+# The pictures of Jelly's apps, in the icon theme every desktop shares.
+for icon in dist/icons/hicolor/*/apps/*.png; do
+    install -Dm644 "$icon" "/usr/share/icons/hicolor/${icon#dist/icons/hicolor/}"
+done
+gtk-update-icon-cache -q -t /usr/share/icons/hicolor 2>/dev/null || true
 install -Dm644 dist/jelly.desktop /usr/share/wayland-sessions/jelly.desktop
 install -Dm644 dist/jelly-locked.desktop /usr/share/wayland-sessions/jelly-locked.desktop
 # The rules of the lock screen build on those of Arch, as in install.sh.
