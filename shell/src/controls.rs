@@ -798,6 +798,10 @@ impl ControlView {
                 cx.notify();
             }),
             Act::Change(command) => self.model.update(cx, |model, _| model.change(command)),
+            Act::Parts => {
+                let requests = self.model.read(cx).requests.clone();
+                crate::gallery::open(requests, cx);
+            }
             Act::Boost(on) => self.model.update(cx, |model, _| {
                 let level = model.system.mic.map_or(1.0, |(level, _)| level);
                 // Off, it comes down to 100% at most.

@@ -151,8 +151,10 @@ pub fn style(skin: Skin, material: Material, scale: f32) -> GlassStyle {
                 // blur them. Its frost is the window's glass under it.
                 blur: 0.3,
                 rim_blur: 0.0,
-                range: if light { (0.62, 1.0) } else { (0.06, 0.52) },
-                saturation: 1.45,
+                // Everything behind it shows at its own brightness: a narrower range
+                // dimmed whatever a toolbar lies over.
+                range: (0.0, 1.0),
+                saturation: 1.2,
                 rim: 0.6,
                 rim_width: 0.8,
                 rim_base: 0.34,
