@@ -166,7 +166,7 @@ impl Press {
         let pulling = Tuning { response: if held { 0.16 } else { 0.42 }, damping: 0.62 };
         let mut moving = self.press.step(goal, tuning, dt) | (self.tap > 0.0);
         let over = f32::from(u8::from(inside || held));
-        moving |= self.hover.step(over, Tuning { response: 0.18, damping: 0.6 }, dt);
+        moving |= self.hover.step(over, Tuning { response: 0.12, damping: 0.75 }, dt);
         for (spring, to) in self.pull.iter_mut().zip(pull) {
             moving |= spring.step(to, pulling, dt);
         }
