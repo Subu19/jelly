@@ -146,6 +146,8 @@ pub struct ControlView {
     window: bool,
     /// In Settings, the keys are on the list of pages, not on a page.
     side: bool,
+    /// In Settings, the search field was clicked: the keys type into it.
+    finding: bool,
     /// In Settings, words typed to find a setting on any page.
     query: String,
     doc: Option<Result<Doc, String>>,
@@ -259,6 +261,7 @@ impl ControlView {
             page: page % pages::PAGES.len(),
             window: own,
             side: true,
+            finding: false,
             query: String::new(),
             doc: None,
             path: None,
@@ -1350,6 +1353,7 @@ impl ControlView {
         self.page = page % pages::PAGES.len();
         (self.stop, self.detail) = (0, None);
         self.query.clear();
+        self.finding = false;
         self.held.clear();
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.radios_later(cx);
@@ -1474,16 +1478,19 @@ impl ControlView {
             let typed = event.keystroke.key_char.as_deref().filter(|c| {
                 !held.control && !held.alt && !held.platform && !c.contains(char::is_control)
             });
-            match settings_key(key, typed, self.side, !self.query.is_empty()) {
+            match settings_key(key, typed, self.side, !self.query.is_empty() || self.finding) {
                 Key::Type(text) => return self.search_for(self.query.clone() + &text, cx),
                 Key::Erase => {
                     let mut query = self.query.clone();
                     query.pop();
                     return self.search_for(query, cx);
                 }
-                Key::Clear => return self.search_for(String::new(), cx),
+                Key::Clear => {
+                    self.finding = false;
+                    return self.search_for(String::new(), cx);
+                }
                 Key::Side(side) => {
-                    self.side = side;
+                    (self.side, self.finding) = (side, false);
                     return cx.notify();
                 }
                 Key::Page(by) => {
@@ -2709,19 +2716,27 @@ impl ControlView {
 
     /// The list of pages, under the search.
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let searching = !self.query.is_empty();
-        // Letters typed while the list has the keys search: the caret says so.
+        // A click on the field, or letters typed while the list has the
+        // keys, search: the caret says so.
+        let searching = !self.query.is_empty() || self.finding;
         let at = (searching || self.side).then(|| self.query.chars().count());
-        let find = ui::search_field_at("find", self.query.clone(), "Search", at, searching);
-        let mut side = ui::sidebar(window).flex_none().child(div().mb(sp(S2)).child(find));
+        let find = ui::search_field_at("find", self.query.clone(), "Search", at, searching)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.finding = true;
+                cx.notify();
+            }));
+        let mut side = ui::sidebar(window)
+            .flex_none()
+            .child(ui::sidebar_marker("page-marker"))
+            .child(div().mb(sp(S2)).child(find));
         for (i, (glyph, name, colour)) in pages::PAGES.iter().enumerate() {
-            let here = i == self.page && !searching;
+            let here = i == self.page && self.query.is_empty();
             let ringed = here && self.side && self.keyed;
             side = side.child(
-                ui::sidebar_item(("page", i), glyph, color(*colour), *name, here)
+                ui::sidebar_pick(("page", i), glyph, color(*colour), *name, here)
                     .when(ringed, |item| item.child(ui::ring(theme::ROW_HIGHLIGHT_RADIUS)))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.side = true;
+                        (view.side, view.finding) = (true, false);
                         view.page_to(i, cx)
                     })),
             );

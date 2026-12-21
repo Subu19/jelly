@@ -156,6 +156,8 @@ Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `r
 
 ## 11. Components
 
+**Heights.** Every part that is pressed or typed into has one of three: small 28 px (`theme::SMALL`: a notice's words), default 40 px (`theme::CONTROL`: buttons, choices, tabs, search fields, capsules) and large 44 px (`theme::CONTROL_LARGE`: a field the keys type into now, a window's tab bar). A variant is a size from this list, never a number of its own.
+
 The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALLERY` shows them all in either tone (pictures: `pictures_of_the_parts` in the session tests). A screen draws no part of its own: it uses one of these, or adds one here. Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.
 
 | Part | Use for |
@@ -174,8 +176,7 @@ The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALL
 | `slider(id, value)` `.on_change .colour .name .focused` | an amount; the bead turns to squashed glass while dragged |
 | `choice(id, options, chosen)` `.on_change .focused` | one of a few side by side; the pill flows across. More than three words: a pop-up capsule that opens a popover |
 | `popover(hang, width, picks, chose)` | a menu or a list of choices: its own popup surface hanging from its control, or from the pointer for a right-click; `POPOVER_RADIUS` corners and the smoke fill. On Liquid the compositor lays Panel glass behind it and grows it out of the control; hung `Over` a button it pours out of that button as a panel does out of a blob on the bar: the button stays, glass comes on it, and the menu flows out under it joined by a neck, with the same springs |
-| `tabs(id, [(icon, name)], chosen)` | a window's few main places, as a tab bar |
-| `view_switch(id, [(icon, name)], chosen)` | a few ways of showing the same thing, in a toolbar (Files' icons, list, columns); 40 px like the buttons beside it |
+| `tabs(id, [(icon, name)], chosen)` `.large` | a few places or ways of showing the same thing (Files' icons, list, columns), 40 px like the buttons beside it; `.large()` is 44 px, a window's main tab bar |
 | `button(id, label)` | a plain action (Cancel); swells under the pointer and under a press, and springs back |
 | `primary_button(id, label)` | the one main action in view; moves as `button` does |
 | `round_button(id, icon, name)` | an action shown as an icon; moves as `button` does |

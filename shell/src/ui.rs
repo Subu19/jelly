@@ -1027,18 +1027,20 @@ pub fn choice(
     chosen: usize,
 ) -> Choice {
     let items = options.into_iter().map(|o| Item::Words(o.into())).collect();
-    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None }
+    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None, large: false }
 }
 
-/// Use for: moving between a window's few main places: round icon tabs in
-/// a glass capsule, like a phone's tab bar. Each is `(icon, name)`.
+/// Use for: a few places or ways of showing the same thing: round icon tabs
+/// in a glass capsule, a button's height (Files' icons, list and columns,
+/// beside its buttons); `.large()` for a window's main places, like a
+/// phone's tab bar. Each is `(icon, name)`.
 pub fn tabs(
     id: impl Into<ElementId>,
     items: impl IntoIterator<Item = (&'static [u8], &'static str)>,
     chosen: usize,
 ) -> Choice {
     let items = items.into_iter().map(|(glyph, name)| Item::Icon(glyph, name.into())).collect();
-    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None }
+    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None, large: false }
 }
 
 #[derive(IntoElement)]
@@ -1049,6 +1051,8 @@ pub struct Choice {
     focused: bool,
     change: Option<Handler<usize>>,
     pose: Option<f32>,
+    /// The large height, 44 px, instead of a button's 40.
+    large: bool,
 }
 
 impl Choice {
@@ -1060,6 +1064,13 @@ impl Choice {
     /// Told the one clicked.
     pub fn on_change(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.change = Some(Rc::new(f));
+        self
+    }
+
+    /// The large height, 44 px, for a window's main tab bar: the default is
+    /// 40 px, as a button's, to sit in a toolbar beside them.
+    pub fn large(mut self) -> Self {
+        self.large = true;
         self
     }
 
@@ -1103,8 +1114,12 @@ impl Choice {
         let width = longest + 2.0 * f32::from(sp(S3)) + f32::from(sp(S2)) + ICON_SMALL + 8.0;
         let place = Place::default();
         let shown = words.get(chosen).cloned().unwrap_or_default();
+        // As wide as its longest words, whichever is chosen: the menu then
+        // pours back into the same shape it came out of.
+        let wide = longest + 2.0 * 16.0 + f32::from(sp(S2)) + ICON_SMALL;
         capsule(self.id.clone())
             .h(px(theme::CONTROL))
+            .w(px(wide))
             .px(px(16.0))
             .gap(sp(S2))
             .text_size(tx(LABEL))
@@ -1152,8 +1167,10 @@ impl RenderOnce for Choice {
         let pill_id = part(&self.id, "pill");
         // Equal parts, as wide as the longest words need, measured in the
         // font they are drawn in.
+        let large = icons && self.large;
         let part = match icons {
-            true => 44.0,
+            true if large => 36.0,
+            true => 32.0,
             false => {
                 let longest = self.items.iter().map(|item| match item {
                     Item::Words(words) | Item::Icon(_, words) => words_width(words, window),
@@ -1165,7 +1182,8 @@ impl RenderOnce for Choice {
         // it is there, narrower (the words cut short) when it is not. The
         // pill is a share of the row, so it lands on its part either way.
         // Icons sit 6 px apart: each part has half of that on each side.
-        let (height, inset) = if icons { (44.0, 3.0) } else { (32.0, 0.0) };
+        // Every choice is a button's height; a large tab bar is theme::CONTROL_LARGE.
+        let (height, inset) = if large { (36.0, 2.0) } else { (32.0, 0.0) };
         let part = part + 2.0 * inset;
         let share = 1.0 / n as f32;
         // The pill hops out of the capsule, swollen, for the trip to the
@@ -1219,7 +1237,10 @@ impl RenderOnce for Choice {
                         .child(text.clone()),
                     text,
                 ),
-                Item::Icon(glyph, name) => (div().child(icon(glyph, ICON_LARGE_TAB, words)), name),
+                Item::Icon(glyph, name) => {
+                    let size = if large { ICON_LARGE_TAB } else { ICON_SMALL };
+                    (div().child(icon(glyph, size, words)), name)
+                }
             };
             let change = self.change.clone();
             let segment = div()
@@ -1246,7 +1267,7 @@ impl RenderOnce for Choice {
                 div().relative().size_full().flex().items_center().justify_center().child(content),
             ));
         }
-        let pad = if icons { 6.0 } else { 4.0 };
+        let pad = 4.0;
         glass(
             div()
                 .id(self.id)
@@ -1370,10 +1391,10 @@ const ROUND: f32 = theme::CONTROL;
 /// items, a toolbar's glyphs, a tile, a menu's lines): `el`, `.relative()`
 /// with an id and before its content, answers the pointer as one jelly in
 /// `look`, a capsule or `radius` corners. Floating, it swells under the
-/// pointer, stretches after it from a far edge that stays when pressed and
-/// pulled, and springs back with a wobble; [`Look::Flush`] keeps its shape
-/// and only fades lit and pressed. Only the fill moves, never the words or
-/// the icon. A jelly inside another (a button in a row) is the only one lit
+/// pointer and leans after it when pressed and pulled, as the buttons do;
+/// every other look ([`Look::Bare`], [`Look::Fill`], [`Look::Flush`]) keeps
+/// its shape and only fades lit and pressed. Only the fill moves, never the
+/// words or the icon. A jelly inside another (a button in a row) is the only one lit
 /// or pressed under the pointer.
 pub fn jelly(mut el: Stateful<Div>, look: Look, radius: Option<f32>) -> Stateful<Div> {
     let id = el.interactivity().element_id.clone().unwrap_or_else(|| "jelly".into());
@@ -1455,8 +1476,8 @@ impl RenderOnce for Jelly {
         // after the pointer, held back as by a rubber band. As insets, so it
         // fits anything of any size.
         let ([gx, gy], [sx, sy]) = match self.look {
-            Look::Flush => ([0.0; 2], [0.0; 2]),
-            _ => (f.grow, f.shift),
+            Look::Round | Look::Lens | Look::Capsule | Look::Accent => (f.grow, f.shift),
+            Look::Bare | Look::Fill(_) | Look::Flush => ([0.0; 2], [0.0; 2]),
         };
         let (out_x, out_y) = (gx / 2.0, gy / 2.0);
         let glass = theme::glass_fill().blend(theme::glass_lit().opacity(shine));
@@ -1809,6 +1830,143 @@ pub fn sidebar_item(
     )
 }
 
+/// Use for: a page in a sidebar that has a [`sidebar_marker`]: as
+/// [`sidebar_item`], but the chosen one has no pill of its own; it tells the
+/// marker where it lies, and the marker slides there.
+pub fn sidebar_pick(
+    id: impl Into<ElementId>,
+    glyph: &'static [u8],
+    colour: Hsla,
+    label: impl Into<SharedString>,
+    chosen: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    let el = div()
+        .id(id.into())
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(38.0))
+        .px(px(10.0))
+        .rounded(px(ROW_HIGHLIGHT_RADIUS))
+        .cursor_pointer()
+        .role(Role::Tab)
+        .aria_selected(chosen)
+        .aria_label(label.clone());
+    let el = match chosen {
+        true => el.child(mark_here()),
+        false => jelly(el, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
+    };
+    el.child(icon_tile(glyph, colour, 26.0)).child(
+        div()
+            .text_size(tx(BODY))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink())
+            .truncate()
+            .child(label),
+    )
+}
+
+thread_local! {
+    /// Where each window's chosen page lies and where its marker's room
+    /// begins, `[x, y, w, h, origin x, origin y]`, as the last frame drew
+    /// them.
+    static MARK: std::cell::RefCell<std::collections::HashMap<u64, [f32; 6]>> =
+        Default::default();
+}
+
+/// Tells the marker where the chosen page lies, and asks for a frame when
+/// that is somewhere new, so the marker sets off.
+fn mark_here() -> impl IntoElement {
+    canvas(
+        |bounds, window, _| {
+            let id = window.window_handle().window_id().as_u64();
+            let now = [bounds.left(), bounds.top(), bounds.size.width, bounds.size.height];
+            let now = now.map(f32::from);
+            let moved = MARK.with_borrow_mut(|marks| {
+                let old = marks.entry(id).or_insert([0.0; 6]);
+                let moved = old[..4] != now;
+                old[..4].copy_from_slice(&now);
+                moved
+            });
+            if moved {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// How far the marker reaches past the page it marks, each side.
+const MARK_OUT: f32 = 4.0;
+
+/// Use for: the first child of a sidebar with [`sidebar_pick`]s: a pane of
+/// clear glass behind the chosen page, which slides to the page chosen next
+/// on a spring, as the pill of an iPhone's tab bar does. Real glass where
+/// the window has lenses, so it bends the icon and the words under it;
+/// elsewhere a raised pill.
+pub fn sidebar_marker(id: impl Into<ElementId>) -> impl IntoElement {
+    SidebarMarker { id: id.into() }
+}
+
+#[derive(IntoElement)]
+struct SidebarMarker {
+    id: ElementId,
+}
+
+impl RenderOnce for SidebarMarker {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let win = window.window_handle().window_id().as_u64();
+        let [x, y, w, h, ox, oy] =
+            MARK.with_borrow(|marks| marks.get(&win).copied()).unwrap_or_default();
+        let known = w > 0.0;
+        // Its room's corner: the next frame knows where it is.
+        let room = canvas(
+            move |bounds, _, _| {
+                MARK.with_borrow_mut(|marks| {
+                    if let Some(mark) = marks.get_mut(&win) {
+                        mark[4] = f32::from(bounds.left());
+                        mark[5] = f32::from(bounds.top());
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let slide = Tuning { response: 0.3, damping: 0.78 };
+        let mut at =
+            |name: &'static str, to: f32| follow(part(&self.id, name), to, slide, window, cx).value;
+        let (mx, my) = (at("x", x - ox), at("y", y - oy));
+        let (mw, mh) = (at("w", w), at("h", h));
+        // A little wider than the page: its icon lies in the clear middle of
+        // the glass, not under the bent edge.
+        let pill = div()
+            .absolute()
+            .left(px(mx - MARK_OUT))
+            .top(px(my))
+            .w(px((mw + 2.0 * MARK_OUT).max(0.0)))
+            .h(px(mh.max(0.0)))
+            .rounded(px(ROW_HIGHLIGHT_RADIUS));
+        let pill = match (known, lenses_here(window)) {
+            (false, _) => pill.invisible(),
+            (true, true) => pill.bg(theme::lens_fill(0.0)).child(lens_spot(
+                1.0,
+                Some(ROW_HIGHLIGHT_RADIUS),
+                Material::Control,
+            )),
+            (true, false) => match light() {
+                true => pill.bg(theme::pure_white()).shadow(theme::raised_shadows()),
+                false => pill.bg(theme::raised_glass()),
+            },
+        };
+        div().absolute().top_0().left_0().size_full().child(room).child(pill)
+    }
+}
+
 /// Use for: one of a list to choose from (the launcher's results, the apps
 /// to open something with, the tray): a 32 px picture, a name and a quiet
 /// line under it. The chosen one rides the raised pill, as in the sidebar.
@@ -1909,7 +2067,7 @@ pub fn typing_field(
         .flex()
         .items_center()
         .gap(sp(S3))
-        .h(px(44.0))
+        .h(px(theme::CONTROL_LARGE))
         .px(sp(S4))
         .rounded_full()
         .bg(theme::field_fill())
@@ -1954,86 +2112,6 @@ pub fn fit_height(content: impl IntoElement) -> Div {
             window.defer(cx, move |window, _| window.resize(to));
         }
     })
-}
-
-/// Use for: a switch between a few ways of showing the same thing, in a
-/// toolbar beside buttons (Files' icons, list and columns): [`tabs`] at a
-/// button's height, 40 px. Each is `(icon, name)`.
-pub fn view_switch(
-    id: impl Into<ElementId>,
-    items: impl IntoIterator<Item = (&'static [u8], &'static str)>,
-    chosen: usize,
-) -> ViewSwitch {
-    ViewSwitch { id: id.into(), items: items.into_iter().collect(), chosen, change: None }
-}
-
-#[derive(IntoElement)]
-pub struct ViewSwitch {
-    id: ElementId,
-    items: Vec<(&'static [u8], &'static str)>,
-    chosen: usize,
-    change: Option<Handler<usize>>,
-}
-
-impl ViewSwitch {
-    /// Told the one clicked.
-    pub fn on_change(mut self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
-        self.change = Some(Rc::new(f));
-        self
-    }
-}
-
-impl RenderOnce for ViewSwitch {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        const PART: f32 = 32.0;
-        let n = self.items.len().max(1);
-        let chosen = self.chosen.min(n - 1);
-        // Hops out of the capsule for the trip and lands, as a choice's pill.
-        let (rest, lifted) = ([PART; 2], [PART * 1.07 + 4.0, PART * 1.3]);
-        let target = chosen as f32 * PART;
-        let id = part(&self.id, "pill");
-        let f = thumb(id, target, feel::HOME, false, rest, lifted, window, cx);
-        let g = rests_as_glass(glassy(&self.id, afloat(&f, false), window, cx), window);
-        let [w, h] = f.size;
-        let pill = div()
-            .absolute()
-            .top(px((PART - h) / 2.0))
-            .left(px(f.at + (PART - w) / 2.0))
-            .w(px(w))
-            .h(px(h))
-            .rounded_full();
-        // White at rest, a lens on the capsule's glass while it moves.
-        let rest = if light() { 1.0 } else { 0.9 };
-        let pill = turning(pill, g, rest, theme::knob_moving(), theme::pill_shadows(), window);
-        let mut parts = div().relative().flex().child(pill);
-        for (at_item, (glyph, name)) in self.items.into_iter().enumerate() {
-            let here = at_item == chosen;
-            let segment = div()
-                .id(at_item)
-                .relative()
-                .size(px(PART))
-                .flex()
-                .items_center()
-                .justify_center()
-                .role(Role::Tab)
-                .aria_label(SharedString::from(name))
-                .aria_selected(here);
-            let segment = match (here, self.change.clone()) {
-                (false, Some(change)) => jelly(segment, Look::Bare, None)
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| change(&at_item, window, cx)),
-                _ => segment,
-            };
-            parts = parts.child(segment.child(icon(
-                glyph,
-                ICON_SMALL,
-                // Dark on white, light on glass, never in one step.
-                if here { mix(theme::on_white(), ink(), g) } else { theme::unchosen() },
-            )));
-        }
-        let capsule = div().id(self.id).relative().flex_none().p(px(4.0)).role(Role::TabList);
-        float(capsule, None, Material::Control, window).child(parts)
-    }
 }
 
 // Popovers

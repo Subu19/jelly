@@ -405,7 +405,7 @@ impl FilesView {
             .child(self.title(window, cx))
             .child(self.search_box(window, cx))
             .child(
-                ui::view_switch(
+                ui::tabs(
                     "view",
                     [(g::GRID, "Icons"), (g::LIST, "List"), (g::COLUMNS, "Columns")],
                     view,
