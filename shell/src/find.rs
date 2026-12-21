@@ -288,7 +288,8 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
                 }
             }
             None => Item {
-                picture: Picture::Icon(icons::WINDOW),
+                picture: crate::own::of_window(&window.app_id)
+                    .map_or(Picture::Icon(icons::WINDOW), Picture::Image),
                 title: line(name),
                 about: "Open".into(),
                 does: Do::Focus(window.id, None),
@@ -508,6 +509,31 @@ mod tests {
     #[test]
     fn windows_of_no_app_are_still_found() {
         assert_eq!(rows("odd", &[("odd-tool", "scratch")])[0], ("scratch".into(), "Open".into()));
+    }
+
+    #[test]
+    fn jelly_windows_show_their_own_picture() {
+        let apps: [AppEntry; 0] = [];
+        let window = |app_id: &str| WindowName {
+            id: 1,
+            app_id: app_id.into(),
+            title: "x".into(),
+            pid: None,
+            shown: None,
+        };
+        let windows = [window("jelly-files"), window("files")];
+        let from = Sources {
+            apps: &apps,
+            used: &|_| 0,
+            windows: &windows,
+            copies: &[],
+            system: &System::default(),
+            now: SystemTime::UNIX_EPOCH,
+        };
+        let items = launcher("x", "x", &from);
+        assert_eq!(items.len(), 2);
+        let ours = items.iter().filter(|item| matches!(item.picture, Picture::Image(_)));
+        assert_eq!(ours.count(), 1, "only the exact id is ours");
     }
 
     #[test]
