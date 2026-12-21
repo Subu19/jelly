@@ -2038,6 +2038,14 @@ pub fn popover(
 ) -> Open {
     use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
     use jelly_core::theme::POPOVER_GAP;
+    // A press on the button that opened it closes it (the compositor drops
+    // its grab on any press outside) and then clicks: that click must not
+    // open it again.
+    if dismissed_just_now() {
+        let shut = Open::default();
+        shut.0.closed.set(true);
+        return shut;
+    }
     // Where no glass pours out of the button, the menu hangs under it.
     let hang = match hang {
         Hang::Over(bounds, _) if !POPOVER_POURS.load(std::sync::atomic::Ordering::Relaxed) => {
@@ -2086,6 +2094,8 @@ pub fn popover(
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            // However it ends, but a key or a choice, a press has done it.
+            cx.on_release(|_, _| note_dismissed()).detach();
             Popover { picks, hover: None, chose, parent, focus, mouth }
         })
     });
@@ -2110,6 +2120,26 @@ thread_local! {
     static SHOWN: std::cell::RefCell<Option<Open>> = Default::default();
 }
 
+thread_local! {
+    /// When the last popover went, if a press did it.
+    static DISMISSED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// The popover that is going was closed on purpose, by a key or a choice.
+    static ON_PURPOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How long after a popover goes a click on its button is the same press.
+const SAME_PRESS: std::time::Duration = std::time::Duration::from_millis(350);
+
+fn note_dismissed() {
+    let on_purpose = ON_PURPOSE.replace(false);
+    DISMISSED.set((!on_purpose).then(Instant::now));
+}
+
+/// True once per dismissal: the click that ends the press that closed one.
+fn dismissed_just_now() -> bool {
+    DISMISSED.take().is_some_and(|at| at.elapsed() < SAME_PRESS)
+}
+
 /// Closes the popover that is open, if any.
 pub fn close_popovers(cx: &mut App) {
     if let Some(open) = SHOWN.with_borrow_mut(Option::take) {
@@ -2132,6 +2162,8 @@ impl Open {
     pub fn close(&self, cx: &mut App) {
         self.0.closed.set(true);
         if let Some(pop) = self.0.pop.take() {
+            // Ours to close, not a press on its button.
+            ON_PURPOSE.set(true);
             let _ = pop.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -2169,7 +2201,10 @@ impl Popover {
     pub fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let on: Vec<bool> = self.picks.iter().map(|p| p.on).collect();
         match key {
-            "escape" => window.remove_window(),
+            "escape" => {
+                ON_PURPOSE.set(true);
+                window.remove_window()
+            }
             "down" | "j" | "tab" => self.hover = step(&on, self.hover, true),
             "up" | "k" => self.hover = step(&on, self.hover, false),
             "enter" | "space" => {
@@ -2187,6 +2222,7 @@ impl Popover {
         if !self.picks.get(at).is_some_and(|p| p.on) {
             return;
         }
+        ON_PURPOSE.set(true);
         window.remove_window();
         // Told in the window it hangs from, once this one is gone.
         let (chose, parent) = (self.chose.clone(), self.parent);
@@ -2745,6 +2781,21 @@ pub fn field_words(text: &str, placeholder: &str, at: Option<usize>, tall: f32) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_click_on_the_button_that_a_press_just_closed_does_not_open_it_again() {
+        // A press closed it: the click after it is the same press.
+        note_dismissed();
+        assert!(dismissed_just_now());
+        assert!(!dismissed_just_now(), "once only");
+        // A key or a choice closed it: the next click is a new one.
+        ON_PURPOSE.set(true);
+        note_dismissed();
+        assert!(!dismissed_just_now());
+        // A press long ago.
+        DISMISSED.set(Some(Instant::now() - SAME_PRESS * 2));
+        assert!(!dismissed_just_now());
+    }
+
     use super::*;
 
     #[test]
