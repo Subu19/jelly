@@ -1,0 +1,39 @@
+#!/bin/sh
+# What an update puts in place, run as root from Jelly's folder by
+# jelly-update. It lives here, not in the updater, so a new file or app is
+# installed by the very update that brings it: the running updater is the
+# one from before, and knows only its own list.
+set -eu
+for new in target/release/jelly target/release/jelly-shell target/jelly-update; do
+    to=/usr/local/bin/${new##*/}
+    cmp -s "$new" "$to" && continue
+    # A program that cannot even start is not put in place.
+    case $new in
+    */jelly) "$new" --help >/dev/null ;;
+    */jelly-shell) "$new" --version >/dev/null ;;
+    *) sh -n "$new" ;;
+    esac || { echo "$new does not start"; exit 1; }
+    install -Dm755 "$new" "$to.new"
+    # The one before is kept, for jelly-update back.
+    [ ! -e "$to" ] || ln -f "$to" "$to.old"
+    mv -f "$to.new" "$to"
+done
+# The apps of Jelly are this one program under their own names.
+ln -sf jelly-shell /usr/local/bin/jelly-reel
+# New portals and apps come with an update too, not only programs.
+install -Dm644 dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf
+install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal
+install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop
+install -Dm644 dist/jelly-reel.desktop /usr/share/applications/jelly-reel.desktop
+install -Dm644 dist/jelly-mimeapps.list /usr/share/applications/jelly-mimeapps.list
+install -Dm644 dist/jelly.desktop /usr/share/wayland-sessions/jelly.desktop
+install -Dm644 dist/jelly-locked.desktop /usr/share/wayland-sessions/jelly-locked.desktop
+# The rules of the lock screen build on those of Arch, as in install.sh.
+[ ! -e /etc/pam.d/system-local-login ] || install -Dm644 dist/jelly.pam /etc/pam.d/jelly
+install -Dm755 dist/jelly-hotspot /usr/local/bin/jelly-hotspot
+install -Dm644 dist/jelly-hotspot.rules /etc/udev/rules.d/80-jelly-hotspot.rules
+install -Dm644 dist/jelly-hotspot.policy /usr/share/polkit-1/actions/org.jelly.hotspot.policy
+# For the card that is there now: udev only tells of one that comes.
+for phy in /sys/class/ieee80211/*; do /usr/local/bin/jelly-hotspot "${phy##*/}"; done
+# And what Jelly newly needs from the system.
+sh dist/needs

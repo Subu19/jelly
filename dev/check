@@ -151,7 +151,7 @@ fi
 
 has() { echo "$changed" | grep -qE "$1"; }
 
-for script in install.sh dev/check dist/needs dist/jelly-update; do
+for script in install.sh dev/check dist/needs dist/jelly-update dist/install-files; do
     ! has "^$script\$" || run sh -n "$script"
 done
 if has '^crates/|^Cargo\.'; then run cargo fmt --all --check; fi
