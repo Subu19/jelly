@@ -155,12 +155,13 @@ pub fn style(skin: Skin, material: Material, scale: f32) -> GlassStyle {
                 // dimmed whatever a toolbar lies over.
                 range: (0.0, 1.0),
                 saturation: 1.2,
-                rim: 0.6,
+                // Little light on it: a button is not a jewel.
+                rim: 0.32,
                 rim_width: 0.8,
-                rim_base: 0.34,
-                dark_edge: 0.22,
-                light_spill: 0.18,
-                inner_glow: 0.16,
+                rim_base: 0.18,
+                dark_edge: 0.14,
+                light_spill: 0.05,
+                inner_glow: 0.07,
                 inner_shadow: 0.05,
                 // Small: a wide shadow under every control is heavy to look
                 // at and to draw.
