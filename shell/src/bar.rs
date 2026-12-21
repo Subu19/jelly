@@ -21,8 +21,8 @@ use crate::{
     notices::Icon,
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON_SMALL, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, PILL_HEIGHT,
-        S1, S2, S3, card_fill, color, disabled, icon, icons, ink, lit, pressed, quiet, recording,
-        remote, rule, tabular,
+        S1, S2, S3, card_fill, color, disabled, icon, icons, ink, quiet, recording, remote, rule,
+        tabular,
     },
     tray::{self, Entry, Item},
     ui,
@@ -108,19 +108,19 @@ impl Render for WorkspacesView {
         let dots = monitor.workspaces.iter().map(|number| {
             let (number, requests) = (*number, requests.clone());
             let active = number == monitor.workspace;
-            let dot = div().id(("workspace", number as usize)).h(px(24.0)).min_w(px(24.0));
+            let dot =
+                div().id(("workspace", number as usize)).relative().h(px(24.0)).min_w(px(24.0));
             let dot = dot.flex().items_center().justify_center().rounded_full();
-            let dot = dot.child(SharedString::from(number.to_string()));
             // The compositor puts a lens of glass behind the active one.
             let dot = if active {
                 dot.px(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(ink())
             } else {
-                dot.text_color(quiet())
-                    .cursor_pointer()
-                    .hover(|dot| dot.bg(lit()).text_color(ink()))
-                    .active(|dot| dot.bg(pressed()))
+                let dot =
+                    dot.text_color(quiet()).cursor_pointer().hover(|dot| dot.text_color(ink()));
+                ui::jelly(dot, ui::Look::Bare, None)
             };
-            dot.on_click(move |_, _, _| requests.act(Action::Workspace(number)))
+            dot.child(SharedString::from(number.to_string()))
+                .on_click(move |_, _, _| requests.act(Action::Workspace(number)))
         });
         let active = monitor.workspaces.iter().position(|n| *n == monitor.workspace);
         let numbers = div().flex().items_center().gap(px(S2)).px(px(S2)).children(dots);
@@ -177,12 +177,11 @@ fn button(
         Some(words) => format!("{name}, {words}"),
         None => name,
     };
-    let button = div().id(id).role(Role::Button).aria_label(SharedString::from(named));
+    let button = div().id(id).relative().role(Role::Button).aria_label(SharedString::from(named));
     let button = button.h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded_full();
     let button = button.flex().items_center().justify_center().gap(px(5.0));
-    // Lights under the pointer, more under a press.
-    let button = button.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed()));
-    button
+    // Lights under the pointer, swells and stretches under a press.
+    ui::jelly(button.cursor_pointer(), ui::Look::Bare, None)
         .child(icon(glyph, 17.0, ink()))
         .children(words.map(|w| div().text_size(px(LABEL)).font_features(tabular()).child(w)))
 }
@@ -279,16 +278,15 @@ impl Render for StatusView {
         let restart = matches!(update, Update::Restart);
         let (about, requests) = (self.model.clone(), model.requests.clone());
         let mark = mark.map(|(label, glyph)| {
-            div()
+            let mark = div()
                 .id("update")
+                .relative()
                 .size(px(28.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
-                .cursor_pointer()
-                .hover(|b| b.bg(lit()))
-                .active(|b| b.bg(pressed()))
+                .cursor_pointer();
+            ui::jelly(mark, ui::Look::Bare, None)
                 .role(Role::Button)
                 .aria_label(SharedString::from(label))
                 .child(glyph)
@@ -351,17 +349,16 @@ impl Render for TrayChip {
                 div().text_size(px(CAPTION)).text_color(quiet()).child(format!("+{more}"))
             });
             let opens = self.model.clone();
-            div()
+            let chip = div()
                 .id("tray")
+                .relative()
                 .h(px(28.0))
                 .px(px(6.0))
-                .rounded_full()
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .cursor_pointer()
-                .hover(|b| b.bg(lit()))
-                .active(|b| b.bg(pressed()))
+                .cursor_pointer();
+            ui::jelly(chip, ui::Look::Bare, None)
                 .children(model.tray.iter().take(TRAY_CHIP).map(|item| picture(item, ICON_SMALL)))
                 .children(more)
                 .on_click(move |_, _, cx| opens.update(cx, |model, cx| model.open_tray(cx)))
@@ -474,7 +471,7 @@ impl TrayView {
     }
 
     fn row(id: (&'static str, usize)) -> gpui::Stateful<Div> {
-        let row = div().id(id).h(px(TRAY_ROW)).flex_none().flex().items_center();
+        let row = div().id(id).relative().h(px(TRAY_ROW)).flex_none().flex().items_center();
         row.gap(px(S3)).px(px(S3)).rounded(px(PANEL_ROW_RADIUS))
     }
 
@@ -491,7 +488,7 @@ impl TrayView {
         for (at, item) in items.iter().enumerate() {
             let more = item.menu.is_some().then(|| {
                 let item = item.clone();
-                div()
+                let button = div()
                     .id(("menu", at))
                     .absolute()
                     .top(px(S1))
@@ -500,10 +497,8 @@ impl TrayView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(|b| b.bg(lit()))
-                    .active(|b| b.bg(pressed()))
+                    .cursor_pointer();
+                ui::jelly(button, ui::Look::Bare, None)
                     .role(Role::Button)
                     .aria_label(format!("{} menu", item.title))
                     .child(icon(icons::MORE, ICON_SMALL, quiet()))
@@ -528,11 +523,8 @@ impl TrayView {
                 .justify_center()
                 .gap(px(S2))
                 .px(px(S2))
-                .rounded(px(CARD_RADIUS))
-                .bg(card_fill())
-                .cursor_pointer()
-                .hover(|tile| tile.bg(lit()))
-                .active(|tile| tile.bg(pressed()))
+                .cursor_pointer();
+            let tile = ui::jelly(tile, ui::Look::Fill(card_fill()), Some(CARD_RADIUS))
                 .role(Role::Button)
                 .aria_label(item.title.clone())
                 .child(picture(item, TRAY_ICON))
@@ -597,10 +589,8 @@ impl TrayView {
         accent: gpui::Hsla,
         cx: &mut Context<Self>,
     ) -> Vec<(AnyElement, f32)> {
-        let head = Self::row(("back", 0))
+        let head = ui::jelly(Self::row(("back", 0)), ui::Look::Flush, Some(PANEL_ROW_RADIUS))
             .cursor_pointer()
-            .hover(|row| row.bg(lit()))
-            .active(|row| row.bg(pressed()))
             .text_color(quiet())
             .child(icon(icons::BACK, ICON_SMALL, quiet()))
             .child(div().flex_1().min_w_0().truncate().child(menu.item.title.clone()))
@@ -623,7 +613,12 @@ impl TrayView {
                 _ => div().size(px(ICON_SMALL)).flex_none().into_any_element(),
             });
             let opens = entry.submenu && deeper;
-            let row = Self::row(("entry", at))
+            let row = Self::row(("entry", at));
+            let row = match entry.enabled {
+                true => ui::jelly(row, ui::Look::Flush, Some(PANEL_ROW_RADIUS)),
+                false => row,
+            };
+            let row = row
                 .children(tick)
                 .child(div().flex_1().min_w_0().truncate().child(entry.label.clone()))
                 .children(opens.then(|| icon(icons::MORE, ICON_SMALL, quiet())));
@@ -631,19 +626,14 @@ impl TrayView {
                 row.text_color(disabled())
             } else {
                 let (item, entry) = (menu.item.clone(), entry.clone());
-                row.cursor_pointer()
-                    .hover(|row| row.bg(lit()))
-                    .active(|row| row.bg(pressed()))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if opens {
-                            return view.open_menu(item.clone(), Some(entry.clone()), window, cx);
-                        }
-                        let (item, id) = (item.clone(), entry.id);
-                        cx.background_executor()
-                            .spawn(async move { tray::click(&item, id) })
-                            .detach();
-                        window.remove_window();
-                    }))
+                row.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
+                    if opens {
+                        return view.open_menu(item.clone(), Some(entry.clone()), window, cx);
+                    }
+                    let (item, id) = (item.clone(), entry.id);
+                    cx.background_executor().spawn(async move { tray::click(&item, id) }).detach();
+                    window.remove_window();
+                }))
             };
             rows.push((row.into_any_element(), TRAY_ROW));
         }

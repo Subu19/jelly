@@ -392,6 +392,16 @@ impl Render for Gallery {
                 )
                 .w(px(180.0)),
             )
+            .child(
+                pick_row(
+                    "pick-other",
+                    icon_tile(icons::BELL, color(HONEY), 32.0),
+                    "Alerts",
+                    "",
+                    false,
+                )
+                .w(px(160.0)),
+            )
             .child(dialog_head("Forget Home?", "It asks again next time"));
         let content = div()
             .flex_1()

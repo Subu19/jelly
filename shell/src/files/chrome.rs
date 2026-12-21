@@ -19,7 +19,7 @@ use crate::{
     fileops::{State, Task},
     theme::{
         self, BODY, CAPTION, HONEY, ICON_SMALL, LABEL, S1, S2, S3, S4, SLATE, alarm, color,
-        disabled, faint, icon, ink, lit, pressed, quiet, rule, smoke, sp, tx,
+        disabled, faint, icon, ink, quiet, rule, smoke, sp, tx,
     },
     ui,
 };
@@ -374,18 +374,13 @@ impl FilesView {
         };
         let more = ui::Place::default();
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
-            div()
-                .id(id)
-                .w(px(36.0))
-                .h(px(32.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .role(gpui::Role::Button)
-                .aria_label(name)
-                .when(on, |b| b.cursor_pointer().hover(|b| b.bg(lit())).active(|b| b.bg(pressed())))
-                .child(icon(glyph, ICON_SMALL, if on { ink() } else { disabled() }))
+            let step = div().id(id).relative().w(px(36.0)).h(px(32.0)).flex().items_center();
+            let step = step.justify_center().role(gpui::Role::Button).aria_label(name);
+            let step = match on {
+                true => ui::jelly(step.cursor_pointer(), ui::Look::Bare, None),
+                false => step,
+            };
+            step.child(icon(glyph, ICON_SMALL, if on { ink() } else { disabled() }))
         };
         let history = ui::glass_capsule("history", theme::CONTROL).relative();
         let history = ui::float(history, None, ui::Material::Control, window)
@@ -452,31 +447,24 @@ impl FilesView {
             _ => folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
         };
         let fixed = folder.label().is_none();
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .child(
-                ui::page_title(name)
-                    .id("title")
-                    .relative()
-                    .child(self.title_place.keep())
-                    .min_w_0()
-                    .truncate()
-                    .px(sp(S1))
-                    .rounded(px(theme::TITLE_RADIUS))
-                    .when(fixed, |b| {
-                        let place = ui::Place::default();
-                        b.relative()
-                            .cursor_pointer()
-                            .hover(|b| b.bg(lit()))
-                            .child(place.keep())
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.open_menu(MenuOn::Way, Some(place.under()), window, cx)
-                            }))
-                    }),
-            )
-            .into_any_element()
+        let title = div().id("title").relative().min_w_0().px(sp(S1));
+        // A click shows the way here: a drop of jelly, as a popover's button.
+        let title = match fixed {
+            true => {
+                let place = ui::Place::default();
+                let radius = Some(theme::TITLE_RADIUS);
+                ui::jelly(title.cursor_pointer(), ui::Look::Bare, radius)
+                    .child(place.keep())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.open_menu(MenuOn::Way, Some(place.under()), window, cx)
+                    }))
+            }
+            false => title,
+        };
+        let title = title
+            .child(self.title_place.keep())
+            .child(ui::page_title(name).relative().min_w_0().truncate());
+        div().flex_1().min_w_0().flex().child(title).into_any_element()
     }
 
     fn search_box(&mut self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -520,6 +508,7 @@ impl FilesView {
             let on = at == self.tab;
             let tab = div()
                 .id(("tab", at))
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -533,19 +522,18 @@ impl FilesView {
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(if on { ink() } else { quiet() })
                 .role(gpui::Role::Tab)
-                .aria_selected(on)
+                .aria_selected(on);
+            // The chosen one rides its pill; the others are drops of jelly.
+            let tab = match on {
+                true => ui::lifted(tab, true),
+                false => ui::jelly(tab, ui::Look::Bare, None),
+            };
+            let close = div().id(("close-tab", at)).relative().size(px(24.0)).flex();
+            let close = close.items_center().justify_center().role(gpui::Role::Button);
+            let tab = tab
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(
-                    div()
-                        .id(("close-tab", at))
-                        .size(px(24.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .role(gpui::Role::Button)
-                        .aria_label("Close tab")
-                        .hover(|b| b.bg(lit()))
+                    ui::jelly(close.aria_label("Close tab"), ui::Look::Bare, None)
                         .child(icon(g::CLOSE, 12.0, quiet()))
                         .on_click(cx.listener(move |v, _, window, cx| {
                             cx.stop_propagation();
@@ -561,7 +549,7 @@ impl FilesView {
                     v.tab = at;
                     v.went(window, cx);
                 }));
-            strip = strip.child(ui::raised(tab, on));
+            strip = strip.child(tab);
         }
         let new = ui::lens_button("new-tab", g::PLUS, "New tab").size(px(theme::TAB_ROUND));
         div().flex().flex_none().items_center().gap(sp(S1)).h(px(34.0)).child(strip).child(
@@ -621,19 +609,13 @@ impl FilesView {
             let (id, paused) = (job.id, job.state == State::Paused);
             let glyph = if paused { g::PLAY } else { g::PAUSE };
             let small = |id: &'static str, glyph, name: &'static str| {
-                div()
-                    .id(id)
-                    .size(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .role(gpui::Role::Button)
-                    .aria_label(name)
-                    .hover(|b| b.bg(lit()))
-                    .active(|b| b.bg(pressed()))
-                    .child(icon(glyph, 12.0, ink()))
+                let small = div().id(id).relative().size(px(24.0)).flex().items_center();
+                let small = small.justify_center().cursor_pointer().role(gpui::Role::Button);
+                ui::jelly(small.aria_label(name), ui::Look::Bare, None).child(icon(
+                    glyph,
+                    12.0,
+                    ink(),
+                ))
             };
             let name = if paused { "Go on" } else { "Pause" };
             right = right.child(

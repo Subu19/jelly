@@ -1883,16 +1883,15 @@ impl ControlView {
                 let more = more.clone();
                 let button = div()
                     .id(("more", at))
+                    .relative()
                     .size(px(32.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
                     .cursor_pointer()
                     .role(Role::Button)
-                    .aria_label("Details")
-                    .hover(|b| b.bg(theme::lit()))
-                    .active(|b| b.bg(theme::pressed()))
+                    .aria_label("Details");
+                let button = ui::jelly(button, ui::Look::Bare, None)
                     .child(icon(icons::MORE, ICON_SMALL, quiet()))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         // Not the row's own click as well.
@@ -2015,30 +2014,30 @@ impl ControlView {
             );
         }
         grid = grid.child(
-            div()
-                .id(("wall-add", at))
-                .relative()
-                .w(px(TILE.0))
-                .h(px(TILE.1))
-                .rounded(px(CARD_RADIUS))
-                .bg(well())
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(sp(S1))
-                .cursor_pointer()
-                .role(Role::Button)
-                .aria_label("Add picture")
-                .hover(|b| b.bg(theme::lit()))
-                .active(|b| b.bg(theme::pressed()))
-                .child(icon(icons::PLUS, ICON, ink()))
-                .child(div().text_size(tx(LABEL)).text_color(ink()).child("Add picture"))
-                .when(focus == Some(1), |b| b.child(ui::ring(CARD_RADIUS)))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.stop_at(at, 1, cx);
-                    view.choose_wallpaper(cx)
-                })),
+            ui::jelly(
+                div()
+                    .id(("wall-add", at))
+                    .relative()
+                    .w(px(TILE.0))
+                    .h(px(TILE.1))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(sp(S1))
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label("Add picture"),
+                ui::Look::Fill(well()),
+                Some(CARD_RADIUS),
+            )
+            .child(icon(icons::PLUS, ICON, ink()))
+            .child(div().text_size(tx(LABEL)).text_color(ink()).child("Add picture"))
+            .when(focus == Some(1), |b| b.child(ui::ring(CARD_RADIUS)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.stop_at(at, 1, cx);
+                view.choose_wallpaper(cx)
+            })),
         );
         let from = div().px(sp(S4)).pb(sp(S3)).text_size(tx(CAPTION)).text_color(quiet()).child(
             "Pictures and videos in ~/Pictures/Wallpapers show here; Add picture takes any other",

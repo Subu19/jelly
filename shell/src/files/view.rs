@@ -19,7 +19,7 @@ use super::{
 use crate::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, LARGE, ROW_HIGHLIGHT_RADIUS, S1, S2, S3,
-        accent_text, chosen, ink, lit, pressed, quiet, sp, tx,
+        accent_text, chosen, ink, quiet, sp, tx,
     },
     ui,
 };
@@ -406,6 +406,14 @@ impl FilesView {
                 .text_size(tx(LABEL))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
+                // Selected: the accent, tinted; the sidebar's white pill says
+                // where one is. The others are flush jellies.
+                .when(selected, |b| b.bg(chosen(self.accent)));
+            let tile = match selected {
+                true => tile,
+                false => ui::jelly(tile, ui::Look::Flush, Some(CARD_RADIUS)),
+            };
+            let tile = tile
                 .child(picture)
                 .child(div().mt(px(6.0)).w_full().child(self.name_view(&entry, true)))
                 .child(
@@ -418,10 +426,6 @@ impl FilesView {
                         .text_color(if accented { accent_text(self.accent) } else { quiet() })
                         .child(caption),
                 )
-                // Selected: the accent, tinted; the sidebar's white pill says
-                // where one is.
-                .when(selected, |b| b.bg(chosen(self.accent)))
-                .when(!selected, |b| b.hover(|b| b.bg(lit())).active(|b| b.bg(pressed())))
                 .when(cursor && !selected, |b| b.child(ui::ring(CARD_RADIUS)));
             let tile = self.item_events(tile, pane, item, &entry, &dir, cx);
             row = row.child(
@@ -662,8 +666,12 @@ impl FilesView {
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .text_size(tx(BODY))
             .text_color(ink())
-            .when(selected, |b| b.bg(chosen(accent)))
-            .when(!selected, |b| b.hover(|b| b.bg(lit())))
+            .when(selected, |b| b.bg(chosen(accent)));
+        let el = match selected {
+            true => el,
+            false => ui::jelly(el, ui::Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
+        };
+        let el = el
             .when(cursor && !selected, |b| b.child(ui::ring(ROW_HIGHLIGHT_RADIUS - 3.0)))
             .child(name)
             .child(small(widths[3]).child(entry.kind_text.clone()))
@@ -765,8 +773,9 @@ impl FilesView {
         let path = entry.path_in(&dir);
         let (is_dir, parent) = (entry.dir, dir.clone());
         let name = entry.name.clone();
-        div()
+        let el = div()
             .id((if part == Part::Above { "above" } else { "inside" }, row))
+            .relative()
             .w_full()
             .h(px(ROW - 4.0))
             .flex()
@@ -777,9 +786,12 @@ impl FilesView {
             .text_size(tx(LABEL))
             .text_color(if here { ink() } else { quiet() })
             .when(here, |b| b.bg(chosen(accent)))
-            .hover(|b| b.bg(lit()))
-            .cursor_pointer()
-            .child(picture)
+            .cursor_pointer();
+        let el = match here {
+            true => el,
+            false => ui::jelly(el, ui::Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
+        };
+        el.child(picture)
             .child(
                 div()
                     .flex_1()
@@ -832,8 +844,12 @@ impl FilesView {
             .px(sp(S2))
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .text_size(tx(LABEL))
-            .when(selected, |b| b.bg(chosen(accent)))
-            .when(!selected, |b| b.hover(|b| b.bg(lit())))
+            .when(selected, |b| b.bg(chosen(accent)));
+        let el = match selected {
+            true => el,
+            false => ui::jelly(el, ui::Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
+        };
+        let el = el
             .when(cursor && !selected, |b| b.child(ui::ring(ROW_HIGHLIGHT_RADIUS - 3.0)))
             .child(picture)
             .child(self.name_view(&entry, false))
