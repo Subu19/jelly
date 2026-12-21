@@ -41,7 +41,7 @@ const HOTSPOT: &str = "Jelly Hotspot";
 /// be on a network and an access point at once.
 const AP0: &str = "ap0";
 /// NM_WIFI_DEVICE_CAP_AP: the card can be an access point.
-const CAP_AP: u32 = 0x1000;
+const CAP_AP: u32 = 0x40;
 
 const NOT_RUNNING: &str = "NetworkManager is not running";
 /// How long joining may take before we give up.
