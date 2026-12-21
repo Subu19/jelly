@@ -18,8 +18,8 @@ use super::{
 use crate::{
     fileops::{State, Task},
     theme::{
-        self, BODY, CAPTION, HONEY, ICON_SMALL, LABEL, S1, S2, S3, S4, SLATE, alarm, color,
-        disabled, faint, icon, ink, quiet, rule, smoke, sp, tx,
+        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SLATE, alarm, color, faint, icon, ink,
+        quiet, smoke, sp, tx,
     },
     ui,
 };
@@ -198,14 +198,9 @@ impl FilesView {
         let listed = self.pane().folder.listed();
         let recent = matches!(self.pane().folder.source, Source::Recent(_));
         let in_trash = self.pane().folder.trash();
-        let mut bar = div()
-            .id("sidebar")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .overflow_y_scroll();
+        let mut bar = div().flex().flex_col().gap(px(2.0));
+        // Whether a place here is where one is: only then is there glass to mark it.
+        let mut chosen = recent || in_trash;
         // Dropping folders on Favourites pins them there.
         let favourites = head("Favourites")
             .id("pins-head")
@@ -218,22 +213,24 @@ impl FilesView {
         bar = bar.child(favourites.pt(sp(S1)));
         for (at, place) in self.places.clone().into_iter().enumerate() {
             let on = place.path == here && !listed;
+            chosen |= on;
             let name = place.name.into();
             bar = bar.child(self.place(("fav", at), place.icon, name, place.path, on, false, cx));
         }
         for (at, path) in self.prefs.pins.clone().into_iter().enumerate() {
             let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
             let on = path == here && !listed;
+            chosen |= on;
             bar = bar.child(self.place(("pin", at), g::PIN, name.into(), path, on, true, cx));
         }
         bar = bar.child(head("Places"));
         bar = bar.child(
-            ui::sidebar_item("recent", g::RECENT, color(HONEY), "Recent", recent)
+            ui::sidebar_pick("recent", g::RECENT, color(HONEY), "Recent", recent)
                 .on_click(cx.listener(|view, _, window, cx| view.recent(window, cx))),
         );
         let accent = self.accent;
         bar = bar.child(
-            ui::sidebar_item("trash", g::TRASH, color(SLATE), "Trash", in_trash)
+            ui::sidebar_pick("trash", g::TRASH, color(SLATE), "Trash", in_trash)
                 .on_click(cx.listener(|view, _, window, cx| view.show_trash(window, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -254,6 +251,7 @@ impl FilesView {
         );
         bar = bar.child(head("Devices"));
         let on = here == Path::new("/") && !listed;
+        chosen |= on;
         bar = bar.child(self.place(
             "root",
             g::DRIVE,
@@ -274,6 +272,7 @@ impl FilesView {
             match drive.mount.clone() {
                 Some(mount) => {
                     let on = here == mount && !listed;
+                    chosen |= on;
                     let row = self.place(("drive", at), g::DRIVE, name, mount, on, false, cx);
                     let task = match drive.ejectable {
                         true => Task::Eject(id),
@@ -299,7 +298,7 @@ impl FilesView {
                 // Opened on a click, and gone to once it is.
                 None => {
                     bar = bar.child(
-                        ui::sidebar_item(("drive", at), g::DRIVE, color(SLATE), name, false)
+                        ui::sidebar_pick(("drive", at), g::DRIVE, color(SLATE), name, false)
                             .opacity(0.7)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.start(Task::Mount(id.clone()), Some(super::Then::Go), cx)
@@ -308,7 +307,10 @@ impl FilesView {
                 }
             }
         }
-        ui::sidebar(window).h_full().flex_none().child(bar)
+        // The marker scrolls with the places it marks, so it sits in the scroll.
+        let scroll = div().id("sidebar").flex_1().min_h_0().overflow_y_scroll();
+        let scroll = scroll.when(chosen, |s| s.child(ui::sidebar_marker("place-marker")));
+        ui::sidebar(window).h_full().flex_none().child(scroll.child(bar))
     }
 
     /// A place to go to, drop onto and right-click, in its folder's
@@ -330,7 +332,7 @@ impl FilesView {
             false => folder_colour(&path.file_name().unwrap_or_default().to_string_lossy()),
         };
         let (go, menu, drop, ext) = (path.clone(), path.clone(), path.clone(), path.clone());
-        let mut row = ui::sidebar_item(id, glyph, colour, name, on)
+        let mut row = ui::sidebar_pick(id, glyph, colour, name, on)
             .on_click(cx.listener(move |view, _, window, cx| view.go(go.clone(), None, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -373,24 +375,18 @@ impl FilesView {
             View::Columns => 2,
         };
         let more = ui::Place::default();
+        // Glass buttons, as the ⋯ beside them; one with nowhere to go fades.
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
-            let step = div().id(id).relative().w(px(36.0)).h(px(32.0)).flex().items_center();
-            let step = step.justify_center().role(gpui::Role::Button).aria_label(name);
-            let step = match on {
-                true => ui::jelly(step.cursor_pointer(), ui::Look::Bare, None),
-                false => step,
-            };
-            step.child(icon(glyph, ICON_SMALL, if on { ink() } else { disabled() }))
+            ui::lens_button(id, glyph, name).when(!on, |b| b.opacity(0.4).cursor_default())
         };
-        let history = ui::glass_capsule("history", theme::CONTROL).relative();
-        let history = ui::float(history, None, ui::Material::Control, window)
+        let history = div()
+            .flex()
             .flex_none()
-            .px(px(4.0))
+            .gap(sp(S1))
             .child(
                 step("back", g::BACK, back, "Back")
                     .on_click(cx.listener(|v, _, window, cx| v.back(window, cx))),
             )
-            .child(div().w(px(1.0)).h(px(16.0)).bg(rule()))
             .child(
                 step("forward", g::FORWARD, forward, "Forward")
                     .on_click(cx.listener(|v, _, window, cx| v.forward(window, cx))),
