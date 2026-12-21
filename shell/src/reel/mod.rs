@@ -1,40 +1,51 @@
-//! Reel, Jelly's video player: an app of its own ([`app`]) built from
-//! Jelly's parts, that plays one file at a time with alhazen-core's engine.
+//! Reel, Jelly's player for films and music: an app of its own ([`app`])
+//! built from Jelly's parts, that plays a playlist ([`playlist`]) with
+//! alhazen-core's engine, and answers the media controls ([`mpris`]).
 //!
 //! The engine runs only while [`engine::wanted`]: playing in a window that
 //! can be seen, or making one picture after opening or a seek. Paused,
 //! ended, hidden, covered by a fullscreen window, on another workspace,
 //! locked or with the screens off, it is closed: no decoder, no sound
 //! stream, no timer. The last picture stays on screen, and the film opens
-//! again from where it was.
+//! again from where it was. Music is heard, not seen: it plays on hidden,
+//! with nothing drawn and no clock read.
 
 pub mod app;
 pub mod bus;
 pub mod engine;
+mod look;
+pub mod mpris;
+pub mod playlist;
+mod resume;
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use alhazen_core::{Player, PlayerEvent, PlayerState};
+use alhazen_core::{Player, PlayerEvent, PlayerState, PlayerStats, subtitle::SubtitleTrack};
 use futures::{StreamExt, channel::oneshot};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, ObjectFit, RenderImage,
-    SharedString, Subscription, Task, Window, div, img, prelude::*, px,
+    Context, FocusHandle, KeyDownEvent, RenderImage, SharedString, Subscription, Task, Window,
 };
 
-use crate::{
-    theme::{BODY, CARD_RADIUS, ICON_SMALL, LABEL, S1, S3, icon, icons, quiet, sp, tabular, tx},
-    ui,
+pub use self::resume::Left;
+use self::{
+    mpris::{Asked, Now},
+    playlist::{Item, Playlist, Repeat},
 };
+use crate::ui;
 
 pub const APP_ID: &str = "jelly-reel";
 /// It opens this size: a 16:9 film with its bar under it.
 pub const SIZE: (f32, f32) = (960.0, 600.0);
 /// One press of the up or down arrow.
 const VOLUME_STEP: f32 = 0.05;
+/// How long the bar stays in full screen once the pointer is still.
+const CALM: Duration = Duration::from_secs(2);
+/// How long a word of news ("Saved") stays.
+const NEWS_FOR: Duration = Duration::from_secs(2);
 
 /// An open engine.
 struct Engine {
@@ -56,7 +67,9 @@ struct Engine {
 
 struct Film {
     path: PathBuf,
+    /// Its title, else its file's name.
     name: SharedString,
+    artist: Option<String>,
     engine: Option<Engine>,
     /// The open in flight, by its number; one asked later makes it stale.
     opening: Option<u64>,
@@ -73,16 +86,121 @@ struct Film {
     picture: Option<Arc<RenderImage>>,
     /// The time of the picture on screen.
     shown: Option<Duration>,
+    /// The smallest gap seen between two pictures: one frame.
+    gap: Option<Duration>,
     failed: Option<SharedString>,
+    /// No picture: music. Guessed from its name until it opens.
+    heard_only: bool,
+    /// Music's cover, and the same as a file for the media controls.
+    cover: Option<Arc<RenderImage>>,
+    art: Option<PathBuf>,
+    subtitles: Option<Arc<SubtitleTrack>>,
+    /// For the info popover.
+    size: Option<(u32, u32)>,
+    stats: Option<PlayerStats>,
+    bytes: Option<u64>,
+    seekable: bool,
+}
+
+impl Film {
+    fn new(path: PathBuf, name: String, at: Duration) -> Film {
+        Film {
+            heard_only: engine::music(&path),
+            path,
+            name: name.into(),
+            artist: None,
+            engine: None,
+            opening: None,
+            playing: true,
+            ended: false,
+            at,
+            total: None,
+            pending: None,
+            needs_picture: true,
+            picture: None,
+            shown: None,
+            gap: None,
+            failed: None,
+            cover: None,
+            art: None,
+            subtitles: None,
+            size: None,
+            stats: None,
+            bytes: None,
+            seekable: true,
+        }
+    }
+
+    /// Playing as the user wants it, whether or not the engine runs now.
+    fn wants_to_play(&self) -> bool {
+        self.playing && !self.ended && self.failed.is_none()
+    }
+
+    /// Where it is now: the engine's clock while it runs.
+    fn now(&self) -> Duration {
+        if let Some(to) = self.pending {
+            return to;
+        }
+        match &self.engine {
+            Some(engine) if engine.running && !engine.seeking && !self.ended => {
+                engine.player.position()
+            }
+            _ => self.at,
+        }
+    }
+}
+
+/// What the menus do.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Open,
+    Subtitles,
+    Captions,
+    Speed(f64),
+    SpeedMenu,
+    Repeat(Repeat),
+    RepeatMenu,
+    Side,
+    Snapshot,
+    Info,
+    Keys,
+    Nothing,
 }
 
 pub struct ReelView {
     film: Option<Film>,
+    list: Playlist,
+    repeat: Repeat,
+    /// The playlist shown or hidden by the user; unsaid, it shows for more
+    /// than one film.
+    side: Option<bool>,
+    /// The playable files before and after a film that plays alone, in its
+    /// folder: what Previous and Next go to.
+    folder: (Option<PathBuf>, Option<PathBuf>),
     /// Opens so far, to number each.
     opens: u64,
+    /// Films played so far, to tell the media controls each is new.
+    tracks: u64,
     /// Kept from film to film.
     volume: f32,
     muted: bool,
+    speed: f64,
+    captions: bool,
+    left: Left,
+    /// Playlist headers being read.
+    probing: bool,
+    /// In full screen as last drawn.
+    full: bool,
+    /// The bar is away: full screen, playing, the pointer still.
+    calm: bool,
+    stirred: Instant,
+    calming: Option<Task<()>>,
+    news: Option<SharedString>,
+    news_ends: Option<Task<()>>,
+    menu: Option<ui::Open>,
+    hang: Option<ui::Hang>,
+    more: ui::Place,
+    speed_place: ui::Place,
     /// The compositor says the window can be seen: on a workspace on
     /// screen, not under a fullscreen window, not locked, screens on.
     shown: bool,
@@ -108,32 +226,38 @@ fn shut(film: &mut Film) {
         if !engine.seeking && film.pending.is_none() && !film.ended {
             film.at = engine.player.position();
         }
+        film.stats = Some(engine.player.stats());
         engine::close(engine.player);
     }
 }
 
 /// Looks for the next picture while the film plays, twice a frame, and
-/// makes it off the UI thread. Ends when the engine is closed or stops.
+/// makes it off the UI thread; for music, reads its clock four times a
+/// second. Ends when the engine is closed, stops, or is not seen.
 fn frames(
     player: Weak<Player>,
     id: u64,
     mut shown: Option<Duration>,
+    heard_only: bool,
     window: &Window,
     cx: &mut Context<ReelView>,
 ) -> Task<()> {
     cx.spawn_in(window, async move |view, cx| {
         let mut gap = None;
         loop {
-            // cost: no event says a frame is due; wakes twice per frame of
-            // the film (48 to 120 a second for 24 to 60 frames, at most 250)
-            // only while it plays where it can be seen. The task is dropped when it pauses, ends or is hidden.
-            cx.background_executor().timer(engine::tick(gap)).await;
+            let wait = if heard_only { engine::MUSIC_TICK } else { engine::tick(gap) };
+            // cost: no event says a frame or a new second is due; wakes twice
+            // per frame of a film (48 to 120 a second for 24 to 60 frames, at
+            // most 250), or 4 a second for music's clock, only while it plays
+            // where it can be seen. Dropped when it pauses, ends or is hidden.
+            cx.background_executor().timer(wait).await;
             let weak = player.clone();
             let (grabbed, at) = cx
                 .background_executor()
                 .spawn(async move {
                     let at = weak.upgrade().map(|player| player.position());
-                    (engine::grab(&weak, shown), at)
+                    let grabbed = if heard_only { None } else { engine::grab(&weak, shown) };
+                    (grabbed, at)
                 })
                 .await;
             let Some(at) = at else { break };
@@ -145,8 +269,8 @@ fn frames(
                 gap = Some(gap.map_or(now - before, |gap: Duration| gap.min(now - before)));
             }
             shown = new.or(shown);
-            let kept =
-                view.update_in(cx, |view, window, cx| view.ticked(id, grabbed, at, window, cx));
+            let kept = view
+                .update_in(cx, |view, window, cx| view.ticked(id, grabbed, at, gap, window, cx));
             if !matches!(kept, Ok(true)) {
                 break;
             }
@@ -154,8 +278,49 @@ fn frames(
     })
 }
 
+/// What is found beside a film: its subtitles, its neighbours, its size.
+#[derive(Default)]
+struct Around {
+    subtitles: Option<SubtitleTrack>,
+    neighbours: (Option<PathBuf>, Option<PathBuf>),
+    bytes: Option<u64>,
+}
+
+/// Reads a film's folder. Waits on the disk: off the UI thread.
+fn look_around(film: &Path) -> Around {
+    let names: Vec<String> = film
+        .parent()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    let subtitles = engine::subtitles_beside(film, names.iter().map(String::as_str))
+        .and_then(|name| std::fs::read(film.with_file_name(name)).ok())
+        .map(|bytes| SubtitleTrack::from_srt_bytes(&bytes))
+        .filter(|track| !track.cues().is_empty());
+    let bytes = std::fs::metadata(film).ok().map(|meta| meta.len());
+    Around { subtitles, neighbours: engine::neighbours(film, names), bytes }
+}
+
+/// Music's cover, small enough to show, blue first as GPUI keeps pictures;
+/// and the same as a file the media controls can show. Off the UI thread.
+fn cover(data: &[u8], track: u64) -> (Option<Arc<RenderImage>>, Option<PathBuf>) {
+    let picture = image::load_from_memory(data).ok().map(|picture| {
+        let mut small = picture.thumbnail(512, 512).to_rgba8();
+        small.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+        Arc::new(RenderImage::new(vec![image::Frame::new(small)]))
+    });
+    // One file at a time in the user's runtime folder (memory, not disk).
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let file = dir.map(|dir| dir.join(format!("jelly-reel-cover-{track}")));
+    let file = file.filter(|file| std::fs::write(file, data).is_ok());
+    (picture, file)
+}
+
 impl ReelView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(left: Left, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let weak = cx.weak_entity();
@@ -165,9 +330,28 @@ impl ReelView {
         });
         ReelView {
             film: None,
+            list: Playlist::default(),
+            repeat: Repeat::Off,
+            side: None,
+            folder: (None, None),
             opens: 0,
+            tracks: 0,
             volume: 1.0,
             muted: false,
+            speed: 1.0,
+            captions: true,
+            left,
+            probing: false,
+            full: false,
+            calm: false,
+            stirred: Instant::now(),
+            calming: None,
+            news: None,
+            news_ends: None,
+            menu: None,
+            hang: None,
+            more: ui::Place::default(),
+            speed_place: ui::Place::default(),
             shown: true,
             visible: window.is_visible(),
             focus,
@@ -179,30 +363,92 @@ impl ReelView {
         self.shown && self.visible
     }
 
-    /// Plays a file in this window, in place of the one before it.
-    pub fn play(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    /// The playlist shows: as the user said, else for more than one film.
+    fn side_wanted(&self) -> bool {
+        self.side.unwrap_or(self.list.items.len() > 1)
+    }
+
+    /// Adds files to the playlist, in their order. The first of them plays
+    /// when nothing plays now, or when `now`.
+    pub fn open(
+        &mut self,
+        paths: Vec<PathBuf>,
+        now: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = self.film.as_ref().is_some_and(Film::wants_to_play);
+        let Some(first) = self.list.add(paths) else { return };
+        if now || !busy {
+            self.go(first, window, cx);
+        }
+        self.probe(window, cx);
+        self.tell(false);
+        cx.notify();
+    }
+
+    /// Plays the film at `index` of the playlist.
+    fn go(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.list.items.get(index) else { return };
+        let (path, name) = (item.path.clone(), item.name());
+        self.leave(cx);
+        self.list.at = Some(index);
+        self.drop_film(window, cx);
+        let start = self.left.at(&path).unwrap_or_default();
+        self.tracks += 1;
+        window.set_window_title(&name);
+        self.film = Some(Film::new(path.clone(), name, start));
+        self.folder = (None, None);
+        // Its subtitles, its neighbours and its size, read off the UI thread.
+        cx.spawn_in(window, async move |view, cx| {
+            let at = path.clone();
+            let around = cx.background_executor().spawn(async move { look_around(&at) }).await;
+            let _ = view.update(cx, |view, cx| view.looked(&path, around, cx));
+        })
+        .detach();
+        self.settle(window, cx);
+    }
+
+    fn looked(&mut self, path: &Path, around: Around, cx: &mut Context<Self>) {
+        let Some(film) = self.film.as_mut().filter(|film| film.path == path) else { return };
+        film.subtitles = around.subtitles.map(Arc::new);
+        film.bytes = around.bytes;
+        self.folder = around.neighbours;
+        self.tell(false);
+        cx.notify();
+    }
+
+    /// The film on screen goes, its pictures leaving the GPU.
+    fn drop_film(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut old) = self.film.take() {
             shut(&mut old);
-            if let Some(picture) = old.picture {
+            for picture in [old.picture, old.cover].into_iter().flatten() {
                 cx.drop_image(picture, Some(&mut *window));
             }
+            if let Some(art) = old.art {
+                let _ = std::fs::remove_file(art);
+            }
         }
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned().into();
-        self.film = Some(Film {
-            path,
-            name,
-            engine: None,
-            opening: None,
-            playing: true,
-            ended: false,
-            at: Duration::ZERO,
-            total: None,
-            pending: None,
-            needs_picture: true,
-            picture: None,
-            shown: None,
-            failed: None,
-        });
+    }
+
+    /// Notes where the film on screen was left, and saves that off the UI
+    /// thread when it changed anything.
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        let Some(film) = self.film.as_ref().filter(|film| film.failed.is_none()) else { return };
+        let at = if film.ended { film.total.unwrap_or(film.at) } else { film.now() };
+        if self.left.note(&film.path, at, film.total) {
+            let left = self.left.clone();
+            cx.background_executor().spawn(async move { left.save() }).detach();
+        }
+    }
+
+    /// Ends the film on screen: the empty state shows.
+    fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(cx);
+        self.drop_film(window, cx);
+        self.list.at = None;
+        self.folder = (None, None);
+        window.set_window_title("Reel");
         self.settle(window, cx);
     }
 
@@ -227,12 +473,15 @@ impl ReelView {
         let seen = self.seen();
         let Some(film) = self.film.as_mut() else {
             app::hold(false);
+            self.tell(false);
+            self.calm_later(window, cx);
             cx.notify();
             return;
         };
-        let playing = film.playing && !film.ended && film.failed.is_none();
-        app::hold(playing && seen);
-        let wanted = film.failed.is_none() && engine::wanted(playing, seen, film.needs_picture);
+        let playing = film.wants_to_play();
+        app::hold(engine::holds(playing, seen, film.heard_only));
+        let wanted = film.failed.is_none()
+            && engine::wanted(playing, seen, film.needs_picture, film.heard_only);
         if !wanted {
             shut(film);
             film.opening = None;
@@ -270,13 +519,18 @@ impl ReelView {
                 engine.running = run;
                 if run { engine.player.play() } else { engine.player.pause() }
             }
-            if run && engine.frames.is_none() {
+            // Pictures and the clock are only for a window seen.
+            let look = run && seen;
+            if look && engine.frames.is_none() {
                 let player = Arc::downgrade(&engine.player);
-                engine.frames = Some(frames(player, engine.id, film.shown, window, cx));
-            } else if !run {
+                engine.frames =
+                    Some(frames(player, engine.id, film.shown, film.heard_only, window, cx));
+            } else if !look {
                 engine.frames = None;
             }
         }
+        self.tell(false);
+        self.calm_later(window, cx);
         cx.notify();
     }
 
@@ -288,7 +542,7 @@ impl ReelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let volume = self.volume;
+        let (volume, speed, track) = (self.volume, self.speed, self.tracks);
         let Some(film) = self.film.as_mut().filter(|film| film.opening == Some(ticket)) else {
             // Stale: another file, or no longer wanted.
             if let Ok(opened) = opened {
@@ -303,7 +557,43 @@ impl ReelView {
             }
             Ok(engine::Opened { player, events }) => {
                 player.set_volume(volume);
+                player.set_speed(speed);
                 film.total = player.duration();
+                film.size = player.video_size();
+                film.seekable = player.is_seekable();
+                film.heard_only = !player.has_video();
+                if film.heard_only {
+                    film.needs_picture = false;
+                }
+                let tags = player.metadata();
+                let title = tags.as_ref().and_then(|tags| tags.title.clone());
+                let item = self.list.position(&film.path);
+                if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
+                    window.set_window_title(&title);
+                    film.name = title.clone().into();
+                    if let Some(at) = item {
+                        self.list.items[at].title = Some(title);
+                    }
+                }
+                if let Some(at) = item {
+                    let item = &mut self.list.items[at];
+                    item.length = film.total.or(item.length);
+                }
+                film.artist = tags.as_ref().and_then(|tags| tags.artist.clone());
+                let picture = tags.and_then(|tags| tags.cover).filter(|_| film.cover.is_none());
+                if let Some(picture) = picture {
+                    let path = film.path.clone();
+                    cx.spawn_in(window, async move |view, cx| {
+                        let made = cx
+                            .background_executor()
+                            .spawn(async move { cover(&picture.data, track) })
+                            .await;
+                        let _ = view.update_in(cx, |view, window, cx| {
+                            view.covered(&path, made, window, cx)
+                        });
+                    })
+                    .detach();
+                }
                 let mut events = events;
                 let task = cx.spawn_in(window, async move |view, cx| {
                     while let Some(event) = events.next().await {
@@ -330,6 +620,28 @@ impl ReelView {
         self.settle(window, cx);
     }
 
+    fn covered(
+        &mut self,
+        path: &Path,
+        (picture, art): (Option<Arc<RenderImage>>, Option<PathBuf>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(film) = self.film.as_mut().filter(|film| film.path == path) else {
+            if let Some(picture) = picture {
+                cx.drop_image(picture, Some(window));
+            }
+            if let Some(art) = art {
+                let _ = std::fs::remove_file(art);
+            }
+            return;
+        };
+        film.cover = picture;
+        film.art = art;
+        self.tell(false);
+        cx.notify();
+    }
+
     /// The film of this engine, if it is still the one open.
     fn film_of(&mut self, id: u64) -> Option<&mut Film> {
         self.film.as_mut().filter(|film| film.engine.as_ref().is_some_and(|e| e.id == id))
@@ -354,7 +666,9 @@ impl ReelView {
                 film.needs_picture = false;
                 film.pending = None;
                 film.at = film.total.unwrap_or(film.at);
+                self.leave(cx);
                 self.settle(window, cx);
+                self.next(false, window, cx);
             }
             PlayerEvent::Error(error) => {
                 film.failed = Some(format!("Reel cannot play {}: {error}", film.name).into());
@@ -395,6 +709,7 @@ impl ReelView {
         id: u64,
         grabbed: Option<(Duration, Arc<RenderImage>)>,
         at: Duration,
+        gap: Option<Duration>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -404,6 +719,7 @@ impl ReelView {
         if !seeking {
             film.at = at;
         }
+        film.gap = gap.or(film.gap);
         let moved = before != engine::clock(film.at);
         // The picture asked for while paused is here: the engine can close.
         let done = film.needs_picture && !seeking && grabbed.is_some();
@@ -428,7 +744,16 @@ impl ReelView {
             return self.seek(Duration::ZERO, window, cx);
         }
         film.playing = !film.playing;
+        if !film.playing {
+            self.leave(cx);
+        }
         self.settle(window, cx);
+    }
+
+    fn play_or_pause(&mut self, play: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.film.as_ref().is_some_and(|film| film.wants_to_play() != play) {
+            self.toggle(window, cx);
+        }
     }
 
     /// Goes to `to`. While a seek runs, only the last asked is kept: a
@@ -440,7 +765,7 @@ impl ReelView {
         }
         film.at = to;
         film.ended = false;
-        film.needs_picture = true;
+        film.needs_picture = !film.heard_only;
         match film.engine.as_mut() {
             Some(engine) if !engine.seeking => {
                 engine.player.seek(to);
@@ -450,6 +775,7 @@ impl ReelView {
             _ => film.pending = Some(to),
         }
         self.settle(window, cx);
+        self.tell(true);
     }
 
     fn seek_fraction(&mut self, fraction: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -466,6 +792,131 @@ impl ReelView {
         self.seek(to, window, cx);
     }
 
+    /// One frame on or back, while paused: a seek by the gap between two
+    /// pictures (as for 30 a second until one was seen).
+    fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(film) = self.film.as_ref().filter(|f| !f.wants_to_play() && !f.heard_only) else {
+            return;
+        };
+        let gap = film.gap.unwrap_or(Duration::from_micros(33_333));
+        let from = film.pending.or(film.shown).unwrap_or(film.at);
+        let to = engine::skip(from, gap, forward, film.total);
+        self.seek(to, window, cx);
+    }
+
+    /// The next film: at the end of one (`by_hand` false), or asked for.
+    /// A film alone goes on to the next in its folder, when asked.
+    fn next(&mut self, by_hand: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if by_hand
+            && self.list.items.len() == 1
+            && let Some(path) = self.folder.1.clone()
+        {
+            self.list.items = vec![Item::new(path)];
+            return self.go(0, window, cx);
+        }
+        match self.list.after(self.repeat, by_hand) {
+            Some(at) if Some(at) == self.list.at => self.again(window, cx),
+            Some(at) => self.go(at, window, cx),
+            None => {}
+        }
+    }
+
+    fn previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list.items.len() == 1
+            && let Some(path) = self.folder.0.clone()
+        {
+            self.list.items = vec![Item::new(path)];
+            return self.go(0, window, cx);
+        }
+        match self.list.before(self.repeat) {
+            Some(at) => self.go(at, window, cx),
+            None => self.again(window, cx),
+        }
+    }
+
+    /// The same film from its start.
+    fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(film) = self.film.as_mut() {
+            film.playing = true;
+            film.ended = true;
+        }
+        self.seek(Duration::ZERO, window, cx);
+    }
+
+    fn can_next(&self) -> bool {
+        let alone = self.list.items.len() == 1 && self.folder.1.is_some();
+        alone || self.list.after(self.repeat, true).is_some()
+    }
+
+    fn can_previous(&self) -> bool {
+        let alone = self.list.items.len() == 1 && self.folder.0.is_some();
+        alone || self.list.before(self.repeat).is_some()
+    }
+
+    /// Takes a film off the playlist. The one playing: the next plays in
+    /// its place, else nothing.
+    fn remove(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let playing = self.list.at == Some(index);
+        if playing {
+            self.leave(cx);
+        }
+        match self.list.remove(index) {
+            Ok(Some(next)) => self.go(next, window, cx),
+            Ok(None) if playing => self.stop(window, cx),
+            _ => {}
+        }
+        self.tell(false);
+        cx.notify();
+    }
+
+    fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.list.reorder(from, to);
+        self.tell(false);
+        cx.notify();
+    }
+
+    /// Reads the headers of films listed but not yet read, for their names
+    /// and lengths, while the playlist shows. One at a time, off the UI thread.
+    fn probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.probing || !self.side_wanted() {
+            return;
+        }
+        let paths: Vec<PathBuf> =
+            self.list.items.iter().filter(|item| !item.probed).map(|i| i.path.clone()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.probing = true;
+        cx.spawn_in(window, async move |view, cx| {
+            let probed = cx
+                .background_executor()
+                .spawn(async move {
+                    paths.into_iter().map(|path| (engine::probe(&path), path)).collect::<Vec<_>>()
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.probing = false;
+                for (found, path) in probed {
+                    let Some(at) = view.list.position(&path) else { continue };
+                    let item = &mut view.list.items[at];
+                    item.probed = true;
+                    item.title = item.title.take().or(found.title);
+                    item.length = item.length.or(found.length);
+                }
+                cx.notify();
+                // Any added meanwhile.
+                view.probe(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side = Some(!self.side_wanted());
+        self.probe(window, cx);
+        cx.notify();
+    }
+
     fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         self.volume = volume.clamp(0.0, 1.0);
         if let Some(engine) = self.film.as_ref().and_then(|film| film.engine.as_ref()) {
@@ -479,15 +930,209 @@ impl ReelView {
         self.settle(window, cx);
     }
 
-    /// Asks the portal's file chooser (Jelly's Files) for a video.
+    fn set_speed(&mut self, speed: f64, cx: &mut Context<Self>) {
+        self.speed = speed.clamp(0.25, 4.0);
+        if let Some(engine) = self.film.as_ref().and_then(|film| film.engine.as_ref()) {
+            engine.player.set_speed(self.speed);
+        }
+        self.tell(false);
+        cx.notify();
+    }
+
+    fn toggle_captions(&mut self, cx: &mut Context<Self>) {
+        if self.film.as_ref().is_some_and(|film| film.subtitles.is_some()) {
+            self.captions = !self.captions;
+            cx.notify();
+        }
+    }
+
+    /// Asks the portal's file chooser (Jelly's Files) for films or music.
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (answer, picked) = oneshot::channel();
-        std::thread::spawn(move || answer.send(app::pick()));
+        std::thread::spawn(move || answer.send(app::pick(app::Kind::Films)));
         cx.spawn_in(window, async move |view, cx| {
-            let Ok(Some(path)) = picked.await else { return };
-            let _ = view.update_in(cx, |view, window, cx| view.play(path, window, cx));
+            let Ok(paths) = picked.await else { return };
+            let _ = view.update_in(cx, |view, window, cx| view.open(paths, true, window, cx));
         })
         .detach();
+    }
+
+    /// Asks the chooser for subtitles for the film on screen.
+    fn choose_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.film.as_ref().map(|film| film.path.clone()) else { return };
+        let (answer, picked) = oneshot::channel();
+        std::thread::spawn(move || {
+            let file = app::pick(app::Kind::Subtitles).into_iter().next();
+            let track = file.and_then(|file| std::fs::read(file).ok());
+            answer.send(track.map(|bytes| SubtitleTrack::from_srt_bytes(&bytes)))
+        });
+        cx.spawn_in(window, async move |view, cx| {
+            let Ok(Some(track)) = picked.await else { return };
+            let _ = view.update_in(cx, |view, window, cx| {
+                if track.cues().is_empty() {
+                    let words = "Those subtitles have no lines Reel can read";
+                    return view.say(words.into(), window, cx);
+                }
+                if let Some(film) = view.film.as_mut().filter(|film| film.path == path) {
+                    film.subtitles = Some(Arc::new(track));
+                    view.captions = true;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Saves the picture on screen to ~/Pictures/Screenshots, off the UI
+    /// thread, and says so.
+    fn snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(film) = self.film.as_ref() else { return };
+        let Some(picture) = film.picture.clone().filter(|_| !film.heard_only) else { return };
+        // shortcut: ~/Pictures, not XDG_PICTURES_DIR from user-dirs.dirs; read that if asked.
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return };
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S").to_string();
+        let to = engine::snapshot_path(&home.join("Pictures"), &film.path, &stamp);
+        cx.spawn_in(window, async move |view, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move { engine::save_snapshot(&picture, &to) })
+                .await;
+            let words = match saved {
+                Ok(()) => "Saved to Pictures › Screenshots".to_string(),
+                Err(error) => format!("Could not save the picture: {error}"),
+            };
+            let _ = view.update_in(cx, |view, window, cx| view.say(words.into(), window, cx));
+        })
+        .detach();
+    }
+
+    /// A word of news over the picture, for a moment.
+    fn say(&mut self, words: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.news = Some(words);
+        self.news_ends = Some(cx.spawn_in(window, async move |view, cx| {
+            // cost: a one-shot deadline: the news goes after 2 s.
+            cx.background_executor().timer(NEWS_FOR).await;
+            let _ = view.update(cx, |view, cx| {
+                view.news = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The pointer moved: the bar comes back, and goes again once it rests.
+    fn stirred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stirred = Instant::now();
+        if self.calm {
+            self.calm = false;
+            cx.notify();
+        }
+        self.calm_later(window, cx);
+    }
+
+    /// In full screen while it plays, the bar goes once the pointer has
+    /// been still for [`CALM`]. Anywhere else it stays, and nothing waits.
+    fn calm_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let playing = self.film.as_ref().is_some_and(Film::wants_to_play);
+        if !(self.full && playing) {
+            self.calming = None;
+            if self.calm {
+                self.calm = false;
+                cx.notify();
+            }
+            return;
+        }
+        if self.calming.is_some() || self.calm {
+            return;
+        }
+        self.calming = Some(cx.spawn_in(window, async move |view, cx| {
+            loop {
+                let still =
+                    view.read_with(cx, |view, _| CALM.saturating_sub(view.stirred.elapsed()));
+                let Ok(wait) = still else { return };
+                if wait.is_zero() {
+                    break;
+                }
+                // cost: one wake per 2 s of a still pointer, only in full
+                // screen while playing; it ends once the bar is away, and
+                // is dropped on leaving full screen or pausing.
+                cx.background_executor().timer(wait).await;
+            }
+            let _ = view.update(cx, |view, cx| {
+                view.calming = None;
+                view.calm = true;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// What the media controls ask.
+    pub fn asked(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, total) =
+            self.film.as_ref().map_or((Duration::ZERO, None), |film| (film.now(), film.total));
+        let micros = |us: i64| Duration::from_micros(us.unsigned_abs());
+        let inside = |to: Duration| total.map_or(to, |total| to.min(total));
+        match asked {
+            Asked::PlayPause => self.toggle(window, cx),
+            Asked::Play => self.play_or_pause(true, window, cx),
+            Asked::Pause => self.play_or_pause(false, window, cx),
+            Asked::Stop => {
+                self.play_or_pause(false, window, cx);
+                self.seek(Duration::ZERO, window, cx);
+            }
+            Asked::Next => self.next(true, window, cx),
+            Asked::Previous => self.previous(window, cx),
+            Asked::Seek(us) if us < 0 => self.seek(at.saturating_sub(micros(us)), window, cx),
+            Asked::Seek(us) => self.seek(inside(at + micros(us)), window, cx),
+            Asked::SetPosition(us) => self.seek(inside(micros(us)), window, cx),
+            Asked::Rate(rate) => self.set_speed(rate, cx),
+            Asked::Raise => window.activate_window(),
+        }
+    }
+
+    /// Tells the media controls what plays now; only what changed goes out.
+    fn tell(&self, seeked: bool) {
+        let mut now = Now { status: "Stopped", rate: self.speed, ..Now::default() };
+        if let Some(film) = &self.film {
+            let running = film.wants_to_play() && (self.seen() || film.heard_only);
+            now = Now {
+                status: if running { "Playing" } else { "Paused" },
+                track: self.tracks,
+                title: film.name.to_string(),
+                artist: film.artist.clone(),
+                length: film.total,
+                art: film.art.as_deref().map(crate::fileops::clip::to_uri),
+                can_next: self.can_next(),
+                can_previous: self.can_previous(),
+                can_seek: film.seekable && film.failed.is_none(),
+                at: film.now(),
+                since: Some(Instant::now()),
+                ..now
+            };
+        }
+        mpris::tell(now, seeked);
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        let hang = self.hang.clone().unwrap_or_else(|| self.more.over(crate::theme::icons::MORE));
+        match act {
+            Act::Open => self.choose(window, cx),
+            Act::Subtitles => self.choose_subtitles(window, cx),
+            Act::Captions => self.toggle_captions(cx),
+            Act::Speed(speed) => self.set_speed(speed, cx),
+            Act::SpeedMenu => self.open_menu(look::Menu::Speed, hang, window, cx),
+            Act::Repeat(repeat) => {
+                self.repeat = repeat;
+                self.tell(false);
+                cx.notify();
+            }
+            Act::RepeatMenu => self.open_menu(look::Menu::Repeat, hang, window, cx),
+            Act::Side => self.toggle_side(window, cx),
+            Act::Snapshot => self.snapshot(window, cx),
+            Act::Info => self.open_menu(look::Menu::Info, hang, window, cx),
+            Act::Keys => self.open_menu(look::Menu::Keys, hang, window, cx),
+            Act::Nothing => {}
+        }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -507,137 +1152,41 @@ impl ReelView {
             "m" => self.toggle_mute(window, cx),
             "f" => window.toggle_fullscreen(),
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
+            "n" => self.next(true, window, cx),
+            "p" => self.previous(window, cx),
+            "[" => self.set_speed(engine::speed_step(self.speed, false), cx),
+            "]" => self.set_speed(engine::speed_step(self.speed, true), cx),
+            "," => self.step(false, window, cx),
+            "." => self.step(true, window, cx),
+            "c" => self.toggle_captions(cx),
+            "s" => self.snapshot(window, cx),
+            "l" => self.toggle_side(window, cx),
+            "i" if self.film.is_some() => {
+                let hang = self.more.over(crate::theme::icons::MORE);
+                self.open_menu(look::Menu::Info, hang, window, cx)
+            }
+            "delete" => {
+                if let Some(at) = self.list.at {
+                    self.remove(at, window, cx)
+                }
+            }
             _ => {}
         }
-    }
-
-    /// The picture, or what shows instead: the error, the file being
-    /// opened, or how to start.
-    fn stage(&self, cx: &mut Context<Self>) -> AnyElement {
-        let words = |glyph, text: SharedString| {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(sp(S3))
-                .text_color(quiet())
-                .child(icon(glyph, 2.0 * ICON_SMALL, quiet()))
-                .child(text)
-        };
-        let Some(film) = self.film.as_ref() else {
-            let open = ui::primary_button("open", "Open a video")
-                .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx)));
-            return words(
-                icons::PICTURE,
-                "Choose a video, or open one with Reel from Files".into(),
-            )
-            .child(open)
-            .into_any_element();
-        };
-        if let Some(error) = film.failed.clone() {
-            let other = ui::button("other", "Open another")
-                .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx)));
-            return words(icons::PICTURE, error).child(other).into_any_element();
-        }
-        match film.picture.clone() {
-            // The stage clips to a rectangle only: the picture rounds its own
-            // corners, on the part `Contain` leaves showing.
-            Some(picture) => img(picture)
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .rounded(px(CARD_RADIUS))
-                .into_any_element(),
-            None => {
-                words(icons::PICTURE, format!("Opening {}", film.name).into()).into_any_element()
-            }
-        }
-    }
-
-    /// The bar under the picture: play, the position, the volume.
-    fn bar(&self, film: &Film, cx: &mut Context<Self>) -> Div {
-        let playing = film.playing && !film.ended;
-        let clock = format!(
-            "{} / {}",
-            engine::clock(film.at),
-            film.total.map(engine::clock).unwrap_or_else(|| "–".into())
-        );
-        let (play_icon, play_name) =
-            if playing { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Play") };
-        let play = ui::round_button("play", play_icon, play_name)
-            .on_click(cx.listener(|view, _, window, cx| view.toggle(window, cx)));
-        let seek =
-            ui::slider("seek", engine::fraction(film.at, film.total)).name("Position").on_change(
-                cx.listener(|view, at: &f32, window, cx| view.seek_fraction(*at, window, cx)),
-            );
-        let (mute_icon, mute_name) =
-            if self.muted { (icons::MUTED, "Unmute") } else { (icons::SPEAKER, "Mute") };
-        let mute = ui::round_button("mute", mute_icon, mute_name)
-            .on_click(cx.listener(|view, _, window, cx| view.toggle_mute(window, cx)));
-        let level = ui::slider("volume", self.volume)
-            .name("Volume")
-            .on_change(cx.listener(|view, at: &f32, _, cx| view.set_volume(*at, cx)));
-        ui::card().p(sp(S1)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(sp(S3))
-                .child(play)
-                .child(div().flex_1().min_w_0().child(seek))
-                .child(div().flex_none().text_size(tx(LABEL)).font_features(tabular()).child(clock))
-                .child(mute)
-                .child(div().w(px(120.0)).child(level)),
-        )
-    }
-}
-
-impl Render for ReelView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Frames are made the size they are shown.
-        let size = largest(window);
-        if let Some(engine) = self.film.as_mut().and_then(|film| film.engine.as_mut())
-            && engine.largest != size
-        {
-            engine.player.set_max_output_size(Some(size));
-            engine.largest = size;
-        }
-        let controls =
-            self.film.as_ref().filter(|film| film.failed.is_none()).map(|film| self.bar(film, cx));
-        let stage = self.stage(cx);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(sp(S1))
-            .p(sp(S1))
-            .font_family(crate::theme::font())
-            .text_size(tx(BODY))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .child(
-                div()
-                    .id("stage")
-                    .flex_1()
-                    .min_h_0()
-                    .rounded(px(CARD_RADIUS))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    // Twice on the picture: the whole screen, or back.
-                    .on_click(|event: &ClickEvent, window, _| {
-                        if event.click_count() > 1 {
-                            window.toggle_fullscreen();
-                        }
-                    })
-                    .child(stage),
-            )
-            .children(controls)
     }
 }
 
 impl Drop for ReelView {
     fn drop(&mut self) {
         if let Some(mut film) = self.film.take() {
+            let at = if film.ended { film.total.unwrap_or(film.at) } else { film.now() };
+            // The window is going: nothing waits on this thread any more,
+            // and a thread of its own could be cut off as Reel ends.
+            if film.failed.is_none() && self.left.note(&film.path, at, film.total) {
+                self.left.save();
+            }
+            if let Some(art) = film.art.take() {
+                let _ = std::fs::remove_file(art);
+            }
             shut(&mut film);
         }
         app::hold(false);

@@ -1,5 +1,6 @@
 //! One Reel at a time: the first takes the name `org.jelly.Reel` on the
-//! session bus; a second, started to play a file, hands it over and ends.
+//! session bus; a second, started to play files, hands them over and ends.
+//! The same connection serves Reel's media controls ([`super::mpris`]).
 
 use std::path::PathBuf;
 
@@ -10,6 +11,7 @@ use zbus::{
     interface,
 };
 
+use super::mpris::{self, Asked};
 use crate::fileops::clip::{from_uri, to_uri};
 
 const NAME: &str = "org.jelly.Reel";
@@ -21,7 +23,8 @@ struct Reel {
 
 #[interface(name = "org.jelly.Reel")]
 impl Reel {
-    /// Plays the last of these files. None: just brings Reel forward.
+    /// Adds these files to the playlist, in their order. None: just brings
+    /// Reel forward.
     fn open(&self, uris: Vec<String>) {
         let paths: Vec<PathBuf> = uris.iter().filter_map(|uri| from_uri(uri)).collect();
         let _ = self.play.unbounded_send(paths);
@@ -37,16 +40,24 @@ pub enum Taken {
     Alone,
 }
 
-pub fn serve(play: UnboundedSender<Vec<PathBuf>>) -> Taken {
+pub fn serve(play: UnboundedSender<Vec<PathBuf>>, asked: UnboundedSender<Asked>) -> Taken {
     let start = || {
         let bus = zbus::blocking::connection::Builder::session()?
             .serve_at(PATH, Reel { play })?
+            .serve_at(mpris::PATH, mpris::Root { asked: asked.clone() })?
+            .serve_at(mpris::PATH, mpris::Control { asked })?
             .build()?;
         let reply = bus.request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())?;
         zbus::Result::Ok((bus, reply))
     };
     match start() {
         Ok((bus, RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner)) => {
+            // Without the controls' name Reel still plays; the island
+            // just does not see it.
+            match bus.request_name(mpris::NAME) {
+                Ok(_) => mpris::start(bus.clone()),
+                Err(error) => log::warn!("reel: no media controls: {error}"),
+            }
             Taken::Ours(bus)
         }
         Ok(_) => Taken::Elsewhere,
