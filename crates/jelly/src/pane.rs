@@ -158,9 +158,11 @@ pub fn style(skin: Skin, material: Material, scale: f32) -> GlassStyle {
                 light_spill: 0.18,
                 inner_glow: 0.16,
                 inner_shadow: 0.05,
-                shadow: 0.16,
-                shadow_radius: 16.0,
-                shadow_y: 6.0,
+                // Small: a wide shadow under every control is heavy to look
+                // at and to draw.
+                shadow: 0.14,
+                shadow_radius: 8.0,
+                shadow_y: 3.0,
                 iris: 0.0,
                 tint: [1.0, 1.0, 1.0, if light { 0.10 } else { 0.05 }],
                 darkness: 0.0,
