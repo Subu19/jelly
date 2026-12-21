@@ -1,6 +1,6 @@
 # Jelly's apps
 
-Jelly ships apps of its own: Reel (videos) now, Files next. Each one is a
+Jelly ships apps of its own: Reel (films and music) now, Files next. Each one is a
 **real app**. It has its own process, its own name, a desktop entry, and file
 types it opens by default. It is built from Jelly's UI and depends on Jelly
 because of that, but it reaches the desktop the way any app does. A crash in
@@ -18,7 +18,7 @@ Every app follows this page, and so does every future one. Reel
 | Entry | `<app>::app::run(args) -> i32`: its own `gpui` application, one window, quits when the window closes | |
 | Window | `app_id` `jelly-<app>`, the `Blurred` background (Jelly's glass behind), a size of its own | `jelly-reel`, 960×600 |
 | Opening | as any app's window. Growing out of the island is for the shell's own windows: the compositor knows the shell by its process, not by a name an app could take | |
-| One at a time | it takes `org.jelly.<App>` on the session bus with `DoNotQueue`. A second start hands its files to the first over that name and ends | `reel/bus.rs` |
+| One at a time | it takes `org.jelly.<App>` on the session bus with `DoNotQueue`. A second start hands all its files to the first over that name, in their order, and ends | `reel/bus.rs`: they join the playlist |
 | Launcher, Open with | `dist/jelly-<app>.desktop`, `Exec=jelly-<app> %F`, with its `MimeType=` list | `dist/jelly-reel.desktop` |
 | Default for its files | its types in `dist/jelly-mimeapps.list`. That file is read only in a Jelly session (`XDG_CURRENT_DESKTOP=jelly`), and a default the user chose in `~/.config/mimeapps.list` still wins | video types → Reel |
 | Install | `install.sh` and `dist/jelly-update` install the desktop entry and the link, and `install.sh remove` takes them away | |
@@ -45,6 +45,14 @@ private ones.
 - **Sound**: name the stream after the app (Reel sets `PIPEWIRE_ALSA`'s
   `application.name`), so the Sound panel shows "Reel". The panel hides only
   `jelly` and `jelly-shell` streams.
+- **Media: MPRIS**: an app that plays serves `org.mpris.MediaPlayer2.<app>`
+  (`org.mpris.MediaPlayer2` and its `Player`: PlayPause, Play, Pause, Next,
+  Previous, Seek, SetPosition, and Metadata with title, length and a
+  `file://` art URL, PlaybackStatus, Position, Rate). The island's media
+  controls and the media keys find it there, as they find any player. Send
+  `PropertiesChanged` only when something changes, never for the position:
+  it is read when asked. Serve it on the connection that holds the app's
+  one-at-a-time name, so it costs no thread of its own. Reel: `reel/mpris.rs`.
 - **Opening other things**: `fileops::open` (GIO), like Files' Open with.
 
 An app does **not** use the shell's `News`/`Teller`, `Model`, the clipboard
