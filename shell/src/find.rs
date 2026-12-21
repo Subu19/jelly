@@ -104,6 +104,8 @@ fn power(system: &System) -> Vec<Item> {
         does,
     };
     let run = |command: &str| Do::Run(command.into());
+    // The app's own picture; the glyph where it has none.
+    let own = |app: &str, glyph| crate::own::icon(app).map_or(Picture::Icon(glyph), Picture::Image);
     let profiles = system.profiles.iter().map(|(name, active)| {
         let title = match name.as_str() {
             "power-saver" => "Power saver".to_string(),
@@ -115,8 +117,14 @@ fn power(system: &System) -> Vec<Item> {
     });
     profiles
         .chain([
-            item(icons::FOLDER, "Files", "Your folders and files", Do::Files),
-            item(icons::SETTINGS, "Settings", "Look, Wi-Fi, sound, display", Do::Settings),
+            Item {
+                picture: own("files", icons::FOLDER),
+                ..item(icons::FOLDER, "Files", "Your folders and files", Do::Files)
+            },
+            Item {
+                picture: own("settings", icons::SETTINGS),
+                ..item(icons::SETTINGS, "Settings", "Look, Wi-Fi, sound, display", Do::Settings)
+            },
             item(icons::LOCK, "Lock", "", Do::Lock),
             item(icons::SLEEP, "Sleep", "Suspend", run("systemctl suspend")),
             item(icons::LEAVE, "Log out", "Quit Jelly", Do::LogOut),
@@ -399,6 +407,17 @@ mod tests {
         assert_eq!(ago(7300), "2 h ago");
         assert_eq!(ago(90_000), "yesterday");
         assert_eq!(ago(3 * 86_400), "3 days ago");
+    }
+
+    #[test]
+    fn files_and_settings_show_their_own_pictures() {
+        let rows = power(&System::default());
+        for title in ["Files", "Settings"] {
+            let row = rows.iter().find(|row| row.title == title).unwrap();
+            assert!(matches!(row.picture, Picture::Image(_)), "{title}");
+        }
+        let lock = rows.iter().find(|row| row.title == "Lock").unwrap();
+        assert!(matches!(lock.picture, Picture::Icon(_)), "what is no app keeps its glyph");
     }
 
     #[test]

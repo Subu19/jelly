@@ -86,6 +86,10 @@ install)
         install -Dm644 dist/jelly.portal "$5"
         install -Dm644 dist/jelly-files.desktop "$6"
         install -Dm644 dist/jelly-reel.desktop "${10}"
+        for icon in dist/icons/hicolor/*/apps/*.png; do
+            install -Dm644 "$icon" "/usr/share/icons/hicolor/${icon#dist/icons/hicolor/}"
+        done
+        gtk-update-icon-cache -q -t /usr/share/icons/hicolor 2>/dev/null || true
         install -Dm644 dist/jelly-mimeapps.list "${11}"
         # ananicy (CachyOS) runs the login screen, and so every session, at
         # nice 16: this puts the compositor first again.
@@ -128,6 +132,9 @@ remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update /usr/local/bin/jelly-reel \
         /usr/local/bin/jelly-hotspot "$hotspot_rules" /usr/share/polkit-1/actions/org.jelly.hotspot.policy \
         "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$reel" "$mimeapps"
+    for icon in dist/icons/hicolor/*/apps/*.png; do
+        sudo rm -f "/usr/share/icons/hicolor/${icon#dist/icons/hicolor/}"
+    done
     systemctl --user daemon-reload || true
     ;;
 *)
