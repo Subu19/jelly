@@ -117,6 +117,9 @@ pub struct PressFrame {
     pub grow: [f32; 2],
     /// How far its centre moves after the pointer.
     pub shift: [f32; 2],
+    /// How far the body is drawn out after the pointer, in pixels: the
+    /// shell draws a second drop of it, joined on.
+    pub drawn: [f32; 2],
     /// 0 to 1: how pressed. Its light and shadow follow this.
     pub amount: f32,
     /// 0 to 1: how lit by the pointer over it.
@@ -148,7 +151,7 @@ impl Press {
         self.tap = (self.tap - dt).max(0.0);
         let down = held || self.tap > 0.0;
         let short = size[0].min(size[1]);
-        let lim = (size[1] * 0.42).clamp(8.0, 18.0);
+        let lim = (size[1] * 0.9).clamp(16.0, 34.0);
         let pull = match held && !still {
             true => pulled.map(|d| rubber_band(d, lim)),
             false => [0.0; 2],
@@ -173,7 +176,15 @@ impl Press {
         let (amount, lit) = (self.press.value, self.hover.value.clamp(0.0, 1.0));
         if still {
             let amount = amount.clamp(0.0, 1.0);
-            return PressFrame { grow: [0.0; 2], shift: [0.0; 2], amount, lit, bend: 0.0, moving };
+            return PressFrame {
+                grow: [0.0; 2],
+                shift: [0.0; 2],
+                drawn: [0.0; 2],
+                amount,
+                lit,
+                bend: 0.0,
+                moving,
+            };
         }
         let swell = (short * 0.06).clamp(2.0, 4.0) * self.hover.value;
         let grow = swell * (1.0 - amount.clamp(0.0, 1.0)) + (short * 0.16).min(7.0) * amount;
@@ -184,6 +195,7 @@ impl Press {
                 grow + py.abs() * 0.55 - px.abs() * 0.22,
             ],
             shift: [px * 0.5, py * 0.5],
+            drawn: [px, py],
             amount,
             lit,
             bend: px * 0.018,
@@ -234,11 +246,12 @@ mod tests {
         let held: Vec<_> = (0..60).map(|_| press.step(true, true, [40.0, 0.0], size, DT)).collect();
         let f = held.last().unwrap();
         assert!(f.grow[0] > f.grow[1] && f.grow[1] > 0.0, "swells, wider: {f:?}");
-        assert!(f.shift[0] > 0.0 && f.shift[0] < 10.0, "leans, held back: {f:?}");
+        assert!(f.shift[0] > 0.0 && f.shift[0] < 20.0, "leans, held back: {f:?}");
+        assert!(f.drawn[0] > 10.0 && f.drawn[0] < 40.0, "drawn out, held back: {f:?}");
         let gone: Vec<_> =
             (0..360).map(|_| press.step(false, false, [40.0, 0.0], size, DT)).collect();
         let end = gone.last().unwrap();
-        assert_eq!((end.grow, end.shift, end.lit, end.moving), ([0.0; 2], [0.0; 2], 0.0, false));
+        assert_eq!((end.grow, end.drawn, end.lit, end.moving), ([0.0; 2], [0.0; 2], 0.0, false));
     }
 
     #[test]
