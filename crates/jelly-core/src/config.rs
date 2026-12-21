@@ -44,7 +44,8 @@ pub enum Caps {
     Esc,
 }
 
-/// How a video wallpaper plays. At rest it shows its first picture.
+/// How a video wallpaper plays. Before it plays it shows its first
+/// picture; played once, it rests on its last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WallpaperPlays {
