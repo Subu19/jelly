@@ -1494,19 +1494,20 @@ fn held_island_glass_stretches_after_the_hand_and_goes_back() {
     // Top middle of 1600 wide: 650..950 across, 0..36 down.
     app.pill(&format!("{}test", jelly_core::ipc::PILL), (300, 36));
     idle(&mut [&mut app], Duration::from_millis(60));
-    // Where the hand ends up, so the pointer is in the same place in both.
-    s.pointer(800, 80);
+    s.pointer(800, 18);
     s.step(2000);
     let still = s.screenshot();
-    s.pointer(800, 18);
     s.button(0x110, true);
+    s.step(2000);
+    let pressed = s.screenshot();
     s.pointer(800, 80);
     s.step(2000);
     assert!(!s.perf().moving, "held still, it rests");
     let held = s.screenshot();
     // Below the pill, where only the stretched glass reaches.
-    let below = (650..950).filter(|&x| held.at(x, 46) != still.at(x, 46)).count();
+    let below = (650..950).filter(|&x| held.at(x, 46) != pressed.at(x, 46)).count();
     assert!(below > 100, "the glass came down after the hand: {below}");
+    s.pointer(800, 18);
     s.button(0x110, false);
     s.step(2000);
     assert!(!s.perf().moving);
