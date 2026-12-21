@@ -1953,6 +1953,7 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
         glow: vec![],
         tilt: vec![],
         pull: vec![],
+        home: None,
     };
     assert_eq!(s.ask(&lens(vec![[40.0, 40.0, 40.0, 26.0]])), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -1968,6 +1969,7 @@ fn a_live_lens_lies_on_a_window_while_its_control_moves() {
         glow: vec![],
         tilt: vec![],
         pull: vec![],
+        home: None,
     };
     assert_eq!(s.ask(&faded), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -1995,6 +1997,7 @@ fn a_float_has_the_corner_it_asks_for() {
             glow: vec![],
             tilt: vec![],
             pull: vec![],
+            home: None,
         };
         assert_eq!(s.ask(&float), Reply::Ok);
         s.rest(&mut [&mut app]);
@@ -2015,6 +2018,7 @@ fn a_float_has_the_corner_it_asks_for() {
         glow: vec![],
         tilt: vec![],
         pull: vec![],
+        home: None,
     };
     assert_eq!(s.ask(&panel), Reply::Ok);
     s.rest(&mut [&mut app]);
@@ -2038,6 +2042,7 @@ fn a_press_lights_the_glass_where_it_fell() {
             glow: vec![glow],
             tilt: vec![],
             pull: vec![],
+            home: None,
         };
         assert_eq!(s.ask(&lens), Reply::Ok);
         s.rest(&mut [&mut app]);
