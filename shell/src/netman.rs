@@ -329,6 +329,22 @@ fn reveal(bus: &Connection, mut wifi: Option<Wifi>, saved: &[Saved]) -> Option<W
     wifi
 }
 
+/// Where the hotspot beside the Wi-Fi says it broadcasts: "bg 6".
+const HOTSPOT_ON: &str = "/run/jelly-hotspot/channel";
+
+/// The hotspot beside the Wi-Fi must be on the Wi-Fi's channel: when the
+/// Wi-Fi moves to another, it starts again there. A start that fails
+/// takes the hotspot down, file and all, so it is not tried again.
+fn follow_channel(tree: &Tree) {
+    let Some((band, channel)) = channel_in_use(tree) else { return };
+    let Ok(on) = std::fs::read_to_string(HOTSPOT_ON) else { return };
+    if on.trim() != format!("{band} {channel}") {
+        if let Err(why) = own_hotspot(true, Some((band, channel))) {
+            log::warn!("the hotspot did not follow the Wi-Fi to channel {channel}: {why}");
+        }
+    }
+}
+
 /// The name and password of the hotspot beside the Wi-Fi, kept from one
 /// time to the next so devices that joined once join again.
 fn kept_hotspot() -> Option<(String, String)> {
@@ -428,6 +444,7 @@ pub fn watch(bus: Connection, tell: Teller) {
             changed.store(true, Ordering::Relaxed);
             return None;
         };
+        follow_channel(&tree);
         reveal(bus, wifi(&tree, &kept), &kept)
     };
     radio::follow(bus, NM, read, say);
