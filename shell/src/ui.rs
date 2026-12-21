@@ -1150,6 +1150,32 @@ fn capsule_face(words: SharedString) -> Div {
         .child(icon(icons::MORE, ICON_SMALL, quiet()))
 }
 
+thread_local! {
+    /// A pop-up button's words before its last choice, and when it was made.
+    static CLOSING: std::cell::RefCell<std::collections::HashMap<ElementId, (SharedString, Instant)>> =
+        Default::default();
+}
+
+/// How long a menu takes to pour back into its button.
+const POUR_BACK: f32 = 0.7;
+
+/// The words a pop-up button keeps showing while its menu pours back in, if
+/// it still is; asks for frames until then.
+fn closing(id: &ElementId, window: &mut Window) -> Option<SharedString> {
+    if jelly_core::spring::reduced() {
+        return None;
+    }
+    CLOSING.with_borrow_mut(|all| {
+        let (old, at) = all.get(id)?.clone();
+        if at.elapsed().as_secs_f32() < POUR_BACK {
+            window.request_animation_frame();
+            return Some(old);
+        }
+        all.remove(id);
+        None
+    })
+}
+
 impl Choice {
     /// More than fit side by side: a capsule with the chosen one's words,
     /// whose click hangs a popover of them all under it.
@@ -1167,8 +1193,10 @@ impl Choice {
         let width = longest + 2.0 * f32::from(sp(S3)) + f32::from(sp(S2)) + ICON_SMALL + 8.0;
         let place = Place::default();
         let shown = words.get(chosen).cloned().unwrap_or_default();
-        // As wide as the chosen words, and glides to the new width when
-        // another is chosen (the pick is told once the menu is back in).
+        // While the menu pours back in, the button still says (and is as wide
+        // as) what it did: the glass goes back into that shape.
+        let shown = closing(&self.id, window).unwrap_or(shown);
+        // As wide as the chosen words, and glides to the new width after.
         let target = words_width(&shown, window) + 2.0 * 16.0 + f32::from(sp(S2)) + ICON_SMALL;
         let glide = Tuning { response: 0.25, damping: 0.85 };
         let wide = follow(part(&self.id, "wide"), target, glide, window, cx).value;
@@ -1196,7 +1224,12 @@ impl Choice {
                         .collect();
                     let change = change.clone();
                     let width = width.max(f32::from(place.under_width()));
-                    let chose = move |at: &usize, w: &mut Window, cx: &mut App| change(at, w, cx);
+                    let (held, old) = (self.id.clone(), shown.clone());
+                    let chose = move |at: &usize, w: &mut Window, cx: &mut App| {
+                        let note = (old.clone(), Instant::now());
+                        CLOSING.with_borrow_mut(|all| all.insert(held.clone(), note));
+                        change(at, w, cx)
+                    };
                     // Out of its own glass where it is one; else under it.
                     let hang = match lenses_here(window) {
                         true => Hang::Over(place.bounds(), Face::Words(shown.clone())),
@@ -2450,23 +2483,10 @@ impl Popover {
         }
         ON_PURPOSE.set(true);
         window.remove_window();
-        // Told in the window it hangs from, once this one is gone; for glass
-        // poured out of its button, once it is back in, so the button does
-        // not change size under it.
+        // Told in the window it hangs from, once this one is gone.
         let (chose, parent) = (self.chose.clone(), self.parent);
-        let wait = self.mouth.is_some();
         App::defer(cx, move |cx| {
-            if !wait {
-                let _ = parent.update(cx, |_, window, cx| chose(&at, window, cx));
-                return;
-            }
-            // cost: one timer per choice made from a pop-up, fires once
-            // after the menu's close spring, 0.3 s; nothing repeats.
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-                let _ = parent.update(cx, |_, window, cx| chose(&at, window, cx));
-            })
-            .detach();
+            let _ = parent.update(cx, |_, window, cx| chose(&at, window, cx));
         });
     }
 }

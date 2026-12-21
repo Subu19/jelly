@@ -2862,6 +2862,20 @@ fn pictures_of_the_parts() {
         shoot(&mut s, "gallery-menu-clicked-shut");
         s.pointer(168, MENU_Y + 2);
         shoot(&mut s, "gallery-menu-clicked-shut-moved");
+        // The pop-up chosen from to a wider word: its glass goes back in at
+        // the width it came out with, then the button glides wider.
+        std::thread::sleep(Duration::from_millis(600));
+        click(&mut s, 166, MENU_Y);
+        std::thread::sleep(Duration::from_millis(500));
+        shoot(&mut s, "gallery-pour-open");
+        for _ in 0..3 {
+            s.press("down");
+        }
+        s.press("return");
+        for (ms, name) in [(150, "a"), (250, "b"), (300, "c"), (400, "d")] {
+            std::thread::sleep(Duration::from_millis(ms));
+            shoot(&mut s, &format!("gallery-pour-{name}"));
+        }
         // Changed while it runs: the glass and the words flip together.
         let other = if tone == "dark" { "light" } else { "dark" };
         std::fs::write(s.dir.join("config.toml"), config.replace(tone, other)).unwrap();
