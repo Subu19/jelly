@@ -84,6 +84,7 @@ install)
         [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
         install -Dm755 dist/jelly-hotspot /usr/local/bin/jelly-hotspot
         install -Dm644 dist/jelly-hotspot.rules "$9"
+        install -Dm644 dist/jelly-hotspot.policy /usr/share/polkit-1/actions/org.jelly.hotspot.policy
         for phy in /sys/class/ieee80211/*; do /usr/local/bin/jelly-hotspot "${phy##*/}"; done
         sh dist/needs
     ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules"
@@ -117,7 +118,7 @@ install)
     ;;
 remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update \
-        /usr/local/bin/jelly-hotspot "$hotspot_rules" \
+        /usr/local/bin/jelly-hotspot "$hotspot_rules" /usr/share/polkit-1/actions/org.jelly.hotspot.policy \
         "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked"
     systemctl --user daemon-reload || true
     ;;

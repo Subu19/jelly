@@ -40,6 +40,10 @@ const HOTSPOT: &str = "Jelly Hotspot";
 /// The second Wi-Fi interface `dist/jelly-hotspot` makes where the card can
 /// be on a network and an access point at once.
 const AP0: &str = "jellyap";
+/// Run as root for the hotspot beside the Wi-Fi in use, and where it keeps
+/// the access point while that is on.
+const HELPER: &str = "/usr/local/bin/jelly-hotspot";
+const HOTSPOT_RUNS: &str = "/run/jelly-hotspot/hostapd.pid";
 /// NM_WIFI_DEVICE_CAP_AP: the card can be an access point.
 const CAP_AP: u32 = 0x40;
 
@@ -307,13 +311,75 @@ pub fn read(bus: &Connection) -> Option<Wifi> {
     reveal(bus, wifi(&objects(bus, NM, ROOT)?, &saved), &saved)
 }
 
-/// The hotspot's password, read from its saved connection while it is on.
+/// What only shows outside the tree: whether the hotspot beside the Wi-Fi
+/// runs, and the password of the one that is on.
 fn reveal(bus: &Connection, mut wifi: Option<Wifi>, saved: &[Saved]) -> Option<Wifi> {
-    if let Some(hotspot) = wifi.as_mut().and_then(|w| w.hotspot.as_mut()).filter(|h| h.on) {
-        let mine = saved.iter().find(|s| s.kind == WIFI && s.id == HOTSPOT);
-        hotspot.password = mine.and_then(|s| secret(bus, &s.path)).unwrap_or_default();
+    if let Some(hotspot) = wifi.as_mut().and_then(|w| w.hotspot.as_mut()) {
+        if hotspot.shares_wifi {
+            // The helper's, not NetworkManager's.
+            let on = std::path::Path::new(HOTSPOT_RUNS).exists();
+            let kept = kept_hotspot().filter(|_| on).unwrap_or_default();
+            hotspot.on = on;
+            (hotspot.name, hotspot.password) = kept;
+        } else if hotspot.on {
+            let mine = saved.iter().find(|s| s.kind == WIFI && s.id == HOTSPOT);
+            hotspot.password = mine.and_then(|s| secret(bus, &s.path)).unwrap_or_default();
+        }
     }
     wifi
+}
+
+/// The name and password of the hotspot beside the Wi-Fi, kept from one
+/// time to the next so devices that joined once join again.
+fn kept_hotspot() -> Option<(String, String)> {
+    let text = std::fs::read_to_string(crate::state_path("hotspot")?).ok()?;
+    let (name, password) = text.trim_end().split_once('\n')?;
+    Some((name.to_string(), password.to_string()))
+}
+
+/// Beside the Wi-Fi in use NetworkManager cannot run it: it starts every
+/// interface as one that joins a network, and the card allows one. The
+/// helper does, as root, on the channel of the Wi-Fi in use.
+fn own_hotspot(on: bool, beside: Option<(&str, u32)>) -> Result<(), String> {
+    use std::{
+        io::Write,
+        os::unix::fs::OpenOptionsExt,
+        process::{Command, Stdio},
+    };
+    if !on {
+        return crate::known::run("pkexec", &[HELPER, "stop"]).map(drop);
+    }
+    let (name, password) = match kept_hotspot() {
+        Some(kept) => kept,
+        None => (hotspot_name(), new_password()?),
+    };
+    let path = crate::state_path("hotspot").ok_or("no place to keep the hotspot's password")?;
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.write(true).create(true).truncate(true).mode(0o600).open(&path);
+    let mut file = file.map_err(|e| format!("the hotspot's password is not kept: {e}"))?;
+    writeln!(file, "{name}\n{password}").map_err(|e| e.to_string())?;
+    // With no Wi-Fi in use (a cable), any channel will do.
+    let (band, channel) = beside.unwrap_or(("bg", 6));
+    let mut helper = Command::new("pkexec")
+        .args([HELPER, "start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("pkexec: {e}"))?;
+    if let Some(mut stdin) = helper.stdin.take() {
+        let _ = write!(stdin, "{name}\n{password}\n{band}\n{channel}\n");
+    }
+    let out = helper.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let last = said.lines().rev().find(|l| !l.trim().is_empty());
+    Err(last.unwrap_or("the hotspot did not start").trim().to_string())
 }
 
 /// The password of a saved connection, if NetworkManager gives it.
@@ -644,7 +710,8 @@ fn new_password() -> Result<String, String> {
 /// This computer's name, which the hotspot is called; at most 32 bytes.
 fn hotspot_name() -> String {
     let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-    let host: String = host.trim().chars().take(32).collect();
+    // What the helper takes: letters that print, nothing else.
+    let host: String = host.trim().chars().filter(char::is_ascii_graphic).take(32).collect();
     if host.is_empty() { "Jelly".into() } else { host }
 }
 
@@ -684,6 +751,9 @@ fn hotspot_settings(ssid: &str, password: &str, on: Option<(&str, u32)>) -> Sett
 pub fn hotspot(bus: &Connection, on: bool) -> Result<(), String> {
     let tree = objects(bus, NM, ROOT).ok_or(NOT_RUNNING)?;
     let device = hotspot_device(&tree).ok_or("there is no Wi-Fi here")?;
+    if is_ap0_at(&tree, &device) {
+        return own_hotspot(on, channel_in_use(&tree));
+    }
     if !on {
         return match active_of(&tree, &device) {
             Some(active) => deactivate(bus, &active),

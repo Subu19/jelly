@@ -1,3 +1,5 @@
 # The hotspot's own interface, where the card can be on a network and an
 # access point at once. See jelly-hotspot.
 ACTION=="add", SUBSYSTEM=="ieee80211", KERNEL=="phy*", RUN+="/usr/local/bin/jelly-hotspot %k"
+# NetworkManager leaves it alone: it could only try to join networks with it.
+ACTION=="add|change", SUBSYSTEM=="net", KERNEL=="jellyap", ENV{NM_UNMANAGED}="1"
