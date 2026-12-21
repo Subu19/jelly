@@ -1871,14 +1871,19 @@ impl RenderOnce for ViewSwitch {
         const PART: f32 = 32.0;
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
-        let spring = follow(part(&self.id, "pill"), chosen as f32, KNOB, window, cx);
-        let g = glassy(&self.id, stirring(spring, chosen as f32), window, cx);
-        let at = spring.value;
+        // Hops out of the capsule for the trip and lands, as a choice's pill.
+        let (rest, lifted) = ([PART; 2], [PART * 1.07 + 4.0, PART * 1.3]);
+        let target = chosen as f32 * PART;
+        let id = part(&self.id, "pill");
+        let f = thumb(id, target, feel::HOME, false, rest, lifted, window, cx);
+        let g = glassy(&self.id, f.moving, window, cx);
+        let [w, h] = f.size;
         let pill = div()
             .absolute()
-            .top(px(0.0))
-            .left(px(at.clamp(0.0, (n - 1) as f32) * PART))
-            .size(px(PART))
+            .top(px((PART - h) / 2.0))
+            .left(px(f.at + (PART - w) / 2.0))
+            .w(px(w))
+            .h(px(h))
             .rounded_full();
         // White at rest, a lens on the capsule's glass while it moves.
         let rest = if light() { 1.0 } else { 0.9 };
@@ -2340,10 +2345,13 @@ pub fn popover_glass() -> bool {
 /// Use for: a dialog's card. Where it pours, the compositor's glass is its
 /// body; elsewhere it is a solid card.
 pub fn dialog_card() -> Div {
-    let el = card().rounded(px(jelly_core::theme::PANEL_RADIUS));
+    let el = card();
     match popover_glass() {
-        true => el.bg(gpui::transparent_black()),
-        false => el.bg(theme::float_fill()).shadow_lg(),
+        // The compositor's glass behind a popup has a popover's corners.
+        true => el.rounded(px(jelly_core::theme::POPOVER_RADIUS)).bg(gpui::transparent_black()),
+        false => {
+            el.rounded(px(jelly_core::theme::PANEL_RADIUS)).bg(theme::float_fill()).shadow_lg()
+        }
     }
 }
 
@@ -2354,6 +2362,16 @@ pub struct Poured {
 }
 
 impl Poured {
+    /// As wide as `width` now; as tall as its card, as always.
+    pub fn resize(&mut self, width: f32, cx: &mut App) {
+        self.width = width;
+        let Some(popup) = self.open.0.get() else { return };
+        let _ = popup.update(cx, |_, window, _| {
+            let tall = window.viewport_size().height;
+            window.resize(gpui::size(px(width), tall));
+        });
+    }
+
     pub fn close(&self, cx: &mut App) {
         self.open.1.set(true);
         if let Some(window) = self.open.0.take() {

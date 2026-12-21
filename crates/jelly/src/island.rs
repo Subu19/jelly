@@ -250,6 +250,15 @@ impl Island {
     }
 
     /// Drawn under the windows: the island is down, or not back on the bar.
+    /// Something went back into it, as a drop: it stretches after it and
+    /// wobbles, as when a panel is swallowed.
+    pub fn take_in(&mut self) {
+        if self.pane.shown() && !self.low {
+            self.pane.tug([0.0, 1.0]);
+            self.pane.jolt();
+        }
+    }
+
     pub fn low(&self) -> bool {
         self.low
     }

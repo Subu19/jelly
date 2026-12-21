@@ -106,6 +106,8 @@ start() {
         stop
         die "No addresses to hand out: ${why:-dnsmasq says nothing}"
     fi
+    # For the shell: it starts it again here when the Wi-Fi changes channel.
+    printf '%s %s\n' "$band" "$chan" >"$run/channel" && chmod 644 "$run/channel"
     echo 1 >/proc/sys/net/ipv4/ip_forward
     iptables -w -t nat -A POSTROUTING -s $net.0/24 ! -o $ap -j MASQUERADE &&
         iptables -w -I FORWARD -i $ap -j ACCEPT &&

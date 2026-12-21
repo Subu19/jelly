@@ -379,7 +379,8 @@ impl FilesView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(card.is_some(), |el| el.bg(theme::scrim()))
+                // Dimmed behind the card either way, poured or drawn here.
+                .bg(theme::scrim())
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -433,6 +434,12 @@ impl FilesView {
         let width = self.dialog_width(size).filter(|_| ui::popover_glass());
         if self.poured.as_ref().map(|p| p.width) == width {
             return;
+        }
+        // Quick Look follows the window's width: the same popup, wider.
+        if let (Some(Overlay::Look), Some(poured), Some(width)) =
+            (&self.overlay, &mut self.poured, width)
+        {
+            return poured.resize(width, cx);
         }
         if let Some(old) = self.poured.take() {
             old.close(cx);
