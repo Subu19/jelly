@@ -24,8 +24,8 @@ use super::{
 };
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
-    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, alarm, ink, nested, quiet,
-    sp, tx, well,
+    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, ink, nested, quiet, sp,
+    tx, well,
 };
 use crate::ui;
 
@@ -540,14 +540,14 @@ impl FilesView {
                     .into_any_element()
             }
         };
-        let open = ui::round_button("look-open", g::FORWARD, "Open").on_click(cx.listener(
+        let open = ui::Button::icon("look-open", g::FORWARD, "Open").on_click(cx.listener(
             |view, _, _, cx| {
                 view.overlay = None;
                 view.in_window(cx, |view, window, cx| view.open(window, cx));
                 cx.notify();
             },
         ));
-        let close = ui::round_button("look-close", g::CLOSE, "Close").on_click(cx.listener(
+        let close = ui::Button::icon("look-close", g::CLOSE, "Close").on_click(cx.listener(
             |view, _, _, cx| {
                 view.overlay = None;
                 cx.notify();
@@ -637,7 +637,7 @@ impl FilesView {
                 }
             }
         }
-        let close = ui::round_button("props-close", g::CLOSE, "Close").on_click(cx.listener(
+        let close = ui::Button::icon("props-close", g::CLOSE, "Close").on_click(cx.listener(
             |view, _, _, cx| {
                 view.close_overlay();
                 cx.notify();
@@ -673,8 +673,8 @@ impl FilesView {
         let name = clash.target.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let choice = |id: &'static str, words: &'static str, answer: Option<Choice>| {
             let button = match answer {
-                Some(Choice::Replace) => ui::primary_button(id, words),
-                _ => ui::button(id, words),
+                Some(Choice::Replace) => ui::Button::primary(id, words),
+                _ => ui::Button::new(id, words),
             };
             button.on_click(cx.listener(move |view, _, _, cx| view.answer(answer, cx)))
         };
@@ -796,7 +796,7 @@ impl FilesView {
                 )),
             )
             .child(list)
-            .child(div().flex().justify_end().child(ui::button("failures-ok", "OK").on_click(
+            .child(div().flex().justify_end().child(ui::Button::new("failures-ok", "OK").on_click(
                 cx.listener(|view, _, _, cx| {
                     view.close_overlay();
                     cx.notify();
@@ -807,16 +807,16 @@ impl FilesView {
 
     /// Asked before what cannot be undone.
     fn confirm_view(&self, words: &str, verb: &str, cx: &mut Context<Self>) -> AnyElement {
-        let no = ui::button("confirm-no", "Cancel").on_click(cx.listener(|view, _, _, cx| {
+        let no = ui::Button::new("confirm-no", "Cancel").on_click(cx.listener(|view, _, _, cx| {
             view.overlay = None;
             cx.notify();
         }));
         // What cannot be undone says so in red words, never a red fill.
-        let yes = ui::button("confirm-yes", verb.to_string()).text_color(alarm()).on_click(
-            cx.listener(|view, _, _, cx| {
+        let yes = ui::Button::danger("confirm-yes", verb.to_string()).on_click(cx.listener(
+            |view, _, _, cx| {
                 view.in_window(cx, |view, window, cx| view.confirmed(window, cx));
-            }),
-        );
+            },
+        ));
         self.card()
             .w(px(420.0))
             .p(px(20.0))
