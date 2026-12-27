@@ -9,6 +9,7 @@ pub const SIDEBAR_WIDTH: f32 = 236.0;
 /// [`search_field`] and [`sidebar_item`]s: a floating pane of Panel glass,
 /// behind what the window draws. What scrolls goes in a child, so the glass
 /// stays put.
+#[deprecated(note = "use `Sidebar`")]
 pub fn sidebar(window: &Window) -> Div {
     let pane = div().relative().flex().flex_col().gap(px(2.0)).p(px(10.0)).w(px(SIDEBAR_WIDTH));
     if floats_drawn() && lenses_here(window) {
@@ -21,6 +22,7 @@ pub fn sidebar(window: &Window) -> Div {
 
 /// Use for: a page in a Settings-style sidebar: its colour tile, its
 /// name; the chosen one rides on a raised glass pill.
+#[deprecated(note = "use `SidebarItem`")]
 pub fn sidebar_item(
     id: impl Into<ElementId>,
     glyph: &'static [u8],
@@ -55,6 +57,7 @@ pub fn sidebar_item(
 /// Use for: a page in a sidebar that has a [`sidebar_marker`]: as
 /// [`sidebar_item`], but the chosen one has no pill of its own; it tells the
 /// marker where it lies, and the marker slides there.
+#[deprecated(note = "use `SidebarItem`")]
 pub fn sidebar_pick(
     id: impl Into<ElementId>,
     glyph: &'static [u8],
@@ -131,6 +134,7 @@ pub(super) const MARK_OUT: f32 = 0.0;
 /// on a spring, as the pill of an iPhone's tab bar does. Real glass where
 /// the window has lenses, so it bends the icon and the words under it;
 /// elsewhere a raised pill.
+#[deprecated(note = "use `Sidebar`, which has it")]
 pub fn sidebar_marker(id: impl Into<ElementId>) -> impl IntoElement {
     SidebarMarker { id: id.into() }
 }
@@ -231,5 +235,128 @@ impl RenderOnce for SidebarMarker {
             },
         };
         div().absolute().inset_0().child(room).child(pill)
+    }
+}
+
+enum Entry {
+    Heading(SharedString),
+    Item(SidebarItem),
+}
+
+/// Use for: a window's places, down its left side: what stays put on top
+/// (a search), then headings and items that scroll. The glass marker slides
+/// to the chosen one.
+#[derive(IntoElement)]
+pub struct Sidebar {
+    id: ElementId,
+    top: Vec<AnyElement>,
+    entries: Vec<Entry>,
+}
+
+impl Sidebar {
+    pub fn new(id: impl Into<ElementId>) -> Sidebar {
+        Sidebar { id: id.into(), top: Vec::new(), entries: Vec::new() }
+    }
+
+    /// Above the items, where it does not scroll.
+    pub fn top(mut self, el: impl IntoElement) -> Self {
+        self.top.push(el.into_any_element());
+        self
+    }
+
+    pub fn heading(mut self, words: impl Into<SharedString>) -> Self {
+        self.entries.push(Entry::Heading(words.into()));
+        self
+    }
+
+    pub fn item(mut self, item: SidebarItem) -> Self {
+        self.entries.push(Entry::Item(item));
+        self
+    }
+}
+
+impl RenderOnce for Sidebar {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let marker = sidebar_marker(part(&self.id, "marker"));
+        let mut items = div().relative().flex().flex_col().gap(px(2.0)).child(marker);
+        for entry in self.entries {
+            items = items.child(match entry {
+                Entry::Heading(words) => div()
+                    .px(px(10.0))
+                    .pt(sp(S3))
+                    .pb(sp(S1))
+                    .text_size(tx(CAPTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(quiet())
+                    .child(words)
+                    .into_any_element(),
+                Entry::Item(item) => item.into_any_element(),
+            });
+        }
+        let scroll = div().id(part(&self.id, "items")).flex_1().min_h_0().overflow_y_scroll();
+        sidebar(window)
+            .id(self.id)
+            .role(Role::TabList)
+            .when(!self.top.is_empty(), |side| {
+                side.child(div().flex().flex_col().gap(sp(S2)).pb(sp(S2)).children(self.top))
+            })
+            .child(scroll.child(items))
+    }
+}
+
+/// One place in a [`Sidebar`].
+#[derive(IntoElement)]
+pub struct SidebarItem {
+    id: ElementId,
+    glyph: &'static [u8],
+    colour: Hsla,
+    name: SharedString,
+    chosen: bool,
+    focused: bool,
+    click: Option<Handler<ClickEvent>>,
+}
+
+impl SidebarItem {
+    pub fn new(
+        id: impl Into<ElementId>,
+        glyph: &'static [u8],
+        colour: Hsla,
+        name: impl Into<SharedString>,
+    ) -> SidebarItem {
+        SidebarItem {
+            id: id.into(),
+            glyph,
+            colour,
+            name: name.into(),
+            chosen: false,
+            focused: false,
+            click: None,
+        }
+    }
+
+    pub fn chosen(mut self, on: bool) -> Self {
+        self.chosen = on;
+        self
+    }
+
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
+        self
+    }
+}
+
+impl RenderOnce for SidebarItem {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let el = sidebar_pick(self.id, self.glyph, self.colour, self.name, self.chosen)
+            .when(self.focused, |el| el.child(ring(ROW_HIGHLIGHT_RADIUS)));
+        match self.click {
+            Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),
+            None => el,
+        }
     }
 }

@@ -65,6 +65,25 @@ raw_presses() {
     '
 }
 
+# Law 4: what is pressed, and how tall, round or large its words are, comes
+# from jelly-ui's closed parts. `// one-off: <why>`, on the line or in the
+# comment just above, lets one through; with LIST=1 those are printed too.
+hand_made() {
+    awk -v list="${LIST:-}" '
+        /^\+\+\+ / { file = substr($0, 7); told = 0; next }
+        /^@@/ { told = 0; next }
+        /^\+/ {
+            line = substr($0, 2)
+            if (line ~ /^[ \t]*\/\//) { if (line ~ /one-off: *[^ ]/) told = 1; next }
+            if (line ~ /\.cursor_pointer\(\)|\.(rounded(_[a-z]+)?|text_size|h)\((px|tx|sp|rems)\([0-9]/ \
+                && (list || (line !~ /one-off: *[^ ]/ && !told)) \
+                && file ~ /^shell\/src\/.*\.rs$/ && file !~ /tests?(\/|\.rs)/)
+                print file ": " line
+            told = 0
+        }
+    '
+}
+
 case "${1:-}" in
 selftest)
     out=$(printf '%s\n' '+++ b/shell/src/a.rs' '@@ -1 +1,5 @@' \
@@ -92,6 +111,15 @@ shell/src/files/a.rs:     BoxShadow::new(x, y, c)"
         '-        .active(|b| b.opacity(0.4))' | raw_presses)
     want="shell/src/bar.rs:         .active(|b| b.bg(pressed()))"
     [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
+    out=$(printf '%s\n' '+++ b/shell/jelly-ui/src/ui/row.rs' '+    .cursor_pointer()' \
+        '+++ b/shell/src/bar.rs' '+    .cursor_pointer()' '+    .h(px(TRAY_TILE))' \
+        '+    .rounded(px(9.0))' '-    .text_size(px(11.0))' '+    .text_size(tx(LABEL))' \
+        '+    // one-off: a drawing, not a control,' '+    // so no part fits' '+    .h(px(3.0))' \
+        '+    .h(px(4.0)) // one-off: a hairline' '+    .h(px(5.0)) // one-off:' | hand_made)
+    want="shell/src/bar.rs:     .cursor_pointer()
+shell/src/bar.rs:     .rounded(px(9.0))
+shell/src/bar.rs:     .h(px(5.0)) // one-off:"
+    [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
     echo "ok"
     exit 0
     ;;
@@ -107,6 +135,7 @@ sweep)
         done | tee "${TMPDIR:-/tmp}/jelly-sweep.$$" | unexplained
     typed_looks <"${TMPDIR:-/tmp}/jelly-sweep.$$"
     raw_presses <"${TMPDIR:-/tmp}/jelly-sweep.$$"
+    LIST=1 hand_made <"${TMPDIR:-/tmp}/jelly-sweep.$$"
     rm -f "${TMPDIR:-/tmp}/jelly-sweep.$$"
     exit 0
     ;;
@@ -146,7 +175,15 @@ fi
 
 bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | raw_presses)
 if [ -n "$bad" ]; then
-    echo "A pressed look made outside jelly-ui: use ui::jelly (CLAUDE.md, law 4):" >&2
+    echo "A pressed look made outside jelly-ui: use ui::Pressable (CLAUDE.md, law 4):" >&2
+    echo "$bad" >&2
+    exit 1
+fi
+
+bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | hand_made)
+if [ -n "$bad" ]; then
+    echo "Made by hand: use a closed part of jelly-ui (Button, Pressable, Row...), or say" >&2
+    echo "why not with '// one-off: <why>' (docs/jelly-ui.md):" >&2
     echo "$bad" >&2
     exit 1
 fi

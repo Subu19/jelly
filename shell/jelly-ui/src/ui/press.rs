@@ -11,9 +11,10 @@ use super::*;
 /// its shape and only fades lit and pressed. Only the fill moves, never the
 /// words or the icon. A jelly inside another (a button in a row) is the only one lit
 /// or pressed under the pointer.
+#[deprecated(note = "use `Pressable`")]
 pub fn jelly(mut el: Stateful<Div>, look: Look, radius: Option<f32>) -> Stateful<Div> {
     let id = el.interactivity().element_id.clone().unwrap_or_else(|| "jelly".into());
-    el.child(Jelly { id: part(&id, "jelly"), look, radius })
+    el.child(Jelly::new(&id, look, radius))
 }
 
 /// A pressed thing's fill as a drop of jelly. Neither swell nor lean with
@@ -23,6 +24,15 @@ pub(super) struct Jelly {
     pub(super) id: ElementId,
     pub(super) look: Look,
     pub(super) radius: Option<f32>,
+    /// It cannot be used now: neither lit nor pressed.
+    pub(super) still: bool,
+}
+
+impl Jelly {
+    /// The fill of the control `id`.
+    pub(super) fn new(id: &ElementId, look: Look, radius: Option<f32>) -> Jelly {
+        Jelly { id: part(id, "jelly"), look, radius, still: false }
+    }
 }
 
 /// What a [`jelly`] is filled with.
@@ -79,7 +89,11 @@ pub(super) fn claim(phase: gpui::DispatchPhase, under: bool) -> bool {
 impl RenderOnce for Jelly {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let touch = window.use_keyed_state(part(&self.id, "touch"), cx, |_, _| Touch::default());
-        let Touch { bounds, held, over, pull, .. } = *touch.read(cx);
+        let now = *touch.read(cx);
+        let Touch { bounds, held, over, pull, .. } = match self.still {
+            true => Touch { bounds: now.bounds, ..Touch::default() },
+            false => now,
+        };
         let size = [f32::from(bounds.size.width), f32::from(bounds.size.height)];
         let step = |press: &mut Press, dt| {
             let f = press.step(held, over, pull, size, dt);
@@ -153,7 +167,11 @@ impl RenderOnce for Jelly {
         // Its whole shape, measured to tell hover and press, as GPUI's own
         // `.hover` does: what lies over it in the window covers it.
         // Pinned to the corner: unpinned, it starts inside its parent's padding.
-        div().absolute().top_0().left_0().size_full().child(glass).child(
+        let body = div().absolute().top_0().left_0().size_full().child(glass);
+        if self.still {
+            return body;
+        }
+        body.child(
             canvas(
                 move |bounds, window, cx| {
                     keep.update(cx, |touch, _| touch.bounds = bounds);
@@ -218,6 +236,7 @@ impl RenderOnce for Jelly {
 /// The chosen thing's raised pill: white in the light, glass in the dark;
 /// the others only light up under the pointer. Laid on what has its
 /// content already; [`lifted`] is the same laid before it.
+#[deprecated(note = "use `Pressable::chosen`")]
 pub fn raised(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
     match chosen {
         true => lifted(el, true),
@@ -227,10 +246,171 @@ pub fn raised(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
 
 /// Use for: [`raised`] on a line (`.relative()`, rounded as a row's
 /// highlight) before its content: the others are flush jellies.
+#[deprecated(note = "use `Pressable::chosen`")]
 pub fn lifted(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
     match (chosen, light()) {
         (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
         (true, false) => el.bg(theme::raised_glass()),
         (false, _) => jelly(el, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
+    }
+}
+
+/// The corners something pressed can have.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Corner {
+    /// Round at both ends; a dot when it is as wide as it is tall.
+    #[default]
+    Capsule,
+    /// A row's highlight.
+    Row,
+    /// A card's.
+    Card,
+    /// A tile's.
+    Tile,
+}
+
+impl Corner {
+    fn radius(self) -> Option<f32> {
+        match self {
+            Corner::Capsule => None,
+            Corner::Row => Some(ROW_HIGHLIGHT_RADIUS),
+            Corner::Card => Some(CARD_RADIUS),
+            Corner::Tile => Some(TILE_RADIUS),
+        }
+    }
+}
+
+/// Use for: something to press that no part is made for: an emoji, a
+/// workspace's dot, a wallpaper. It is as large as its content and brings
+/// the press, the keys' ring, its name and its role.
+#[derive(IntoElement)]
+pub struct Pressable {
+    id: ElementId,
+    name: SharedString,
+    look: Look,
+    corner: Corner,
+    chosen: bool,
+    disabled: bool,
+    focused: bool,
+    tip: bool,
+    click: Option<Handler<ClickEvent>>,
+    right: Option<Handler<MouseDownEvent>>,
+    content: Vec<AnyElement>,
+}
+
+impl Pressable {
+    /// In a list or a card: a row's corners.
+    pub fn flush(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Pressable {
+        Pressable { corner: Corner::Row, ..Pressable::of(id.into(), name.into(), Look::Flush) }
+    }
+
+    /// Alone, with nothing round it at rest.
+    pub fn bare(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Pressable {
+        Pressable::of(id.into(), name.into(), Look::Bare)
+    }
+
+    fn of(id: ElementId, name: SharedString, look: Look) -> Pressable {
+        Pressable {
+            id,
+            name,
+            look,
+            corner: Corner::Capsule,
+            chosen: false,
+            disabled: false,
+            focused: false,
+            tip: false,
+            click: None,
+            right: None,
+            content: Vec::new(),
+        }
+    }
+
+    pub fn corner(mut self, corner: Corner) -> Self {
+        self.corner = corner;
+        self
+    }
+
+    /// The chosen one of several: raised.
+    pub fn chosen(mut self, on: bool) -> Self {
+        self.chosen = on;
+        self
+    }
+
+    pub fn disabled(mut self, on: bool) -> Self {
+        self.disabled = on;
+        self
+    }
+
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    /// Its name as a tooltip: for one whose content has no words.
+    pub fn tip(mut self) -> Self {
+        self.tip = true;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_right_click(
+        mut self,
+        f: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.right = Some(Rc::new(f));
+        self
+    }
+}
+
+impl ParentElement for Pressable {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl RenderOnce for Pressable {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let radius = self.corner.radius();
+        let el = div()
+            .id(self.id.clone())
+            .relative()
+            .role(Role::Button)
+            .aria_label(self.name.clone())
+            .aria_selected(self.chosen);
+        let el = match radius {
+            Some(radius) => el.rounded(px(radius)),
+            None => el.rounded_full(),
+        };
+        let el = match (self.chosen, light()) {
+            (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
+            (true, false) => el.bg(theme::raised_glass()),
+            (false, _) => {
+                el.child(Jelly { still: self.disabled, ..Jelly::new(&self.id, self.look, radius) })
+            }
+        };
+        // Over the jelly, which is laid out of the flow.
+        let el = el
+            .child(div().relative().size_full().children(self.content))
+            .when(self.focused, |el| el.child(ring(radius.unwrap_or(theme::CONTROL / 2.0))));
+        if self.disabled {
+            return el.opacity(0.4);
+        }
+        let el = match self.click {
+            Some(click) => {
+                el.cursor_pointer().on_click(move |event, window, cx| click(event, window, cx))
+            }
+            None => el,
+        };
+        let el = match self.right {
+            Some(right) => el.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                right(event, window, cx)
+            }),
+            None => el,
+        };
+        if self.tip { tipped(el, self.name) } else { el }
     }
 }

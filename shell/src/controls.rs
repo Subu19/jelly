@@ -804,9 +804,9 @@ impl ControlView {
             Act::Parts => {
                 let requests = self.model.read(cx).requests.clone();
                 let send = move |lenses: Vec<_>| {
-                    requests.send(ui::lens_request(jelly_ui::gallery::APP_ID, &lenses));
+                    requests.send(ui::lens_request(jelly_ui::parts::APP_ID, &lenses));
                 };
-                jelly_ui::gallery::open(send, cx);
+                jelly_ui::parts::open(send, cx);
             }
             Act::Boost(on) => self.model.update(cx, |model, _| {
                 let level = model.system.mic.map_or(1.0, |(level, _)| level);

@@ -18,7 +18,16 @@ pub fn choice(
     chosen: usize,
 ) -> Choice {
     let items = options.into_iter().map(|o| Item::Words(o.into())).collect();
-    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None, large: false }
+    Choice {
+        id: id.into(),
+        items,
+        chosen,
+        focused: false,
+        change: None,
+        pose: None,
+        large: false,
+        popped: false,
+    }
 }
 
 /// Use for: a few places or ways of showing the same thing: round icon tabs
@@ -31,7 +40,16 @@ pub fn tabs(
     chosen: usize,
 ) -> Choice {
     let items = items.into_iter().map(|(glyph, name)| Item::Icon(glyph, name.into())).collect();
-    Choice { id: id.into(), items, chosen, focused: false, change: None, pose: None, large: false }
+    Choice {
+        id: id.into(),
+        items,
+        chosen,
+        focused: false,
+        change: None,
+        pose: None,
+        large: false,
+        popped: false,
+    }
 }
 
 #[derive(IntoElement)]
@@ -44,6 +62,8 @@ pub struct Choice {
     pose: Option<f32>,
     /// The large height, 44 px, instead of a button's 40.
     large: bool,
+    /// Always a pop-up, however few there are.
+    popped: bool,
 }
 
 impl Choice {
@@ -147,7 +167,7 @@ impl Choice {
             .text_color(ink())
             .role(Role::ComboBox)
             .aria_label(shown.clone())
-            .child(Jelly { id: part(&self.id, "jelly"), look: Look::Capsule, radius: None })
+            .child(Jelly::new(&self.id, Look::Capsule, None))
             .child(place.keep())
             .child(capsule_face(shown.clone()))
             // A press anywhere else in the window closes its popover.
@@ -182,7 +202,8 @@ impl Choice {
 impl RenderOnce for Choice {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Too many to sit side by side: a pop-up of them.
-        if self.items.len() > 3 && matches!(self.items.first(), Some(Item::Words(_))) {
+        let words = matches!(self.items.first(), Some(Item::Words(_)));
+        if words && (self.popped || self.items.len() > 3) {
             return self.pop_up(window);
         }
         let n = self.items.len().max(1);
@@ -345,4 +366,34 @@ pub(super) fn words_width(words: &SharedString, window: &mut Window) -> f32 {
     };
     let line = window.text_system().shape_line(words.clone(), tx(LABEL), &[run], None);
     f32::from(line.width)
+}
+
+/// Use for: one of several, where there is no room for them side by side:
+/// a capsule with the chosen one's words, that pours out a menu of them.
+#[derive(IntoElement)]
+pub struct PopUp(Choice);
+
+impl PopUp {
+    pub fn new(
+        id: impl Into<ElementId>,
+        options: impl IntoIterator<Item = impl Into<SharedString>>,
+        chosen: usize,
+    ) -> PopUp {
+        PopUp(Choice { popped: true, ..choice(id, options, chosen) })
+    }
+
+    pub fn focused(self, on: bool) -> Self {
+        PopUp(self.0.focused(on))
+    }
+
+    /// Told the one chosen.
+    pub fn on_change(self, f: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
+        PopUp(self.0.on_change(f))
+    }
+}
+
+impl RenderOnce for PopUp {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.0
+    }
 }
