@@ -29,6 +29,7 @@ use crate::{
     known::{self, Known},
     link::News,
     mic::{self, Tier},
+    nearby::{self, Go, Receive},
     pages::{self, Act, Detail, Do, Glance, Line, Output, Pick, Slide, Tail, Typing, World},
     radio::{Answer, Field, Job, Question, Radios, Scan},
     settings::{self, Doc},
@@ -49,6 +50,8 @@ pub const SETTINGS_SIZE: (f32, f32) = (1040.0, 720.0);
 const TILE: (f32, f32) = (136.0, 84.0);
 /// The canvas the monitors are arranged on.
 const ARRANGE_H: f32 = 200.0;
+/// A QR code, large enough for a camera at arm's length.
+const CODE: f32 = 200.0;
 /// A panel's tallest.
 const PANEL_MOST: f32 = 620.0;
 /// Sound's: its apps and microphone show whole, Boost and the studio mic
@@ -76,6 +79,7 @@ pub fn height(line: &Line) -> f32 {
         Line::Ask { .. } => 120.0,
         Line::Field(..) => 53.0,
         Line::Pictures { .. } => 140.0,
+        Line::Code(_) => CODE + 24.0,
         Line::Arrange { .. } => ARRANGE_H + 8.0,
         Line::Looks(_) => 200.0,
         Line::Outputs(_) => 120.0,
@@ -209,6 +213,7 @@ pub struct ControlView {
     /// A monitor being dragged on it.
     carry: Option<Carry>,
     _seen: Subscription,
+    _ticks: Subscription,
 }
 
 /// A monitor dragged on the canvas: which, where the pointer holds it from
@@ -248,6 +253,12 @@ impl ControlView {
             // hidden or shown again.
             view.keep_listening(cx);
             cx.notify();
+        });
+        // How far a transfer is, while the panel that shows it is open.
+        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |view, _, cx| {
+            if view.panel == Panel::Nearby {
+                cx.notify();
+            }
         });
         let own = panel == Panel::Settings;
         let testing = std::env::var_os("JELLY_TEST").is_some();
@@ -296,6 +307,7 @@ impl ControlView {
             canvas: Rc::default(),
             carry: None,
             _seen: seen,
+            _ticks: ticks,
         };
         view.load();
         if own {
@@ -487,6 +499,17 @@ impl ControlView {
         if self.panel == Panel::Wifi || self.on_page("Wi-Fi") {
             self.model.read(cx).look();
         }
+        let panel = self.panel == Panel::Nearby;
+        if panel || self.on_page("Drop") {
+            self.model.update(cx, |model, _| {
+                model.near_wake();
+                // With something to send it is wanted even when it is off.
+                if panel {
+                    let wanted = model.near.parcel.is_some();
+                    model.near_look(wanted);
+                }
+            });
+        }
         self.keep_listening(cx);
     }
 
@@ -656,10 +679,17 @@ impl ControlView {
             }
             _ => false,
         };
+        let drop_page = self.panel == Panel::Nearby || self.on_page("Drop");
+        let near = self.detail.as_ref().filter(|_| drop_page);
         let mut lines = match self.panel {
             _ if radio_page && self.detail.is_some() => {
                 pages::details(radios, self.detail.as_ref().unwrap())
             }
+            Panel::Nearby | Panel::Settings if near.is_some() => match near {
+                Some(Detail::Near(who)) => nearby::device(&model.near, who, &model.copies),
+                _ => nearby::direct(radios),
+            },
+            Panel::Nearby => nearby::panel(&model.near, radios, &model.copies),
             Panel::Wifi => pages::wifi(radios),
             Panel::Bluetooth => pages::bluetooth(radios),
             Panel::Sound => pages::sound(system),
@@ -679,6 +709,7 @@ impl ControlView {
                     quiet: model.quiet,
                     clock12: self.clock12,
                     displays: &model.displays,
+                    near: &model.near,
                 };
                 match &self.doc {
                     Some(Ok(doc)) if !self.query.is_empty() => {
@@ -773,6 +804,19 @@ impl ControlView {
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
+            Act::Near(go) => {
+                // Files' chooser and Files themselves are windows: under a panel
+                // they would wait unseen.
+                let away = matches!(go, Go::Files(_) | Go::Folder(_) | Go::Show(_));
+                if away && !self.window {
+                    self.close(window);
+                }
+                // Free of this window first: some of it opens or closes panels.
+                let model = self.model.downgrade();
+                cx.defer(move |cx| {
+                    let _ = model.update(cx, |model, cx| model.near_does(go, cx));
+                });
+            }
             Act::Radio(job) => {
                 // What is forgotten has no details left to show.
                 if matches!(job, Job::Remove(_) | Job::Forget(_)) {
@@ -792,7 +836,7 @@ impl ControlView {
                 cx.notify();
             }
             Act::Back => {
-                (self.detail, self.stop) = (None, 0);
+                (self.detail, self.stop, self.typing) = (None, 0, None);
                 cx.notify();
             }
             Act::Unnamed => self.model.update(cx, |model, cx| {
@@ -840,6 +884,14 @@ impl ControlView {
             Act::Flip(label) => self.save(|doc| doc.flip(label), cx),
             Act::Font(font) => self.save(|doc| doc.set_font(&font), cx),
             Act::ResetCustomise => self.save(Doc::reset_customise, cx),
+            Act::Notice(id) if nearby::own(id) => {
+                self.model.update(cx, |model, cx| {
+                    let told = model.shelf.close(id, crate::notices::Closed::Dismissed);
+                    model.tell_apps(told, cx);
+                });
+                self.close(window);
+                nearby::open(cx);
+            }
             Act::Notice(id) => {
                 self.model.update(cx, |model, cx| {
                     // Still open: the app hears its `default` action.
@@ -902,6 +954,10 @@ impl ControlView {
             Act::Type(kind) => {
                 let now = match (&self.doc, kind) {
                     (Some(Ok(doc)), Typing::Command(key)) => doc.command(key),
+                    (_, Typing::Name) => {
+                        let state = self.model.read(cx).near.state.as_ref();
+                        state.map(|state| state.settings.name.clone()).unwrap_or_default()
+                    }
                     _ => String::new(),
                 };
                 self.typing = Some((kind, now));
@@ -1130,6 +1186,11 @@ impl ControlView {
             Pick::Switch(list) => {
                 let Some(switch) = list.get(chosen).copied() else { return };
                 self.save(|doc| doc.set_switch(switch), cx);
+            }
+            Pick::Receive => {
+                let all = [Receive::Everyone, Receive::Trusted, Receive::Off];
+                let Some(receive) = all.get(chosen).copied() else { return };
+                self.model.update(cx, |model, cx| model.near_does(Go::Receive(receive), cx));
             }
             Pick::Studio => self.model.update(cx, |model, cx| {
                 let Some(tier) = Tier::ALL.get(chosen).copied() else { return };
@@ -1398,6 +1459,27 @@ impl ControlView {
                     if self.note.is_none() {
                         self.typing = None;
                     }
+                }
+                ("enter" | "return", Typing::Name) => {
+                    self.typing = None;
+                    self.model.update(cx, |model, cx| {
+                        model.near_rename(&typed);
+                        cx.notify();
+                    });
+                }
+                ("enter" | "return", Typing::Text) => {
+                    self.typing = None;
+                    if let Some(Detail::Near(to)) =
+                        self.detail.clone().filter(|_| !typed.is_empty())
+                    {
+                        self.model.update(cx, |model, cx| {
+                            model.near_does(Go::SendText(to, typed), cx);
+                        });
+                    }
+                }
+                ("v", Typing::Text | Typing::Name) if held.control => {
+                    let pasted = cx.read_from_clipboard().and_then(|item| item.text());
+                    self.typing = Some((kind, typed + &pasted.unwrap_or_default()));
                 }
                 ("backspace", _) => {
                     typed.pop();
@@ -1676,6 +1758,10 @@ impl ControlView {
                 row.into_any_element()
             }
             Line::Label(text) => heading(text, None).into_any_element(),
+            Line::Code(text) => {
+                let code = nearby::code(text).map(|code| gpui::img(code).size(px(CODE)));
+                div().py(sp(S3)).flex().justify_center().children(code).into_any_element()
+            }
             Line::Slider { icon: glyph, level, to, ends } => {
                 let label = name.clone().unwrap_or_else(|| "Level".into());
                 let slider =
@@ -1789,6 +1875,8 @@ impl ControlView {
                     Typing::Layout => ("German, fr, Japanese…", "Enter adds the first · Esc"),
                     Typing::Command("accent") => ("A colour, like #5aa9f2", "Enter keeps it · Esc"),
                     Typing::Command(_) => ("A command", "Enter keeps it · Esc"),
+                    Typing::Text => ("A text or a link", "Enter sends it · Esc"),
+                    Typing::Name => ("What others see", "Enter keeps it · Esc"),
                     Typing::Zone => ("A city or region", "Enter takes the first · Esc"),
                 };
 
@@ -2673,6 +2761,7 @@ impl ControlView {
                 Line::Head { .. }
                 | Line::Big { .. }
                 | Line::Pictures { .. }
+                | Line::Code(_)
                 | Line::Arrange { .. }
                 | Line::Looks(_)
                 | Line::Outputs(_)

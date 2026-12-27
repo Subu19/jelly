@@ -25,6 +25,7 @@ mod known;
 mod link;
 mod media;
 mod mic;
+mod nearby;
 mod netman;
 mod notices;
 mod own;
@@ -124,6 +125,8 @@ pub struct Model {
     /// The island's timer, and the file jobs under way.
     pub timer: Option<jelly_core::timer::Timer>,
     pub works: doing::Works,
+    /// Drop: the devices near, and what goes to and fro.
+    pub near: nearby::Near,
     /// The shelf, and which list of it is the newest.
     pub held: held::Held,
     held_turn: u64,
@@ -248,7 +251,15 @@ fn across<V: 'static>(window: Option<WindowHandle<V>>, cx: &mut gpui::App) -> f3
 
 /// Panels that are switches and sliders rather than a list to search.
 fn controls(panel: Panel) -> bool {
-    matches!(panel, Panel::Wifi | Panel::Bluetooth | Panel::Sound | Panel::Power | Panel::Notices)
+    matches!(
+        panel,
+        Panel::Wifi
+            | Panel::Bluetooth
+            | Panel::Sound
+            | Panel::Power
+            | Panel::Notices
+            | Panel::Nearby
+    )
 }
 
 /// A transparent surface at the top of the screen.
@@ -464,10 +475,14 @@ impl Model {
             News::Apps(apps) => self.apps = apps,
             News::Listening(apps) => self.listening = apps,
             News::Work(info) => return self.hear_work(*info, cx),
+            News::Near(state) => return self.hear_near(state, cx),
             News::Timer(time) => return self.start_timer(time, cx),
             News::Dragging(what) => {
                 self.dragging = what == Some(jelly_core::ipc::Carried::Files);
                 self.taking &= self.dragging;
+                if self.dragging && !self.taking {
+                    self.near_look(false);
+                }
             }
             News::PictureAt(path) => {
                 self.pictured = Some(path);
@@ -516,7 +531,8 @@ impl Model {
                     return;
                 }
                 let news = device::joined(&self.radios, &radios);
-                self.radios = radios;
+                let before = std::mem::replace(&mut self.radios, radios);
+                self.near_networks(&before);
                 // A device asks while nothing shows: the Bluetooth panel
                 // opens, or the question would wait unseen and time out.
                 if asks && !self.panel.is_some_and(|open| open.alive(cx)) {
@@ -774,10 +790,12 @@ impl Model {
                 bar::TrayChip::new(model, of, cx)
             };
             open(surface, cx, view, move |window, cx| {
-                keeper.update(cx, |model, _| {
-                    if let Some(tray) = model.trays.get_mut(&name) {
-                        tray.0 = Some(window);
-                    }
+                keeper.update(cx, |model, cx| match model.trays.get_mut(&name) {
+                    Some(tray) if tray.0.is_none() && tray.1 == side => tray.0 = Some(window),
+                    // The icons changed width while it opened: another took its place.
+                    _ => cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }),
                 });
             });
         }
@@ -956,6 +974,17 @@ impl Model {
     }
 
     /// The panel on screen now, if any.
+    /// Whether this panel is open now.
+    fn panel_shows(&self, panel: Panel, cx: &mut App) -> bool {
+        self.showing == Some(panel) && self.panel.is_some_and(|open| open.alive(cx))
+    }
+
+    fn close_panel(&mut self, cx: &mut App) {
+        if let Some(open) = self.panel.take() {
+            open.close(cx);
+        }
+    }
+
     pub fn shown_panel(model: &Entity<Model>, cx: &mut App) -> Option<Panel> {
         let (open, showing) = {
             let model = model.read(cx);
@@ -1126,9 +1155,12 @@ impl Model {
         }
         // Status panels hang below their icons, the rest below the master.
         let anchor = match panel {
-            Panel::Wifi | Panel::Bluetooth | Panel::Notices | Panel::Power | Panel::Sound => {
-                Anchor::TOP | Anchor::RIGHT
-            }
+            Panel::Wifi
+            | Panel::Bluetooth
+            | Panel::Notices
+            | Panel::Power
+            | Panel::Sound
+            | Panel::Nearby => Anchor::TOP | Anchor::RIGHT,
             // On an empty workspace the master is in the middle, and the
             // launcher grows out of it there.
             _ if self.state.monitors.iter().any(|m| m.focused && m.bare) => Anchor::empty(),
@@ -1470,7 +1502,9 @@ impl Model {
                 if model.peek_held {
                     return model.end_peek(LINGER, count, cx);
                 }
-                model.peek.clear();
+                // A question of Drop's stays until it is answered or over.
+                let asks = model.near.asks();
+                model.peek.retain(|id| asks && *id == nearby::ASK);
                 model.keep_bubble(cx);
                 model.keep_drop(cx);
                 cx.notify();
@@ -1493,6 +1527,9 @@ impl Model {
         if let Some(action) = action.as_deref().filter(|_| id == doing::SHOT) {
             self.picture_does(action, cx);
         }
+        if let Some(action) = &action {
+            self.near_notice(id, action, cx);
+        }
         let told = match action {
             Some(key) => self.shelf.act(id, &key),
             None => self.shelf.close(id, closed),
@@ -1504,7 +1541,8 @@ impl Model {
     pub fn tell_apps(&mut self, told: impl IntoIterator<Item = Told>, cx: &mut Context<Self>) {
         for told in told {
             // 0 and these are the shell's own.
-            let own = [0, update::NOTICE, doing::TIMER, doing::SHOT].contains(&told.id);
+            let own = [0, update::NOTICE, doing::TIMER, doing::SHOT].contains(&told.id)
+                || nearby::own(told.id);
             if let Some(bus) = self.bus.clone().filter(|_| !own) {
                 std::thread::spawn(move || notices::report(&bus, &told));
             }
@@ -1894,6 +1932,17 @@ fn main() {
         keyring::serve(tell.clone());
     }
     let _file_manager = files::bus::serve(tell.clone());
+    // A test's Drop says what is written there, and no more; `live` is a real
+    // one, on the test's own bus.
+    match std::env::var_os("JELLY_TEST_DROP").filter(|_| testing) {
+        Some(said) if said == "live" => nearby::watch(tell.clone()),
+        Some(said) => {
+            let state = std::fs::read_to_string(said).ok().and_then(nearby::read);
+            let _ = tell.unbounded_send(News::Near(state));
+        }
+        None if testing => {}
+        None => nearby::watch(tell.clone()),
+    }
     let engine = fileops::Engine::new(fileops::World::real());
     std::thread::spawn({
         let tell = tell.clone();
@@ -1937,6 +1986,7 @@ fn main() {
             listening: Vec::new(),
             timer: None,
             works: doing::Works::default(),
+            near: nearby::Near::default(),
             held: shelf,
             held_turn: 0,
             dragging: false,
@@ -1998,6 +2048,7 @@ fn main() {
             gallery::open(send, cx);
         }
         held::open_way(model.downgrade(), cx);
+        nearby::open_way(model.downgrade(), cx);
         let mut jobs = model.read(cx).engine.subscribe();
         let heard = model.clone();
         cx.spawn(async move |cx| {

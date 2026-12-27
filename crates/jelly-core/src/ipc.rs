@@ -379,6 +379,8 @@ pub enum Panel {
     Wifi,
     Bluetooth,
     Sound,
+    /// The shell opens it by itself: no key of the compositor's does.
+    Nearby,
     /// A window of the shell's, not a panel: nothing waits for a panel.
     Settings,
 }

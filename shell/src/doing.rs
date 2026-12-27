@@ -23,6 +23,7 @@ pub const SHOT: u32 = update::NOTICE - 2;
 /// What the screenshot's buttons are called for us.
 const OPEN: &str = "open";
 const SHOW: &str = "show";
+const SEND: &str = "send";
 /// A file job shorter than this is over before anyone could read it.
 const SOON: Duration = Duration::from_secs(1);
 /// How often the ring of one moves on at most.
@@ -75,7 +76,7 @@ pub fn part(job: &JobInfo) -> Option<f32> {
 
 impl Model {
     /// Someone could see the island of some monitor now.
-    fn island_seen(&self) -> bool {
+    pub(crate) fn island_seen(&self) -> bool {
         !self.state.unseen && self.state.monitors.iter().any(|monitor| !monitor.covered)
     }
 
@@ -177,7 +178,7 @@ impl Model {
             app: "Screenshot".into(),
             title: "Saved and copied".into(),
             body: name.into_owned(),
-            actions: vec![does(OPEN, "Open"), does(SHOW, "Show in Files")],
+            actions: vec![does(OPEN, "Open"), does(SHOW, "Show in Files"), does(SEND, "Send…")],
             icon: Some(Icon::File(path.into())),
             stays: Some(Duration::from_secs(6)),
             transient: true,
@@ -191,6 +192,7 @@ impl Model {
         match action {
             OPEN => drop(std::thread::spawn(move || open(path))),
             SHOW => self.hear(News::ShowFiles { paths: vec![path], items: true }, cx),
+            SEND => self.open_nearby(Some(crate::nearby::Parcel::Files(vec![path])), cx),
             _ => {}
         }
     }

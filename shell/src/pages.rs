@@ -18,6 +18,8 @@ use crate::{
 /// What a press does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// Something with Drop and the devices near.
+    Near(crate::nearby::Go),
     Radio(Job),
     /// Asks something in the panel, as a network's password.
     Ask(Question),
@@ -110,6 +112,10 @@ pub enum Typing {
     Command(&'static str),
     /// Words to find a time zone by.
     Zone,
+    /// A text to send to the device whose details show.
+    Text,
+    /// What other devices see this computer as.
+    Name,
 }
 
 /// What a slider moves.
@@ -132,6 +138,8 @@ pub enum Slide {
 /// What a choice picks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pick {
+    /// Who may send to this computer.
+    Receive,
     /// Power profiles, by name.
     Profile(Vec<String>),
     /// A setting with a list of values, by its label.
@@ -175,6 +183,10 @@ pub enum Detail {
     Network(String),
     /// By address.
     Device(String),
+    /// A device of Drop's, by fingerprint.
+    Near(String),
+    /// The hotspot for two devices without a network.
+    Direct,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -223,6 +235,8 @@ pub enum Line {
         text: String,
         about: String,
     },
+    /// A text as a QR code, for a phone's camera.
+    Code(String),
     /// Something dim, like "Wi-Fi is off".
     Note(String),
     Sep,
@@ -340,11 +354,16 @@ impl Line {
     }
 }
 
-fn row(title: impl Into<String>, about: impl Into<String>, tail: Tail, act: Option<Act>) -> Line {
+pub(crate) fn row(
+    title: impl Into<String>,
+    about: impl Into<String>,
+    tail: Tail,
+    act: Option<Act>,
+) -> Line {
     Line::Row { icon: None, title: title.into(), about: about.into(), tail, act }
 }
 
-fn label(text: &str) -> Line {
+pub(crate) fn label(text: &str) -> Line {
     Line::Label(text.into())
 }
 
@@ -612,6 +631,8 @@ pub fn details(radios: &Radios, detail: &Detail) -> Vec<Line> {
         }
     };
     match detail {
+        // Drawn by `nearby`.
+        Detail::Near(_) | Detail::Direct => {}
         Detail::Network(ssid) => {
             let wifi = radios.wifi.as_ref();
             let found = wifi.and_then(|w| w.networks.iter().find(|n| n.ssid == *ssid));
@@ -837,6 +858,7 @@ pub const PAGES: &[(&[u8], &str, [u8; 3])] = &[
     (icons::PICTURE, "Appearance", LILAC),
     (icons::WIFI, "Wi-Fi", SKY),
     (icons::BLUETOOTH, "Bluetooth", SKY),
+    (icons::SEND, "Drop", SKY),
     (icons::SPEAKER, "Sound", ROSE),
     (icons::SCREEN, "Displays", MINT),
     (icons::KEYBOARD, "Keyboard and mouse", SLATE),
@@ -871,6 +893,7 @@ pub struct World<'a> {
     /// The bar's clock in 12 hours.
     pub clock12: bool,
     pub displays: &'a Displays,
+    pub near: &'a crate::nearby::Near,
 }
 
 fn switch(doc: &Doc, label: &'static str, title: &str, about: &str) -> Line {
@@ -1040,6 +1063,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
         }
         "Wi-Fi" => lines = own(wifi(world.radios)),
         "Bluetooth" => lines = own(bluetooth(world.radios)),
+        "Drop" => lines = crate::nearby::settings(world.near),
         "Sound" => lines = sound_settings(world.system),
         "Displays" => lines = displays_page(doc, world),
         "Keyboard and mouse" => {
@@ -2145,6 +2169,7 @@ mod tests {
             quiet: false,
             clock12: false,
             displays: &Displays::default(),
+            near: &crate::nearby::Near::default(),
         };
         let about = PAGES.iter().position(|(_, name, _)| *name == "About").unwrap();
         let lines = settings(about, &doc, &world);
@@ -2183,6 +2208,7 @@ mod tests {
             clock12: false,
             update: &Update::Idle,
             displays: &Displays::default(),
+            near: &crate::nearby::Near::default(),
         };
         let pictures = |doc: &Doc| {
             let lines = settings(page("Appearance"), doc, &world);
@@ -2246,6 +2272,7 @@ mod tests {
             clock12: false,
             update: &Update::Idle,
             displays: &Displays::default(),
+            near: &crate::nearby::Near::default(),
         };
         let all = || (0..PAGES.len()).map(|page| (PAGES[page].1, settings(page, &doc, &world)));
         let found = search(all(), "tap to");
@@ -2281,6 +2308,7 @@ mod tests {
             quiet: false,
             clock12: false,
             displays: &Displays::default(),
+            near: &crate::nearby::Near::default(),
         };
         let lines = default_apps(&doc, &world);
         let files = lines.iter().find(
@@ -2311,6 +2339,7 @@ mod tests {
             clock12: false,
             update: &Update::Idle,
             displays: &Displays::default(),
+            near: &crate::nearby::Near::default(),
         };
         for page in 0..PAGES.len() {
             let lines = settings(page, &doc, &world);
@@ -2369,6 +2398,7 @@ mod tests {
             quiet: false,
             clock12: false,
             displays: &displays,
+            near: &crate::nearby::Near::default(),
         };
         let lines = displays_page(&doc, &world);
         assert!(matches!(&lines[0], Line::Arrange { tiles, .. } if tiles.len() == 1));
@@ -2401,6 +2431,8 @@ mod tests {
         let doc = Doc::parse("").unwrap();
         let (radios, system) = (Radios::default(), System::default());
         let about = about();
+        let mut near = crate::nearby::Near::default();
+        near.state = Some(crate::nearby::State::default());
         let world = World {
             radios: &radios,
             system: &system,
@@ -2414,6 +2446,7 @@ mod tests {
             quiet: false,
             clock12: false,
             displays: &Displays::default(),
+            near: &near,
         };
         for (page, (_, name, _)) in PAGES.iter().enumerate() {
             let lines = settings(page, &doc, &world);
@@ -2441,6 +2474,7 @@ mod tests {
             quiet: false,
             clock12: false,
             displays: &Displays::default(),
+            near: &crate::nearby::Near::default(),
         };
         let lines = overview(&doc, &world, 3, "Subu");
         let Line::Hello { greeting, update, good, .. } = &lines[0] else { panic!() };

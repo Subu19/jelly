@@ -52,4 +52,8 @@ sha2 = "0.11"
 toml_edit = "0.25"
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Under jelly-core already: what Drop tells is JSON.
+serde = { version = "1", features = ["derive"] }
+# The hotspot's code for a phone's camera. No dependencies of its own.
+qrcodegen = "1.8"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

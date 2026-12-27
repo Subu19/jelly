@@ -141,6 +141,10 @@ pub fn copy(paths: Vec<PathBuf>, cx: &mut App) {
 
 impl Model {
     pub fn hold(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        // A question of Drop's let go where it came from.
+        if crate::nearby::marked(paths).is_some() {
+            return;
+        }
         self.held.add(paths);
         self.held_changed(cx);
     }
