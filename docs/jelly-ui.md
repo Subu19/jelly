@@ -1,6 +1,6 @@
 # jelly-ui: one toolkit for Jelly and for everyone's apps
 
-**Status: approved by the owner on 2026-12-27. Nothing here is built yet; work starts at [step 0](#start-here-step-0).** Tick a step in the table below in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. [Step 0](#step-0-what-it-showed) is done: both answers are yes. Next is step 1.** Tick a step in the table below in the pull request that finishes it.
 
 Anyone should be able to write an app that looks, moves and behaves like Jelly's own, without living in this repository and without asking for anything special. Apps built from the standard parts get the glass for free, and get the next look for free too.
 
@@ -65,7 +65,7 @@ Jelly's shell answers `org.freedesktop.impl.portal.Settings`:
 - `org.freedesktop.appearance`: `color-scheme`, `accent-color`, `contrast`. Every modern toolkit reads these, so GTK, Qt and browser apps follow Jelly too.
 - `org.jelly.appearance`: look, font, text size, spacing, motion, reduced motion. `jelly-ui` reads these.
 
-`jelly-portals.conf` keeps `gtk` behind `jelly` for this one interface, so what GTK apps read from it today still answers. To prove in step 0.
+`jelly-portals.conf` keeps `gtk` behind `jelly` for this one interface, so what GTK apps read from it today still answers. Proved in step 0: where both have a key, the first named wins.
 
 ### Being seen: `suspended`
 
@@ -152,7 +152,7 @@ Each is a pull request or a few, lands on its own and leaves the desktop whole. 
 
 | | Step | Done when |
 |---|---|---|
-| 0 | **Prove it.** A throwaway program: a GPUI window that places one region through a small `jelly_glass_v1` | glass and picture move together in filmed frames; the portal answers beside GTK's. Otherwise stop and rethink layer 1 |
+| 0 ✓ | **Prove it.** A throwaway program: a GPUI window that places one region through a small `jelly_glass_v1` | glass and picture move together in filmed frames; the portal answers beside GTK's. Otherwise stop and rethink layer 1 |
 | 1 | **Move.** `ui.rs`, `theme.rs` and the gallery into `shell/jelly-ui/`, split by kind | the pictures are the same before and after |
 | 2 | **Close.** `Button`, `Pressable`, `Menu`, `Row`, `Field`, then the rest. Picture tests. `dev/check` guards new code | every part is in the gallery; the old functions are marked deprecated |
 | 3 | **Open the doors.** The protocol, the portal, `suspended`. `jelly-ui` uses them, and `Request::Lenses` where the compositor is older | an unknown program gets a glass button and a pouring menu |
@@ -178,7 +178,7 @@ GPU time was already over the 3 ms budget on the owner's laptop when last read (
 
 - **Another desktop**: no protocol, so flat parts; the portal still gives tone and accent. The app works.
 - **An older Jelly**: the same, or `Request::Lenses` for Jelly's own until step 6.
-- **The compositor restarts, or the shell reloads**: an app that lives on asks for its glass again. The portal goes quiet while the shell reloads and the app keeps the last tone.
+- **The compositor restarts, or the shell reloads**: an app that lives on asks for its glass again. The portal sends nothing while the shell reloads, so an app that runs keeps the last tone. One that starts in that moment reads GTK's, so the shell sends `SettingChanged` for every key once it is back.
 - **An app that floods**: 64 regions a surface, changed at most once a commit.
 - **Reduced motion, larger text, a keyboard only, two monitors at different scales**: the parts' job, tested once in the gallery and not per app.
 
@@ -198,20 +198,28 @@ An app store, sandboxing, plugins inside the bar, widgets, bindings for other la
 2. The crate is `jelly-ui`. `jelly_glass_v1` is the protocol's name unless step 0 finds a reason against it.
 3. It starts now, before the next app.
 
-## Start here: step 0
+## Step 0: what it showed
 
-A throwaway proof, on a branch that is **not merged**. It answers two questions, and the answers go into this page in a small pull request of their own.
+Done on 2026-12-27, on the owner's laptop, in sessions without a display. The code is on the branch `proof/jelly-glass` (b134411), which is not merged: `crates/jelly/src/regions.rs`, `spikes/glass`, `spikes/portal`.
 
-**Question 1: can a GPUI window place glass over Wayland, in step with its picture?**
+**Question 1: can a GPUI window place glass over Wayland, in step with its picture? Yes.**
 
-- Compositor: a global with one request path, `get_glass(surface)`, `create_region`, `set_place`. `crates/jelly/src/blur.rs` is the pattern to copy: a small protocol whose state is `Cacheable`, so it lands with the surface's commit. Draw the region where `add_window` in `crates/jelly/src/scene.rs` draws a window's lenses.
-- Client: a program of its own, not a link to `jelly-shell`, so nothing trusts it. One GPUI window with one square that moves. GPUI's `Window` gives raw window and display handles (`HasWindowHandle`, `HasDisplayHandle`); its Linux backend uses the system's libwayland (`client_system`), so `wayland-client` can join the same connection with `Backend::from_foreign_display`. Keep an event queue of its own.
-- GPUI commits the surface itself. The region has to be set before that commit, in the frame that draws the square. This is the part most likely to fail: check it first.
-- Proof: a headless session with `--manual-time`, a picture every 20 ms, the drawn square and the glass in the same place in each. `pictures_of_growing` in `crates/jelly/tests/session.rs` shows how to step and take pictures. Look at the pictures.
+A program with no link to `jelly-shell` drew a bar and placed a region under it, both moving up to 23 px a frame. In 80 pictures the two never came apart by a pixel, with GPUI on Vulkan and on OpenGL. The same program with its region one frame late came apart by up to 23 px either way, so the film does catch a miss.
 
-**Question 2: can Jelly and GTK both answer the `Settings` portal?**
+What step 3 takes from it:
 
-- Set `org.freedesktop.impl.portal.Settings=jelly;gtk` in a test copy of `jelly-portals.conf`, with a small stand-in for Jelly's side.
-- Proof: `ReadAll` on `org.freedesktop.portal.Settings` returns Jelly's `color-scheme` and `accent-color`, and still GTK's `org.gnome.desktop.interface`.
+- **Set the region while painting** (in a `canvas`). GPUI paints, then presents, and presenting is what commits the surface. No change to GPUI is needed.
+- **Keep the `Connection` made from GPUI's display** for as long as the window. Once it is dropped, requests on its objects vanish without an error.
+- `Cacheable` state, as in `blur.rs`, is enough on the compositor's side, and the regions join the lenses `add_window` already draws.
+- A window with a region cannot go to the display directly, as with lenses now.
 
-**If either fails**, stop, write down what happened here, and ask the owner before step 1. Step 1 does not depend on the answers, but steps 3 and 4 do.
+Not covered: **NVIDIA**. Its driver presents in its own way, and the laptop's card was not available to programs that day (`nvidia-smi`: no devices). Run `film_of_a_region` on it before step 3 lands. Popups, two monitors and scaled monitors were not tried either.
+
+**Question 2: can Jelly and GTK both answer the `Settings` portal? Yes.**
+
+With `org.freedesktop.impl.portal.Settings=jelly;gtk` and xdg-desktop-portal 1.22.2, on a bus of its own:
+
+- `ReadAll` has Jelly's `color-scheme`, `accent-color` and `org.jelly.appearance`, and all of GTK's `org.gnome.*`. GTK said dark, Jelly's stand-in said light: Jelly's won, in `ReadAll` and in `ReadOne`.
+- A `SettingChanged` from Jelly's side reaches apps.
+- With Jelly's side gone, reads answer at once with GTK's values. When it returns, or starts after the portal, its values are back without a restart, but nobody is told: the shell has to send `SettingChanged` itself.
+- `jelly.portal` has to list `Settings` too, not only `jelly-portals.conf`.
