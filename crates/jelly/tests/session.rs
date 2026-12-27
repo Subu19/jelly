@@ -2942,8 +2942,10 @@ fn pictures_of_the_island() {
     image::RgbImage::from_fn(64, 64, cover).save(&art).unwrap();
     let states = [
         "rest",
+        "mic",
         "media",
         "media,art",
+        "media,art,mic",
         "sharing",
         "inputs",
         "flash",
@@ -2951,8 +2953,14 @@ fn pictures_of_the_island() {
         "stack",
         "media,art,sharing,inputs,mic",
     ];
+    // Only these, `mic media,art`: so that several runs can share the work.
+    let only = std::env::var("JELLY_ISLAND_ONLY").ok();
+    let wanted = |state: &&str| match &only {
+        Some(only) => only.split(' ').any(|one| one == *state),
+        None => true,
+    };
     for centre in [false, true] {
-        for state in states {
+        for state in states.into_iter().filter(wanted) {
             // A bus of its own, so nothing of the user's hears the shell.
             let conf =
                 std::env::temp_dir().join(format!("jelly-island-bus-{}", std::process::id()));
@@ -3000,7 +3008,7 @@ fn pictures_of_the_island() {
             };
             std::thread::sleep(Duration::from_millis(3000));
             shoot(&mut s, "");
-            if !centre && state != "rest" && state != "notice" {
+            if !centre && !["rest", "mic", "notice"].contains(&state) {
                 // Two moves: the shell counts only a real one.
                 s.pointer(800, 30);
                 std::thread::sleep(Duration::from_millis(100));

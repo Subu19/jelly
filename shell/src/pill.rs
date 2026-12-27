@@ -102,9 +102,15 @@ impl Render for BubbleView {
 /// How long new content takes to come, and the controls to go.
 const FADE: Duration = Duration::from_millis(200);
 const CLOSE: Duration = Duration::from_millis(140);
-/// Each end of the pill at rest, as wide as its widest thing, so the clock
-/// sits in the middle.
-const END: f32 = 40.0;
+/// The least the pill is across, so it stays the same drop for a small thing.
+const LEAST: f32 = 120.0;
+/// Sides of the clock this near in width are made equal, so it stays in the
+/// middle.
+const NEAR: f32 = 12.0;
+/// Across: the microphone's dot, a cover and the battery.
+const DOT: f32 = 6.0;
+const COVER: f32 = 20.0;
+const BATTERY: f32 = 24.0;
 
 /// What sits at an end of the pill at rest.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,6 +166,45 @@ fn ends(now: Going) -> (Option<End>, Option<End>) {
         None
     };
     (lead, trail)
+}
+
+/// The room to add before and after the clock, for what is on either side of
+/// it: about as wide as each other, they are made equal; otherwise none, and
+/// the clock slides a little.
+fn evened(before: f32, after: f32) -> (f32, f32) {
+    if (before - after).abs() > NEAR {
+        return (0.0, 0.0);
+    }
+    let most = before.max(after);
+    (most - before, most - after)
+}
+
+/// How wide a [`number`] is drawn in the pill.
+fn number_width(text: impl Into<SharedString>, window: &Window) -> f32 {
+    let text = text.into();
+    let font = gpui::Font {
+        weight: FontWeight::SEMIBOLD,
+        features: tabular(),
+        ..gpui::font(crate::theme::font())
+    };
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: ink(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(window.text_system().shape_line(text, px(BODY), &[run], None).width)
+}
+
+/// A part of the pill at rest, which fades in when it comes. Under its own
+/// name, so that what was there already does not fade with it.
+fn part(name: impl Into<SharedString>, what: impl IntoElement) -> AnyElement {
+    let ease = Animation::new(FADE).with_easing(ease_out_quint());
+    let part = div().flex_none().child(what);
+    part.with_animation(ElementId::Name(name.into()), ease, |el, t| el.opacity(t))
+        .into_any_element()
 }
 
 /// `m:ss`, as a phone counts a call.
@@ -230,7 +275,7 @@ fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
     };
     // one-off: a drawing of a battery, not a control.
     div()
-        .w(px(24.0))
+        .w(px(BATTERY))
         .h(px(12.0))
         .p(px(2.0))
         .rounded_full()
@@ -504,13 +549,15 @@ fn short(text: &str, most: usize) -> SharedString {
 }
 
 impl PillView {
-    /// The pill at rest: the clock in the middle, one thing at each end.
+    /// The pill at rest: the clock, and one thing on either side of it. As
+    /// wide as what it holds.
     fn rest(
         &self,
         model: &Model,
         levels: crate::audio::Levels,
         accent: gpui::Hsla,
-    ) -> (Div, String) {
+        window: &Window,
+    ) -> Div {
         let track = model.track.as_ref().filter(|track| track.playing);
         let app = app_sound(model, &levels);
         let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
@@ -539,12 +586,12 @@ impl PillView {
                     let still =
                         move || Meter::music(levels, accent).beat(Beat::Glyph).into_any_element();
                     match track {
-                        Some(track) => art(track, 20.0, still),
-                        None => app_icon(app.as_ref().and_then(|app| app.1.clone()), 20.0, still),
+                        Some(track) => art(track, COVER, still),
+                        None => app_icon(app.as_ref().and_then(|app| app.1.clone()), COVER, still),
                     }
                 }
                 End::Meter => Meter::music(levels, accent).beat(Beat::Glyph).into_any_element(),
-                End::Critical => dot(6.0, recording()).into_any_element(),
+                End::Critical => dot(DOT, recording()).into_any_element(),
                 End::Deck => div()
                     .flex()
                     .items_center()
@@ -559,25 +606,45 @@ impl PillView {
                 },
             }
         };
-        // Like a phone: a dot while something listens, just inside the end.
-        let mic = model.listening.then(|| dot(6.0, crate::theme::microphone()));
-        let wide = END + if mic.is_some() { 6.0 + S1 } else { 0.0 };
-        let slot = || div().w(px(wide)).flex_none().flex().items_center().gap(px(S1));
+        let wide = |end: End| match end {
+            End::Recording => 8.0,
+            End::Elapsed => {
+                let since = model.shared_since.map(|since| since.elapsed()).unwrap_or_default();
+                number_width(elapsed(since), window)
+            }
+            End::Keyboard => ICON_SMALL,
+            End::Art => COVER,
+            End::Meter => Beat::Glyph.width(),
+            End::Critical => DOT,
+            End::Deck => ICON_SMALL + S1 + number_width(model.state.deck.to_string(), window),
+            End::Battery => BATTERY,
+        };
+        // Like a phone: a dot while something listens. It is the clock's own.
+        let mic = model.listening.then(|| dot(DOT, crate::theme::microphone()));
+        let before = lead.map_or(0.0, |end| wide(end) + S2);
+        let after =
+            trail.map_or(0.0, |end| S2 + wide(end)) + if mic.is_some() { S1 + DOT } else { 0.0 };
+        let (before, after) = evened(before, after);
+        let room = |wide: f32| div().flex_none().w(px(wide));
         let requests = model.requests.clone();
         let clock = number(model.clock.clone()).id("clock");
         // A click on the clock opens the launcher; right click the notices.
         let clock = clock.on_click(move |_, _, _| requests.act(Action::Launcher));
-        let row = div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(S2)).px(px(S3));
-        let any = lead.is_some() || trail.is_some() || mic.is_some();
-        let row = if any {
-            let back = slot().justify_end().children(mic).children(trail.map(&shown));
-            row.child(slot().children(lead.map(&shown)))
-                .child(div().flex_1().flex().justify_center().child(clock))
-                .child(back)
-        } else {
-            row.min_w(px(120.0)).justify_center().child(clock)
-        };
-        (row, format!("rest-{lead:?}-{trail:?}"))
+        let named = |end: End| part(format!("rest-{end:?}"), shown(end));
+        div()
+            .flex()
+            .flex_none()
+            .h(px(PILL_HEIGHT))
+            .min_w(px(LEAST))
+            .items_center()
+            .justify_center()
+            .px(px(S3))
+            .children(lead.map(|end| div().flex_none().mr(px(S2)).child(named(end))))
+            .child(room(before))
+            .child(part("rest-clock", clock))
+            .children(mic.map(|dot| div().flex_none().ml(px(S1)).child(part("rest-mic", dot))))
+            .child(room(after))
+            .children(trail.map(|end| div().flex_none().ml(px(S2)).child(named(end))))
     }
 }
 
@@ -598,37 +665,45 @@ impl Render for PillView {
             || !model.shared.is_empty()
             || model.inputs_on;
         let (content, key) = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
-            (flash(now), "flash".to_string())
+            (flash(now), Some("flash".to_string()))
         } else if let Some(top) = stack.first().filter(|_| monitor.focused) {
             let more = stack.len() - 1;
             if self.hovered && more > 0 {
-                (fanned(&stack, &self.model, accent), format!("stack-{}", top.id))
+                (fanned(&stack, &self.model, accent), Some(format!("stack-{}", top.id)))
             } else {
                 let card = grown(top, more, &self.model, accent).child(lip(more));
-                (card, format!("notice-{}", top.id))
+                (card, Some(format!("notice-{}", top.id)))
             }
         } else if going && self.hovered {
             // Never narrower than it was when the pointer came: shrinking
             // from under the pointer on its edge would end the hover.
             let now = window.viewport_size().width;
             let card = opened(model, &self.model, levels, accent).min_w(now);
-            (card, if self.leaving { "closing" } else { "open" }.to_string())
+            (card, Some(if self.leaving { "closing" } else { "open" }.to_string()))
         } else {
-            self.rest(model, levels, accent)
+            // Its parts come in one by one, each under its own name.
+            (self.rest(model, levels, accent, window), None)
         };
         // What is new comes in softly once the glass holds it; the controls
         // go before the glass shrinks.
-        let leaving = key == "closing";
-        let ease = if key.starts_with("notice") {
-            // A drop flies up and grows into it: the words wait for the glass.
-            let late = |t: f32| ease_out_quint()(((t - 0.45) / 0.55).clamp(0.0, 1.0));
-            Animation::new(FADE * 2).with_easing(late)
-        } else {
-            Animation::new(if leaving { CLOSE } else { FADE }).with_easing(ease_out_quint())
+        let content = match key {
+            None => content.into_any_element(),
+            Some(key) => {
+                let leaving = key == "closing";
+                let ease = if key.starts_with("notice") {
+                    // A drop flies up and grows into it: the words wait for the glass.
+                    let late = |t: f32| ease_out_quint()(((t - 0.45) / 0.55).clamp(0.0, 1.0));
+                    Animation::new(FADE * 2).with_easing(late)
+                } else {
+                    Animation::new(if leaving { CLOSE } else { FADE }).with_easing(ease_out_quint())
+                };
+                content
+                    .with_animation(ElementId::Name(key.into()), ease, move |el, t| {
+                        el.opacity(if leaving { 1.0 - t } else { t })
+                    })
+                    .into_any_element()
+            }
         };
-        let content = content.with_animation(ElementId::Name(key.into()), ease, move |el, t| {
-            el.opacity(if leaving { 1.0 - t } else { t })
-        });
         let requests = model.requests.clone();
         // Only a real move counts: before any, the window thinks the
         // pointer sits at its corner, which is on the pill.
@@ -856,6 +931,16 @@ mod tests {
         assert_eq!(ends(Going { deck: true, low: true, ..rest }), (None, Some(End::Deck)));
         assert_eq!(ends(Going { low: true, ..rest }), (None, Some(End::Battery)));
         assert_eq!(ends(Going { deck: true, ..music }), (Some(End::Meter), Some(End::Deck)));
+    }
+
+    #[test]
+    fn the_clock_stays_in_the_middle_between_sides_about_as_wide() {
+        assert_eq!(evened(0.0, 0.0), (0.0, 0.0), "alone");
+        assert_eq!(evened(0.0, S1 + DOT), (S1 + DOT, 0.0), "the microphone does not move it");
+        assert_eq!(evened(30.0, 24.0), (0.0, 6.0));
+        assert_eq!(evened(28.0, 28.0 + NEAR), (NEAR, 0.0), "just near enough");
+        assert_eq!(evened(28.0, 0.0), (0.0, 0.0), "one side only: nothing is reserved");
+        assert_eq!(evened(16.0, 40.0), (0.0, 0.0));
     }
 
     #[test]
