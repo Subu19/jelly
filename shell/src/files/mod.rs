@@ -17,6 +17,7 @@ mod preview;
 mod view;
 mod watch;
 
+pub use preview::DragView;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -37,7 +38,6 @@ use self::{
         jump, letter_moves, quote, resolve,
     },
     places::{Dirs, ICON_SIZES, Place, Prefs, View, favourites},
-    preview::DragView,
     watch::Watch,
 };
 use crate::{

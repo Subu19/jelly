@@ -3111,6 +3111,81 @@ fn film_of_the_island() {
     let _ = std::fs::remove_dir_all(&mine);
 }
 
+/// A file goes from Files to the island and from there into a folder, by the
+/// pointer alone. Needs a built `jelly-shell`; skipped without one.
+#[test]
+fn a_file_dropped_on_the_island_is_held_and_goes_on_from_there() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let mine = std::env::temp_dir().join(format!("jelly-shelf-{}", std::process::id()));
+    let (home, state) = (mine.join("home"), mine.join("state"));
+    std::fs::create_dir_all(home.join("into")).unwrap();
+    std::fs::write(home.join("held.txt"), "kept").unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("HOME", home.to_str().unwrap()),
+        ("XDG_CACHE_HOME", state.to_str().unwrap()),
+        ("XDG_DATA_HOME", state.to_str().unwrap()),
+        ("XDG_STATE_HOME", state.to_str().unwrap()),
+    ];
+    let Some(mut s) = Session::start_with("look = 'liquid'\nterminal = 'true'", &[], &env) else {
+        return;
+    };
+    let files = |s: &mut Session| s.windows().into_iter().find(|w| w.app_id == "jelly-files");
+    let started = Instant::now();
+    while files(&mut s).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files window\n{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let [left, top, ..] = files(&mut s).unwrap().rect.unwrap();
+    let picture = |s: &mut Session, name: &str| {
+        s.screenshot();
+        if let Some(out) = std::env::var_os("JELLY_UI_OUT") {
+            let to = std::path::Path::new(&out).join(format!("shelf-{name}.png"));
+            std::fs::copy(s.dir.join("shot.png"), to).unwrap();
+        }
+    };
+    // As a hand does it: down, a few steps, a moment over the place, up.
+    let drag = |s: &mut Session, from: (i32, i32), to: (i32, i32), name: &str| {
+        s.pointer(from.0, from.1);
+        std::thread::sleep(Duration::from_millis(300));
+        s.button(0x110, true);
+        for step in 1..=20 {
+            let at = |a: i32, b: i32| a + (b - a) * step / 20;
+            s.pointer(at(from.0, to.0), at(from.1, to.1));
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        s.pointer(to.0 + 1, to.1);
+        std::thread::sleep(Duration::from_millis(200));
+        picture(s, name);
+        s.button(0x110, false);
+        std::thread::sleep(Duration::from_millis(1200));
+        picture(s, &format!("{name}-after"));
+    };
+    let (into, file) = ((left + 345, top + 140), (left + 505, top + 140));
+    drag(&mut s, file, (800, 30), "in");
+    let shelf = std::fs::read_to_string(state.join("jelly/shelf")).unwrap_or_default();
+    assert!(shelf.contains("held.txt"), "not held: {shelf:?}\n{}", s.log());
+    assert!(home.join("held.txt").exists(), "holding it moved it");
+    // Out of the opened island, into the folder.
+    s.pointer(800, 30);
+    std::thread::sleep(Duration::from_millis(100));
+    s.pointer(801, 22);
+    std::thread::sleep(Duration::from_millis(1200));
+    drag(&mut s, (720, 80), into, "out");
+    let there = std::fs::read_to_string(home.join("into/held.txt"));
+    assert_eq!(there.ok().as_deref(), Some("kept"), "not dropped\n{}", s.log());
+    let shelf = std::fs::read_to_string(state.join("jelly/shelf")).unwrap_or_default();
+    assert!(shelf.contains("held.txt"), "it stays on the shelf");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&mine);
+}
+
 /// How many pixels of `now` differ from `saved` by more than a rounding of
 /// the GPU, and where the first of them lies.
 fn unlike(now: &image::RgbImage, saved: &image::RgbImage) -> (usize, Option<(u32, u32)>) {

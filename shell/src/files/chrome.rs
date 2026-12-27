@@ -33,6 +33,8 @@ pub enum Act {
     NewTab(PathBuf),
     Cut,
     Copy,
+    /// Onto the island's shelf.
+    Hold,
     Paste,
     Rename,
     Trash,
@@ -680,6 +682,7 @@ impl FilesView {
                 }
                 items.push(item("Cut", "Ctrl+X", Act::Cut));
                 items.push(item("Copy", "Ctrl+C", Act::Copy));
+                items.push(item("Hold in the island", "", Act::Hold));
                 if entry.dir {
                     items.push(paste);
                 }
@@ -823,6 +826,7 @@ impl FilesView {
             Act::NewTab(path) => self.new_tab(path, window, cx),
             Act::Cut => self.clip(true, cx),
             Act::Copy => self.clip(false, cx),
+            Act::Hold => crate::held::hold(self.pane().chosen_paths(), cx),
             Act::Paste => self.paste(cx),
             Act::Rename => self.start_rename(cx),
             Act::Trash => self.trash(false, cx),

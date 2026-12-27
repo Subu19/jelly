@@ -307,6 +307,30 @@ pub struct MonitorDetails {
     pub primary: bool,
 }
 
+/// The sort of thing a drag carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Carried {
+    Files,
+    Picture,
+    Text,
+    Other,
+}
+
+impl Carried {
+    /// By the types it is offered as. A password manager's text is `Other`:
+    /// nothing offers it a place.
+    pub fn of(kinds: &[String]) -> Carried {
+        let has = |start: &str| kinds.iter().any(|kind| kind.starts_with(start));
+        match () {
+            _ if has("x-kde-passwordManagerHint") => Carried::Other,
+            _ if has("text/uri-list") => Carried::Files,
+            _ if has("image/") => Carried::Picture,
+            _ if has("text/") || has("UTF8_STRING") => Carried::Text,
+            _ => Carried::Other,
+        }
+    }
+}
+
 /// What the shell shows and does.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
@@ -315,6 +339,9 @@ pub enum Event {
     /// Opens the Files window, or brings the open one forward.
     Files,
     Adjust(Adjust),
+    /// An app's drag began, and what sort of thing it carries: no more is
+    /// told until it comes over something of the shell's. `None`: it ended.
+    Dragging(Option<Carried>),
     /// Where the screenshot that is told of next was saved.
     PictureAt(PathBuf),
     /// A screenshot is in the pictures and the clipboard.

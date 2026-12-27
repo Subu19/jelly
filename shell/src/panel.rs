@@ -98,6 +98,7 @@ impl PanelView {
             used: &|app| model.used(app),
             windows: &model.state.windows,
             copies: &model.copies,
+            held: if model.shared.is_empty() { &model.held.0 } else { &[] },
             system: &model.system,
             now: std::time::SystemTime::now(),
         };

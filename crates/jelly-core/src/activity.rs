@@ -15,6 +15,8 @@ pub enum Rank {
     Music,
     /// A critical notice waits.
     Critical,
+    /// Things held on the shelf.
+    Held,
     Deck,
     Battery,
 }

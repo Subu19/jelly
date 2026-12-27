@@ -1,0 +1,223 @@
+//! The island's shelf: files held on to until the computer restarts, so they
+//! can be taken to another workspace or monitor. It knows only where they
+//! are: nothing here moves, copies or deletes a file.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use gpui::{App, Context, Global, WeakEntity};
+
+use crate::{
+    Model,
+    fileops::{clip, thumbs},
+};
+
+/// How many things it holds; one more pushes out the oldest.
+const MOST: usize = 20;
+const FILE: &str = "shelf";
+const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"];
+
+/// What a look at a held file said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub folder: bool,
+    /// Moved or deleted meanwhile.
+    pub gone: bool,
+    /// Its own small picture.
+    pub thumb: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thing {
+    pub path: PathBuf,
+    pub look: Look,
+}
+
+/// The newest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held(pub Vec<Thing>);
+
+impl Held {
+    fn add(&mut self, paths: &[PathBuf]) {
+        self.0.retain(|thing| !paths.contains(&thing.path));
+        let new = paths.iter().map(|path| Thing { path: path.clone(), look: Look::default() });
+        self.0.splice(0..0, new);
+        self.0.truncate(MOST);
+    }
+
+    /// The boot it is good for, then the files, as a URI list writes them.
+    fn written(&self, boot: &str) -> String {
+        let paths: Vec<PathBuf> = self.0.iter().map(|thing| thing.path.clone()).collect();
+        format!("# {boot}\r\n{}", clip::uri_list(&paths))
+    }
+
+    /// Empty after the computer restarted.
+    fn read(text: &str, boot: &str) -> Held {
+        let mut held = Held::default();
+        let same = text.lines().next().and_then(|line| line.strip_prefix("# ")) == Some(boot);
+        if same && let Some(paths) = clip::parse_uri_list(text) {
+            held.add(&paths);
+        }
+        held
+    }
+
+    /// The files that are there, for a drag of all.
+    pub fn there(&self) -> impl Iterator<Item = &Thing> {
+        self.0.iter().filter(|thing| !thing.look.gone)
+    }
+}
+
+fn boot() -> String {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    id.trim().to_string()
+}
+
+/// As it was before the shell or the session restarted.
+pub fn load() -> Held {
+    let text = crate::state_path(FILE).and_then(|path| std::fs::read_to_string(path).ok());
+    text.map(|text| Held::read(&text, &boot())).unwrap_or_default()
+}
+
+pub fn picture(path: &Path) -> bool {
+    let end = path.extension().map(|end| end.to_string_lossy().to_lowercase());
+    end.is_some_and(|end| PICTURES.contains(&end.as_str()))
+}
+
+/// Blocks, so not for the main thread.
+fn look(path: &Path) -> Look {
+    let Ok(about) = std::fs::metadata(path) else { return Look { gone: true, ..Look::default() } };
+    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache"));
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(home);
+    let thumb = cache.filter(|_| about.is_file() && picture(path));
+    let thumb = thumb.and_then(|cache| thumbs::get(&cache, path, false));
+    Look { folder: about.is_dir(), gone: false, thumb }
+}
+
+/// Puts this picture on the desktop.
+pub fn wallpaper(path: PathBuf) {
+    std::thread::spawn(move || {
+        let config = crate::settings::config_path();
+        let done = crate::controls::read(config.as_deref()).and_then(|mut doc| {
+            doc.set_wallpaper(Some(&path))?;
+            config.map_or(Ok(()), |config| doc.save(&config))
+        });
+        if let Err(error) = done {
+            log::warn!("the wallpaper stays: {error}");
+        }
+    });
+}
+
+/// The way to the shelf for windows that do not know the model.
+struct Way(WeakEntity<Model>);
+impl Global for Way {}
+
+pub fn open_way(model: WeakEntity<Model>, cx: &mut App) {
+    cx.set_global(Way(model));
+}
+
+/// Holds these files in the island.
+pub fn hold(paths: Vec<PathBuf>, cx: &mut App) {
+    let model = cx.try_global::<Way>().map(|way| way.0.clone());
+    // Not from inside a window's own drawing or the model's own change.
+    cx.defer(move |cx| {
+        if let Some(model) = model {
+            let _ = model.update(cx, |model, cx| model.hold(&paths, cx));
+        }
+    });
+}
+
+/// Puts these files on the clipboard.
+pub fn copy(paths: Vec<PathBuf>, cx: &mut App) {
+    let model = cx.try_global::<Way>().map(|way| way.0.clone());
+    cx.defer(move |cx| {
+        if let Some(model) = model {
+            let files = clip::FileCopy { paths, cut: false };
+            let _ = model.update(cx, |model, _| model.copy(crate::copies::Copy::Files(files)));
+        }
+    });
+}
+
+impl Model {
+    pub fn hold(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        self.held.add(paths);
+        self.held_changed(cx);
+    }
+
+    /// Takes one thing off the shelf, or all of them. The files stay.
+    pub fn let_go(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
+        self.held.0.retain(|thing| path.is_some_and(|path| thing.path != path));
+        self.held_changed(cx);
+    }
+
+    fn held_changed(&mut self, cx: &mut Context<Self>) {
+        static WRITTEN: Mutex<u64> = Mutex::new(0);
+        self.held_turn += 1;
+        let (turn, held) = (self.held_turn, self.held.clone());
+        std::thread::spawn(move || {
+            let mut last = WRITTEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            // A newer list may have been first.
+            let Some(path) = crate::state_path(FILE).filter(|_| *last < turn) else { return };
+            *last = turn;
+            if let Err(error) = crate::write_whole(&path, held.written(&boot()).as_bytes()) {
+                log::warn!("the shelf is not kept: {error}");
+            }
+        });
+        self.look_at_held(cx);
+        cx.notify();
+    }
+
+    /// Looks again at what is held: whether it is there, and its picture.
+    pub fn look_at_held(&self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self.held.0.iter().map(|thing| thing.path.clone()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let looks = cx.background_executor().spawn(async move {
+            paths.into_iter().map(|path| (look(&path), path)).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |model, cx| {
+            let looks = looks.await;
+            let _ = model.update(cx, |model, cx| {
+                let before = model.held.clone();
+                for (look, path) in looks {
+                    if let Some(thing) = model.held.0.iter_mut().find(|t| t.path == path) {
+                        thing.look = look;
+                    }
+                }
+                if model.held != before {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_holds_twenty_newest_first_each_once() {
+        let path = |n: usize| PathBuf::from(format!("/a/{n}"));
+        let mut held = Held::default();
+        (0..25).for_each(|n| held.add(&[path(n)]));
+        assert_eq!((held.0.len(), &held.0[0].path, &held.0[19].path), (20, &path(24), &path(5)));
+        held.add(&[path(7), path(30)]);
+        assert_eq!((held.0.len(), &held.0[0].path, &held.0[1].path), (20, &path(7), &path(30)));
+        assert_eq!(held.0.iter().filter(|thing| thing.path == path(7)).count(), 1);
+    }
+
+    #[test]
+    fn it_lasts_until_the_computer_restarts() {
+        let mut held = Held::default();
+        held.add(&["/home/a/My Files/100% #1.txt".into(), "/tmp/ü".into()]);
+        let text = held.written("boot-1");
+        assert_eq!(Held::read(&text, "boot-1"), held);
+        assert_eq!(Held::read(&text, "boot-2"), Held::default());
+        assert_eq!(Held::read("", "boot-1"), Held::default());
+        assert_eq!(Held::read(&Held::default().written("b"), "b"), Held::default());
+    }
+}

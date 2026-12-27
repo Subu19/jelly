@@ -64,6 +64,8 @@ pub struct Sources<'a> {
     pub used: &'a dyn Fn(&str) -> u32,
     pub windows: &'a [WindowName],
     pub copies: &'a [(Copy, SystemTime)],
+    /// What the island's shelf holds.
+    pub held: &'a [crate::held::Thing],
     pub system: &'a System,
     /// To say how long ago something was copied.
     pub now: SystemTime,
@@ -218,7 +220,19 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
                     }
                 }
             });
-            best(&query, copies)
+            // What the shelf holds comes first, for the keyboard.
+            let held = from.held.iter().filter(|thing| !thing.look.gone).map(|thing| {
+                let name = thing.path.file_name().unwrap_or(thing.path.as_os_str());
+                let title = name.to_string_lossy().into_owned();
+                let copy =
+                    crate::fileops::clip::FileCopy { paths: vec![thing.path.clone()], cut: false };
+                let picture =
+                    thing.look.thumb.clone().map_or(Picture::Icon(icons::TRAY), Picture::File);
+                let about = "Held in the island".into();
+                let words = format!("held files shelf {title}");
+                (Item { picture, title, about, does: Do::Copy(Copy::Files(copy)) }, words, 0)
+            });
+            best(&query, held.chain(copies))
         }
         Panel::Emoji => {
             let all = emojis::iter().map(|emoji| {
@@ -392,6 +406,7 @@ mod tests {
             used: &used,
             windows: &windows,
             copies: &copies,
+            held: &[],
             system: &System::default(),
             now,
         };
@@ -477,6 +492,7 @@ mod tests {
             used: &|_| 0,
             windows: &windows,
             copies: &[],
+            held: &[],
             system: &System::default(),
             now: SystemTime::UNIX_EPOCH,
         };
@@ -541,6 +557,7 @@ mod tests {
             used: &|_| 0,
             windows: &windows,
             copies: &[],
+            held: &[],
             system: &System::default(),
             now: SystemTime::UNIX_EPOCH,
         };
@@ -566,6 +583,7 @@ mod tests {
             used: &|_| 0,
             windows: &windows,
             copies: &[],
+            held: &[],
             system: &System::default(),
             now: SystemTime::UNIX_EPOCH,
         };

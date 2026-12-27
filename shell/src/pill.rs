@@ -1,10 +1,14 @@
 //! The pill at rest, and the drop below it.
 
-use std::time::{Duration, SystemTime};
+use std::{
+    path::PathBuf,
+    time::{Duration, SystemTime},
+};
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton,
-    SharedString, Size, Subscription, Window, div, ease_out_quint, prelude::*, px,
+    Animation, AnimationExt, AnyElement, Context, Div, DragMoveEvent, ElementId, Entity,
+    ExternalDragPayload, ExternalPaths, FileDragPaths, FontWeight, MouseButton, SharedString, Size,
+    Subscription, Window, div, ease_out_quint, prelude::*, px,
 };
 use jelly_core::{
     activity::{Activity, Part, Rank, Room, arrange},
@@ -17,10 +21,13 @@ use crate::{
     device::Flash,
     doing,
     fileops::{Engine, JobId, JobInfo, State},
+    files::DragView,
+    held,
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
-        alarm, color, icon, icons, ink, quiet, recording, remote, rule, tabular, well,
+        alarm, color, drop_tint_item, icon, icons, ink, quiet, recording, remote, rule, tabular,
+        well,
     },
     ui::{self, Beat, Meter},
 };
@@ -42,6 +49,10 @@ pub struct PillView {
     seeking: Option<f32>,
     /// `place` is being followed.
     follows: bool,
+    /// What the drag over it carries, once it came over it.
+    carries: Vec<PathBuf>,
+    /// A drag of files was under way when it was drawn last.
+    dragging: bool,
     /// It lies over a fullscreen window, only while it has something to say.
     over: bool,
     _seen: Subscription,
@@ -64,7 +75,7 @@ impl PillView {
         let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
         let (hovered, leaving, over) = (false, false, false);
         let (_seen, _heard, _ticks) = (seen, heard, ticks);
-        let (place, seeking, follows) = (None, None, false);
+        let (place, seeking, follows, carries) = (None, None, false, Vec::new());
         PillView {
             model,
             monitor,
@@ -73,6 +84,8 @@ impl PillView {
             place,
             seeking,
             follows,
+            carries,
+            dragging: false,
             over,
             _seen,
             _heard,
@@ -194,6 +207,9 @@ const LEAST: f32 = 120.0;
 /// Across: the microphone's dot and a cover.
 const DOT: f32 = 6.0;
 const COVER: f32 = 20.0;
+/// A held file's picture, and the most the list of them is tall.
+const HELD: f32 = 28.0;
+const HELD_TALL: f32 = 200.0;
 
 /// What sits beside the clock at rest.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -212,6 +228,8 @@ enum End {
     Meter,
     /// A critical notice waits.
     Critical,
+    /// How much the shelf holds.
+    Held,
     Deck,
     Battery,
 }
@@ -633,8 +651,9 @@ fn opened(
             .child(part("cover", from, app_icon(picture, 52.0, still)))
             .child(div().flex_1().min_w_0().child(part("title", name, words)))
             .child(part("meter", "", Meter::music(levels, accent).beat(Beat::Art)));
-        return card.child(about);
+        return card.child(about).children(shelf_rows(model, entity));
     }
+    let card = card.children(shelf_rows(model, entity));
     let Some(track) = &model.track else { return card };
     let button = |id: &'static str, picture: &'static [u8], name: &'static str, what, size: f32| {
         let model = entity.clone();
@@ -693,7 +712,152 @@ fn short(text: &str, most: usize) -> SharedString {
     format!("{}…", cut.trim_end()).into()
 }
 
+/// What the shelf shows here: nothing while others see the screen.
+fn shelf(model: &Model) -> &[held::Thing] {
+    if model.shared.is_empty() { &model.held.0 } else { &[] }
+}
+
+/// A drag that starts on the shelf.
+#[derive(Clone)]
+struct Taken(Vec<(PathBuf, bool)>);
+
+/// Lets these be dragged out of the island: into Files, or any app.
+fn goes_out(
+    el: gpui::Stateful<Div>,
+    things: Vec<(PathBuf, bool)>,
+    entity: &Entity<Model>,
+) -> gpui::Stateful<Div> {
+    let entity = entity.clone();
+    el.on_drag(Taken(things), move |taken, _, _, cx| {
+        // The island stays as it is, rather than ask for them back.
+        entity.update(cx, |model, _| model.taking = true);
+        let paths: Vec<PathBuf> = taken.0.iter().map(|(path, _)| path.clone()).collect();
+        cx.new(|_| DragView::files(&paths))
+    })
+    .external_drag_payload::<Taken>(|taken, _, _| {
+        Some(ExternalDragPayload::Files(FileDragPaths::new(taken.0.clone())))
+    })
+}
+
+/// The shelf in the opened island: each thing to drag out, or to take off.
+fn shelf_rows(model: &Model, entity: &Entity<Model>) -> Vec<AnyElement> {
+    let things = shelf(model);
+    if things.is_empty() {
+        return Vec::new();
+    }
+    let off = |button: ui::Button, path: Option<PathBuf>| {
+        let entity = entity.clone();
+        button.size(ui::Size::Small).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            entity.update(cx, |model, cx| model.let_go(path.as_deref(), cx));
+        })
+    };
+    let there: Vec<_> =
+        model.held.there().map(|thing| (thing.path.clone(), thing.look.folder)).collect();
+    let words = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(match things.len() {
+        1 => "1 thing held".to_string(),
+        n => format!("{n} things held"),
+    });
+    let all = div().id("held-all").px(px(S2)).text_color(quiet()).child("Drag all");
+    let all = (there.len() > 1).then(|| goes_out(all, there, entity).cursor_grab());
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(S3))
+        .child(icon(icons::TRAY, ICON, ink()))
+        .child(words)
+        .children(all)
+        .child(off(ui::Button::new("held-clear", "Clear"), None));
+    let rows = things.iter().enumerate().map(|(at, thing)| {
+        let name = thing.path.file_name().unwrap_or(thing.path.as_os_str());
+        let name = SharedString::from(name.to_string_lossy().into_owned());
+        let glyph = match thing.look.folder {
+            true => icons::FOLDER,
+            false if held::picture(&thing.path) => icons::PICTURE,
+            false => icons::FILE,
+        };
+        let plain = move || {
+            let mark = div().size(px(HELD)).flex_none().flex().items_center().justify_center();
+            mark.child(icon(glyph, ICON, quiet())).into_any_element()
+        };
+        let picture = match &thing.look.thumb {
+            Some(thumb) => gpui::img(thumb.clone())
+                .size(px(HELD))
+                .flex_none()
+                .rounded(px(S1))
+                .object_fit(gpui::ObjectFit::Cover)
+                .with_fallback(plain)
+                .into_any_element(),
+            None => plain(),
+        };
+        let gone = thing.look.gone;
+        let more = gone.then(|| div().flex_none().text_color(quiet()).child("not there any more"));
+        let row = div()
+            .id(("held", at))
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(S3))
+            .when(gone, |row| row.opacity(0.5))
+            .child(picture)
+            .child(div().min_w_0().truncate().child(name))
+            .children(more);
+        let row = match gone {
+            true => row,
+            false => {
+                goes_out(row, vec![(thing.path.clone(), thing.look.folder)], entity).cursor_grab()
+            }
+        };
+        let cross = ui::Button::icon(("held-off", at), icons::CLOSE, "Take off the shelf");
+        let cross = off(cross, Some(thing.path.clone()));
+        div().flex().items_center().gap(px(S2)).child(row).child(cross)
+    });
+    // Twenty fit no screen's island: the rest is a scroll away.
+    let list = div().id("held-list").max_h(px(HELD_TALL)).overflow_y_scroll();
+    let list = list.flex().flex_col().gap(px(S1)).children(rows);
+    vec![part("held.head", "", head), part("held.list", "", list)]
+}
+
 impl PillView {
+    /// Files are dragged somewhere: the island is a place to let them go.
+    /// Once they are over it, it says what it can do with them.
+    fn drop_place(&self, accent: gpui::Hsla, cx: &Context<Self>) -> Div {
+        type Does = fn(Vec<PathBuf>, &mut gpui::App);
+        let picture = matches!(self.carries.as_slice(), [one] if held::picture(one));
+        let place = |id: &'static str, glyph, words: &'static str, does: Does| {
+            // one-off: a place to drop on, which no button is.
+            let place = div().id(id).flex_1().h(px(44.0)).rounded(px(CARD_RADIUS)).bg(well());
+            place
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(S2))
+                .child(icon(glyph, ICON, ink()))
+                .child(words)
+                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_tint_item(accent)))
+                .on_drop(cx.listener(move |view, paths: &ExternalPaths, _, cx| {
+                    cx.stop_propagation();
+                    view.carries.clear();
+                    does(paths.paths().to_vec(), cx);
+                }))
+        };
+        let hold: Does = held::hold;
+        let copy: Does = |paths, cx| held::copy(paths, cx);
+        let wall: Does = |mut paths, _| {
+            paths.pop().map(held::wallpaper);
+        };
+        let first = if self.carries.is_empty() { "Hold it here" } else { "Hold" };
+        let places = [
+            Some(place("drop-hold", icons::TRAY, first, hold)),
+            picture.then(|| place("drop-wall", icons::PICTURE, "Wallpaper", wall)),
+            (!self.carries.is_empty()).then(|| place("drop-copy", icons::COPY, "Copy", copy)),
+        ];
+        let row = div().w(px(DROP_WIDTH)).flex().gap(px(S2)).p(px(S3));
+        let row = row.children(places.into_iter().flatten());
+        div().child(part("drop", "", row))
+    }
+
     /// The pill at rest: the clock, and one thing on either side of it. As
     /// wide as what it holds.
     fn rest(
@@ -706,6 +870,7 @@ impl PillView {
         let track = model.track.as_ref().filter(|track| track.playing);
         let app = app_sound(model, &levels);
         let left = model.timer.map(|timer| remaining(&timer)).unwrap_or_default();
+        let held = shelf(model).len();
         let charge = model.battery.map(crate::bar::level).unwrap_or_default();
         let low = model.battery.is_some_and(|b| b.level <= 0.15 && !b.charging);
         let playing = track.is_some() || app.is_some();
@@ -741,6 +906,14 @@ impl PillView {
                 }
                 End::Meter => Meter::music(levels, accent).beat(Beat::Glyph).into_any_element(),
                 End::Critical => dot(DOT, recording()).into_any_element(),
+                End::Held => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S1))
+                    .text_color(quiet())
+                    .child(icon(icons::TRAY, ICON_SMALL, quiet()))
+                    .child(number(held.to_string()))
+                    .into_any_element(),
                 End::Deck => div()
                     .flex()
                     .items_center()
@@ -770,6 +943,7 @@ impl PillView {
             End::Art => COVER,
             End::Meter => Beat::Glyph.width(),
             End::Critical => DOT,
+            End::Held => ICON_SMALL + S1 + number_width(held.to_string(), window),
             End::Deck => ICON_SMALL + S1 + number_width(model.state.deck.to_string(), window),
             End::Battery => ICON_SMALL + S1 + number_width(charge.clone(), window),
         };
@@ -787,6 +961,7 @@ impl PillView {
             goes(model.works.shown().is_some(), Rank::Work, Some(End::Work), None),
             goes(playing, Rank::Music, Some(still), Some(End::Meter)),
             goes(critical, Rank::Critical, None, Some(End::Critical)),
+            goes(held > 0, Rank::Held, Some(End::Held), None),
             goes(model.state.deck > 0, Rank::Deck, None, Some(End::Deck)),
             goes(low, Rank::Battery, None, Some(End::Battery)),
         ];
@@ -839,6 +1014,16 @@ impl PillView {
 
 impl Render for PillView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A drag that ends says nothing of the pointer: it is taken to have
+        // left, and the next move over the island opens it again.
+        let dragging = self.model.read(cx).dragging;
+        if std::mem::replace(&mut self.dragging, dragging) && !dragging {
+            (self.hovered, self.leaving) = (false, false);
+            self.carries.clear();
+            // Not while the model's change is being drawn.
+            let model = self.model.clone();
+            cx.defer(move |cx| model.update(cx, |model, _| model.peek_held = false));
+        }
         let model = self.model.read(cx);
         let levels = model.audio.read(cx).0;
         let accent = color(model.state.accent);
@@ -855,8 +1040,12 @@ impl Render for PillView {
             || model.inputs_on
             || model.timer.is_some()
             || model.works.shown().is_some()
-            || !model.listening.is_empty();
-        let (content, key) = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
+            || !model.listening.is_empty()
+            || !shelf(model).is_empty();
+        let takes = model.dragging && !model.taking && monitor.focused;
+        let (content, key) = if takes {
+            (self.drop_place(accent, cx), Some("hold".to_string()))
+        } else if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
             (flash(now), Some("flash".to_string()))
         } else if let Some(top) = stack.first().filter(|_| monitor.focused) {
             let more = stack.len() - 1;
@@ -918,10 +1107,23 @@ impl Render for PillView {
         let content = div()
             .id("master")
             .child(content)
+            .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let paths = event.drag(cx).paths().to_vec();
+                if view.carries != paths {
+                    view.carries = paths;
+                    cx.notify();
+                }
+            }))
+            // Beside a place is on the first one: nothing is lost by it.
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                view.carries.clear();
+                held::hold(paths.paths().to_vec(), cx);
+            }))
             .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {
                 if !view.hovered || view.leaving {
                     (view.hovered, view.leaving) = (true, false);
                     view.follow(cx);
+                    view.model.update(cx, |model, cx| model.look_at_held(cx));
                     // The stack stays while the pointer is on it.
                     view.model.update(cx, |model, _| model.peek_held = true);
                     cx.notify();
