@@ -16,14 +16,15 @@ use jelly_core::{geom::Rect, ipc::Request, spring::Tuning};
 
 use crate::{
     link::Requests,
-    theme::{CAPTION, ICON, S2, icon, icons, ink, rule, tx},
+    theme::{CAPTION, CONTROL, ICON, S2, SMALL, icon, icons, ink, rule, tx},
+    ui,
 };
 
 /// The glass toolbar, centred near the bottom of the screen.
 /// The toolbar's parts, and from them its size: 8 px round the end buttons
 /// at both ends, as above and below them.
-const TOOL: f32 = 36.0;
-const DOT: f32 = 26.0;
+const TOOL: f32 = CONTROL;
+const DOT: f32 = SMALL;
 const BETWEEN: f32 = 2.0;
 const EDGE: f32 = S2;
 /// A rule between groups, with its room on both sides.
@@ -705,6 +706,7 @@ impl Render for ShotView {
                     .absolute()
                     .left(px(*x))
                     .top(px(*y - 16.0))
+                    // one-off: words drawn on the picture, not the tool's own.
                     .text_size(px(26.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(*color)
@@ -765,6 +767,7 @@ impl Render for ShotView {
                         .py(px(9.0))
                         .rounded_full()
                         .bg(looks::hint_fill(shown))
+                        // one-off: the hint over the whole screen.
                         .text_size(px(14.0))
                         .text_color(crate::theme::on_dark().opacity(shown))
                         .child("Drag to choose  ·  Enter takes the whole screen  ·  Esc leaves"),
@@ -798,25 +801,24 @@ impl ToolsView {
         ToolsView { shot, _watch: watch }
     }
 
+    /// A tool, `across` wide and high. It acts on the press, not the click.
     fn button(
         &self,
         id: &'static str,
+        name: impl Into<SharedString>,
+        across: f32,
         on: bool,
+        face: impl IntoElement,
         act: impl Fn(&mut Shot, &mut Context<Shot>) + 'static,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> gpui::Div {
         let shot = self.shot.clone();
-        let button = div()
-            .id(id)
-            .relative()
-            .size(px(TOOL))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer();
         // The one on is filled; any is a drop of jelly under the pointer.
         let fill = if on { looks::tool_on() } else { gpui::transparent_black() };
-        crate::ui::jelly(button, crate::ui::Look::Fill(fill), None).on_mouse_down(
+        let content = div().size(px(across)).flex().items_center().justify_center();
+        // one-off: a tool on the glass toolbar, with no tooltip.
+        let button = ui::Pressable::bare(id, name).child(content.child(face));
+        // one-off: the press is heard round it, so the pointer is shown there too.
+        div().flex_none().rounded_full().bg(fill).cursor_pointer().child(button).on_mouse_down(
             MouseButton::Left,
             move |_, _, cx| {
                 shot.update(cx, |shot, cx| {
@@ -835,49 +837,41 @@ impl Render for ToolsView {
             let shot = self.shot.read(cx);
             (shot.tool, shot.color)
         };
+        // one-off: a hairline between groups.
         let gap = || div().w(px(1.0)).h(px(22.0)).mx(px((RULE - 1.0) / 2.0)).bg(rule());
         // The end buttons EDGE from the capsule all round, as from its top:
         // fixed sizes, as the window's own is worked out from them.
         let row = div().size_full().font_family(crate::theme::font()).flex().items_center();
         let mut row = row.justify_center().gap(px(BETWEEN)).px(px(EDGE));
         for (id, (each, data, _)) in ["v", "p", "a", "r", "m", "t", "x"].into_iter().zip(TOOLS) {
-            let button = self.button(id, tool == each, move |shot, _| shot.tool = each);
-            row = row.child(button.child(icon(data, ICON, ink())));
+            let (name, face) = (format!("{each:?}"), icon(data, ICON, ink()));
+            let pick = move |shot: &mut Shot, _: &mut Context<Shot>| shot.tool = each;
+            row = row.child(self.button(id, name, TOOL, tool == each, face, pick));
         }
         row = row.child(gap());
-        for (id, each) in ["c0", "c1", "c2", "c3", "c4"].into_iter().zip(COLORS) {
+        for (at, (id, each)) in ["c0", "c1", "c2", "c3", "c4"].into_iter().zip(COLORS).enumerate() {
             let each: Hsla = rgb(each).into();
             let chosen = color == each;
-            let dot = self.button(id, false, move |shot, _| shot.color = each).size(px(DOT));
             let grown = if chosen { 18.0 } else { 13.0 };
             let mut spot = div().size(px(grown)).rounded_full().bg(each);
             if chosen {
                 spot = spot.border_2().border_color(looks::dot_ring());
             }
-            row = row.child(dot.child(spot));
+            let name = format!("Colour {}", at + 1);
+            let pick = move |shot: &mut Shot, _: &mut Context<Shot>| shot.color = each;
+            row = row.child(self.button(id, name, DOT, false, spot, pick));
         }
+        let glyph = |data| icon(data, 18.0, ink());
         row = row.child(gap());
-        row = row.child(self.button("undo", false, |s, _| s.undo()).child(icon(
-            icons::UNDO,
-            18.0,
-            ink(),
-        )));
-        row = row.child(self.button("redo", false, |s, _| s.redo()).child(icon(
-            icons::REDO,
-            18.0,
-            ink(),
-        )));
+        let undo = |s: &mut Shot, _: &mut Context<Shot>| s.undo();
+        row = row.child(self.button("undo", "Undo", TOOL, false, glyph(icons::UNDO), undo));
+        let redo = |s: &mut Shot, _: &mut Context<Shot>| s.redo();
+        row = row.child(self.button("redo", "Redo", TOOL, false, glyph(icons::REDO), redo));
         row = row.child(gap());
-        row = row.child(self.button("save", false, |s, cx| s.take(cx)).child(icon(
-            icons::SAVE,
-            18.0,
-            ink(),
-        )));
-        row.child(self.button("close", false, |s, cx| s.close(false, cx)).child(icon(
-            icons::CLOSE,
-            18.0,
-            ink(),
-        )))
+        let save = |s: &mut Shot, cx: &mut Context<Shot>| s.take(cx);
+        row = row.child(self.button("save", "Save", TOOL, false, glyph(icons::SAVE), save));
+        let close = |s: &mut Shot, cx: &mut Context<Shot>| s.close(false, cx);
+        row.child(self.button("close", "Close", TOOL, false, glyph(icons::CLOSE), close))
     }
 }
 
