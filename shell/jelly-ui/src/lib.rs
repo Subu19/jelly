@@ -4,6 +4,7 @@
 
 pub mod appearance;
 mod door;
+pub mod files;
 pub mod gallery;
 pub mod parts;
 pub mod theme;

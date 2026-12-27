@@ -13,7 +13,7 @@ You are probably an agent. These rules are the same for every agent and every hu
 | `crates/jelly` | the compositor. Carries out what core decides | session tests in `tests/session.rs` |
 | `shell/` | the GPUI shell, a Cargo workspace of its own | |
 | `shell/jelly-ui/` | the toolkit the shell and Jelly's apps are drawn with | parts in `src/ui/`, tokens in `src/theme.rs`; plan in [docs/jelly-ui.md](docs/jelly-ui.md) |
-| `shell/src/<app>/` | Jelly's apps (Reel; Files next): real apps in their own process, `jelly-<app>` | follow [docs/apps.md](docs/apps.md) |
+| `shell/<app>/` | Jelly's apps (`shell/reel/`; Files next): a crate and a program each, `jelly-<app>`, built on `jelly-ui` alone | follow [docs/apps.md](docs/apps.md) |
 | `dist/`, `install.sh` | what gets installed, and the updater | `main` is what `jelly-update` installs on real laptops |
 
 Find code with CodeGraph (`codegraph_explore`, or `codegraph explore "<question>"`) before grep, when `.codegraph/` exists.

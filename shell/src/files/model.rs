@@ -5,6 +5,8 @@
 //! Nothing here draws, and everything that reads the disk is only ever run
 //! off the UI thread.
 
+pub use jelly_ui::files::size_text;
+
 use std::{
     cmp::Ordering,
     collections::{HashSet, VecDeque},
@@ -201,19 +203,6 @@ fn part_pid(name: &str) -> Option<u32> {
     let (pid, n) = name.strip_prefix(".jelly-")?.strip_suffix(".part")?.split_once('-')?;
     n.parse::<u64>().ok()?;
     pid.parse().ok()
-}
-
-pub fn size_text(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let (mut size, mut unit) = (bytes as f64, 0);
-    while size >= 1000.0 && unit < UNITS.len() - 1 {
-        (size, unit) = (size / 1000.0, unit + 1);
-    }
-    match unit {
-        0 => format!("{bytes} B"),
-        _ if size < 10.0 => format!("{size:.1} {}", UNITS[unit]),
-        _ => format!("{size:.0} {}", UNITS[unit]),
-    }
 }
 
 /// This year's dates with the time, older ones with the year.

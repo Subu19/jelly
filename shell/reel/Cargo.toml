@@ -1,0 +1,26 @@
+# Reel, Jelly's player: an app like anyone's, built on jelly-ui alone.
+[package]
+name = "jelly-reel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# Decoding and sound, with no UI in it. Local files only: no HTTP or HLS (and
+# so no TLS). `native` (AV1's rav1d) needs `nasm` to build; `audio-output`
+# needs ALSA's headers (alsa-lib).
+alhazen-core = { version = "0.9", default-features = false, features = [
+    "native", "native-aac", "native-mp3", "audio-output", "ffmpeg-cli", "vaapi", "nvdec",
+] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+env_logger = "0.11"
+futures = "0.3"
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland"] }
+gpui_platform = { version = "=0.3.0", features = ["wayland"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+jelly-ui = { path = "../jelly-ui" }
+log = "0.4"
+png = "0.18"
+serde_json = "1"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

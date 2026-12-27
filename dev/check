@@ -46,7 +46,7 @@ typed_looks() {
     awk '
         /^\+\+\+ / { file = substr($0, 7); next }
         /^\+/ && $0 !~ /^\+[ \t]*\/\// && $0 ~ /rgba?\(0x|BoxShadow::new/ \
-            && file ~ /^shell\/(jelly-ui\/)?src\/.*\.rs$/ \
+            && file ~ /^shell\/((jelly-ui|reel)\/)?src\/.*\.rs$/ \
             && file !~ /^shell\/jelly-ui\/src\/(ui\/.*|theme\.rs)$/ {
             print file ": " substr($0, 2)
         }
@@ -59,7 +59,7 @@ raw_presses() {
     awk '
         /^\+\+\+ / { file = substr($0, 7); next }
         /^\+/ && $0 !~ /^\+[ \t]*\/\// && $0 ~ /\.active\(/ \
-            && file ~ /^shell\/(jelly-ui\/)?src\/.*\.rs$/ && file !~ /^shell\/jelly-ui\/src\/ui\// {
+            && file ~ /^shell\/((jelly-ui|reel)\/)?src\/.*\.rs$/ && file !~ /^shell\/jelly-ui\/src\/ui\// {
             print file ": " substr($0, 2)
         }
     '
@@ -77,7 +77,7 @@ hand_made() {
             if (line ~ /^[ \t]*\/\//) { if (line ~ /one-off: *[^ ]/) told = 1; next }
             if (line ~ /\.cursor_pointer\(\)|\.(rounded(_[a-z]+)?|text_size|h)\((px|tx|sp|rems)\([0-9]/ \
                 && (list || (line !~ /one-off: *[^ ]/ && !told)) \
-                && file ~ /^shell\/src\/.*\.rs$/ && file !~ /tests?(\/|\.rs)/)
+                && file ~ /^shell\/(reel\/)?src\/.*\.rs$/ && file !~ /tests?(\/|\.rs)/)
                 print file ": " line
             told = 0
         }
@@ -127,7 +127,7 @@ sweep)
     # Every file as if all of it were new: what the diff check never saw.
     # Not spikes, benches or test modules: they never run in a session.
     git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' 'shell/src/*.rs' 'shell/src/**/*.rs' \
-        'shell/jelly-ui/src/*.rs' 'shell/jelly-ui/src/**/*.rs' |
+        'shell/jelly-ui/src/*.rs' 'shell/jelly-ui/src/**/*.rs' 'shell/reel/src/*.rs' |
         grep -v '/bin/' | while read -r f; do
             echo "+++ b/$f"
             echo "@@"
@@ -212,13 +212,14 @@ if has '^crates/jelly/'; then
 fi
 # The parts have their own tests; the shell is built on them.
 if has '^shell/jelly-ui/'; then in_shell cargo test --locked -p jelly-ui; fi
+if has '^shell/reel/'; then in_shell cargo test --locked -p jelly-reel; fi
 if has '^shell/(src/|build\.rs|Cargo\.)'; then
     # Only the tests of the modules that changed: shell/src/audio.rs is audio::
     mods=$(echo "$changed" | sed -n 's|^shell/src/\([a-z_]*\).*|\1::|p' | sort -u | tr '\n' ' ')
     # main.rs is the crate's root: its tests have no module name. Run all.
     case " $mods" in *" main:: "*) mods= ;; esac
     # shellcheck disable=SC2086
-    in_shell cargo test --locked -- $mods
+    in_shell cargo test --locked -p jelly-shell -- $mods
 elif [ -n "$core" ] || has '^shell/'; then
     in_shell cargo check --locked --all-targets
 fi

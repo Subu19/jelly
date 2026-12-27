@@ -57,8 +57,9 @@ struct Pane {
     regions: Vec<(Region, Lens)>,
     /// Where the button lies that a menu came out of last: a region that does
     /// not show, for the menu alone. The others are told apart by their order,
-    /// so one of them is another control's once any comes or goes.
-    home: Option<(Region, [f32; 4])>,
+    /// so one of them is another control's once any comes or goes. With the
+    /// place of the glass it follows, where the button has some of its own.
+    home: Option<(Region, Option<[f32; 4]>)>,
 }
 
 #[derive(Default)]
@@ -251,7 +252,7 @@ pub(crate) fn lay(window: &Window, lenses: &[Lens], cx: &App) {
         }
         // The button may have moved: a little at a time, so it is the one
         // nearest to where it was.
-        if let Some((region, was)) = &mut pane.home
+        if let Some((region, Some(was))) = &mut pane.home
             && let Some(now) = nearest(lenses, *was)
             && now != *was
         {
@@ -300,8 +301,8 @@ fn nearest(lenses: &[Lens], was: [f32; 4]) -> Option<[f32; 4]> {
     (off(&near) <= was[2].max(was[3])).then(|| [near[0], near[1], near[2], near[3]])
 }
 
-/// A place for a menu to come out of, where `window` has glass on `button`; it
-/// follows that glass. Counts from the window's next picture on.
+/// A place for a menu to come out of: the glass `window` has on `button`,
+/// which it follows, or else the button as it lies there. Counts from the window's next picture on.
 pub(crate) fn home(window: &Window, button: Bounds<Pixels>) -> Option<Region> {
     let id = window.window_handle().window_id().as_u64();
     DOOR.with_borrow_mut(|door| {
@@ -313,11 +314,15 @@ pub(crate) fn home(window: &Window, button: Bounds<Pixels>) -> Option<Region> {
             button.contains(&gpui::point(gpui::px(x + w / 2.0), gpui::px(y + h / 2.0)))
         };
         // The later lies on the earlier.
-        let [x, y, w, h, ..] = pane.regions.iter().rev().find(on)?.1;
+        let lens = pane.regions.iter().rev().find(on).map(|(_, l)| [l[0], l[1], l[2], l[3]]);
+        let [x, y, w, h] = lens.unwrap_or_else(|| {
+            let (at, size) = (button.origin, button.size);
+            [at.x, at.y, size.width, size.height].map(f32::from)
+        });
         let region = pane.glass.create_region(&qh, ());
         region.set_shown(0.0);
         region.set_place(x.into(), y.into(), w.into(), h.into());
-        if let Some((old, _)) = pane.home.replace((region.clone(), [x, y, w, h])) {
+        if let Some((old, _)) = pane.home.replace((region.clone(), lens)) {
             old.destroy();
         }
         Some(region)

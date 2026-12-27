@@ -2,11 +2,9 @@
 //! `text/uri-list` for everyone, `x-special/gnome-copied-files` for GNOME
 //! (which also says copy or cut), and KDE's cut marker beside the list.
 
-use std::{
-    ffi::OsString,
-    os::unix::ffi::{OsStrExt, OsStringExt},
-    path::{Path, PathBuf},
-};
+use std::{os::unix::ffi::OsStrExt, path::PathBuf};
+
+pub use jelly_ui::files::{escape, from_uri, to_uri, unescape};
 
 pub const URI_LIST: &str = "text/uri-list";
 pub const GNOME: &str = "x-special/gnome-copied-files";
@@ -18,54 +16,6 @@ pub struct FileCopy {
     pub paths: Vec<PathBuf>,
     /// Pasting moves them instead of copying.
     pub cut: bool,
-}
-
-/// Bytes a URI keeps as they are; everything else is `%XX`.
-fn plain(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"-._~/!$&'()*+,;=:@".contains(&byte)
-}
-
-/// A path as it is written in a URI or a `.trashinfo` file: any byte, even
-/// one that is not UTF-8, survives.
-pub fn escape(path: &Path) -> String {
-    let mut out = String::new();
-    for &byte in path.as_os_str().as_bytes() {
-        if plain(byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// The other way; `None` for a broken escape.
-pub fn unescape(text: &str) -> Option<PathBuf> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(at + 1..at + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    Some(PathBuf::from(OsString::from_vec(out)))
-}
-
-pub fn to_uri(path: &Path) -> String {
-    format!("file://{}", escape(path))
-}
-
-/// Only local files: `file:///x` or `file://localhost/x`.
-pub fn from_uri(uri: &str) -> Option<PathBuf> {
-    let rest = uri.trim().strip_prefix("file://")?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    rest.starts_with('/').then(|| unescape(rest)).flatten()
 }
 
 /// One URI a line, ended by CRLF as RFC 2483 says.
@@ -143,6 +93,8 @@ pub fn read(kinds: &[String], mut fetch: impl FnMut(&str) -> Option<Vec<u8>>) ->
 
 #[cfg(test)]
 mod tests {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
     use super::*;
 
     fn odd() -> Vec<PathBuf> {
@@ -151,19 +103,6 @@ mod tests {
             PathBuf::from("/tmp/日本語 ünïcode"),
             PathBuf::from(OsString::from_vec(b"/tmp/not\xffutf8\n".to_vec())),
         ]
-    }
-
-    #[test]
-    fn uris_escape_and_come_back_whatever_the_name() {
-        assert_eq!(to_uri(Path::new("/a b/c%d")), "file:///a%20b/c%25d");
-        for path in odd() {
-            assert_eq!(from_uri(&to_uri(&path)), Some(path.clone()), "{path:?}");
-        }
-        assert_eq!(from_uri("file://localhost/x%2Fy"), Some(PathBuf::from("/x/y")));
-        assert_eq!(from_uri("https://example.com/x"), None);
-        assert_eq!(from_uri("file://otherhost/x"), None);
-        assert_eq!(unescape("bad%zz"), None);
-        assert_eq!(unescape("cut%2"), None);
     }
 
     #[test]

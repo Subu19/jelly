@@ -10,13 +10,15 @@
 //! again from where it was. Music is heard, not seen: it plays on hidden,
 //! with nothing drawn and no clock read.
 
-pub mod app;
-pub mod bus;
-pub mod engine;
+#![allow(deprecated)] // the playlist and cards wait for step 5 of docs/jelly-ui.md
+
+mod app;
+mod bus;
+mod engine;
 mod layout;
 mod look;
-pub mod mpris;
-pub mod playlist;
+mod mpris;
+mod playlist;
 mod resume;
 
 use std::{
@@ -36,7 +38,16 @@ use self::{
     mpris::{Asked, Now},
     playlist::{Item, Playlist, Repeat},
 };
-use crate::ui;
+use jelly_ui::ui;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // For the updater: a Reel that cannot even start is not installed.
+    if args.first().is_some_and(|arg| arg == "--version") {
+        return println!("jelly-reel {}", env!("CARGO_PKG_VERSION"));
+    }
+    std::process::exit(app::run(&args));
+}
 
 pub const APP_ID: &str = "jelly-reel";
 /// It opens this size: a 16:9 film with its bar under it.
@@ -170,8 +181,6 @@ enum Act {
 }
 
 pub struct ReelView {
-    /// To the compositor, for the glass lenses of this window.
-    requests: std::sync::mpsc::Sender<jelly_core::ipc::Request>,
     film: Option<Film>,
     list: Playlist,
     repeat: Repeat,
@@ -209,9 +218,6 @@ pub struct ReelView {
     hang: Option<ui::Hang>,
     more: ui::Place,
     captions_place: ui::Place,
-    /// The compositor says the window can be seen: on a workspace on
-    /// screen, not under a fullscreen window, not locked, screens on.
-    shown: bool,
     /// GPUI says what is drawn is presented (not minimised or suspended).
     visible: bool,
     focus: FocusHandle,
@@ -328,12 +334,7 @@ fn cover(data: &[u8], track: u64) -> (Option<Arc<RenderImage>>, Option<PathBuf>)
 }
 
 impl ReelView {
-    pub fn new(
-        left: Left,
-        requests: std::sync::mpsc::Sender<jelly_core::ipc::Request>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(left: Left, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let weak = cx.weak_entity();
@@ -342,7 +343,6 @@ impl ReelView {
             let _ = weak.update(cx, |view, cx| view.set_visible(visible, window, cx));
         });
         ReelView {
-            requests,
             film: None,
             list: Playlist::default(),
             repeat: Repeat::Off,
@@ -368,7 +368,6 @@ impl ReelView {
             hang: None,
             more: ui::Place::default(),
             captions_place: ui::Place::default(),
-            shown: true,
             visible: window.is_visible(),
             focus,
             _visibility: visibility,
@@ -376,7 +375,7 @@ impl ReelView {
     }
 
     fn seen(&self) -> bool {
-        self.shown && self.visible
+        self.visible
     }
 
     /// The playlist shows: as the user said, else for more than one film.
@@ -466,14 +465,6 @@ impl ReelView {
         self.folder = (None, None);
         window.set_window_title("Reel");
         self.settle(window, cx);
-    }
-
-    /// From the compositor's state: whether the window can be seen.
-    pub fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown != shown {
-            self.shown = shown;
-            self.settle(window, cx);
-        }
     }
 
     fn set_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1133,7 +1124,7 @@ impl ReelView {
                 title: film.name.to_string(),
                 artist: film.artist.clone(),
                 length: film.total,
-                art: film.art.as_deref().map(crate::fileops::clip::to_uri),
+                art: film.art.as_deref().map(jelly_ui::files::to_uri),
                 can_next: self.can_next(),
                 can_previous: self.can_previous(),
                 can_seek: film.seekable && film.failed.is_none(),
@@ -1146,7 +1137,8 @@ impl ReelView {
     }
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let hang = self.hang.clone().unwrap_or_else(|| self.more.over(crate::theme::icons::DOTS));
+        let hang =
+            self.hang.clone().unwrap_or_else(|| self.more.over(jelly_ui::theme::icons::DOTS));
         match act {
             Act::Open => self.choose(window, cx),
             Act::Subtitles => self.choose_subtitles(window, cx),
@@ -1215,7 +1207,7 @@ impl ReelView {
             "s" => self.snapshot(window, cx),
             "l" => self.toggle_side(window, cx),
             "i" if self.film.is_some() => {
-                let hang = self.more.over(crate::theme::icons::DOTS);
+                let hang = self.more.over(jelly_ui::theme::icons::DOTS);
                 self.open_menu(look::Menu::Info, hang, window, cx)
             }
             "delete" => {

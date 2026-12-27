@@ -20,7 +20,9 @@ pub struct Left {
 
 impl Left {
     fn file() -> Option<PathBuf> {
-        crate::state_path("reel.json")
+        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
+        let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state"));
+        Some(state.or_else(home)?.join("jelly/reel.json"))
     }
 
     /// The list as it was saved; none (or unreadable) is an empty one.

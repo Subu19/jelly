@@ -94,10 +94,10 @@ if [ "${1:-}" = back ]; then
         fail "there is no version from before to go back to"
     step installing
     date >"$log"
-    as_root 'for program in jelly jelly-shell jelly-update; do
+    as_root 'for program in jelly jelly-shell jelly-reel jelly-update; do
     to=/usr/local/bin/$program
     [ -e "$to.old" ] || continue
-    cp -p "$to.old" "$to.new"
+    cp -pP "$to.old" "$to.new"
     mv -f "$to.new" "$to"
 done'
     # The next check offers the newer one again.

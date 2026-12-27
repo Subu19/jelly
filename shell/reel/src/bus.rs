@@ -12,7 +12,7 @@ use zbus::{
 };
 
 use super::mpris::{self, Asked};
-use crate::fileops::clip::{from_uri, to_uri};
+use jelly_ui::files::{from_uri, to_uri};
 
 const NAME: &str = "org.jelly.Reel";
 const PATH: &str = "/org/jelly/Reel";

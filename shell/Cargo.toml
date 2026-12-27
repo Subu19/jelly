@@ -8,7 +8,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace]
-members = ["jelly-ui"]
+members = ["jelly-ui", "reel"]
+# What a plain build makes: the shell and the apps.
+default-members = [".", "reel"]
 
 # Tests run unoptimised otherwise, and the glass shader's CPU side and the
 # screenshot readback are slow that way; dependencies are built once.
@@ -20,9 +22,8 @@ lto = "thin"
 
 [dependencies]
 aes = "0.9"
-# Reel's video engine: decoding and sound, with no UI in it. Local files
-# only: no HTTP or HLS (and so no TLS). `native` (AV1's rav1d) needs `nasm`
-# to build; `audio-output` needs ALSA's headers (alsa-lib).
+# For the pictures of films in Files. The same features as Reel's, so the two
+# are built once.
 alhazen-core = { version = "0.9", default-features = false, features = [
     "native", "native-aac", "native-mp3", "audio-output", "ffmpeg-cli", "vaapi", "nvdec",
 ] }
