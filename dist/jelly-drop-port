@@ -1,0 +1,66 @@
+#!/bin/sh
+# Opens Drop's port for the local network, where a firewall is on, or closes
+# it again. Run as root by the installer.
+#
+#   jelly-drop-port open    once: closed by hand afterwards, it stays closed
+#   jelly-drop-port close
+set -u
+export LC_ALL=C
+port=53317
+mark=/var/lib/jelly/drop-port
+near4='10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16'
+near6='fe80::/10 fc00::/7'
+
+has_ufw() { command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; }
+has_firewalld() { command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; }
+
+# Each rule of ufw, with "delete" before it to take it away.
+ufw_rules() {
+    for from in $near4 $near6; do
+        for kind in tcp udp; do
+            # shellcheck disable=SC2086
+            ufw $1 allow from "$from" to any port $port proto $kind >/dev/null || return 1
+        done
+    done
+}
+# firewalld: $1 is add or remove. For now, and for the next start.
+firewalld_rules() {
+    for from in $near4 $near6; do
+        case $from in *:*) family=ipv6 ;; *) family=ipv4 ;; esac
+        for kind in tcp udp; do
+            rule="rule family=\"$family\" source address=\"$from\" port port=\"$port\" protocol=\"$kind\" accept"
+            firewall-cmd -q "--$1-rich-rule=$rule" || return 1
+            firewall-cmd -q --permanent "--$1-rich-rule=$rule" || return 1
+        done
+    done
+}
+
+case "${1:-}" in
+open)
+    [ ! -e "$mark" ] || exit 0
+    if has_ufw; then
+        ufw_rules "" || { echo "Drop's port $port could not be opened in ufw"; exit 0; }
+        with=ufw
+    elif has_firewalld; then
+        firewalld_rules add || { echo "Drop's port $port could not be opened in firewalld"; exit 0; }
+        with=firewalld
+    else
+        # None is on now; one turned on later is looked at by the next update.
+        exit 0
+    fi
+    mkdir -p "${mark%/*}" && echo "$with" >"$mark"
+    echo "Opened port $port in $with, for the local network only: Drop receives files there."
+    ;;
+close)
+    [ -e "$mark" ] || exit 0
+    case $(cat "$mark") in
+    ufw) ufw_rules delete || true ;;
+    firewalld) firewalld_rules remove || true ;;
+    esac
+    rm -f "$mark"
+    ;;
+*)
+    echo "jelly-drop-port open | close" >&2
+    exit 1
+    ;;
+esac

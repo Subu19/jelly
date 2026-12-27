@@ -1,0 +1,26 @@
+[Unit]
+Description=Drop, files to and from devices near
+PartOf=jelly-session.target
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+Type=dbus
+BusName=org.jelly.Drop
+ExecStart=/usr/local/bin/jelly-dropd
+# Turned off, it ends by itself and well: that is no failure.
+Restart=on-failure
+RestartSec=2
+# It listens to a whole network, so it may do little else.
+MemoryMax=256M
+TasksMax=64
+NoNewPrivileges=yes
+# Files are saved where the user chose: home, or a drive.
+ProtectSystem=strict
+ReadWritePaths=%h -/mnt -/media -/run/media
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

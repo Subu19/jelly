@@ -38,9 +38,11 @@ build() {
     else
         (cd shell && cargo build --release)
     fi
+    (cd drop && cargo build --release)
     # Not over a program that is running.
-    for program in jelly-shell jelly-reel; do
-        cp "shell/target/release/$program" "target/release/$program.new"
+    for built in shell/target/release/jelly-shell shell/target/release/jelly-reel drop/target/release/jelly-dropd; do
+        program=${built##*/}
+        cp "$built" "target/release/$program.new"
         mv "target/release/$program.new" "target/release/$program"
     done
 }
@@ -62,13 +64,13 @@ install)
     sudo sh -eu -c '
         # Each next to its place, then renamed over it: a running program
         # is never written into, and one that did not change is left alone.
-        for new in target/release/jelly target/release/jelly-shell target/release/jelly-reel target/jelly-update; do
+        for new in target/release/jelly target/release/jelly-shell target/release/jelly-reel target/release/jelly-dropd target/jelly-update; do
             to=/usr/local/bin/${new##*/}
             cmp -s "$new" "$to" && continue
             # A program that cannot even start is not put in place.
             case $new in
             */jelly) "$new" --help >/dev/null ;;
-            */jelly-shell | */jelly-reel) "$new" --version >/dev/null ;;
+            */jelly-shell | */jelly-reel | */jelly-dropd) "$new" --version >/dev/null ;;
             *) sh -n "$new" ;;
             esac || { echo "$new does not start"; exit 1; }
             install -Dm755 "$new" "$to.new"
@@ -98,6 +100,10 @@ install)
         install -Dm644 dist/jelly-hotspot.rules "$9"
         install -Dm644 dist/jelly-hotspot.policy /usr/share/polkit-1/actions/org.jelly.hotspot.policy
         for phy in /sys/class/ieee80211/*; do /usr/local/bin/jelly-hotspot "${phy##*/}"; done
+        install -Dm644 dist/jelly-dropd.service /usr/lib/systemd/user/jelly-dropd.service
+        install -Dm644 dist/org.jelly.Drop.service /usr/share/dbus-1/services/org.jelly.Drop.service
+        install -Dm755 dist/jelly-drop-port /usr/local/bin/jelly-drop-port
+        /usr/local/bin/jelly-drop-port open || true
         sh dist/needs
     ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules" "$reel" "$mimeapps"
     # What jelly-update compares the repository with.
@@ -129,6 +135,10 @@ install)
     fi
     ;;
 remove)
+    systemctl --user stop jelly-dropd.service 2>/dev/null || true
+    [ ! -x /usr/local/bin/jelly-drop-port ] || sudo /usr/local/bin/jelly-drop-port close
+    sudo rm -f /usr/local/bin/jelly-dropd /usr/local/bin/jelly-drop-port \
+        /usr/lib/systemd/user/jelly-dropd.service /usr/share/dbus-1/services/org.jelly.Drop.service
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update /usr/local/bin/jelly-reel \
         /usr/local/bin/jelly-hotspot "$hotspot_rules" /usr/share/polkit-1/actions/org.jelly.hotspot.policy \
         "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$reel" "$mimeapps"
