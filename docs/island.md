@@ -1,6 +1,6 @@
 # The island: one living drop
 
-**Status: proposed. No code until the owner approves it.**
+**Status: approved by the owner on 2026-12-27. Nothing here is built yet; [step 1](#the-steps) comes first.** Tick a step in the table in the pull request that finishes it.
 
 The island should feel like one drop of jelly that always fits what it holds. Nothing in it appears, vanishes or jumps: every piece moves from where it was to where it belongs. And it should earn its place: what is going on, and what you are holding, live there.
 
@@ -67,7 +67,7 @@ The island gets **no look of its own**. Everything in it comes from what Jelly h
 | Copying files, done, cancel | `COPY`, `CHECK`, `CLOSE` | there |
 | Notices, update | `BELL`, `RESTART` | there |
 | A held file, folder, picture, text, window | `FILE`, `FOLDER`, `PICTURE`, `TEXT`, `WINDOW`; its own small picture where it has one | there |
-| Pin, Clear | `PIN`, `TRASH` is **not** used: clearing deletes nothing, so it is `CLOSE` | `PIN` is in Files' own set |
+| Take off the shelf, Clear | `CLOSE`. Never `TRASH`: no file is deleted | there |
 | The shelf, camera, headphones, timer | Phosphor's `tray`, `video-camera`, `headphones`, `timer` | to add |
 
 Files keeps a second set (`files/icons.rs`, `glyph`), which repeats some of these. Step 1 of [jelly-ui.md](jelly-ui.md) joins the two into one, so an icon is there once, under one name.
@@ -137,8 +137,9 @@ Pick something up, and the island reaches for it.
 | A window (Super and drag) | the workspaces, and Float |
 
 - **Nothing is moved or copied by holding it.** The shelf remembers where a file is. The file stays there until you drop it somewhere, and *that* decides between copy and move, as any drag does.
-- What you drag out leaves the shelf. Pin it to keep it. *Clear* empties the shelf and touches no file.
-- It holds 20 things. They last until you log out. A file deleted meanwhile is shown greyed and can only be taken off.
+- **What you drag out stays on the shelf too**, so one file can go to several places. Each has a cross that takes it off; *Clear* takes off all. Both only take it off the shelf: **no file is ever deleted from here**.
+- Things last until the computer restarts, over logging out and an update of Jelly as well. The list is kept with the boot's id (`/proc/sys/kernel/random/boot_id`) and dropped when that differs.
+- It holds 20 things; one more pushes out the oldest. A file moved or deleted meanwhile is shown greyed, with only its cross.
 - **Workspaces open under a drag**: rest on a number for half a second and it switches, still holding.
 - A screenshot can go straight onto it.
 - **By keyboard**: Files' menu gets *Hold in the island*; a key opens the shelf; arrows choose; Enter pastes into the window you came from.
@@ -199,14 +200,13 @@ The GPU was over its 3 ms budget on the owner's laptop when last read. The parts
 - **The master in the middle** of an empty workspace: the same parts travel with the glass. A drag calls the island up to the bar.
 - **Two monitors**: each has its island; glances and the shelf's drop place show where the pointer is; what is held is the same on both.
 - **A game in full screen**: a drag does not call the island. **Locked**: the clock only.
-- **The shell restarts**: what is held is still there. An older compositor gets today's fade.
+- **The shell or the session restarts**: what is held is still there, until the computer restarts. An older compositor gets today's fade.
 
 ## Not in this
 
 A calendar, weather, lyrics, a widget store, phone notifications. Other apps putting activities in the island comes after jelly-ui's step 3, through a public door like the glass, not a private one. They can already reach it with a notice that has progress.
 
-## Decisions for the owner
+## Decided by the owner
 
-1. **Dropping a held file**: does it leave the shelf (proposed), or stay until cleared?
-2. **How long things are held**: until you log out (proposed), or over a restart too?
-3. **The clock slides a little** when only one side has something (proposed), or stays dead centre with a wider pill?
+1. A held thing stays on the shelf after it is dragged out, until it is crossed off or the computer restarts.
+2. The clock slides a little when only one side has something, so the pill stays as narrow as it can.
