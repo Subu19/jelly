@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.jelly.Drop
+Exec=/usr/local/bin/jelly-dropd
+SystemdService=jelly-dropd.service

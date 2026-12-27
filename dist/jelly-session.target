@@ -2,4 +2,6 @@
 Description=Jelly session
 BindsTo=graphical-session.target
 Wants=graphical-session-pre.target
+# Drop is always there, unless it is turned off.
+Wants=jelly-dropd.service
 After=graphical-session-pre.target
