@@ -1087,7 +1087,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Data {
             xdg_toplevel::Event::Configure { width, height, states } => {
                 data.windows[*index].asked = (width, height);
                 let suspended = u32::from(xdg_toplevel::State::Suspended).to_ne_bytes();
-                data.windows[*index].suspended = states.chunks_exact(4).any(|s| s == suspended);
+                data.windows[*index].suspended = states.as_chunks::<4>().0.contains(&suspended);
             }
             xdg_toplevel::Event::Close => data.windows[*index].close_asked = true,
             _ => {}

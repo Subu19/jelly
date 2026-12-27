@@ -13,7 +13,7 @@ use crate::desktop::{Action, Adjust};
 use crate::dwindle::Direction;
 use crate::outputs::{Lid, OutputConfig};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Look {
     Liquid,

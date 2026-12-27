@@ -5,12 +5,11 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, mpsc},
 };
 
 use jelly_core::{
-    config::{Config, Density, Look, TextSize, Tone, Ui},
+    config::{Density, Look, TextSize, Tone, Ui},
     ipc::State,
 };
 use zbus::{
@@ -24,14 +23,13 @@ const INTERFACE: &str = "org.freedesktop.impl.portal.Settings";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const JELLY: &str = "org.jelly.appearance";
 
-/// What of the compositor's state these come from. `lenses` is here only
-/// because it changes when the look does.
+/// What of the compositor's state these come from.
 #[derive(Clone, PartialEq)]
 struct Input {
     tone: Tone,
     accent: [u8; 3],
     ui: Ui,
-    lenses: bool,
+    look: Look,
 }
 
 /// Tells the D-Bus thread what the compositor says.
@@ -47,7 +45,7 @@ impl Appearance {
             tone: state.tone,
             accent: state.accent,
             ui: state.ui.clone(),
-            lenses: state.lenses,
+            look: look(state),
         };
         if self.last.as_ref() != Some(&input) {
             self.last = Some(input.clone());
@@ -58,13 +56,13 @@ impl Appearance {
 
 type Setting = (&'static str, &'static str, Value<'static>);
 
-fn settings(input: &Input, look: Look) -> [Setting; 9] {
+fn settings(input: &Input) -> [Setting; 10] {
     let [r, g, b] = input.accent.map(|part| f64::from(part) / 255.0);
     let scheme = match input.tone {
         Tone::Dark => 1u32,
         Tone::Light => 2,
     };
-    let look = match look {
+    let look = match input.look {
         Look::Liquid => "liquid",
         Look::Solid => "solid",
         Look::Minimal => "minimal",
@@ -89,6 +87,7 @@ fn settings(input: &Input, look: Look) -> [Setting; 9] {
         (JELLY, "spacing", spacing.into()),
         (JELLY, "motion", f64::from(input.ui.motion).into()),
         (JELLY, "reduced-motion", input.ui.reduce_motion.into()),
+        (JELLY, "card-clear", f64::from(input.ui.clear()).into()),
     ]
 }
 
@@ -150,19 +149,15 @@ impl Settings {
     }
 }
 
-/// The look is not in `State`, so the config file says it. A file that does
-/// not parse leaves the look as it was, as Jelly does.
-// shortcut: `solid` and `minimal` give the same `State`, so a change between
-// them is told with the next change of anything else; fix with a look in
-// `State`.
-fn look(config: Option<&PathBuf>, was: Look) -> Look {
-    let Some(text) = config.and_then(|path| std::fs::read_to_string(path).ok()) else { return was };
-    Config::parse(&text, crate::settings::any_key).map_or(was, |config| config.look)
+/// An older compositor says only whether it draws lenses, which Liquid alone
+/// has.
+fn look(state: &State) -> Look {
+    state.look.unwrap_or(if state.lenses { Look::Liquid } else { Look::Solid })
 }
 
 /// Serves the settings on the portal's connection, if there is one. The
 /// thread sleeps until the compositor says something new about them.
-pub fn serve(bus: Option<&Connection>, config: Option<PathBuf>) -> Option<Appearance> {
+pub fn serve(bus: Option<&Connection>) -> Option<Appearance> {
     let bus = bus?.clone();
     let now = Now::default();
     if let Err(error) = bus.object_server().at(PATH, Settings(now.clone())) {
@@ -171,10 +166,8 @@ pub fn serve(bus: Option<&Connection>, config: Option<PathBuf>) -> Option<Appear
     }
     let (send, changes) = mpsc::channel::<Input>();
     std::thread::spawn(move || {
-        let mut seen = Look::Liquid;
         for input in changes {
-            seen = look(config.as_ref(), seen);
-            let new = settings(&input, seen);
+            let new = settings(&input);
             let old = std::mem::replace(&mut *lock(&now), new.to_vec());
             // The first time, every key: an app that started while the shell
             // was away has the next backend's values.
@@ -206,12 +199,13 @@ mod tests {
     }
 
     fn input(state: &State) -> Input {
-        Input { tone: state.tone, accent: state.accent, ui: state.ui.clone(), lenses: state.lenses }
+        Input { tone: state.tone, accent: state.accent, ui: state.ui.clone(), look: look(state) }
     }
 
     #[test]
     fn settings_become_the_portals_values() {
         let mut state = state();
+        state.look = Some(Look::Minimal);
         state.ui = Ui {
             text: TextSize::Larger,
             density: Density::Compact,
@@ -220,8 +214,8 @@ mod tests {
             reduce_motion: true,
             ..Ui::default()
         };
-        let got = settings(&input(&state), Look::Minimal).map(|(_, key, value)| (key, value));
-        let want: [(&str, Value); 9] = [
+        let got = settings(&input(&state)).map(|(_, key, value)| (key, value));
+        let want: [(&str, Value); 10] = [
             ("color-scheme", 2u32.into()),
             ("accent-color", (1.0, 0.0, 0.2).into()),
             ("contrast", 0u32.into()),
@@ -231,10 +225,11 @@ mod tests {
             ("spacing", "compact".into()),
             ("motion", 1.5.into()),
             ("reduced-motion", true.into()),
+            ("card-clear", 0.0.into()),
         ];
         assert_eq!(got, want);
         state.tone = Tone::Dark;
-        assert_eq!(settings(&input(&state), Look::Solid)[0].2, Value::from(1u32));
+        assert_eq!(settings(&input(&state))[0].2, Value::from(1u32));
     }
 
     #[test]
@@ -257,7 +252,7 @@ mod tests {
             Some(32),
         )
         .unwrap();
-        let mut appearance = serve(Some(&served), None).unwrap();
+        let mut appearance = serve(Some(&served)).unwrap();
         let call = |method: &str, namespace: &str, key: &str| {
             app.call_method(Some(name.as_str()), PATH, Some(INTERFACE), method, &(namespace, key))
         };
@@ -277,8 +272,8 @@ mod tests {
         let next = || signals.recv_timeout(Duration::from_secs(10)).unwrap();
 
         appearance.show(&state());
-        let all: Vec<String> = (0..9).map(|_| next().0).collect();
-        assert_eq!((all[0].as_str(), all[8].as_str()), ("color-scheme", "reduced-motion"));
+        let all: Vec<String> = (0..10).map(|_| next().0).collect();
+        assert_eq!((all[0].as_str(), all[9].as_str()), ("color-scheme", "card-clear"));
         let value: OwnedValue = call("Read", JELLY, "look").unwrap().body().deserialize().unwrap();
         assert_eq!(*value, Value::from("liquid"));
         assert!(call("Read", JELLY, "nothing").is_err());

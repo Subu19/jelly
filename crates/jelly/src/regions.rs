@@ -70,7 +70,7 @@ impl Cacheable for Regions {
 fn cut([x, y, w, h]: [f32; 4], size: [f32; 2]) -> Option<[f32; 4]> {
     let (left, top) = (x.max(0.0), y.max(0.0));
     let (right, bottom) = ((x + w).min(size[0]), (y + h).min(size[1]));
-    (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
 
 /// The glass of the picture `surface` shows now, cut to it.

@@ -63,7 +63,7 @@ Rules in the compositor:
 Jelly's shell answers `org.freedesktop.impl.portal.Settings`:
 
 - `org.freedesktop.appearance`: `color-scheme`, `accent-color`, `contrast`. Every modern toolkit reads these, so GTK, Qt and browser apps follow Jelly too.
-- `org.jelly.appearance`: `look` (`s`: `liquid`, `solid`, `minimal`), `font` (`s`, empty is Jelly's own), `text-size` (`s`: `smaller`, `default`, `larger`), `spacing` (`s`: `compact`, `comfortable`), `motion` (`d`, above 1 quicker), `reduced-motion` (`b`). `jelly-ui` reads these.
+- `org.jelly.appearance`: `look` (`s`: `liquid`, `solid`, `minimal`), `font` (`s`, empty is Jelly's own), `text-size` (`s`: `smaller`, `default`, `larger`), `spacing` (`s`: `compact`, `comfortable`), `motion` (`d`, above 1 quicker), `reduced-motion` (`b`), `card-clear` (`d`, 0 solid to 1 clear). `jelly-ui` reads these.
 
 `jelly-portals.conf` keeps `gtk` behind `jelly` for this one interface, so what GTK apps read from it today still answers. Proved in step 0: where both have a key, the first named wins.
 
