@@ -46,7 +46,13 @@ pub struct Place(pub(super) Rc<std::cell::Cell<Bounds<Pixels>>>);
 impl Place {
     pub fn keep(&self) -> impl IntoElement {
         let place = self.0.clone();
-        canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {}).absolute().size_full()
+        // At the corner: laid after other parts it would else lie under them, and
+        // a press on the control count as one beside it.
+        canvas(move |bounds, _, _| place.set(bounds), |_, _, _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
     }
 
     pub fn bounds(&self) -> Bounds<Pixels> {
