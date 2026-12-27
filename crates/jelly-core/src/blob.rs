@@ -107,7 +107,12 @@ pub struct Blob {
     dent: Spring,
     pressed: bool,
     jelly: f32,
+    /// How long it takes to shrink.
+    pace: f32,
 }
+
+/// How long a panel takes to shrink.
+const SHRINK: f32 = 0.22;
 
 impl Blob {
     /// `jelly` runs from 0 (no stretch, ripple or overshoot) to 1.
@@ -122,12 +127,24 @@ impl Blob {
             dent: Spring::default(),
             pressed: false,
             jelly: jelly.clamp(0.0, 1.0),
+            pace: SHRINK,
         }
+    }
+
+    /// Goes on from glass already on its way, at its speed, and shrinks in
+    /// `pace` seconds: what is larger than a panel takes a little longer.
+    pub fn going_on(rect: SpringRect, radius: f32, jelly: f32, pace: f32) -> Self {
+        Self { rect, pace, ..Self::new(rect.rect(), radius, jelly) }
+    }
+
+    /// Where it is, without its stretch and ripple, and how it moves.
+    pub fn body(&self) -> SpringRect {
+        self.rect
     }
 
     /// Is where it should be, at once.
     pub fn settle(&mut self) {
-        *self = Blob::new(self.target, self.target_radius, self.jelly);
+        *self = Blob { pace: self.pace, ..Blob::new(self.target, self.target_radius, self.jelly) };
     }
 
     /// Held down, it gives a little; let go, it springs back.
@@ -171,7 +188,8 @@ impl Blob {
             let open = Tuning { response: 0.34, damping: 0.78 }.with_jelly(self.jelly);
             (open, open)
         } else {
-            (Tuning { response: 0.22, damping: 1.0 }, Tuning { response: 0.22, damping: 1.0 })
+            let shrink = Tuning { response: self.pace, damping: 1.0 };
+            (shrink, shrink)
         };
 
         let before = speed(self.rect.velocity());
