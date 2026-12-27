@@ -313,6 +313,8 @@ pub enum Carried {
     Files,
     Picture,
     Text,
+    /// A window of the desktop itself.
+    Window,
     Other,
 }
 
@@ -323,8 +325,10 @@ impl Carried {
         let has = |start: &str| kinds.iter().any(|kind| kind.starts_with(start));
         match () {
             _ if has("x-kde-passwordManagerHint") => Carried::Other,
+            // Browsers offer the address of a picture or a link as files too.
+            _ if picture_in(kinds).is_some() => Carried::Picture,
+            _ if has("text/x-moz-url") => Carried::Text,
             _ if has("text/uri-list") => Carried::Files,
-            _ if has("image/") => Carried::Picture,
             _ if has("text/") || has("UTF8_STRING") => Carried::Text,
             _ => Carried::Other,
         }
@@ -342,6 +346,9 @@ pub enum Event {
     /// An app's drag began, and what sort of thing it carries: no more is
     /// told until it comes over something of the shell's. `None`: it ended.
     Dragging(Option<Carried>),
+    /// A picture or text let go over the island: now this file. `None`: its
+    /// app did not give it.
+    Caught(Option<PathBuf>),
     /// Where the screenshot that is told of next was saved.
     PictureAt(PathBuf),
     /// A screenshot is in the pictures and the clipboard.
@@ -508,6 +515,32 @@ pub const CENTRE: &str = "jelly-centre:";
 /// A second activity, in a round drop beside the pill.
 pub const BUBBLE: &str = "jelly-bubble:";
 pub const PANEL: &str = "jelly-panel";
+/// The type to ask for a dragged picture in, the best first, and what its
+/// file ends in.
+pub fn picture_in(kinds: &[String]) -> Option<(&str, &'static str)> {
+    const ENDS: [(&str, &str); 7] = [
+        ("png", "png"),
+        ("jpeg", "jpg"),
+        ("jpg", "jpg"),
+        ("webp", "webp"),
+        ("avif", "avif"),
+        ("gif", "gif"),
+        ("bmp", "bmp"),
+    ];
+    let named = |kind: &str, end: &str| {
+        let kind = kind.to_ascii_lowercase();
+        // Chromium gives the file itself, by its name.
+        let file = kind.strip_prefix("application/octet-stream;name=");
+        let file = file.and_then(|name| name.trim_matches('"').rsplit_once('.'));
+        kind.strip_prefix("image/") == Some(end) || file.is_some_and(|(_, has)| has == end)
+    };
+    ENDS.iter().find_map(|(end, file)| {
+        kinds.iter().find(|kind| named(kind, end)).map(|kind| (kind.as_str(), *file))
+    })
+}
+
+/// Where the shelf keeps pictures and texts, in the state folder.
+pub const SHELF: &str = "jelly/held";
 pub const DROP: &str = "jelly-drop";
 /// The screenshot tool: the frozen screen, and the glass toolbar over it.
 pub const SHOT: &str = "jelly-shot:";
@@ -680,5 +713,25 @@ mod tests {
         assert_eq!(live_shown(6.0), 1.0, "an older shell's: fully");
         assert!((live_shown(live_kind(0.3)) - 0.3).abs() < 1e-5);
         assert_eq!(live_kind(0.0).round(), 6.0);
+    }
+
+    #[test]
+    fn a_drag_is_told_by_its_types() {
+        let of = |kinds: &[&str]| {
+            Carried::of(&kinds.iter().map(|kind| kind.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(of(&["text/uri-list", "text/plain"]), Carried::Files);
+        let web = ["text/x-moz-url", "text/uri-list", "text/html", "image/png"];
+        assert_eq!((of(&web), of(&web[..3])), (Carried::Picture, Carried::Text));
+        let file = |name: &str| format!("application/octet-stream;name=\"{name}\"");
+        let chromium = |name| of(&["text/x-moz-url", "text/plain", &file(name)]);
+        assert_eq!(chromium("a.b.PNG"), Carried::Picture);
+        assert_eq!(chromium("notes.pdf"), Carried::Text);
+        let both = [file("cat.jpeg"), "image/png".to_string()];
+        assert_eq!(picture_in(&both), Some(("image/png", "png")));
+        assert_eq!(picture_in(&both[..1]), Some((both[0].as_str(), "jpg")));
+        assert_eq!(of(&["UTF8_STRING"]), Carried::Text);
+        assert_eq!(of(&["text/plain", "x-kde-passwordManagerHint"]), Carried::Other);
+        assert_eq!(of(&["application/x-tab"]), Carried::Other);
     }
 }

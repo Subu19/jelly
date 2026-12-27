@@ -428,6 +428,8 @@ pub struct Data {
     pub modifiers: Vec<u32>,
     pub keyboard_on: Option<wl_surface::WlSurface>,
     pub serial: u32,
+    /// Of the last button.
+    pub pressed: u32,
     offers: Vec<wl_data_offer::WlDataOffer>,
     selection: Option<wl_data_offer::WlDataOffer>,
     copied: String,
@@ -493,6 +495,7 @@ impl App {
             modifiers: Vec::new(),
             keyboard_on: None,
             serial: 0,
+            pressed: 0,
             offers: Vec::new(),
             selection: None,
             copied: String::new(),
@@ -798,6 +801,22 @@ impl App {
         source.offer("text/plain".into());
         self.data.copied = text.into();
         self.device.set_selection(Some(&source), self.data.serial);
+        self.run();
+    }
+
+    /// Drags this out of its first window; the button is down on it.
+    pub fn drag(&mut self, kinds: &[&str], what: &str) {
+        while !self.data.pointer_buttons.last().is_some_and(|(_, down)| *down) {
+            self.run();
+        }
+        let manager: wl_data_device_manager::WlDataDeviceManager =
+            self.globals.bind(&self.qh, 1..=3, ()).unwrap();
+        let source = manager.create_data_source(&self.qh, ());
+        kinds.iter().for_each(|kind| source.offer(kind.to_string()));
+        source.set_actions(wl_data_device_manager::DndAction::Copy);
+        self.data.copied = what.into();
+        let from = self.data.windows[0].surface.clone();
+        self.device.start_drag(Some(&source), &from, None, self.data.pressed);
         self.run();
     }
 
@@ -1129,7 +1148,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Data {
             wl_pointer::Event::Enter { .. } => data.pointer_enters += 1,
             wl_pointer::Event::Leave { .. } => data.pointer_leaves += 1,
             wl_pointer::Event::Motion { .. } => data.pointer_moves += 1,
-            wl_pointer::Event::Button { button, state, .. } => {
+            wl_pointer::Event::Button { button, state, serial, .. } => {
+                data.pressed = serial;
                 let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
                 data.pointer_buttons.push((button, pressed));
             }

@@ -376,12 +376,31 @@ impl Jelly {
         self.refresh();
     }
 
+    /// A window is moved by the pointer, on the desktop itself.
+    pub fn dragged_window(&self) -> Option<WindowId> {
+        let moves = |drag: &Drag| drag.started && !matches!(drag.kind, Kind::Resize(..));
+        let drag = self.drag.as_ref().filter(|drag| moves(drag) && !self.stage.overview());
+        drag.map(|drag| drag.window)
+    }
+
     fn drop_window(&mut self) {
         self.follow_pointer();
         let Some(drag) = self.drag.take() else { return };
         self.stage.hold(None);
         let at = self.pointer.current_location();
         let overview = self.stage.overview();
+        let moves = drag.started && !overview && !matches!(drag.kind, Kind::Resize(..));
+        // Let go on a workspace's number it goes there; on the island it
+        // floats, or is a tile again.
+        if moves && let Some((output, number)) = self.number_at(at) {
+            self.desktop.send(drag.window, output, number);
+            return self.refresh();
+        }
+        if moves && self.island_at(at) {
+            self.desktop.focus_window(drag.window);
+            self.desktop.apply(&Action::Float);
+            return self.refresh();
+        }
         if !drag.started {
             if overview {
                 self.set_overview(false);

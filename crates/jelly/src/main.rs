@@ -4,6 +4,7 @@ mod apps;
 mod backend;
 mod blur;
 mod capture;
+mod carry;
 mod cast;
 mod cursor;
 mod eis;

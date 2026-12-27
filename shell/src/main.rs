@@ -127,8 +127,10 @@ pub struct Model {
     /// The shelf, and which list of it is the newest.
     pub held: held::Held,
     held_turn: u64,
-    /// Files are dragged by some app; `taking`: they come from the shelf.
-    pub dragging: bool,
+    /// What is dragged now; `taking`: it comes from the shelf.
+    pub dragging: Option<jelly_core::ipc::Carried>,
+    /// The same, still known when its drop comes after its end.
+    pub dragged: Option<jelly_core::ipc::Carried>,
     pub taking: bool,
     /// The last screenshot.
     pictured: Option<std::path::PathBuf>,
@@ -466,8 +468,14 @@ impl Model {
             News::Work(info) => return self.hear_work(*info, cx),
             News::Timer(time) => return self.start_timer(time, cx),
             News::Dragging(what) => {
-                self.dragging = what == Some(jelly_core::ipc::Carried::Files);
-                self.taking &= self.dragging;
+                self.dragging = what;
+                self.dragged = what.or(self.dragged);
+                self.taking &= what.is_some();
+            }
+            News::Caught(Some(path)) => return self.hold(&[path], cx),
+            News::Caught(None) => {
+                let (icon, text) = (theme::icons::TRAY, "could not hold it".into());
+                return self.hear(News::Flash(device::Flash { icon, level: None, text }), cx);
             }
             News::PictureAt(path) => {
                 self.pictured = Some(path);
@@ -1939,7 +1947,8 @@ fn main() {
             works: doing::Works::default(),
             held: shelf,
             held_turn: 0,
-            dragging: false,
+            dragging: None,
+            dragged: None,
             taking: false,
             pictured: None,
             sounding: None,
