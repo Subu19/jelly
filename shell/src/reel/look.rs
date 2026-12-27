@@ -94,11 +94,11 @@ impl ReelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(open) = self.menu.take() {
-            open.close(cx);
-        }
         let lines = self.menu_lines(menu);
         if lines.is_empty() {
+            if let Some(open) = self.menu.take() {
+                open.close(cx);
+            }
             return;
         }
         let picks = lines.iter().map(|(pick, _)| pick.clone()).collect();

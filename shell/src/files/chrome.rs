@@ -158,7 +158,9 @@ impl FilesView {
                     }
                 }),
             )
-            .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, cx| view.close_menu(cx)))
+            .on_mouse_down(MouseButton::Left, |event, window, cx| {
+                ui::dismiss_popovers(event.position, window, cx)
+            })
             // The mouse's side buttons go back and forward.
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
@@ -683,10 +685,9 @@ impl FilesView {
         // The menu open now stays where it hangs; one gone hangs nowhere.
         let open = self.menu.as_ref().filter(|m| m.pop.is_open(cx)).map(|m| m.hang.clone());
         let hang = hang.or(open).unwrap_or(ui::Hang::At(self.pointer));
-        self.close_menu(cx);
         let items = self.menu_items(&on);
         if items.is_empty() {
-            return;
+            return self.close_menu(cx);
         }
         let picks = items
             .iter()

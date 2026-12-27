@@ -1251,7 +1251,7 @@ impl Choice {
             .child(place.keep())
             .child(capsule_face(shown.clone()))
             // A press anywhere else in the window closes its popover.
-            .on_mouse_down_out(|_, _, cx| dismiss_popovers(cx))
+            .on_mouse_down_out(|event, window, cx| dismiss_popovers(event.position, window, cx))
             .when_some(self.change, |el, change| {
                 el.on_click(move |_, window, cx| {
                     let picks = words
@@ -2597,13 +2597,22 @@ pub fn popover(
 ) -> Open {
     use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
     use jelly_core::theme::POPOVER_GAP;
-    // A press on the button that opened it closes it (the compositor drops
-    // its grab on any press outside) and then clicks: that click must not
-    // open it again.
-    if dismissed_just_now() {
-        let shut = Open::default();
-        shut.0.closed.set(true);
-        return shut;
+    // Its button is a switch, as on the web: a click while it is open
+    // closes it. A press there is not outside it (`dismiss_popovers`).
+    let button = match &hang {
+        Hang::Under(bounds) | Hang::Over(bounds, _) => {
+            Some((window.window_handle().window_id(), *bounds))
+        }
+        Hang::At(_) => None,
+    };
+    let open = Open(Rc::new(Opening { button, ..Opening::default() }));
+    if let Some(shown) = SHOWN.with_borrow_mut(Option::take) {
+        let again = same_button(shown.0.button, button) && shown.is_open(cx);
+        shown.close(cx);
+        if again {
+            open.0.closed.set(true);
+            return open;
+        }
     }
     // Where no glass pours out of the button, the menu hangs under it.
     let hang = match hang {
@@ -2670,13 +2679,9 @@ pub fn popover(
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            // However it ends, but a key or a choice, a press has done it.
-            cx.on_release(|_, _| note_dismissed()).detach();
             Popover { picks, hover: None, keyed: false, chose, parent, focus, mouth }
         })
     });
-    let open = Open::default();
-    close_popovers(cx);
     SHOWN.with_borrow_mut(|shown| *shown = Some(open.clone()));
     let filled = open.0.clone();
     cx.spawn(async move |cx| match opened.await {
@@ -2696,40 +2701,28 @@ thread_local! {
     static SHOWN: std::cell::RefCell<Option<Open>> = Default::default();
 }
 
-thread_local! {
-    /// When the last popover went, if a press did it.
-    static DISMISSED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-    /// The popover that is going was closed on purpose, by a key or a choice.
-    static ON_PURPOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// How long after a popover goes a click on its button is the same press.
-const SAME_PRESS: std::time::Duration = std::time::Duration::from_millis(350);
-
-fn note_dismissed() {
-    let on_purpose = ON_PURPOSE.replace(false);
-    DISMISSED.set((!on_purpose).then(Instant::now));
-}
-
-/// True once per dismissal: the click that ends the press that closed one.
-fn dismissed_just_now() -> bool {
-    DISMISSED.take().is_some_and(|at| at.elapsed() < SAME_PRESS)
-}
-
-/// Closes the popover that is open, if any.
-pub fn close_popovers(cx: &mut App) {
-    if let Some(open) = SHOWN.with_borrow_mut(Option::take) {
+/// A press at `at` in `window`: closes the popover that is open, if any,
+/// unless it is on the popover's own button, whose click then closes it.
+pub fn dismiss_popovers(at: gpui::Point<Pixels>, window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let own = SHOWN.with_borrow(|shown| {
+        let button = shown.as_ref().and_then(|open| open.0.button);
+        button.is_some_and(|(of, bounds)| of == id && bounds.contains(&at))
+    });
+    if !own && let Some(open) = SHOWN.with_borrow_mut(Option::take) {
         open.close(cx);
     }
 }
 
-/// Closes the popover that is open, if any, because of a press outside it:
-/// the click that ends that press must not open it again.
-pub fn dismiss_popovers(cx: &mut App) {
-    if let Some(open) = SHOWN.with_borrow_mut(Option::take) {
-        open.dismiss(cx);
-    }
+/// Whether two presses were on one button: it may have shifted or grown a
+/// little between them.
+// shortcut: told by place, so one scrolled away opens its menu again where it is now; tell by id if that shows.
+fn same_button(a: Option<Button>, b: Option<Button>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.0 == b.0 && a.1.intersects(&b.1))
 }
+
+/// A popover's button: its window and where in it.
+type Button = (gpui::WindowId, Bounds<Pixels>);
 
 /// A [`popover`] on its way, then open, until it closes.
 #[derive(Clone, Default)]
@@ -2740,26 +2733,15 @@ pub struct Opening {
     pop: std::cell::Cell<Option<gpui::WindowHandle<Popover>>>,
     /// Closed before the platform had made it: it goes as soon as it comes.
     closed: std::cell::Cell<bool>,
+    /// The button it was opened from; none at the pointer.
+    button: Option<Button>,
 }
 
 impl Open {
     pub fn close(&self, cx: &mut App) {
-        self.end(true, cx);
-    }
-
-    /// Closed by a press: its button's click, which follows, is the same press.
-    pub fn dismiss(&self, cx: &mut App) {
-        self.end(false, cx);
-    }
-
-    fn end(&self, on_purpose: bool, cx: &mut App) {
         self.0.closed.set(true);
         if let Some(pop) = self.0.pop.take() {
-            ON_PURPOSE.set(on_purpose);
-            // Already gone: nobody will read the flag, so it must not linger.
-            if pop.update(cx, |_, window, _| window.remove_window()).is_err() {
-                ON_PURPOSE.set(false);
-            }
+            let _ = pop.update(cx, |_, window, _| window.remove_window());
         }
     }
 
@@ -2799,10 +2781,7 @@ impl Popover {
     pub fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let on: Vec<bool> = self.picks.iter().map(|p| p.on).collect();
         match key {
-            "escape" => {
-                ON_PURPOSE.set(true);
-                window.remove_window()
-            }
+            "escape" => window.remove_window(),
             "down" | "j" | "tab" => self.hover = step(&on, self.hover, true),
             "up" | "k" => self.hover = step(&on, self.hover, false),
             "enter" | "space" => {
@@ -2821,7 +2800,6 @@ impl Popover {
         if !self.picks.get(at).is_some_and(|p| p.on) {
             return;
         }
-        ON_PURPOSE.set(true);
         window.remove_window();
         // Told in the window it hangs from, once this one is gone.
         let (chose, parent) = (self.chose.clone(), self.parent);
@@ -2873,7 +2851,8 @@ impl Render for Popover {
             });
             surface = surface.child(line);
         }
-        // The button again, on its glass; a press on it or beside it closes.
+        // The button again, on its glass; a click on it or beside it closes.
+        // Not the press: the window under it would be handed the release.
         let up = self.mouth.as_ref().is_some_and(|(_, _, up)| *up);
         let top = self.mouth.clone().map(|(size, face, _)| {
             let face = match face {
@@ -2881,13 +2860,14 @@ impl Render for Popover {
                 Face::Words(words) => capsule_face(words).into_any_element(),
             };
             div()
+                .id("mouth")
                 .flex_none()
                 .w_full()
                 .h(size.height + px(jelly_core::theme::POPOVER_GAP))
                 .flex()
                 .justify_end()
                 .when(up, |el| el.items_end())
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.remove_window())
+                .on_click(|_, window, _| window.remove_window())
                 .child(
                     div()
                         .w(size.width)
@@ -3423,27 +3403,6 @@ pub fn field_words(text: &str, placeholder: &str, at: Option<usize>, tall: f32) 
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_click_on_the_button_that_a_press_just_closed_does_not_open_it_again() {
-        // A press closed it: the click after it is the same press.
-        note_dismissed();
-        assert!(dismissed_just_now());
-        assert!(!dismissed_just_now(), "once only");
-        // A key or a choice closed it: the next click is a new one.
-        ON_PURPOSE.set(true);
-        note_dismissed();
-        assert!(!dismissed_just_now());
-        // Dismissed by a press, with no purpose flag left behind: the click
-        // on its button is the same press, and the press after it is new.
-        ON_PURPOSE.set(false);
-        note_dismissed();
-        assert!(dismissed_just_now());
-        assert!(!ON_PURPOSE.get(), "no flag lingers");
-        // A press long ago.
-        DISMISSED.set(Some(Instant::now() - SAME_PRESS * 2));
-        assert!(!dismissed_just_now());
-    }
-
     use super::*;
 
     #[test]
@@ -3562,6 +3521,16 @@ mod tests {
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(100.0), px(0.0)), gpui::size(px(222.0), px(222.0)))
+    }
+
+    #[test]
+    fn a_popovers_button_is_told_from_others_by_window_and_place() {
+        let at = |x: f32| Bounds::new(point(px(x), px(10.0)), gpui::size(px(40.0), px(40.0)));
+        let (one, two) = (gpui::WindowId::from(1), gpui::WindowId::from(2));
+        assert!(same_button(Some((one, at(100.0))), Some((one, at(101.5)))));
+        assert!(!same_button(Some((one, at(100.0))), Some((one, at(148.0)))), "beside it");
+        assert!(!same_button(Some((one, at(100.0))), Some((two, at(100.0)))), "another window");
+        assert!(!same_button(None, None), "at the pointer: never a switch");
     }
 
     #[test]
