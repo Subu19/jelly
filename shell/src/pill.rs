@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton,
-    SharedString, Size, Subscription, Window, div, ease_out_quint, prelude::*, px, relative,
+    SharedString, Size, Subscription, Window, div, ease_out_quint, prelude::*, px,
 };
 use jelly_core::{
     activity::{Activity, Part, Rank, Room, arrange},
@@ -13,7 +13,7 @@ use jelly_core::{
 
 use crate::{
     Model,
-    device::{Battery, Flash},
+    device::Flash,
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
@@ -23,12 +23,8 @@ use crate::{
 };
 
 pub const DROP_WIDTH: f32 = 400.0;
-/// With one line of text, and for every further one.
-const NOTICE_HEIGHT: f32 = 62.0;
+/// A line of a notice's text.
 const LINE: f32 = 18.0;
-const ACTIONS_HEIGHT: f32 = 34.0;
-/// The bar for how far along it is, with its gap.
-const BAR: f32 = 8.0;
 
 pub struct PillView {
     model: Entity<Model>,
@@ -37,6 +33,8 @@ pub struct PillView {
     hovered: bool,
     /// The pointer left: the controls fade before the pill shrinks.
     leaving: bool,
+    /// It lies over a fullscreen window, only while it has something to say.
+    over: bool,
     _seen: Subscription,
     _heard: Subscription,
     _ticks: Subscription,
@@ -55,8 +53,14 @@ impl PillView {
             }
         });
         let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
-        let (hovered, leaving) = (false, false);
-        PillView { model, monitor, hovered, leaving, _seen: seen, _heard: heard, _ticks: ticks }
+        let (hovered, leaving, over) = (false, false, false);
+        let (_seen, _heard, _ticks) = (seen, heard, ticks);
+        PillView { model, monitor, hovered, leaving, over, _seen, _heard, _ticks }
+    }
+
+    /// The same island, come down over a fullscreen window.
+    pub fn over(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
+        PillView { over: true, ..Self::new(model, monitor, cx) }
     }
 }
 
@@ -107,10 +111,9 @@ const FADE: Duration = Duration::from_millis(200);
 const CLOSE: Duration = Duration::from_millis(140);
 /// The least the pill is across, so it stays the same drop for a small thing.
 const LEAST: f32 = 120.0;
-/// Across: the microphone's dot, a cover and the battery.
+/// Across: the microphone's dot and a cover.
 const DOT: f32 = 6.0;
 const COVER: f32 = 20.0;
-const BATTERY: f32 = 24.0;
 
 /// What sits beside the clock at rest.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,13 +150,37 @@ fn number_width(text: impl Into<SharedString>, window: &Window) -> f32 {
     f32::from(window.text_system().shape_line(text, px(BODY), &[run], None).width)
 }
 
-/// A part of the pill at rest, which fades in when it comes. Under its own
-/// name, so that what was there already does not fade with it.
-fn part(name: impl Into<SharedString>, what: impl IntoElement) -> AnyElement {
+/// A part of what the pill holds, under its own name: Jelly moves it from
+/// where it was. An older one does not, and it fades in when it comes, so
+/// that what was there already does not fade with it.
+fn part(
+    name: impl Into<SharedString>,
+    face: impl Into<SharedString>,
+    what: impl IntoElement,
+) -> AnyElement {
+    let name = name.into();
+    if ui::parts_move() {
+        return ui::Part::new(name, what).face(face).into_any_element();
+    }
     let ease = Animation::new(FADE).with_easing(ease_out_quint());
-    let part = div().flex_none().child(what);
-    part.with_animation(ElementId::Name(name.into()), ease, |el, t| el.opacity(t))
-        .into_any_element()
+    let part = div().child(what);
+    part.with_animation(ElementId::Name(name), ease, |el, t| el.opacity(t)).into_any_element()
+}
+
+/// The time, each digit a part of its own: from one minute to the next only
+/// one changes. Counted from the right, where the minutes stay.
+fn clock_parts(time: &str) -> Div {
+    let long = time.chars().count();
+    let digit = |(at, digit): (usize, char)| {
+        let digit = digit.to_string();
+        part(format!("clock.{}", long - at), digit.clone(), number(digit))
+    };
+    div().flex().children(time.chars().enumerate().map(digit))
+}
+
+/// What tells one cover from another.
+fn cover_of(track: &crate::media::Track) -> String {
+    track.art.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
 }
 
 /// `m:ss`, as a phone counts a call.
@@ -212,37 +239,21 @@ fn app_icon(
     gpui::img(path).size(px(size)).flex_none().with_fallback(instead).into_any_element()
 }
 
-/// A vessel that is as full as the battery.
-fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
-    let low = battery.level <= 0.15 && !battery.charging;
-    let fill = if low {
-        alarm()
-    } else if battery.charging {
-        accent
-    } else {
-        crate::theme::soft_ink()
-    };
-    // one-off: a drawing of a battery, not a control.
-    div()
-        .w(px(BATTERY))
-        .h(px(12.0))
-        .p(px(2.0))
-        .rounded_full()
-        .border_1()
-        .border_color(quiet())
-        .child(div().h_full().w(relative(battery.level.clamp(0.08, 1.0))).rounded_full().bg(fill))
-}
-
 /// A glyph and how far the level goes, in one straight line; or the words.
 fn flash(flash: &Flash) -> Div {
     let row = div().flex().flex_none().h(px(PILL_HEIGHT)).items_center().gap(px(S3)).px(px(S4));
-    let row = row.child(icon(flash.icon, ICON, ink()));
+    // Another glyph is another picture; the same one stays as the level moves.
+    let glyph = format!("{:p}", flash.icon.as_ptr());
+    let row = row.child(part("flash.icon", glyph, icon(flash.icon, ICON, ink())));
     match flash.level {
         Some(level) => {
             let bar = ui::Progress::bar(level).on_glass().fill(ui::Fill::Ink);
-            row.child(div().w(px(120.0)).child(bar))
+            row.child(part("flash.level", "", div().w(px(120.0)).child(bar)))
         }
-        None => row.child(SharedString::from(flash.text.clone())),
+        None => {
+            let words = SharedString::from(flash.text.clone());
+            row.child(part("flash.words", words.clone(), words))
+        }
     }
 }
 
@@ -343,12 +354,16 @@ fn fanned(stack: &[&Notice], model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     const SHOWN: usize = 4;
     let cards = stack.iter().take(SHOWN).enumerate().map(|(at, notice)| {
         let card = grown(notice, 0, model, accent);
-        card.when(at > 0, |card| card.border_t_1().border_color(rule()))
+        let card = card.when(at > 0, |card| card.border_t_1().border_color(rule()));
+        part(format!("notice.{}", notice.id), "", card)
     });
     let rest = stack.len().saturating_sub(SHOWN);
     let rest = (rest > 0).then(|| {
         let words = SharedString::from(format!("{rest} more in the notices"));
-        div().pb(px(S3)).text_size(px(CAPTION)).text_color(quiet()).text_center().child(words)
+        let rest_face = words.clone();
+        let rest =
+            div().pb(px(S3)).text_size(px(CAPTION)).text_color(quiet()).text_center().child(words);
+        part("rest-of-them", rest_face, rest)
     });
     div().flex().flex_col().children(cards).children(rest)
 }
@@ -360,7 +375,7 @@ fn activity(
     what: &'static str,
     since: Option<String>,
     stop: impl Fn() + 'static,
-) -> Div {
+) -> AnyElement {
     let words = div()
         .flex_1()
         .min_w_0()
@@ -369,7 +384,7 @@ fn activity(
         .gap(px(S2))
         .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(what))
         .children(since.map(|since| number(since).text_color(quiet())));
-    div()
+    let row = div()
         .flex()
         .items_center()
         .gap(px(S3))
@@ -378,7 +393,8 @@ fn activity(
         .child(ui::Button::stop(id, "Stop").on_click(move |_, _, cx| {
             cx.stop_propagation();
             stop();
-        }))
+        }));
+    part(id, "", row)
 }
 
 /// The pill opened under the pointer: every activity, one row each, and
@@ -432,13 +448,14 @@ fn opened(
             .flex_col()
             .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&name, 40)))
             .child(div().text_color(quiet()).child("Playing"));
+        let from = picture.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
         let about = div()
             .flex()
             .items_center()
             .gap(px(S3))
-            .child(app_icon(picture, 52.0, still))
-            .child(words)
-            .child(Meter::music(levels, accent).beat(Beat::Art));
+            .child(part("cover", from, app_icon(picture, 52.0, still)))
+            .child(div().flex_1().min_w_0().child(part("title", name, words)))
+            .child(part("meter", "", Meter::music(levels, accent).beat(Beat::Art)));
         return card.child(about);
     }
     let Some(track) = &model.track else { return card };
@@ -475,9 +492,9 @@ fn opened(
         .flex()
         .items_center()
         .gap(px(S3))
-        .child(art(track, 52.0, still))
-        .child(words)
-        .child(Meter::music(levels, accent).beat(Beat::Art));
+        .child(part("cover", cover_of(track), art(track, 52.0, still)))
+        .child(div().flex_1().min_w_0().child(part("title", track.title.clone(), words)))
+        .child(part("meter", "", Meter::music(levels, accent).beat(Beat::Art)));
     let buttons = div()
         .flex()
         .justify_center()
@@ -486,6 +503,7 @@ fn opened(
         .child(button("previous", icons::PREVIOUS, "Previous", Adjust::PreviousTrack, 22.0))
         .child(button("play", toggle, "Play or pause", Adjust::PlayPause, 28.0))
         .child(button("next", icons::NEXT, "Next", Adjust::NextTrack, 22.0));
+    let buttons = div().flex().justify_center().child(part("buttons", "", buttons));
     card.child(about).child(buttons)
 }
 
@@ -509,7 +527,8 @@ impl PillView {
     ) -> Div {
         let track = model.track.as_ref().filter(|track| track.playing);
         let app = app_sound(model, &levels);
-        let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
+        let charge = model.battery.map(crate::bar::level).unwrap_or_default();
+        let low = model.battery.is_some_and(|b| b.level <= 0.15 && !b.charging);
         let playing = track.is_some() || app.is_some();
         let cover = match track {
             Some(track) => track.art.is_some(),
@@ -542,10 +561,14 @@ impl PillView {
                     .child(icon(icons::DECK, ICON_SMALL, quiet()))
                     .child(number(model.state.deck.to_string()))
                     .into_any_element(),
-                End::Battery => match low {
-                    Some(now) => battery(now, accent).into_any_element(),
-                    None => div().into_any_element(),
-                },
+                End::Battery => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(S1))
+                    .text_color(alarm())
+                    .child(icon(icons::POWER, ICON_SMALL, alarm()))
+                    .child(number(charge.clone()))
+                    .into_any_element(),
             }
         };
         let wide = |end: End| match end {
@@ -559,7 +582,7 @@ impl PillView {
             End::Meter => Beat::Glyph.width(),
             End::Critical => DOT,
             End::Deck => ICON_SMALL + S1 + number_width(model.state.deck.to_string(), window),
-            End::Battery => BATTERY,
+            End::Battery => ICON_SMALL + S1 + number_width(charge.clone(), window),
         };
         // Like a phone: a dot while something listens. It is the clock's own.
         let mic = model.listening.then(|| dot(DOT, crate::theme::microphone()));
@@ -574,7 +597,7 @@ impl PillView {
             goes(playing, Rank::Music, Some(still), Some(End::Meter)),
             goes(critical, Rank::Critical, None, Some(End::Critical)),
             goes(model.state.deck > 0, Rank::Deck, None, Some(End::Deck)),
-            goes(low.is_some(), Rank::Battery, None, Some(End::Battery)),
+            goes(low, Rank::Battery, None, Some(End::Battery)),
         ];
         let room = Room {
             most: model.rooms.get(&self.monitor).copied().unwrap_or(f32::MAX),
@@ -587,10 +610,25 @@ impl PillView {
             arrange(list.into_iter().flatten().collect(), room);
         let space = |wide: f32| div().flex_none().w(px(wide));
         let requests = model.requests.clone();
-        let clock = number(model.clock.clone()).id("clock");
+        let clock = clock_parts(&model.clock).id("clock");
         // A click on the clock opens the launcher; right click the notices.
         let clock = clock.on_click(move |_, _, _| requests.act(Action::Launcher));
-        let named = |end: End| part(format!("rest-{end:?}"), shown(end));
+        let named = |end: End| {
+            let (name, face) = match end {
+                // The same cover and bars as in the card.
+                End::Art => (
+                    "cover".into(),
+                    match (track, &app) {
+                        (Some(track), _) => cover_of(track),
+                        (None, Some((_, Some(icon)))) => icon.display().to_string(),
+                        _ => String::new(),
+                    },
+                ),
+                End::Meter => ("meter".into(), String::new()),
+                end => (format!("rest.{end:?}"), String::new()),
+            };
+            part(name, face, shown(end))
+        };
         div()
             .flex()
             .flex_none()
@@ -601,8 +639,8 @@ impl PillView {
             .px(px(S3))
             .children(lead.map(|end| div().flex_none().mr(px(S2)).child(named(end))))
             .child(space(before))
-            .child(part("rest-clock", clock))
-            .children(mic.map(|dot| div().flex_none().ml(px(S1)).child(part("rest-mic", dot))))
+            .child(clock)
+            .children(mic.map(|dot| div().flex_none().ml(px(S1)).child(part("mic", "", dot))))
             .child(space(after))
             .children(trail.map(|end| div().flex_none().ml(px(S2)).child(named(end))))
     }
@@ -631,9 +669,14 @@ impl Render for PillView {
             if self.hovered && more > 0 {
                 (fanned(&stack, &self.model, accent), Some(format!("stack-{}", top.id)))
             } else {
-                let card = grown(top, more, &self.model, accent).child(lip(more));
+                let card = grown(top, more, &self.model, accent);
+                let card = div().child(part(format!("notice.{}", top.id), "", card));
+                let card =
+                    card.children((more > 0).then(|| part("lip", more.to_string(), lip(more))));
                 (card, Some(format!("notice-{}", top.id)))
             }
+        } else if self.over {
+            return div();
         } else if going && self.hovered {
             // Never narrower than it was when the pointer came: shrinking
             // from under the pointer on its edge would end the hover.
@@ -646,7 +689,7 @@ impl Render for PillView {
         };
         // What is new comes in softly once the glass holds it; the controls
         // go before the glass shrinks.
-        let content = match key {
+        let content = match key.filter(|_| self.over || !ui::parts_move()) {
             None => content.into_any_element(),
             Some(key) => {
                 let leaving = key == "closing";
@@ -682,6 +725,8 @@ impl Render for PillView {
                 if *hovered || !view.hovered || view.leaving {
                     return;
                 }
+                // As it grows its surface moves under the pointer, which leaves
+                // it for a moment: only a pointer that stays away closes it.
                 view.leaving = true;
                 cx.notify();
                 cx.spawn(async move |view, cx| {
@@ -711,6 +756,7 @@ impl Render for PillView {
             .text_size(px(BODY))
             .text_color(ink())
             .child(content)
+            .child(ui::name_parts())
             .on_children_prepainted(|children, window, cx| {
                 // The surface is exactly as big as what it shows: it grows
                 // for a notice, and the glass grows with it.
@@ -722,32 +768,6 @@ impl Render for PillView {
                     window.defer(cx, move |window, _| window.resize(to));
                 }
             })
-    }
-}
-
-pub struct DropView {
-    model: Entity<Model>,
-    _seen: Subscription,
-    _ticks: Subscription,
-}
-
-impl DropView {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
-        DropView { model, _seen: seen, _ticks: ticks }
-    }
-
-    /// What it needs. 0: nothing to show.
-    pub fn height(model: &Model) -> f32 {
-        // The pill shows them itself, unless a fullscreen window covers it.
-        if !model.covered() {
-            return 0.0;
-        }
-        if model.shelf.shown.is_empty() {
-            return if model.flash.is_some() && model.covered() { PILL_HEIGHT + 10.0 } else { 0.0 };
-        }
-        model.shelf.shown.iter().map(notice_height).sum()
     }
 }
 
@@ -781,93 +801,6 @@ fn progress(notice: &Notice, urgent: bool) -> Option<Div> {
 /// The actions that get a button. The one called `default` is the click.
 fn buttons(notice: &Notice) -> impl Iterator<Item = &(String, String)> {
     notice.actions.iter().filter(|(key, _)| key != "default").take(3)
-}
-
-fn notice_height(notice: &Notice) -> f32 {
-    // ponytail: counts letters, about 46 fit. Measure the text if it clips.
-    let more = if notice.body.chars().count() > 44 { LINE } else { 0.0 };
-    let more = more + if notice.progress.is_some() { BAR } else { 0.0 };
-    NOTICE_HEIGHT + more + if buttons(notice).next().is_some() { ACTIONS_HEIGHT } else { 0.0 }
-}
-
-impl Render for DropView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.model.read(cx);
-        let accent = color(model.state.accent);
-        let all = div()
-            .font_family(crate::theme::font())
-            .size_full()
-            .overflow_hidden()
-            .text_size(px(BODY))
-            .line_height(px(20.0))
-            .text_color(ink());
-        if model.shelf.shown.is_empty() {
-            let now = model.flash.as_ref().map(flash);
-            return all.flex().justify_center().children(now);
-        }
-        let row = |(at, notice): (usize, &Notice)| {
-            let id = notice.id;
-            let close = |action: Option<String>| {
-                let model = self.model.clone();
-                move |cx: &mut gpui::App| {
-                    let action = action.clone();
-                    model.update(cx, |model, cx| {
-                        model.close_notice(id, action, Closed::Dismissed, cx);
-                    });
-                }
-            };
-            let default = notice.actions.iter().any(|(key, _)| key == "default");
-            let click = close(default.then(|| "default".into()));
-            let away = close(None);
-            let tone = if notice.urgency == Urgency::Critical { alarm() } else { accent };
-            let head = div().flex().items_baseline().gap(px(S2)).child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(short(&notice.title, 80)),
-            );
-            let head = head.child(
-                div()
-                    .flex_none()
-                    .text_size(px(CAPTION))
-                    .text_color(quiet())
-                    .child(short(&notice.app, 18)),
-            );
-            let body = div().text_color(quiet()).text_size(px(LABEL)).line_height(px(LINE));
-            let body = body.line_clamp(2);
-            let words = div().flex_1().min_w_0().flex().flex_col().gap(px(1.0));
-            let words =
-                words.child(head).child(body.child(SharedString::from(notice.body.clone())));
-            let words = words.children(progress(notice, notice.urgency == Urgency::Critical));
-            let mut choices = div().flex().gap(px(S2)).pt(px(S2));
-            let mut any = false;
-            for (nth, (key, name)) in buttons(notice).enumerate() {
-                any = true;
-                let choose = close(Some(key.clone()));
-                choices = choices.child(
-                    ui::Button::new(("choice", at * 10 + nth), name.clone())
-                        .size(ui::Size::Small)
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            choose(cx);
-                        }),
-                );
-            }
-            div()
-                .id(("notice", id as usize))
-                .h(px(notice_height(notice)))
-                .flex()
-                .gap(px(S3))
-                .px(px(S4))
-                .py(px(10.0))
-                .child(div().pt(px(1.0)).child(picture(notice, 28.0, tone)))
-                .child(words.children(any.then_some(choices)))
-                .on_click(move |_, _, cx| click(cx))
-                .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx))
-        };
-        all.flex().flex_col().children(model.shelf.shown.iter().enumerate().map(row))
-    }
 }
 
 #[cfg(test)]

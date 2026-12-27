@@ -1,7 +1,7 @@
 //! `jelly_glass_v1`: the glass any app places on its own surfaces, landing
 //! with the commit that carries its picture. See `proto/jelly-glass-v1.xml`.
 
-use jelly_core::geom::Rect;
+use jelly_core::{geom::Rect, parts::Place};
 use smithay::{
     backend::renderer::element::Id,
     desktop::Window,
@@ -50,7 +50,12 @@ struct Regions {
     from: Option<Source>,
     /// In the order made; those without a place yet have no size.
     lenses: Vec<Lens>,
+    /// The regions that are parts of the picture, not glass.
+    parts: Vec<(Id, Place)>,
 }
+
+/// The longest name of a part that is kept.
+const NAME: usize = 64;
 
 /// A region of a surface, to look up where it lies now.
 #[derive(Clone, PartialEq)]
@@ -103,6 +108,15 @@ pub fn lenses(window: &Window) -> Vec<Lens> {
     lenses
 }
 
+/// The named parts of the picture `surface` shows now, from its corner.
+pub fn parts(surface: &WlSurface) -> Vec<Place> {
+    with_states(surface, |states| {
+        let mut state = states.cached_state.get::<Regions>();
+        let placed = state.current().parts.iter().filter(|(_, part)| part.rect.w > 0.0);
+        placed.map(|(_, part)| part.clone()).collect()
+    })
+}
+
 /// Whether the popup `surface` asked for glass behind it, and what of its
 /// parent it comes out of.
 pub fn poured(surface: &WlSurface) -> (Option<Weak<JellyGlassV1>>, Option<Source>) {
@@ -133,7 +147,7 @@ fn pending(surface: &Weak<WlSurface>, change: impl FnOnce(&mut Regions)) {
 
 impl Jelly {
     pub fn init_regions(dh: &DisplayHandle) {
-        dh.create_global::<Jelly, JellyGlassManagerV1, _>(1, Manager);
+        dh.create_global::<Jelly, JellyGlassManagerV1, _>(2, Manager);
     }
 
     /// Tells every app whether the look draws glass, once it changed.
@@ -202,7 +216,7 @@ impl Dispatch2<JellyGlassV1, Jelly> for Glass {
             jelly_glass_v1::Request::CreateRegion { id } => {
                 let glass = Id::new();
                 pending(&self.0, |regions| {
-                    if regions.lenses.len() < MOST_LENSES {
+                    if regions.lenses.len() + regions.parts.len() < MOST_LENSES {
                         regions.lenses.push(Lens::new(glass.clone()));
                     }
                 });
@@ -239,7 +253,31 @@ impl Dispatch2<JellyGlassRegionV1, Jelly> for Region {
         let Source { surface, id } = &self.0;
         pending(surface, |regions| {
             if let Request::Destroy = request {
+                regions.parts.retain(|(part, _)| part != id);
                 return regions.lenses.retain(|lens| lens.id != *id);
+            }
+            if let Request::SetPart { name, face } = request {
+                let [name, face] = [name, face].map(|said| said.chars().take(NAME).collect());
+                match regions.parts.iter_mut().find(|(part, _)| part == id) {
+                    Some((_, part)) => (part.name, part.face) = (name, face),
+                    None => {
+                        // No longer glass.
+                        let Some(at) = regions.lenses.iter().position(|lens| lens.id == *id) else {
+                            return;
+                        };
+                        regions.lenses.remove(at);
+                        let rect = Rect::default();
+                        regions.parts.push((id.clone(), Place { name, face, rect }));
+                    }
+                }
+                return;
+            }
+            if let Some((_, part)) = regions.parts.iter_mut().find(|(part, _)| part == id) {
+                if let Request::SetPlace { x, y, width, height } = request {
+                    let [x, y, w, h] = [x, y, width, height].map(|v| v as f32);
+                    part.rect = Rect { x, y, w, h };
+                }
+                return;
             }
             let Some(lens) = regions.lenses.iter_mut().find(|lens| lens.id == *id) else { return };
             match request {
@@ -257,7 +295,7 @@ impl Dispatch2<JellyGlassRegionV1, Jelly> for Region {
                 Request::SetPress { press } => lens.glow = press.clamp(0.0, 1.0) as f32,
                 Request::SetTurn { angle } => lens.tilt = angle.clamp(-0.5, 0.5) as f32,
                 Request::SetPull { x, y } => lens.pull = [x as f32, y as f32],
-                Request::Destroy => {}
+                Request::Destroy | Request::SetPart { .. } => {}
             }
         });
     }

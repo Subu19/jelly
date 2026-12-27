@@ -5,7 +5,7 @@
 
 use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop};
 
-use gpui::{App, Bounds, Pixels, Window};
+use gpui::{App, Bounds, Pixels, SharedString, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -60,6 +60,16 @@ struct Pane {
     /// so one of them is another control's once any comes or goes. With the
     /// place of the glass it follows, where the button has some of its own.
     home: Option<(Region, Option<[f32; 4]>)>,
+    /// The parts of its picture that the compositor moves.
+    parts: Vec<(Region, Part)>,
+}
+
+/// A part of a window's picture: its name, what it shows, and where.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Part {
+    pub name: SharedString,
+    pub face: SharedString,
+    pub place: [f32; 4],
 }
 
 #[derive(Default)]
@@ -92,10 +102,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Heard {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { name, interface, .. } = event
+        if let wl_registry::Event::Global { name, interface, version } = event
             && interface == JellyGlassManagerV1::interface().name
         {
-            heard.manager = Some(registry.bind(name, 1, qh, ()));
+            heard.manager = Some(registry.bind(name, version.min(2), qh, ()));
         }
     }
 }
@@ -169,6 +179,7 @@ impl Door {
                 if !keep {
                     pane.regions.iter().for_each(|(region, _)| region.destroy());
                     pane.home.iter().for_each(|(region, _)| region.destroy());
+                    pane.parts.iter().for_each(|(region, _)| region.destroy());
                     pane.glass.destroy();
                 }
                 keep
@@ -181,7 +192,8 @@ impl Door {
             };
             let surface = WlSurface::from_id(&self.conn, surface).ok()?;
             let glass = self.heard.manager.as_ref()?.get_glass(&surface, &self.queue.handle(), id);
-            self.windows.insert(id, Pane { glass, regions: Vec::new(), home: None });
+            self.windows
+                .insert(id, Pane { glass, regions: Vec::new(), home: None, parts: Vec::new() });
         }
         self.windows.get_mut(&id)
     }
@@ -226,6 +238,50 @@ pub(crate) fn is_open() -> bool {
     DOOR.with_borrow(|door| {
         door.as_ref().is_some_and(|door| door.heard.manager.is_some() && door.heard.all)
     })
+}
+
+/// The compositor moves the named parts of a picture itself: known once a
+/// window has drawn.
+pub(crate) fn moves() -> bool {
+    DOOR.with_borrow(|door| {
+        let manager = door.as_ref().and_then(|door| door.heard.manager.as_ref());
+        manager.is_some_and(|manager| manager.version() >= 2)
+    })
+}
+
+/// Names the parts of the picture of `window` being drawn.
+pub(crate) fn name(window: &Window, parts: Vec<Part>, cx: &App) {
+    DOOR.with_borrow_mut(|door| {
+        let Some(door) = door else { return };
+        let qh = door.queue.handle();
+        let Some(pane) = door.pane(window, cx) else { return };
+        pane.parts.retain(|(region, old)| {
+            let stays = parts.iter().any(|part| part.name == old.name);
+            if !stays {
+                region.destroy();
+            }
+            stays
+        });
+        for part in parts {
+            let at = pane.parts.iter().position(|(_, old)| old.name == part.name);
+            let (region, old) = match at {
+                Some(at) => (&pane.parts[at].0, Some(&pane.parts[at].1)),
+                None => (&pane.glass.create_region(&qh, ()), None),
+            };
+            if old.is_none_or(|old| old.face != part.face) {
+                region.set_part(part.name.to_string(), part.face.to_string());
+            }
+            let [x, y, w, h] = part.place;
+            if old.is_none_or(|old| old.place != part.place) && w > 0.0 && h > 0.0 {
+                region.set_place(x.into(), y.into(), w.into(), h.into());
+            }
+            let region = region.clone();
+            match at {
+                Some(at) => pane.parts[at] = (region, part),
+                None => pane.parts.push((region, part)),
+            }
+        }
+    });
 }
 
 /// Lays `lenses` on `window` with the picture being drawn. A pop-up's place

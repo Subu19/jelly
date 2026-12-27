@@ -3025,6 +3025,88 @@ fn pictures_of_the_island() {
     }
 }
 
+/// A film of the island as things change, a picture each 25 ms of its time,
+/// for a person to look at: the clock's minute, the microphone, music, the
+/// pointer over it, a notice, and that over a fullscreen window. Saved to `/tmp/jelly-film/`:
+/// `JELLY_TEST_SHELL=… cargo test --test session film_of_the_island -- --ignored`
+#[test]
+#[ignore]
+fn film_of_the_island() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-film");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let mine = std::env::temp_dir().join(format!("jelly-film-{}", std::process::id()));
+    std::fs::create_dir_all(&mine).unwrap();
+    let (art, film, wall) = (mine.join("art.png"), mine.join("film"), mine.join("wall.png"));
+    let cover = |x: u32, y: u32| image::Rgb([(200 + x / 4) as u8, (60 + y) as u8, (180 - x) as u8]);
+    image::RgbImage::from_fn(64, 64, cover).save(&art).unwrap();
+    let paint = |x: u32, y: u32| image::Rgb([(40 + x / 20) as u8, (60 + y / 12) as u8, 110]);
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    std::fs::write(&film, "clock 14:46").unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_CACHE_HOME", mine.to_str().unwrap()),
+        ("XDG_DATA_HOME", mine.to_str().unwrap()),
+        ("XDG_STATE_HOME", mine.to_str().unwrap()),
+        ("JELLY_TEST_ISLAND", "film"),
+        ("JELLY_TEST_FILM", film.to_str().unwrap()),
+        ("JELLY_TEST_ART", art.to_str().unwrap()),
+    ];
+    let config = format!("look = 'liquid'\nwallpaper = '{}'", wall.display());
+    let Some(mut s) = Session::start_with(&config, &["--manual-time"], &env) else { return };
+    std::thread::sleep(Duration::from_millis(2500));
+    s.step(3000);
+    let mut app = App::connect(&s);
+    let scenes = [
+        "clock 14:47",
+        "mic on",
+        "music Midnight City",
+        "clock 14:59",
+        "over",
+        "away",
+        "notice Ana",
+        "full",
+    ];
+    for (nth, scene) in scenes.into_iter().enumerate() {
+        match scene {
+            "over" => {
+                s.pointer(800, 30);
+                std::thread::sleep(Duration::from_millis(60));
+                s.pointer(801, 20);
+            }
+            "away" => s.pointer(300, 600),
+            "full" => {
+                let film = app.prepare("film");
+                app.show(&mut s, film, "film");
+                s.act("fullscreen");
+                idle(&mut [&mut app], Duration::from_millis(300));
+            }
+            said => std::fs::write(&film, said).unwrap(),
+        }
+        for frame in 0..16 {
+            // The shell draws in its own time, the glass only in ours.
+            std::thread::sleep(Duration::from_millis(if frame == 0 { 200 } else { 40 }));
+            s.screenshot();
+            let picture = image::open(s.dir.join("shot.png")).unwrap().crop_imm(580, 0, 440, 150);
+            picture.save(out.join(format!("{nth}-{frame:02}.png"))).unwrap();
+            s.step(25);
+        }
+        s.step(3000);
+        if scene == "mic on" {
+            std::thread::sleep(Duration::from_millis(300));
+            let drawn = s.perf().frames;
+            std::thread::sleep(Duration::from_millis(700));
+            assert_eq!(s.perf().frames, drawn, "nothing changes, and yet it draws");
+        }
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(&mine);
+}
+
 /// How many pixels of `now` differ from `saved` by more than a rounding of
 /// the GPU, and where the first of them lies.
 fn unlike(now: &image::RgbImage, saved: &image::RgbImage) -> (usize, Option<(u32, u32)>) {

@@ -282,6 +282,40 @@ impl Still {
         })
     }
 
+    /// What of this picture lies in `from`, drawn at `to`, and only where
+    /// that is in `room`.
+    pub fn piece(
+        &self,
+        from: Rectangle<f64, Physical>,
+        to: Rectangle<f64, Physical>,
+        room: Rectangle<f64, Physical>,
+        alpha: f32,
+    ) -> Option<Still> {
+        if from.size.w <= 0.0 || from.size.h <= 0.0 || alpha <= 0.0 {
+            return None;
+        }
+        // Stretched from its place to its new one, then cut.
+        let (bx, by) = (to.size.w / from.size.w, to.size.h / from.size.h);
+        let (at, size) = (self.place.loc, self.place.size);
+        let there = Rectangle::<f64, Physical>::new(
+            (to.loc.x + (at.x - from.loc.x) * bx, to.loc.y + (at.y - from.loc.y) * by).into(),
+            (size.w * bx, size.h * by).into(),
+        );
+        let place = there.intersection(to)?.intersection(room)?;
+        if place.size.w < 0.5 || place.size.h < 0.5 {
+            return None;
+        }
+        let (sx, sy) = (self.src.size.w / there.size.w, self.src.size.h / there.size.h);
+        let src = Rectangle::new(
+            Point::from((
+                self.src.loc.x + (place.loc.x - there.loc.x) * sx,
+                self.src.loc.y + (place.loc.y - there.loc.y) * sy,
+            )),
+            Size::from((place.size.w * sx, place.size.h * sy)),
+        );
+        Some(Still { id: Id::new(), src, place, alpha, opaque: false, ..self.clone() })
+    }
+
     pub fn at(&self, origin: Point<i32, Physical>, alpha: f32) -> Still {
         let mut still = self.clone();
         still.place.loc += origin.to_f64();

@@ -162,6 +162,8 @@ impl CompositorHandler for Jelly {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // Before its last picture is let go.
+        self.islands.values_mut().for_each(|island| island.parts.hold(surface));
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
