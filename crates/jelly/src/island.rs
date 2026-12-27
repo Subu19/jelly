@@ -1237,11 +1237,11 @@ impl Jelly {
         }
     }
 
-    /// The master is down in the middle of this monitor. A drag of files
+    /// The master is down in the middle of this monitor. What is dragged
     /// calls it up to the bar.
     pub fn bare(&self, id: OutputId) -> bool {
         self.config.centre
-            && self.carried != Some(jelly_core::ipc::Carried::Files)
+            && !self.carry.calls()
             && self.lock.is_none()
             && !self.stage.overview()
             && !self.placements.iter().any(|place| place.output == id)

@@ -54,6 +54,9 @@ const DIRECT: Duration = Duration::from_secs(10 * 60);
 const DIRECT_AFTER: Duration = Duration::from_secs(2 * 60);
 /// More than this at once would push out what the user put on the shelf.
 const HELD: usize = 5;
+/// There while the hotspot is on for Drop: a shell that starts anew still
+/// turns it off.
+const HOTSPOT: &str = "drop-hotspot";
 /// The program's word for a device that is not there.
 const AWAY: &str = "It cannot be reached";
 
@@ -228,6 +231,8 @@ impl Parcel {
 struct Taker {
     filter: Option<Arc<Filter>>,
     multiple: bool,
+    /// Transfers that were under way before it asked.
+    not: Vec<String>,
     answer: oneshot::Sender<Vec<PathBuf>>,
 }
 
@@ -241,6 +246,8 @@ pub struct Near {
     pub offers: Vec<PathBuf>,
     /// What the notices on screen are about.
     came: Option<Recent>,
+    /// Counts what came, so that a slow picture never hides something newer.
+    comes: u32,
     failed: Option<Recent>,
     /// Who was told no, so the next question offers not to ask again.
     refused: HashSet<String>,
@@ -255,6 +262,12 @@ pub struct Near {
 }
 
 impl Near {
+    /// As the shell starts: the hotspot may still be on from before.
+    pub fn start() -> Near {
+        let direct = crate::state_path(HOTSPOT).is_some_and(|mark| mark.exists());
+        Near { direct, ..Near::default() }
+    }
+
     pub fn on(&self) -> bool {
         self.state.as_ref().is_some_and(|state| state.receiving)
     }
@@ -288,6 +301,8 @@ pub enum Go {
     Receive(Receive),
     /// Yes, and from now on without asking if true.
     Accept(String, bool),
+    /// Yes, into a folder still to be chosen.
+    Where(String),
     Decline(String, bool),
     Cancel(String),
     /// What waits for a device goes to this one.
@@ -339,6 +354,10 @@ pub fn send_to(paths: Vec<PathBuf>, cx: &mut App) {
 }
 
 pub fn send(to: String, paths: Vec<PathBuf>, cx: &mut App) {
+    // A question is not a file.
+    if marked(&paths).is_some() {
+        return;
+    }
     later(cx, move |model, _| model.near_send(to, Parcel::Files(paths)));
 }
 
@@ -360,7 +379,10 @@ pub fn take(
 ) -> oneshot::Receiver<Vec<PathBuf>> {
     let (answer, taken) = oneshot::channel();
     later(cx, move |model, _| {
-        model.near.takers.push(Taker { filter, multiple, answer });
+        // What is on its way already was meant for something else.
+        let transfers = model.near.state.iter().flat_map(|state| &state.transfers);
+        let not = transfers.map(|moving| moving.id.clone()).collect();
+        model.near.takers.push(Taker { filter, multiple, not, answer });
         model.near_look(false);
     });
     taken
@@ -390,6 +412,10 @@ pub fn marked(paths: &[PathBuf]) -> Option<String> {
 /// What is asked about goes into this folder.
 pub fn accept_into(id: String, folder: PathBuf, cx: &mut App) {
     later(cx, move |model, _| model.near_answer(id, folder.to_string_lossy().into_owned(), false));
+}
+
+pub fn decline(id: String, cx: &mut App) {
+    later(cx, move |model, cx| model.near_does(Go::Decline(id, false), cx));
 }
 
 /// A link that is safe to open: nothing but the web.
@@ -579,12 +605,18 @@ pub fn panel(near: &Near, radios: &Radios, copies: &[(Copy, std::time::SystemTim
     if let Some(question) = &state.question {
         lines.push(label(&format!("{} wants to send {}", question.from, asked(question))));
         let id = || question.id.clone();
-        let mut buttons = vec![(icons::CHECK, "Accept", Act::Near(Go::Accept(id(), false)))];
-        if question.can_trust && !question.name_taken {
+        let mut buttons = match question.room {
+            true => vec![(icons::CHECK, "Accept", Act::Near(Go::Accept(id(), false)))],
+            false => vec![(icons::FOLDER, "Elsewhere", Act::Near(Go::Where(id())))],
+        };
+        if question.can_trust && question.room && !question.name_taken {
             buttons.push((icons::LOCK, "Always", Act::Near(Go::Accept(id(), true))));
         }
         buttons.push((icons::CLOSE, "Decline", Act::Near(Go::Decline(id(), false))));
         lines.push(Line::Buttons(buttons));
+        if !question.room {
+            lines.push(Line::Note("There is not enough room for it on the disk".into()));
+        }
     }
     if !state.transfers.is_empty() || !state.waiting.is_empty() {
         lines.push(label("Under way"));
@@ -991,6 +1023,11 @@ impl Model {
         match what {
             Go::Receive(receive) => self.near_set(|settings| settings.receive = receive),
             Go::Accept(id, trust) => self.near_answer(id, String::new(), trust),
+            Go::Where(id) => self.near_pick(folder_ask(), cx, move |model, paths, _| {
+                if let Some(folder) = paths.into_iter().next() {
+                    model.near_answer(id, folder.to_string_lossy().into_owned(), false);
+                }
+            }),
             Go::Decline(id, today) => {
                 let from = self.near.state.as_ref().and_then(|state| state.question.as_ref());
                 if let Some(from) = from.map(|question| question.from.clone()) {
@@ -1081,11 +1118,7 @@ impl Model {
                     "always" => self.near_does(Go::Accept(id, true), cx),
                     "decline" => self.near_does(Go::Decline(id, false), cx),
                     "today" => self.near_does(Go::Decline(id, true), cx),
-                    "folder" => self.near_pick(folder_ask(), cx, move |model, paths, _| {
-                        if let Some(folder) = paths.into_iter().next() {
-                            model.near_answer(id, folder.to_string_lossy().into_owned(), false);
-                        }
-                    }),
+                    "folder" => self.near_does(Go::Where(id), cx),
                     _ => {}
                 }
             }
@@ -1100,6 +1133,7 @@ impl Model {
                     "show" => self.near_does(Go::Show(came.paths), cx),
                     "undo" => {
                         self.held.0.retain(|thing| !came.paths.contains(&thing.path));
+                        self.held_changed(cx);
                         self.engine.start(Task::Trash(came.paths));
                     }
                     "copy" => self.near_does(Go::Copy(came.text.unwrap_or_default()), cx),
@@ -1207,47 +1241,94 @@ impl Model {
                 self.near.failed = Some(recent);
                 self.add_notice(notice, cx);
             }
-            (false, error) => {
-                if error.is_none() && self.give_taker(&recent.paths) {
-                    return;
-                }
-                if error.is_none() && (1..=HELD).contains(&recent.paths.len()) {
-                    self.hold(&recent.paths, cx);
-                }
-                let notice = came_notice(&recent);
-                self.near.came = Some(recent);
-                // A small picture of it, made off this thread: a phone's
-                // photo is far too large to be drawn as it is.
-                let Some(Icon::File(path)) = notice.icon.clone() else {
-                    return self.add_notice(notice, cx);
-                };
-                let small = cx.background_executor().spawn(async move { small(&path) });
+            (false, None) if !self.near.takers.is_empty() => {
+                // A dialog takes files, not folders.
+                let paths = recent.paths.clone();
+                let files = cx.background_executor().spawn(async move {
+                    paths.into_iter().filter(|path| path.is_file()).collect::<Vec<_>>()
+                });
                 cx.spawn(async move |model, cx| {
-                    let icon = small.await.map(Icon::File).or_else(|| Some(plane()));
-                    let _ = model
-                        .update(cx, |model, cx| model.add_notice(Notice { icon, ..notice }, cx));
+                    let files = files.await;
+                    let _ = model.update(cx, |model, cx| {
+                        let given = model.give_taker(&recent.id, &files);
+                        if let Some(rest) = without(recent, &given) {
+                            model.near_came(rest, cx);
+                        }
+                    });
                 })
                 .detach();
             }
+            (false, _) => self.near_came(recent, cx),
         }
     }
 
+    /// Says what came, and puts it on the shelf.
+    fn near_came(&mut self, recent: Recent, cx: &mut Context<Self>) {
+        if recent.error.is_none() && (1..=HELD).contains(&recent.paths.len()) {
+            self.hold(&recent.paths, cx);
+        }
+        let notice = came_notice(&recent);
+        self.near.comes += 1;
+        let count = self.near.comes;
+        // A small picture of it, made off this thread: a phone's
+        // photo is far too large to be drawn as it is.
+        let Some(Icon::File(path)) = notice.icon.clone() else {
+            self.near.came = Some(recent);
+            return self.add_notice(notice, cx);
+        };
+        let small = cx.background_executor().spawn(async move { small(&path) });
+        cx.spawn(async move |model, cx| {
+            let icon = small.await.map(Icon::File).or_else(|| Some(plane()));
+            let _ = model.update(cx, |model, cx| {
+                // Its buttons go by `came`: both change at once, and
+                // never back to something older.
+                if model.near.comes == count {
+                    model.near.came = Some(recent);
+                    model.add_notice(Notice { icon, ..notice }, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Gives what came to the newest dialog that waits for it and takes it.
-    fn give_taker(&mut self, paths: &[PathBuf]) -> bool {
+    fn give_taker(&mut self, id: &String, paths: &[PathBuf]) -> Vec<PathBuf> {
         self.near.takers.retain(|taker| !taker.answer.is_canceled());
         let found = (self.near.takers.iter().enumerate().rev())
+            .filter(|(_, taker)| !taker.not.contains(id))
             .map(|(at, taker)| (at, fits(taker.filter.as_deref(), taker.multiple, paths)))
             .find(|(_, paths)| !paths.is_empty());
-        let Some((at, paths)) = found else { return false };
-        self.near.takers.remove(at).answer.send(paths).is_ok()
+        let Some((at, paths)) = found else { return Vec::new() };
+        let answer = self.near.takers.remove(at).answer;
+        answer.send(paths.clone()).map_or_else(|_| Vec::new(), |()| paths)
     }
 
     fn near_direct(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.near.direct = on;
+        // One that the user has on already is theirs, and stays.
+        if on && hotspot_on(&self.radios) {
+            return;
+        }
+        self.near_marks(on);
         self.radio(Job::Hotspot(on));
         if on {
             self.end_direct(DIRECT, cx);
         }
+    }
+
+    fn near_marks(&mut self, direct: bool) {
+        self.near.direct = direct;
+        let Some(mark) = crate::state_path(HOTSPOT) else { return };
+        std::thread::spawn(move || {
+            let done = match direct {
+                true => crate::write_whole(&mark, b""),
+                false => std::fs::remove_file(&mark),
+            };
+            if let Err(error) = done
+                && direct
+            {
+                log::warn!("the hotspot stays on if the shell ends: {error}");
+            }
+        });
     }
 
     /// Turns Drop's own hotspot off after this long, unless something is
@@ -1273,7 +1354,18 @@ impl Model {
     }
 
     /// The hotspot went on or off: Drop listens on the networks there are now.
-    pub(crate) fn near_networks(&self, before: &Radios) {
+    pub(crate) fn near_networks(&mut self, before: &Radios, cx: &mut Context<Self>) {
+        let known = self.radios.wifi.as_ref().is_some_and(|wifi| wifi.hotspot.is_some());
+        if self.near.direct && known {
+            match (hotspot_on(before), hotspot_on(&self.radios)) {
+                // Off by someone else: the next one is not Drop's.
+                (true, false) => self.near_marks(false),
+                // Left on by the shell before this one, or already off.
+                (false, true) if self.near.directs == 0 => self.end_direct(DIRECT_AFTER, cx),
+                (false, false) if self.near.directs == 0 => self.near_marks(false),
+                _ => {}
+            }
+        }
         let on = |radios: &Radios| {
             let hotspot = radios.wifi.as_ref().and_then(|wifi| wifi.hotspot.as_ref());
             hotspot.is_some_and(|hotspot| hotspot.on && !hotspot.password.is_empty())
@@ -1296,6 +1388,25 @@ impl Model {
         })
         .detach();
     }
+}
+
+fn hotspot_on(radios: &Radios) -> bool {
+    let hotspot = radios.wifi.as_ref().and_then(|wifi| wifi.hotspot.as_ref());
+    hotspot.is_some_and(|hotspot| hotspot.on)
+}
+
+/// What is left of what came once a dialog has taken its part.
+fn without(mut recent: Recent, given: &[PathBuf]) -> Option<Recent> {
+    if given.is_empty() {
+        return Some(recent);
+    }
+    recent.paths.retain(|path| !given.contains(path));
+    recent.what = match recent.paths.as_slice() {
+        [] => return None,
+        [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        more => format!("{} more files", more.len()),
+    };
+    Some(recent)
 }
 
 fn folder_ask() -> pick::Ask {
@@ -1402,6 +1513,20 @@ mod tests {
         assert_eq!(fits(Some(&photos), false, &paths), paths[1..2]);
         assert_eq!(fits(None, false, &paths), paths[..1]);
         assert!(fits(Some(&photos), true, &paths[..1]).is_empty());
+    }
+
+    #[test]
+    fn what_a_dialog_left_is_still_told() {
+        let came = |paths: &[&str]| Recent {
+            what: "3 files".into(),
+            paths: paths.iter().map(PathBuf::from).collect(),
+            ..Recent::default()
+        };
+        let given = [PathBuf::from("/a/1.jpg")];
+        assert!(without(came(&["/a/1.jpg"]), &given).is_none());
+        let rest = without(came(&["/a/1.jpg", "/a/2.jpg"]), &given).unwrap();
+        assert_eq!((rest.what.as_str(), rest.paths.len()), ("2.jpg", 1));
+        assert_eq!(without(came(&["/a/1.jpg"]), &[]).unwrap().what, "3 files");
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub enum News {
     Frozen(std::path::PathBuf),
     /// A drag began or ended.
     Dragging(Option<jelly_core::ipc::Carried>),
+    /// A picture or text the island holds now, as a file, or could not get.
+    Caught(Option<std::path::PathBuf>),
     /// Where the screenshot told of next is.
     PictureAt(std::path::PathBuf),
     /// A file job moved on.
@@ -130,6 +132,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                 Ok(Ok(Event::Files)) => News::Files,
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
                 Ok(Ok(Event::Dragging(what))) => News::Dragging(what),
+                Ok(Ok(Event::Caught(path))) => News::Caught(path),
                 Ok(Ok(Event::PictureAt(path))) => News::PictureAt(path),
                 Ok(Ok(Event::PictureSaved)) => News::Picture(None),
                 Ok(Ok(Event::PictureFailed(why))) => News::Picture(Some(why)),

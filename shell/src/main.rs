@@ -130,8 +130,10 @@ pub struct Model {
     /// The shelf, and which list of it is the newest.
     pub held: held::Held,
     held_turn: u64,
-    /// Files are dragged by some app; `taking`: they come from the shelf.
-    pub dragging: bool,
+    /// What is dragged now; `taking`: it comes from the shelf.
+    pub dragging: Option<jelly_core::ipc::Carried>,
+    /// The same, still known when its drop comes after its end.
+    pub dragged: Option<jelly_core::ipc::Carried>,
     pub taking: bool,
     /// The last screenshot.
     pictured: Option<std::path::PathBuf>,
@@ -478,11 +480,17 @@ impl Model {
             News::Near(state) => return self.hear_near(state, cx),
             News::Timer(time) => return self.start_timer(time, cx),
             News::Dragging(what) => {
-                self.dragging = what == Some(jelly_core::ipc::Carried::Files);
-                self.taking &= self.dragging;
-                if self.dragging && !self.taking {
+                self.dragging = what;
+                self.dragged = what.or(self.dragged);
+                self.taking &= what.is_some();
+                if what == Some(jelly_core::ipc::Carried::Files) && !self.taking {
                     self.near_look(false);
                 }
+            }
+            News::Caught(Some(path)) => return self.hold(&[path], cx),
+            News::Caught(None) => {
+                let (icon, text) = (theme::icons::TRAY, "could not hold it".into());
+                return self.hear(News::Flash(device::Flash { icon, level: None, text }), cx);
             }
             News::PictureAt(path) => {
                 self.pictured = Some(path);
@@ -532,7 +540,7 @@ impl Model {
                 }
                 let news = device::joined(&self.radios, &radios);
                 let before = std::mem::replace(&mut self.radios, radios);
-                self.near_networks(&before);
+                self.near_networks(&before, cx);
                 // A device asks while nothing shows: the Bluetooth panel
                 // opens, or the question would wait unseen and time out.
                 if asks && !self.panel.is_some_and(|open| open.alive(cx)) {
@@ -1986,10 +1994,11 @@ fn main() {
             listening: Vec::new(),
             timer: None,
             works: doing::Works::default(),
-            near: nearby::Near::default(),
+            near: nearby::Near::start(),
             held: shelf,
             held_turn: 0,
-            dragging: false,
+            dragging: None,
+            dragged: None,
             taking: false,
             pictured: None,
             sounding: None,

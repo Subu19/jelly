@@ -16,7 +16,6 @@ use jelly_core::{
     desktop::{Action, Desktop, OutputId, Placement},
     dwindle::WindowId,
     geom::IRect,
-    ipc::Carried,
     ipc::MonitorDetails,
     outputs::{self, Lid, LidClosed, ModeInfo, OutputConfig, Placing},
     stage::{Stage, Style},
@@ -440,8 +439,7 @@ pub struct Jelly {
     /// that surface was.
     pub under_pointer: Option<(WlSurface, Point<f64, Logical>)>,
     pub drag_icon: Option<WlSurface>,
-    /// What an app's drag under way carries.
-    pub carried: Option<Carried>,
+    pub carry: crate::carry::Carry,
     /// The user took the shortcuts and the pointer back from this surface.
     pub let_go: Option<WlSurface>,
     /// The app whose panel the user closed last, and when.
@@ -696,7 +694,7 @@ impl Jelly {
             cursors: Cursors::new(),
             under_pointer: None,
             drag_icon: None,
-            carried: None,
+            carry: Default::default(),
             let_go: None,
             dismissed: None,
             pointer_hint: None,

@@ -77,7 +77,27 @@ fn boot() -> String {
 /// As it was before the shell or the session restarted.
 pub fn load() -> Held {
     let text = crate::state_path(FILE).and_then(|path| std::fs::read_to_string(path).ok());
-    text.map(|text| Held::read(&text, &boot())).unwrap_or_default()
+    let held = text.map(|text| Held::read(&text, &boot())).unwrap_or_default();
+    let kept: Vec<PathBuf> = held.0.iter().map(|thing| thing.path.clone()).collect();
+    std::thread::spawn(move || {
+        let state = crate::state_path(FILE)?.parent()?.parent()?.to_path_buf();
+        sweep(&state.join(jelly_core::ipc::SHELF), &kept);
+        Some(())
+    });
+    held
+}
+
+/// Pictures and texts have files of the shelf's own: those no longer on it
+/// go. Not a new one: the compositor may be about to tell of it.
+fn sweep(own: &Path, kept: &[PathBuf]) {
+    const NEW: std::time::Duration = std::time::Duration::from_secs(60);
+    for file in std::fs::read_dir(own).into_iter().flatten().flatten() {
+        let made = file.metadata().and_then(|about| about.modified()).ok();
+        let old = made.and_then(|made| made.elapsed().ok()).is_some_and(|age| age > NEW);
+        if old && !kept.contains(&file.path()) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 pub fn picture(path: &Path) -> bool {
@@ -155,7 +175,7 @@ impl Model {
         self.held_changed(cx);
     }
 
-    fn held_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn held_changed(&mut self, cx: &mut Context<Self>) {
         static WRITTEN: Mutex<u64> = Mutex::new(0);
         self.held_turn += 1;
         let (turn, held) = (self.held_turn, self.held.clone());
@@ -202,6 +222,23 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_of_its_own_go_once_they_are_off_the_shelf() {
+        let own = std::env::temp_dir().join(format!("jelly-held-{}", std::process::id()));
+        std::fs::create_dir_all(&own).unwrap();
+        let hour = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let [on, off, new] = ["on", "off", "new"].map(|name| own.join(name));
+        for path in [&on, &off, &new] {
+            let file = std::fs::File::create(path).unwrap();
+            if *path != new {
+                file.set_modified(hour).unwrap();
+            }
+        }
+        sweep(&own, std::slice::from_ref(&on));
+        assert_eq!([on.exists(), off.exists(), new.exists()], [true, false, true]);
+        std::fs::remove_dir_all(&own).unwrap();
+    }
 
     #[test]
     fn it_holds_twenty_newest_first_each_once() {

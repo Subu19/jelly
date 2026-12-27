@@ -807,7 +807,7 @@ impl ControlView {
             Act::Near(go) => {
                 // Files' chooser and Files themselves are windows: under a panel
                 // they would wait unseen.
-                let away = matches!(go, Go::Files(_) | Go::Folder(_) | Go::Show(_));
+                let away = matches!(go, Go::Files(_) | Go::Folder(_) | Go::Where(_) | Go::Show(_));
                 if away && !self.window {
                     self.close(window);
                 }

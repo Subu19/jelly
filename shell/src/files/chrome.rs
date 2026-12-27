@@ -217,6 +217,10 @@ impl FilesView {
                     view.start(Task::Trash(paths), None, cx);
                 }))
                 .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                    // Drop's question thrown away: no.
+                    if let Some(id) = nearby::marked(paths.paths()) {
+                        return nearby::decline(id, cx);
+                    }
                     view.start(Task::Trash(paths.paths().to_vec()), None, cx);
                 })),
         );
