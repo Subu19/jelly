@@ -214,6 +214,27 @@ try:
         b.until(lambda s: s["recent"][0]["with"] == "Clara", "from LocalSend's own program")
         step("LocalSend's own program sends to it")
 
+    # One that comes later: the third device starts only once it is awaited.
+    c = Drop("Dora", 53414)
+    a.call("Look")
+    dora = a.until(lambda s: [d for d in s["devices"] if d["name"] == "Dora"], "Anna sees Dora")
+    dora = next(d["fingerprint"] for d in dora["devices"] if d["name"] == "Dora")
+    assert "Only for a device you trust" in a.call("SendLater", "sass", dora, 1, f"{src}/a.txt", "", ok=False)
+    c.run.terminate(), c.run.wait(6)
+    a.call("Set", "s", json.dumps(a.state()["settings"] | {"trusted": [{"fingerprint": dora, "name": "Dora"}]}))
+    a.call("SendLater", "sass", dora, 1, f"{src}/trip", "")
+    a.call("SendLater", "sass", dora, 0, "hello Dora")
+    assert [w["what"] for w in a.state()["waiting"]] == ["trip", "Text"], a.state()["waiting"]
+    c.run = subprocess.Popen([PROGRAM], env=c.env)
+    q = c.question()
+    assert q["count"] == 2, q
+    c.call("Accept", "ssb", q["id"], "", "true")
+    r = c.until(lambda s: len(s["recent"]) == 2, "both came")["recent"]
+    assert r[0]["text"] == "hello Dora" and r[1]["paths"] == [f"{c.down}/trip"], r
+    assert not a.state()["waiting"]
+    c.stop()
+    step("what waited goes once the device is back, one after the other")
+
     status = lambda: {k: int(v) for k, v in re.findall(r"^(\w*ctxt\w*|VmRSS):\s+(\d+)", "".join(open(f"/proc/{b.run.pid}/task/{t}/status").read() for t in [b.run.pid]), re.M)}
     time.sleep(12)  # the file threads of the transfers end first
     one = status(); time.sleep(15); two = status()

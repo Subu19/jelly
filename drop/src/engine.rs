@@ -45,6 +45,8 @@ use tokio_util::sync::CancellationToken;
 
 /// A text up to this long comes as words, a longer one as a file.
 const TEXT_BYTES: u64 = 64 << 10;
+/// Said when a device is not there to send to.
+pub const AWAY: &str = "It cannot be reached";
 const GRACE: Duration = Duration::from_secs(1);
 
 /// What the other side is told about this computer.
@@ -203,8 +205,8 @@ pub enum Heard {
         host: String,
         session: String,
     },
-    /// The devices near changed.
-    Devices,
+    /// This device is near, or still is: its fingerprint.
+    Device(String),
     /// Nothing is heard any more, until started again.
     Deaf(String),
 }
@@ -294,7 +296,9 @@ impl Net {
                         event => heard(event),
                     },
                     Some(event) = found.recv() => match event {
-                        DiscoveryEvent::Discovered { .. } | DiscoveryEvent::Updated { .. } => Some(Heard::Devices),
+                        DiscoveryEvent::Discovered { device } | DiscoveryEvent::Updated { device } => {
+                            Some(Heard::Device(device.fingerprint))
+                        },
                         DiscoveryEvent::Unreachable { device, error } => {
                             log::info!("{:?} is near but does not answer: {error}", device.alias);
                             None
@@ -496,11 +500,7 @@ pub async fn send(
     refused: CancellationToken,
     step: impl Fn(Step) + Clone + Send + Sync + 'static,
 ) -> Result<(), String> {
-    let http =
-        to.0.get_best_channel()
-            .and_then(|channel| channel.http())
-            .ok_or("It cannot be reached")?
-            .clone();
+    let http = to.0.get_best_channel().and_then(|channel| channel.http()).ok_or(AWAY)?.clone();
     let only = (http.protocol == ProtocolType::Https).then(|| to.fingerprint().to_string());
     let client = me.client(only, None)?;
 
@@ -619,7 +619,7 @@ fn why(err: ClientError) -> String {
         },
         err if err.is_unreachable() => {
             log::info!("Not reached: {err}");
-            "It cannot be reached".into()
+            AWAY.into()
         }
         err => err.to_string(),
     }

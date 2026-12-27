@@ -36,6 +36,8 @@ const LINGER: Duration = Duration::from_secs(120);
 const RECENT: usize = 20;
 const NAMES_SHOWN: usize = 20;
 
+const NOT_NEAR: &str = "That device is not near";
+
 /// `~/.config/jelly/drop.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -127,8 +129,28 @@ pub enum Event {
         id: String,
         result: Result<(), String>,
     },
-    /// Another network, or awake again.
-    NetworkChanged,
+    /// The networks changed. `moved`: to another one, or awake again.
+    Network {
+        open: bool,
+        moved: bool,
+    },
+}
+
+/// What is to be sent, and to whom, as it was asked for.
+#[derive(Clone)]
+struct Parting {
+    to: String,
+    paths: Vec<PathBuf>,
+    text: String,
+}
+
+/// Waits for its device to be near again.
+/// shortcut: forgotten when the session ends; keep it in a file if that is missed.
+struct Later {
+    id: String,
+    with: String,
+    what: String,
+    parting: Parting,
 }
 
 impl From<Heard> for Event {
@@ -170,6 +192,9 @@ struct Going {
     id: String,
     to: String,
     what: String,
+    parting: Parting,
+    /// It waited for its device: if that is gone again, it waits on.
+    later: bool,
     bytes: u64,
     total: u64,
     /// The receiver's address and its name for this, once it said yes.
@@ -185,10 +210,13 @@ struct State<'a> {
     receiving: bool,
     /// Why it is not, though it should be.
     problem: &'a str,
+    /// On a Wi-Fi without a password only trusted devices may send.
+    open_wifi: bool,
     settings: &'a Settings,
     devices: Vec<DeviceTold>,
     question: Option<QuestionTold>,
     transfers: Vec<TransferTold>,
+    waiting: Vec<WaitingTold>,
     recent: &'a VecDeque<Recent>,
 }
 
@@ -227,11 +255,23 @@ struct TransferTold {
 }
 
 #[derive(Serialize)]
+struct WaitingTold {
+    id: String,
+    to: String,
+    with: String,
+    what: String,
+}
+
+#[derive(Serialize)]
 struct Recent {
     id: String,
     with: String,
     sending: bool,
     what: String,
+    /// To whom it did not go, to try again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<String>,
+    /// What came, a sent folder as one; or what was not sent.
     paths: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
@@ -251,7 +291,13 @@ struct Drop {
     question: Option<Question>,
     coming: Option<Coming>,
     going: Vec<Going>,
+    waiting: Vec<Later>,
     recent: VecDeque<Recent>,
+    open_wifi: bool,
+    /// When it was last asked for something.
+    used: Instant,
+    /// Off, and nobody wants anything: the program ends.
+    done: bool,
     tasks: TaskTracker,
     sent_count: u64,
     /// When to start anew on another network.
@@ -284,6 +330,12 @@ impl Drop {
             }
             Err(err) => {
                 log::error!("Not on the network: {err}");
+                let err = match err.contains("in use") {
+                    true => {
+                        "Another program has Drop's place, LocalSend most likely. Close it".into()
+                    }
+                    false => err,
+                };
                 self.problem = err.clone();
                 Err(err)
             }
@@ -318,7 +370,9 @@ impl Drop {
         let question = self.question.as_ref().map(|question| question.asked + ANSWER_IN);
         let coming = self.coming.as_ref().filter(|coming| coming.under_way == 0);
         let coming = coming.map(|coming| coming.since + files::STALL);
-        [question, coming, self.renew, self.lingers].into_iter().flatten().min()
+        let off = self.settings.receive == Receive::Off && self.net.is_none() && !self.busy();
+        let ends = off.then(|| self.used + LINGER);
+        [question, coming, self.renew, self.lingers, ends].into_iter().flatten().min()
     }
 
     async fn on_due(&mut self, now: Instant) {
@@ -340,6 +394,16 @@ impl Drop {
         if self.renew.is_some_and(|at| at <= now) {
             self.restart().await;
         }
+        let off = self.settings.receive == Receive::Off && self.net.is_none() && !self.busy();
+        self.done = off && self.used + LINGER <= now;
+    }
+
+    /// Who may send here and now.
+    fn receive(&self) -> Receive {
+        match self.settings.receive {
+            Receive::Everyone if self.open_wifi => Receive::Trusted,
+            receive => receive,
+        }
     }
 
     fn folder_for(&self, from: &Sender) -> PathBuf {
@@ -351,6 +415,7 @@ impl Drop {
     async fn on(&mut self, event: Event) {
         match event {
             Event::Asked(ask, reply) => {
+                self.used = Instant::now();
                 let answer = self.asked(ask).await;
                 let _ = reply.send(answer);
             }
@@ -388,31 +453,50 @@ impl Drop {
             Event::Sent { id, result } => {
                 if let Some(at) = self.going.iter().position(|going| going.id == id) {
                     let going = self.going.remove(at);
+                    let away = result.as_ref().is_err_and(|err| err == engine::AWAY);
+                    if going.later && away {
+                        let Going { id, to: with, what, parting, .. } = going;
+                        self.waiting.insert(0, Later { id, with, what, parting });
+                        return;
+                    }
+                    let kept = result.is_err().then_some(going.parting.clone());
+                    let (to, paths, text) =
+                        kept.map_or((None, Vec::new(), None), |Parting { to, paths, text }| {
+                            (Some(to), paths, Some(text).filter(|text| !text.is_empty()))
+                        });
                     self.remember(Recent {
                         id,
                         with: going.to,
                         sending: true,
                         what: going.what,
-                        paths: Vec::new(),
-                        text: None,
+                        to,
+                        paths,
+                        text,
                         error: result.err(),
                     });
+                    // A device takes one at a time.
+                    self.send_waiting(&going.parting.to).await;
                 }
             }
             // It says so several times over: once it has settled is enough.
-            Event::NetworkChanged => self.renew = Some(Instant::now() + Duration::from_secs(2)),
+            Event::Network { open, moved } => {
+                self.open_wifi = open;
+                if moved {
+                    self.renew = Some(Instant::now() + Duration::from_secs(2));
+                }
+            }
         }
     }
 
     async fn heard(&mut self, heard: Heard) {
         match heard {
-            Heard::Devices => {}
+            Heard::Device(fingerprint) => self.send_waiting(&fingerprint).await,
             Heard::Question { id, from, files, text, answer } => {
                 let who = key(&from);
                 let trusted = self.settings.trusted(from.fingerprint.as_deref()).is_some();
                 let muted = self.nags.muted(&who, Instant::now());
                 let question = Question { id, from, files, text, answer, asked: Instant::now() };
-                match judge(self.settings.receive, trusted, muted, question.from.ip) {
+                match judge(self.receive(), trusted, muted, question.from.ip) {
                     Verdict::Refuse => question.answer.decline(),
                     Verdict::Take => {
                         let folder = self.folder_for(&question.from);
@@ -461,6 +545,7 @@ impl Drop {
                     with,
                     sending: false,
                     what,
+                    to: None,
                     paths: Vec::new(),
                     text: Some(text),
                     error: None,
@@ -570,12 +655,20 @@ impl Drop {
     fn came(&mut self, coming: Coming, error: Option<String>) {
         let with = shown(&coming.from.name, 60);
         let what = what(coming.files.values().map(|file| file.name.as_str()));
-        let paths = coming.landed;
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for path in coming.landed {
+            let top = coming.tops.values().find(|top| path.starts_with(top));
+            let path = top.cloned().unwrap_or(path);
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
         self.remember(Recent {
             id: coming.id,
             with,
             sending: false,
             what,
+            to: None,
             paths,
             text: None,
             error,
@@ -625,6 +718,8 @@ impl Drop {
                     self.stop_coming(coming, Some("Cancelled".into()));
                 } else if let Some(going) = self.going.iter().find(|going| going.id == id) {
                     going.stop.cancel();
+                } else {
+                    self.waiting.retain(|later| later.id != id);
                 }
                 done
             }
@@ -639,66 +734,32 @@ impl Drop {
             Ask::Send { to, paths, text } => {
                 self.linger();
                 self.start().await?;
-                let near = self
-                    .net
-                    .as_ref()
-                    .and_then(|net| net.device(&to))
-                    .ok_or("That device is not near")?;
-                let me = self.me()?;
-                let (parcel, what, total) = if paths.is_empty() {
-                    if text.is_empty() {
-                        return Err("There is nothing to send".into());
-                    }
-                    let total = text.len() as u64;
-                    (Parcel::Text(text), "Text".to_string(), total)
-                } else {
-                    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-                    let found = tokio::task::spawn_blocking(move || files::gather(&paths));
-                    let found = found
-                        .await
-                        .map_err(|err| err.to_string())?
-                        .map_err(|err| err.to_string())?;
-                    if found.is_empty() {
-                        return Err("There is nothing to send".into());
-                    }
-                    let total = found.iter().map(|file| file.2).sum();
-                    let what = what(found.iter().map(|file| file.1.as_str()));
-                    (Parcel::Files(found), what, total)
+                let paths = paths.into_iter().map(PathBuf::from).collect();
+                self.send(Parting { to, paths, text }, None).await
+            }
+            Ask::SendLater { to, paths, text } => {
+                let with = self.settings.trusted(Some(&to)).ok_or("Only for a device you trust")?;
+                let with = with.name.clone();
+                if self.settings.receive == Receive::Off {
+                    return Err("Drop is off, so it would not hear that device".into());
+                }
+                if paths.is_empty() && text.is_empty() {
+                    return Err("There is nothing to send".into());
+                }
+                let what = match paths.is_empty() {
+                    true => "Text".into(),
+                    false => what(paths.iter().map(|path| path.rsplit('/').next().unwrap_or(path))),
                 };
                 self.sent_count += 1;
                 let id = format!("send-{}", self.sent_count);
-                let going = Going {
-                    id: id.clone(),
-                    to: shown(near.name(), 60),
-                    what,
-                    bytes: 0,
-                    total,
-                    session: None,
-                    stop: CancellationToken::new(),
-                    refused: CancellationToken::new(),
-                };
-                let (stop, refused, events, name) =
-                    (going.stop.clone(), going.refused.clone(), self.to.clone(), id.clone());
-                self.going.push(going);
-                self.tasks.spawn(async move {
-                    let (steps, step_id) = (events.clone(), name.clone());
-                    let pace = Arc::new(std::sync::Mutex::new(Pace::default()));
-                    let step = move |step| {
-                        // Only the picture of it: a full queue may drop one.
-                        let step = match step {
-                            Step::Sent(bytes) => {
-                                let mut pace = pace.lock().unwrap_or_else(|err| err.into_inner());
-                                let Some(bytes) = pace.add(bytes) else { return };
-                                Step::Sent(bytes)
-                            }
-                            step => step,
-                        };
-                        let _ = steps.try_send(Event::Step { id: step_id.clone(), step });
-                    };
-                    let result = engine::send(me, near, parcel, stop, refused, step).await;
-                    let _ = events.send(Event::Sent { id: name, result }).await;
-                });
+                let paths = paths.into_iter().map(PathBuf::from).collect();
+                let parting = Parting { to, paths, text };
+                self.waiting.push(Later { id: id.clone(), with, what, parting });
                 Ok(id)
+            }
+            Ask::Renew => {
+                self.restart().await;
+                done
             }
             Ask::Set { settings } => {
                 let new: Settings =
@@ -724,6 +785,97 @@ impl Drop {
                 done
             }
         }
+    }
+
+    /// What waited for this device goes to it, the oldest first.
+    async fn send_waiting(&mut self, fingerprint: &str) {
+        let same = |to: &str| to.eq_ignore_ascii_case(fingerprint);
+        if self.going.iter().any(|going| same(&going.parting.to)) {
+            return;
+        }
+        let Some(at) = self.waiting.iter().position(|later| same(&later.parting.to)) else {
+            return;
+        };
+        let later = self.waiting.remove(at);
+        if let Err(err) = self.send(later.parting.clone(), Some(later.id.clone())).await {
+            if err == NOT_NEAR {
+                return self.waiting.insert(at, later);
+            }
+            let Parting { to, paths, text } = later.parting;
+            self.remember(Recent {
+                id: later.id,
+                with: later.with,
+                sending: true,
+                what: later.what,
+                to: Some(to),
+                paths,
+                text: Some(text).filter(|text| !text.is_empty()),
+                error: Some(err),
+            });
+        }
+    }
+
+    /// Gives the transfer's id: `waited`, if it already has one.
+    async fn send(&mut self, parting: Parting, waited: Option<String>) -> Reply {
+        let near = self.net.as_ref().and_then(|net| net.device(&parting.to)).ok_or(NOT_NEAR)?;
+        let me = self.me()?;
+        let (parcel, what, total) = if parting.paths.is_empty() {
+            let text = parting.text.clone();
+            if text.is_empty() {
+                return Err("There is nothing to send".into());
+            }
+            let total = text.len() as u64;
+            (Parcel::Text(text), "Text".to_string(), total)
+        } else {
+            let paths = parting.paths.clone();
+            let found = tokio::task::spawn_blocking(move || files::gather(&paths)).await;
+            let found = found.map_err(|err| err.to_string())?.map_err(|err| err.to_string())?;
+            if found.is_empty() {
+                return Err("There is nothing to send".into());
+            }
+            let total = found.iter().map(|file| file.2).sum();
+            let what = what(found.iter().map(|file| file.1.as_str()));
+            (Parcel::Files(found), what, total)
+        };
+        let later = waited.is_some();
+        let id = waited.unwrap_or_else(|| {
+            self.sent_count += 1;
+            format!("send-{}", self.sent_count)
+        });
+        let going = Going {
+            id: id.clone(),
+            to: shown(near.name(), 60),
+            what,
+            parting,
+            later,
+            bytes: 0,
+            total,
+            session: None,
+            stop: CancellationToken::new(),
+            refused: CancellationToken::new(),
+        };
+        let (stop, refused, events, name) =
+            (going.stop.clone(), going.refused.clone(), self.to.clone(), id.clone());
+        self.going.push(going);
+        self.tasks.spawn(async move {
+            let (steps, step_id) = (events.clone(), name.clone());
+            let pace = Arc::new(std::sync::Mutex::new(Pace::default()));
+            let step = move |step| {
+                // Only the picture of it: a full queue may drop one.
+                let step = match step {
+                    Step::Sent(bytes) => {
+                        let mut pace = pace.lock().unwrap_or_else(|err| err.into_inner());
+                        let Some(bytes) = pace.add(bytes) else { return };
+                        Step::Sent(bytes)
+                    }
+                    step => step,
+                };
+                let _ = steps.try_send(Event::Step { id: step_id.clone(), step });
+            };
+            let result = engine::send(me, near, parcel, stop, refused, step).await;
+            let _ = events.send(Event::Sent { id: name, result }).await;
+        });
+        Ok(id)
     }
 
     fn linger(&mut self) {
@@ -777,14 +929,22 @@ impl Drop {
             bytes: going.bytes,
             total: going.total,
         });
+        let waiting = self.waiting.iter().map(|later| WaitingTold {
+            id: later.id.clone(),
+            to: later.parting.to.clone(),
+            with: later.with.clone(),
+            what: later.what.clone(),
+        });
         let state = State {
             version: 1,
             receiving: self.net.is_some() && self.settings.receive != Receive::Off,
             problem: &self.problem,
+            open_wifi: self.open_wifi,
             settings: &self.settings,
             devices: devices.collect(),
             question,
             transfers: coming.chain(going).collect(),
+            waiting: waiting.collect(),
             recent: &self.recent,
         };
         serde_json::to_string(&state).unwrap_or_default()
@@ -879,34 +1039,75 @@ fn downloads() -> PathBuf {
         .unwrap_or_else(|| home().join("Downloads"))
 }
 
+const NM: &str = "org.freedesktop.NetworkManager";
+
 /// NetworkManager tells when the network is another one, and after sleep.
 async fn watch_network(to: mpsc::Sender<Event>) -> zbus::Result<()> {
     let bus = zbus::Connection::system().await?;
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .sender("org.freedesktop.NetworkManager")?
+        .sender(NM)?
         .path("/org/freedesktop/NetworkManager")?
         .interface("org.freedesktop.DBus.Properties")?
         .member("PropertiesChanged")?
         .build();
     let mut changes = zbus::MessageStream::for_match_rule(rule, &bus, None).await?;
-    while let Some(change) = changes.next().await {
-        let change = change?;
-        type Changed<'a> = (String, HashMap<String, zbus::zvariant::Value<'a>>, Vec<String>);
-        let body = change.body();
-        let Ok((_, changed, _)) = body.deserialize::<Changed>() else { continue };
-        if changed.contains_key("PrimaryConnection")
-            && to.send(Event::NetworkChanged).await.is_err()
-        {
-            break;
+    let mut moved = false;
+    loop {
+        let open = open_wifi(&bus).await.unwrap_or_else(|err| {
+            log::info!("Whether the Wi-Fi has a password is not told: {err}");
+            false
+        });
+        if to.send(Event::Network { open, moved }).await.is_err() {
+            return Ok(());
+        }
+        loop {
+            let Some(change) = changes.next().await else { return Ok(()) };
+            let change = change?;
+            type Changed<'a> = (String, HashMap<String, zbus::zvariant::Value<'a>>, Vec<String>);
+            let body = change.body();
+            let Ok((_, changed, _)) = body.deserialize::<Changed>() else { continue };
+            moved = changed.contains_key("PrimaryConnection");
+            if moved || changed.contains_key("ActiveConnections") {
+                break;
+            }
         }
     }
-    Ok(())
+}
+
+/// On a Wi-Fi that anyone may join.
+async fn open_wifi(bus: &zbus::Connection) -> zbus::Result<bool> {
+    use zbus::zvariant::OwnedObjectPath;
+    let at = |path: OwnedObjectPath, kind: &'static str| async move {
+        zbus::Proxy::new(bus, NM, path, format!("{NM}{kind}")).await
+    };
+    let nm = zbus::Proxy::new(bus, NM, "/org/freedesktop/NetworkManager", NM).await?;
+    for active in nm.get_property::<Vec<OwnedObjectPath>>("ActiveConnections").await? {
+        let active = at(active, ".Connection.Active").await?;
+        if active.get_property::<String>("Type").await? != "802-11-wireless" {
+            continue;
+        }
+        let point = at(active.get_property("SpecificObject").await?, ".AccessPoint").await?;
+        let (flags, wpa, rsn): (u32, u32, u32) = (
+            point.get_property("Flags").await?,
+            point.get_property("WpaFlags").await?,
+            point.get_property("RsnFlags").await?,
+        );
+        if rules::open(flags, wpa | rsn) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// One thread carries it all: it waits far more than it works.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // For the updater: one that cannot even start is not installed.
+    if std::env::args().nth(1).is_some_and(|arg| arg == "--version") {
+        println!("jelly-dropd {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let settings_path = base("XDG_CONFIG_HOME", ".config").join("jelly/drop.json");
     let (to, mut events) = mpsc::channel(64);
@@ -923,6 +1124,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         question: None,
         coming: None,
         going: Vec::new(),
+        waiting: Vec::new(),
+        open_wifi: false,
+        used: Instant::now(),
+        done: false,
         recent: VecDeque::new(),
         tasks: TaskTracker::new(),
         sent_count: 0,
@@ -960,7 +1165,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(event) = events.recv() => drop.on(event).await,
             // cost: one deadline, only while a question, a transfer or a new network waits.
             () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now).into()), if due.is_some() => {
-                drop.on_due(Instant::now()).await
+                drop.on_due(Instant::now()).await;
+                if drop.done {
+                    break;
+                }
             }
             _ = stop.recv() => break,
             _ = &mut interrupt => break,

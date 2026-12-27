@@ -48,6 +48,17 @@ fn near(ip: IpAddr) -> bool {
     }
 }
 
+/// Whether anyone may join a Wi-Fi, from what NetworkManager says of it: its
+/// flags, and those of WPA and RSN together. "Enhanced open" (OWE) hides what
+/// is said, but lets everyone in.
+pub fn open(flags: u32, security: u32) -> bool {
+    const PRIVACY: u32 = 0x1;
+    // PSK, 802.1X, SAE, Suite B.
+    const KEYS: u32 = 0x100 | 0x200 | 0x400 | 0x2000;
+    let wep = flags & PRIVACY != 0 && security == 0;
+    security & KEYS == 0 && !wep
+}
+
 /// Characters that would let a name lie about itself: control characters, and
 /// those that turn the writing around (`gpj.exe` shown as `exe.jpg`).
 fn lies(c: char) -> bool {
@@ -174,6 +185,15 @@ mod tests {
             judge(Receive::Everyone, true, false, "::ffff:8.8.8.8".parse().unwrap()),
             Refuse
         );
+    }
+
+    #[test]
+    fn a_wifi_without_a_password_is_open() {
+        assert!(open(0, 0));
+        assert!(open(1, 0x800 | 0x88), "enhanced open");
+        assert!(!open(1, 0), "WEP");
+        assert!(!open(1, 0x188) && !open(1, 0x488) && !open(1, 0x288));
+        assert!(!open(1, 0x800 | 0x400), "a password as well");
     }
 
     #[test]
