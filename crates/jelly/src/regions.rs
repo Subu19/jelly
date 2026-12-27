@@ -32,17 +32,18 @@ mod proto {
     wayland_scanner::generate_server_code!("proto/jelly-glass-v1.xml");
 }
 pub use proto::jelly_glass_manager_v1::JellyGlassManagerV1;
+pub use proto::jelly_glass_v1::JellyGlassV1;
 use proto::{
     jelly_glass_manager_v1,
     jelly_glass_region_v1::{self, JellyGlassRegionV1},
-    jelly_glass_v1::{self, JellyGlassV1},
+    jelly_glass_v1,
 };
 
 /// What a surface has said about its glass.
 #[derive(Clone, Default)]
 struct Regions {
     /// It has a glass object: a popup gets glass behind it.
-    glass: bool,
+    glass: Option<Weak<JellyGlassV1>>,
     /// The region of its parent a popup comes out of.
     from: Option<Source>,
     /// In the order made; those without a place yet have no size.
@@ -100,11 +101,11 @@ pub fn lenses(surface: &WlSurface) -> Vec<Lens> {
 
 /// Whether the popup `surface` asked for glass behind it, and what of its
 /// parent it comes out of.
-pub fn poured(surface: &WlSurface) -> (bool, Option<Source>) {
+pub fn poured(surface: &WlSurface) -> (Option<Weak<JellyGlassV1>>, Option<Source>) {
     with_states(surface, |states| {
         let mut state = states.cached_state.get::<Regions>();
         let now = state.current();
-        (now.glass, now.from.clone())
+        (now.glass.clone(), now.from.clone())
     })
 }
 
@@ -173,8 +174,8 @@ impl Dispatch2<JellyGlassManagerV1, Jelly> for Manager {
     ) {
         if let jelly_glass_manager_v1::Request::GetGlass { id, surface } = request {
             let surface = surface.downgrade();
-            pending(&surface, |regions| regions.glass = true);
-            data_init.init(id, Glass(surface));
+            let glass = data_init.init(id, Glass(surface.clone())).downgrade();
+            pending(&surface, |regions| regions.glass = Some(glass));
         }
     }
 

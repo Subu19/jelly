@@ -45,6 +45,8 @@ pub struct Popover {
     origin: [f32; 2],
     /// The region of its parent it was poured from, where the app said so.
     source: Option<(WindowId, Source)>,
+    /// Where on the popup the app was told that region lies.
+    told: Option<[f32; 2]>,
     /// Where its content was last drawn and what that was, to fade on its
     /// glass as it goes back.
     pub last: Option<(Point<i32, Physical>, Vec<Still>)>,
@@ -202,7 +204,7 @@ impl Jelly {
             for (popup, offset) in PopupManager::popups_for_surface(win.surface()) {
                 let PopupKind::Xdg(xdg) = &popup else { continue };
                 let (asked, source) = poured_from(xdg.wl_surface());
-                if !(win.ours || asked) || !has_picture(xdg.wl_surface()) {
+                if !(win.ours || asked.is_some()) || !has_picture(xdg.wl_surface()) {
                     continue;
                 }
                 let state = xdg.with_committed_state(|state| {
@@ -214,21 +216,30 @@ impl Jelly {
                 let anchor = (anchor.loc, anchor.size);
                 let (whole, from) = places(at + offset, size, geometry.loc, anchor);
                 let origin = [from.x - anchor.0.x as f32, from.y - anchor.0.y as f32];
-                // Said to pour, it lies beside its region; else it covers it.
+                // Said to pour, it comes out of its region wherever it lies.
                 let corner = win.window.geometry().loc;
                 let region = source.as_ref().and_then(|source| source.place(win.surface()));
                 let from = region.map_or(from, |region| on_desktop(region, at, corner));
-                let menu = match region {
-                    Some(_) => Some(whole),
-                    None => poured(from, whole),
+                let menu = poured(from, whole).or(region.map(|_| whole));
+                let told = region.map(|_| [from.x - whole.x, from.y - whole.y]);
+                let tell = |[x, y]: [f32; 2]| {
+                    if let Some(Ok(glass)) = asked.as_ref().map(|glass| glass.upgrade()) {
+                        glass.region_at(x.into(), y.into());
+                    }
                 };
                 let source = source.map(|source| (place.window, source));
                 let to = menu.unwrap_or(whole);
                 seen.push(xdg.wl_surface().clone());
                 let known = self.popovers.iter_mut().find(|p| p.surface == *xdg.wl_surface());
+                if let Some(at) = told
+                    && known.as_ref().is_none_or(|known| known.told != told)
+                {
+                    tell(at);
+                }
                 match known {
                     // Moved with its parent, or shown again on its way back.
-                    Some(known) if known.gone || known.pane.place() != to => {
+                    Some(known) if known.gone || known.pane.place() != to || known.told != told => {
+                        known.told = told;
                         known.gone = false;
                         known.anchor = from;
                         known.origin = origin;
@@ -266,6 +277,7 @@ impl Jelly {
                             app: app.clone(),
                             origin,
                             source,
+                            told,
                             last,
                             gone,
                         });

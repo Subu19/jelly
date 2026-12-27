@@ -1505,6 +1505,8 @@ fn any_app_can_have_glass_and_a_menu_that_pours_out_of_it() {
     // A menu beside it, poured from it.
     let menu = app.popup(win, (160, 226, 1, 1), (200, 160));
     app.glass(menu).pour_from(&button);
+    // Its first picture waits for its place.
+    idle(&mut [&mut app], Duration::from_millis(60));
     app.redraw(menu);
     idle(&mut [&mut app], Duration::from_millis(60));
     let [mx, my, mw, mh] = [x + 60, y + 146, 200, 160];
@@ -1517,6 +1519,8 @@ fn any_app_can_have_glass_and_a_menu_that_pours_out_of_it() {
     s.step(2000);
     assert!(differs(&mut s, 30, mh - 20), "glass behind the menu");
     assert!(differs(&mut s, mw - 20, mh - 20), "all of it");
+    idle(&mut [&mut app], Duration::from_millis(30));
+    assert_eq!(app.data.region_at, Some([40.0, -46.0]), "told where the button is on it");
     // The button moves while the menu is up, and the menu goes.
     button.set_place(300.0, 100.0, 40.0, 40.0);
     app.redraw(win);

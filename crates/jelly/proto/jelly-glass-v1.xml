@@ -49,11 +49,22 @@
 
     <request name="pour_from">
       <description summary="the popup comes out of a region of its parent">
-        For a popup that lies beside the region, a few pixels away. Its glass
-        flows out of the region and goes back into where that is then.
+        Its glass flows out of the region and goes back into where that is
+        then. A popup that covers the region along its top or bottom edge
+        pours beside it: the region stays, joined to the menu, and region_at
+        says where to draw again what it carries.
       </description>
       <arg name="region" type="object" interface="jelly_glass_region_v1"/>
     </request>
+
+    <event name="region_at">
+      <description summary="where the region it pours from lies on the popup">
+        In the popup's coordinates. Sent once the popup shows, and again when
+        that changes: the compositor may have turned it up or slid it.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </event>
   </interface>
 
   <interface name="jelly_glass_region_v1" version="1">

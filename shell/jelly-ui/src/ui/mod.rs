@@ -17,6 +17,7 @@
 
 use std::{rc::Rc, sync::Arc, time::Duration, time::Instant};
 
+use crate::door::{self, Knock};
 use gpui::{
     AnyElement, AnyView, App, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight,
     Hsla, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,

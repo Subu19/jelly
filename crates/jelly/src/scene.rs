@@ -545,6 +545,10 @@ impl Jelly {
                     // The later lies on the earlier: a chosen pill's on its
                     // capsule's. The scene is front to back.
                     for lens in lenses.into_iter().flatten().chain(&placed).rev() {
+                        // Only a place, for a menu to come out of.
+                        if lens.shown <= 0.0 {
+                            continue;
+                        }
                         let [x, y, w, h] = lens.rect;
                         let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
                         let rect = Rect {

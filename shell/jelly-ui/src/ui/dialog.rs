@@ -131,6 +131,7 @@ impl Render for Dialog {
             .font_family(theme::font())
             .text_size(tx(BODY))
             .text_color(ink())
+            .child(poured_from(None))
             .child(div().relative().flex_none().children((self.card)(window, cx)).child(measure))
     }
 }

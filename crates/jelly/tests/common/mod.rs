@@ -75,7 +75,7 @@ pub mod glass {
 use glass::{
     jelly_glass_manager_v1::{self, JellyGlassManagerV1},
     jelly_glass_region_v1::JellyGlassRegionV1,
-    jelly_glass_v1::JellyGlassV1,
+    jelly_glass_v1::{self, JellyGlassV1},
 };
 
 pub const SUPER: u32 = 125;
@@ -414,6 +414,8 @@ pub struct TestWindow {
 pub struct Data {
     /// What `jelly_glass_manager_v1` said last.
     pub glass_drawn: Option<u32>,
+    /// Where on its menu the glass that pours out of lies.
+    pub region_at: Option<[f64; 2]>,
     compositor: wl_compositor::WlCompositor,
     shm: wl_shm::WlShm,
     dir: PathBuf,
@@ -480,6 +482,7 @@ impl App {
             globals.bind(&qh, 1..=3, ()).unwrap();
         let data = Data {
             glass_drawn: None,
+            region_at: None,
             compositor: globals.bind(&qh, 1..=5, ()).unwrap(),
             shm: globals.bind(&qh, 1..=1, ()).unwrap(),
             dir: session.dir.clone(),
@@ -1329,7 +1332,20 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Data {
 
 delegate_noop!(Data: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
 delegate_noop!(Data: xdg_positioner::XdgPositioner);
-delegate_noop!(Data: JellyGlassV1);
+impl Dispatch<JellyGlassV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &JellyGlassV1,
+        event: jelly_glass_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let jelly_glass_v1::Event::RegionAt { x, y } = event;
+        data.region_at = Some([x, y]);
+    }
+}
+
 delegate_noop!(Data: JellyGlassRegionV1);
 
 impl Dispatch<JellyGlassManagerV1, ()> for Data {

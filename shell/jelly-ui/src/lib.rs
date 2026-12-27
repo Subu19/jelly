@@ -2,6 +2,7 @@
 //! colours, sizes and icons they are drawn with ([`theme`]), and windows
 //! that show them all ([`parts`]; [`gallery`] has the functions they replace). The plan is `docs/jelly-ui.md`.
 
+mod door;
 pub mod gallery;
 pub mod parts;
 pub mod theme;

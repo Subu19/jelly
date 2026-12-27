@@ -2954,6 +2954,10 @@ dependencies = [
  "gpui",
  "jelly-core",
  "log",
+ "raw-window-handle",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-scanner",
 ]
 
 [[package]]
