@@ -1,6 +1,6 @@
 # jelly-ui: one toolkit for Jelly and for everyone's apps
 
-**Status: proposed. Nothing here is built. No code changes until the owner approves it.**
+**Status: approved by the owner on 2026-12-27. Nothing here is built yet; work starts at [step 0](#start-here-step-0).** Tick a step in the table below in the pull request that finishes it.
 
 Anyone should be able to write an app that looks, moves and behaves like Jelly's own, without living in this repository and without asking for anything special. Apps built from the standard parts get the glass for free, and get the next look for free too.
 
@@ -56,7 +56,7 @@ Rules in the compositor:
 - Regions of a window that is not drawn cost nothing. A surface that is destroyed takes its glass with it.
 - The version only grows. A request is never removed or changed within `v1`.
 
-**Out of the island.** Windows that float already grow out of it, whoever made them. A window with a `jelly_glass_v1` object does too, tiled or not, as Files does. *(Decision 1.)*
+**Out of the island.** Every window that floats opens out of the island and closes back into it, whoever made it, with or without the glass protocol. A tiled window opens in its tile. There is no exception for Jelly's own: in step 6 `grows` in `island.rs` becomes `self.desktop.floating(id)` alone, so Files put in a tile opens as any tiled window does. As now, a window that opens fullscreen is there at once, reduced motion fades in place, and Minimal has no motion.
 
 ### Tone, accent and look: the portal
 
@@ -144,7 +144,7 @@ Heights: Small 28, Regular 40, Large 44. The odd ones there now go to the neares
 
 ## The steps
 
-Each is a pull request or a few, lands on its own and leaves the desktop whole. The lead does 0 to 2; builders can share 5.
+Each is a pull request or a few, lands on its own and leaves the desktop whole. The lead does 0 to 2; builders can share 5. Do them in order.
 
 | | Step | Done when |
 |---|---|---|
@@ -188,8 +188,26 @@ GPU time was already over the 3 ms budget on the owner's laptop when last read (
 
 An app store, sandboxing, plugins inside the bar, widgets, bindings for other languages, moving Files and Settings out of the shell's process. Each can come later; none is needed for this.
 
-## Decisions for the owner
+## Decided by the owner
 
-1. **May outside apps grow out of the island?** Proposed: yes, if they use the glass protocol.
-2. **The name**: `jelly-ui` for the crate, `jelly_glass_v1` for the protocol. Hard to change once others use them.
-3. **When**: proposed before the next app, since each new app on open parts is more to move.
+1. Every floating window opens out of the island and closes into it, outside apps too.
+2. The crate is `jelly-ui`. `jelly_glass_v1` is the protocol's name unless step 0 finds a reason against it.
+3. It starts now, before the next app.
+
+## Start here: step 0
+
+A throwaway proof, on a branch that is **not merged**. It answers two questions, and the answers go into this page in a small pull request of their own.
+
+**Question 1: can a GPUI window place glass over Wayland, in step with its picture?**
+
+- Compositor: a global with one request path, `get_glass(surface)`, `create_region`, `set_place`. `crates/jelly/src/blur.rs` is the pattern to copy: a small protocol whose state is `Cacheable`, so it lands with the surface's commit. Draw the region where `add_window` in `crates/jelly/src/scene.rs` draws a window's lenses.
+- Client: a program of its own, not a link to `jelly-shell`, so nothing trusts it. One GPUI window with one square that moves. GPUI's `Window` gives raw window and display handles (`HasWindowHandle`, `HasDisplayHandle`); its Linux backend uses the system's libwayland (`client_system`), so `wayland-client` can join the same connection with `Backend::from_foreign_display`. Keep an event queue of its own.
+- GPUI commits the surface itself. The region has to be set before that commit, in the frame that draws the square. This is the part most likely to fail: check it first.
+- Proof: a headless session with `--manual-time`, a picture every 20 ms, the drawn square and the glass in the same place in each. `pictures_of_growing` in `crates/jelly/tests/session.rs` shows how to step and take pictures. Look at the pictures.
+
+**Question 2: can Jelly and GTK both answer the `Settings` portal?**
+
+- Set `org.freedesktop.impl.portal.Settings=jelly;gtk` in a test copy of `jelly-portals.conf`, with a small stand-in for Jelly's side.
+- Proof: `ReadAll` on `org.freedesktop.portal.Settings` returns Jelly's `color-scheme` and `accent-color`, and still GTK's `org.gnome.desktop.interface`.
+
+**If either fails**, stop, write down what happened here, and ask the owner before step 1. Step 1 does not depend on the answers, but steps 3 and 4 do.
