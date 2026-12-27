@@ -49,7 +49,8 @@ pub fn open(requests: crate::link::Requests, cx: &mut App) {
         window_background: WindowBackgroundAppearance::Blurred,
         ..WindowOptions::default()
     };
-    let gallery = |_: &mut Window, cx: &mut App| {
+    let gallery = |window: &mut Window, cx: &mut App| {
+        crate::ui::set_app(window, APP_ID);
         cx.new(|_| Gallery {
             requests,
             on: true,

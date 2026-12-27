@@ -197,7 +197,9 @@ impl Render for StatusView {
             // as when the update ring comes: the tray chip is placed after.
             let model = self.model.clone();
             self.resized = Some(cx.observe_window_bounds(window, move |_, _, cx| {
-                model.update(cx, |model, cx| model.keep_trays(cx));
+                // After this: a window cannot be asked its width in its own update.
+                let model = model.clone();
+                cx.defer(move |cx| model.update(cx, |model, cx| model.keep_trays(cx)));
             }));
         }
         let model = self.model.read(cx);
