@@ -3,6 +3,7 @@
 
 #![allow(deprecated)] // screens move to the closed parts in step 5 of docs/jelly-ui.md
 
+mod appearance;
 mod apps;
 mod asking;
 mod audio;
@@ -128,6 +129,8 @@ pub struct Model {
     /// When the screen began to be seen, for the pill's timer.
     pub shared_since: Option<Instant>,
     pub sharing: portal::Sharing,
+    /// The settings portal; `None` without a session bus.
+    appearance: Option<appearance::Appearance>,
     /// Some app takes or sends keys and pointer, and the handle that stops it.
     pub inputs_on: bool,
     pub inputs: remote::Inputs,
@@ -327,6 +330,9 @@ impl Model {
                     cx.refresh_windows();
                 }
                 crate::system::set_windows(&state.windows);
+                if let Some(appearance) = &mut self.appearance {
+                    appearance.show(&state);
+                }
                 self.state = state;
                 files::set_shown(self.seen(files::APP_ID) || self.seen(files::pick::APP_ID));
                 self.listen();
@@ -1724,6 +1730,7 @@ fn main() {
     let _screen_saver = awake::serve(requests.clone());
     chooser::serve(_portal.as_ref(), tell.clone());
     asking::serve(_portal.as_ref(), tell.clone());
+    let appearance = appearance::serve(_portal.as_ref(), settings::config_path());
     let inputs = remote::serve(_portal.as_ref(), requests.clone(), tell.clone(), keeper.clone());
     // A shell started by tests stays off the real system: its password asks,
     // unanswered, would count as wrong passwords and lock the owner out.
@@ -1815,6 +1822,7 @@ fn main() {
             shared: Vec::new(),
             shared_since: None,
             sharing,
+            appearance,
             inputs_on: false,
             inputs,
             share: None,

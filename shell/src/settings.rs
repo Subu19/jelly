@@ -350,7 +350,7 @@ pub fn all() -> impl Iterator<Item = &'static Setting> {
 }
 
 /// Key names are not checked here; Jelly checks them when it reads the file.
-fn any_key(name: &str) -> Option<u32> {
+pub(crate) fn any_key(name: &str) -> Option<u32> {
     Some(name.bytes().fold(0x10000u32, |sum, b| sum.wrapping_mul(31).wrapping_add(u32::from(b))))
 }
 
