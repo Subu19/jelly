@@ -27,7 +27,7 @@ No worker, no reviewer, no full suite. Typing `/fix` starts this lane.
 **Feature lane.** For a new surface, a new protocol, or anything across compositor and shell. Typing `/feature` starts it.
 
 1. **Spec**, by the lead, in the conversation, under 30 lines: what the user sees, the states from [engineering.md](engineering.md) with an answer each, the cost ledger, the slices and which files each owns.
-2. **Contract first.** If slices share an IPC message, a config key or a `ui.rs` part, the lead lands that alone before anyone builds on it.
+2. **Contract first.** If slices share an IPC message, a config key or a jelly-ui part, the lead lands that alone before anyone builds on it.
 3. **Build.** One `builder` per slice, at most three at once. Each runs `dev/check`, opens a pull request, and stops.
 4. **Review.** One `reviewer` reads the whole feature's diff against the laws and the ledger. Its findings go back to the lead, who fixes small ones directly.
 5. **Land.** The lead merges every ready pull request into one local branch, runs `dev/check full` once, then merges them. If the run fails, the lead finds which one broke it and lands the rest.
@@ -39,7 +39,7 @@ Fixes are not reviewed one by one: that would cost more time than the fixes. Ins
 ## Slices
 
 - A slice owns files. Two slices never edit the same file.
-- Hot files have one owner at a time: `shell/src/main.rs`, `bar.rs`, `pages.rs`, `ui.rs`, `theme.rs`, `crates/jelly-core/src/ipc.rs`, `crates/jelly/src/state.rs`. If two slices need one, the lead makes the shared change first.
+- Hot files have one owner at a time: `shell/src/main.rs`, `bar.rs`, `pages.rs`, jelly-ui's `ui/menu.rs` and `theme.rs`, `crates/jelly-core/src/ipc.rs`, `crates/jelly/src/state.rs`. If two slices need one, the lead makes the shared change first.
 - A slice that cannot be checked alone is too small or cut in the wrong place.
 
 ## The brief

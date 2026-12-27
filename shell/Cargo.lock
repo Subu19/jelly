@@ -2933,6 +2933,7 @@ dependencies = [
  "hkdf",
  "image",
  "jelly-core",
+ "jelly-ui",
  "libc",
  "log",
  "md-5",
@@ -2944,6 +2945,15 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-wlr",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "jelly-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "jelly-core",
+ "log",
 ]
 
 [[package]]

@@ -17,7 +17,6 @@ mod fakebus;
 mod fileops;
 mod files;
 mod find;
-mod gallery;
 mod keyring;
 mod known;
 mod link;
@@ -39,9 +38,7 @@ mod share;
 mod shot;
 mod sum;
 mod system;
-mod theme;
 mod tray;
-mod ui;
 mod update;
 mod walls;
 
@@ -65,6 +62,8 @@ use jelly_core::{
         WORKSPACES,
     },
 };
+
+use jelly_ui::{gallery, theme, ui};
 
 use crate::{
     apps::AppEntry,
@@ -1851,7 +1850,11 @@ fn main() {
             thumbs: HashMap::new(),
         });
         if testing && std::env::var_os("JELLY_TEST_GALLERY").is_some() {
-            gallery::open(model.read(cx).requests.clone(), cx);
+            let requests = model.read(cx).requests.clone();
+            let send = move |lenses: Vec<_>| {
+                requests.send(ui::lens_request(gallery::APP_ID, &lenses));
+            };
+            gallery::open(send, cx);
         }
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {

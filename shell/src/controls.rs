@@ -803,7 +803,10 @@ impl ControlView {
             Act::Change(command) => self.model.update(cx, |model, _| model.change(command)),
             Act::Parts => {
                 let requests = self.model.read(cx).requests.clone();
-                crate::gallery::open(requests, cx);
+                let send = move |lenses: Vec<_>| {
+                    requests.send(ui::lens_request(jelly_ui::gallery::APP_ID, &lenses));
+                };
+                jelly_ui::gallery::open(send, cx);
             }
             Act::Boost(on) => self.model.update(cx, |model, _| {
                 let level = model.system.mic.map_or(1.0, |(level, _)| level);

@@ -1,6 +1,6 @@
 # jelly-ui: one toolkit for Jelly and for everyone's apps
 
-**Status: approved by the owner on 2026-12-27. [Step 0](#step-0-what-it-showed) is done: both answers are yes. Next is step 1.** Tick a step in the table below in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. [Step 0](#step-0-what-it-showed) is done: both answers are yes. So is step 1; next is step 2.** Tick a step in the table below in the pull request that finishes it.
 
 Anyone should be able to write an app that looks, moves and behaves like Jelly's own, without living in this repository and without asking for anything special. Apps built from the standard parts get the glass for free, and get the next look for free too.
 
@@ -10,7 +10,7 @@ One rule decides everything below: **Jelly's own apps use the same doors as ever
 
 | | Today | Why it is in the way |
 |---|---|---|
-| Parts | `shell/src/ui.rs`, one file inside the shell's program | an app must live in this repository and ship in `jelly-shell` |
+| Parts | `shell/jelly-ui/`, a crate since step 1 | an app outside this repository still has no way to it |
 | Buttons and the like | functions that return an open `Stateful<Div>` | any screen can change the height, padding or colour, so they drift |
 | Glass on controls | `Request::Lenses` over the IPC socket, only for programs that are the `jelly-shell` binary (`is_jelly_app`) | an outside app can only ask for glass behind its whole window (KDE's blur protocol) |
 | Glass and frames | lenses go over a socket, the window's picture over Wayland | nothing ties the two to the same frame |
@@ -153,7 +153,7 @@ Each is a pull request or a few, lands on its own and leaves the desktop whole. 
 | | Step | Done when |
 |---|---|---|
 | 0 ✓ | **Prove it.** A throwaway program: a GPUI window that places one region through a small `jelly_glass_v1` | glass and picture move together in filmed frames; the portal answers beside GTK's. Otherwise stop and rethink layer 1 |
-| 1 | **Move.** `ui.rs`, `theme.rs` and the gallery into `shell/jelly-ui/`, split by kind | the pictures are the same before and after |
+| 1 ✓ | **Move.** `ui.rs`, `theme.rs` and the gallery into `shell/jelly-ui/`, split by kind | the pictures are the same before and after |
 | 2 | **Close.** `Button`, `Pressable`, `Menu`, `Row`, `Field`, then the rest. Picture tests. `dev/check` guards new code | every part is in the gallery; the old functions are marked deprecated |
 | 3 | **Open the doors.** The protocol, the portal, `suspended`. `jelly-ui` uses them, and `Request::Lenses` where the compositor is older | an unknown program gets a glass button and a pouring menu |
 | 4 | **Reel leaves the shell.** Its own crate and binary, only `jelly-ui` and the doors | Reel looks and moves the same, with no trust from its program |

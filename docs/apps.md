@@ -13,7 +13,7 @@ Every app follows this page, and so does every future one. Reel
 
 | What | How | Reel |
 |---|---|---|
-| Code | a module of the shell crate, `shell/src/<app>/`, so it shares `ui.rs`, `theme.rs` and the rest with no copy | `shell/src/reel/` |
+| Code | a module of the shell crate, `shell/src/<app>/`, so it shares the shell's code with no copy; parts and tokens come from `jelly-ui` | `shell/src/reel/` |
 | Program | `/usr/local/bin/jelly-<app>`, a link to `jelly-shell`. `main()` picks the app by the name it was started as, before anything of the shell's starts | `jelly-reel` → `reel::app::run` |
 | Entry | `<app>::app::run(args) -> i32`: its own `gpui` application, one window, quits when the window closes | |
 | Window | `app_id` `jelly-<app>`, the `Blurred` background (Jelly's glass behind), a size of its own | `jelly-reel`, 960×600 |
@@ -89,7 +89,7 @@ things".
 
 ## Looks
 
-- Parts only from `ui.rs`, tokens only from `theme.rs`: buttons,
+- Parts only from `jelly_ui::ui`, tokens only from `jelly_ui::theme`: buttons,
   round buttons, sliders, fields, cards, sidebars with their glass marker.
   Follow [design.md](design.md).
 - Both tones and the accent, from `State`.

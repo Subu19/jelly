@@ -2,6 +2,8 @@
 //! hand. Opened by tests through `JELLY_TEST_GALLERY`; see
 //! `pictures_of_the_parts` in the compositor's session tests.
 
+use std::rc::Rc;
+
 use gpui::{
     App, AppContext, Bounds, Context, FontWeight, IntoElement, MouseButton, Render, Size,
     TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
@@ -14,18 +16,18 @@ use crate::{
         icons, quiet, smoke, sp, tx,
     },
     ui::{
-        Hang, Pick, Place, bare_glyph, big_value, button, card, chip, choice, dial, dialog_head,
-        glass_capsule, hero_row, icon_tile, lens_button, lenses, list, meter, music_meter,
-        page_title, pick, pick_row, popover, primary_button, progress_ring, round_button, row,
-        search_field, section, sidebar, sidebar_item, sketch_pill, slider, switch, tabs, tile,
-        typing_field, word_capsule,
+        Hang, Lens, Pick, Place, bare_glyph, big_value, button, card, chip, choice, dial,
+        dialog_head, glass_capsule, hero_row, icon_tile, lens_button, lenses, list, meter,
+        music_meter, page_title, pick, pick_row, popover, primary_button, progress_ring,
+        round_button, row, search_field, section, sidebar, sidebar_item, sketch_pill, slider,
+        switch, tabs, tile, typing_field, word_capsule,
     },
 };
 
 pub const APP_ID: &str = "jelly-gallery";
 
 struct Gallery {
-    requests: crate::link::Requests,
+    send: Send,
     on: bool,
     level: f32,
     look: usize,
@@ -37,7 +39,10 @@ struct Gallery {
     said: &'static str,
 }
 
-pub fn open(requests: crate::link::Requests, cx: &mut App) {
+/// How the window's lenses reach the compositor.
+type Send = Rc<dyn Fn(Vec<Lens>)>;
+
+pub fn open(send: impl Fn(Vec<Lens>) + 'static, cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions { title: Some("Parts".into()), ..Default::default() }),
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -52,7 +57,7 @@ pub fn open(requests: crate::link::Requests, cx: &mut App) {
     let gallery = |window: &mut Window, cx: &mut App| {
         crate::ui::set_app(window, APP_ID);
         cx.new(|_| Gallery {
-            requests,
+            send: Rc::new(send),
             on: true,
             level: 0.6,
             look: 0,
@@ -67,7 +72,7 @@ pub fn open(requests: crate::link::Requests, cx: &mut App) {
 }
 
 /// A line of the left half: what it is, then its states, each named.
-fn line<'a>(name: &str, states: Vec<(gpui::AnyElement, &'a str)>) -> impl IntoElement {
+fn line(name: &str, states: Vec<(gpui::AnyElement, &str)>) -> impl IntoElement {
     // Wraps when its states do not fit side by side: nothing runs under the
     // next column.
     let mut line = div().flex().flex_wrap().items_start().gap_x(sp(S6)).gap_y(sp(S3)).child(
@@ -95,7 +100,7 @@ fn line<'a>(name: &str, states: Vec<(gpui::AnyElement, &'a str)>) -> impl IntoEl
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let requests = self.requests.clone();
+        let send = self.send.clone();
         let tone = if theme::tone() == Tone::Light { "Light" } else { "Dark" };
         let looks = ["Liquid", "Solid", "Minimal"];
         let said = self.said;
@@ -122,12 +127,12 @@ impl Render for Gallery {
         let (here, again) = (cx.entity(), cx.entity());
         let menu_button = {
             let place = more.clone();
-            lens_button("menu", crate::files::icons::glyph::DOTS, "More")
-                .child(more.keep())
-                .on_click(move |_, window, cx| {
-                    let hang = place.over(crate::files::icons::glyph::DOTS);
+            lens_button("menu", icons::DOTS, "More").child(more.keep()).on_click(
+                move |_, window, cx| {
+                    let hang = place.over(icons::DOTS);
                     let _ = popover(hang, 200.0, picks(), menu(here.clone()), window, cx);
-                })
+                },
+            )
         };
         // At the pointer, where a right-click was.
         let right_click = glass_capsule("right-click", theme::CONTROL)
@@ -501,6 +506,6 @@ impl Render for Gallery {
             .child(controls)
             .child(side)
             .child(content)
-            .child(lenses(move |lenses| requests.send(crate::ui::lens_request(APP_ID, &lenses))))
+            .child(lenses(move |lenses| send(lenses)))
     }
 }
