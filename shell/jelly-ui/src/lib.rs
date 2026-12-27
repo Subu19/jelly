@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod appearance;
+pub mod check;
 mod door;
 pub mod files;
 pub mod gallery;

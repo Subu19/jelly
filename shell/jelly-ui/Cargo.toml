@@ -13,6 +13,7 @@ gpui_platform = { version = "=0.3.0", features = ["wayland"] }
 jelly-core = { path = "../../crates/jelly-core" }
 log = "0.4"
 raw-window-handle = "0.6"
+serde_json = "1"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-scanner = "0.31"

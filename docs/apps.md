@@ -39,6 +39,8 @@ text size as they change, one copy at a time, and the end with the window.
   is started with, and those a second start hands over.
 - **Parts**: `jelly-gallery` (`cargo run -p jelly-ui --bin jelly-gallery`) shows
   every one. Click a part's name to copy its code.
+- **Check it**: `jelly-gallery --check target/debug/notes` starts it out of sight
+  and says what it misses.
 - **In the launcher**: install a `.desktop` file and an icon named after the
   app's id. `examples/hello/` has both.
 - **`jelly-ui` is `0.x`**: a part that goes is marked deprecated for one minor

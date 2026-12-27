@@ -2975,6 +2975,7 @@ dependencies = [
  "jelly-core",
  "log",
  "raw-window-handle",
+ "serde_json",
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
