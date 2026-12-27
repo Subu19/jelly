@@ -144,7 +144,7 @@ Heights: Small 28, Regular 40, Large 44. The odd ones there now go to the neares
 
 1. **The type system**: a closed part cannot be bent.
 2. **`dev/check`**: outside `jelly-ui`, an added `.cursor_pointer()`, or a number typed into a radius, text size or height, is refused. `// one-off: <why>` lets one through, and `dev/check sweep` lists them all.
-3. **Pictures**: `pictures_of_the_parts` covers every part, state, tone and look, and is compared with the saved ones, with a small tolerance. A change to a part shows its picture in the pull request. The pictures belong to the build laptop: another GPU draws slightly differently.
+3. **Pictures**: `closed_parts_look_as_they_did` draws every closed part (`jelly_ui::parts`) in each tone and look and compares it with the pictures in `crates/jelly/tests/pictures/`, with a small tolerance. `JELLY_PICTURES=save` saves them again. A change to a part shows its picture in the pull request. The pictures belong to the build laptop: another GPU draws slightly differently.
 
 ## The steps
 
@@ -154,7 +154,7 @@ Each is a pull request or a few, lands on its own and leaves the desktop whole. 
 |---|---|---|
 | 0 ✓ | **Prove it.** A throwaway program: a GPUI window that places one region through a small `jelly_glass_v1` | glass and picture move together in filmed frames; the portal answers beside GTK's. Otherwise stop and rethink layer 1 |
 | 1 ✓ | **Move.** `ui.rs`, `theme.rs` and the gallery into `shell/jelly-ui/`, split by kind | the pictures are the same before and after |
-| 2 | **Close.** `Button`, `Pressable`, `Menu`, `Row`, `Field`, then the rest. Picture tests. `dev/check` guards new code | every part is in the gallery; the old functions are marked deprecated |
+| 2 ✓ | **Close.** `Button`, `Pressable`, `Menu`, `Row`, `Field`, then the rest. Picture tests. `dev/check` guards new code | every part is in the gallery; the old functions are marked deprecated |
 | 3 | **Open the doors.** The protocol, the portal, `suspended`. `jelly-ui` uses them, and `Request::Lenses` where the compositor is older | an unknown program gets a glass button and a pouring menu |
 | 4 | **Reel leaves the shell.** Its own crate and binary, only `jelly-ui` and the doors | Reel looks and moves the same, with no trust from its program |
 | 5 | **The rest moves**: the bar, Settings, Files, screenshots, one at a time | no hand-made controls left; the deprecated functions are gone |

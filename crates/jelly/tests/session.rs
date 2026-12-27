@@ -2863,6 +2863,142 @@ fn pictures_of_the_island() {
     }
 }
 
+/// How many pixels of `now` differ from `saved` by more than a rounding of
+/// the GPU, and where the first of them lies.
+fn unlike(now: &image::RgbImage, saved: &image::RgbImage) -> (usize, Option<(u32, u32)>) {
+    if now.dimensions() != saved.dimensions() {
+        return (usize::MAX, None);
+    }
+    let off = |a: &image::Rgb<u8>, b: &image::Rgb<u8>| {
+        a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 12)
+    };
+    let mut places = now.enumerate_pixels().zip(saved.pixels()).filter(|((_, _, a), b)| off(a, b));
+    let first = places.next().map(|((x, y, _), _)| (x, y));
+    (places.count() + usize::from(first.is_some()), first)
+}
+
+#[test]
+fn a_picture_is_compared_with_a_small_tolerance() {
+    let saved = image::RgbImage::from_pixel(8, 8, image::Rgb([100; 3]));
+    let mut now = saved.clone();
+    now.put_pixel(1, 1, image::Rgb([108; 3]));
+    assert_eq!(unlike(&now, &saved), (0, None), "a rounding");
+    now.put_pixel(3, 2, image::Rgb([140, 100, 100]));
+    now.put_pixel(4, 5, image::Rgb([0; 3]));
+    assert_eq!(unlike(&now, &saved), (2, Some((3, 2))));
+    assert_eq!(unlike(&image::RgbImage::new(4, 4), &saved).0, usize::MAX, "another size");
+}
+
+/// Every closed part of jelly-ui in every state, tone and look, compared
+/// with the pictures saved in `tests/pictures/`. They belong to one laptop:
+/// another GPU draws a little differently. After a change that is meant,
+/// save them again with `JELLY_PICTURES=save` and show them in the pull
+/// request. What it drew is in `/tmp/jelly-closed/`:
+/// `JELLY_TEST_SHELL=… cargo test --test session closed_parts_look -- --ignored`
+#[test]
+#[ignore]
+fn closed_parts_look_as_they_did() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-closed");
+    std::fs::create_dir_all(&out).unwrap();
+    let saved = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
+    let save = std::env::var("JELLY_PICTURES").is_ok_and(|how| how == "save");
+    std::fs::create_dir_all(&saved).unwrap();
+    // Bright, dark and an edge between them, in flat colour: a small file.
+    let wall = std::env::temp_dir().join(format!("jelly-closed-{}.png", std::process::id()));
+    let paint = |x: u32, y: u32| match ((x + y) / 300) % 3 {
+        0 => image::Rgb([40u8, 60, 110]),
+        1 => image::Rgb([230, 170, 90]),
+        _ => image::Rgb([90, 170, 160]),
+    };
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    let mut wrong = Vec::new();
+    for look in ["liquid", "solid", "minimal"] {
+        for tone in ["dark", "light"] {
+            let xdg = std::env::temp_dir().join(format!("jelly-closed-xdg-{}", std::process::id()));
+            std::fs::create_dir_all(&xdg).unwrap();
+            let env = [
+                ("JELLY_SHELL", shell.to_str().unwrap()),
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+                ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+                ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+                ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+                ("JELLY_TEST_GALLERY", "parts"),
+            ];
+            let config = format!(
+                "look = '{look}'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+                wall.display()
+            );
+            let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+            let started = Instant::now();
+            let parts = |s: &mut Session| {
+                s.windows().iter().find(|w| w.app_id == "jelly-parts").and_then(|w| w.rect)
+            };
+            while parts(&mut s).is_none() {
+                assert!(started.elapsed() < Duration::from_secs(30), "no parts\n{}", s.log());
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            // `area` of the window, so what a picture is not about takes no room.
+            let mut shoot = |s: &mut Session, what: &str, area: Option<[u32; 2]>| {
+                let name = format!("{look}-{tone}-{what}.png");
+                std::thread::sleep(Duration::from_millis(900));
+                // After slow frames the glass is coarser at its rims, at rest
+                // too until something moves.
+                let coarse = look == "liquid" && !s.outputs()[0].full_glass;
+                s.screenshot();
+                let whole = image::open(s.dir.join("shot.png")).unwrap().to_rgb8();
+                // Only the window: the bar has a clock.
+                let [x, y, w, h] = parts(s).unwrap().map(|v| v.max(0) as u32);
+                let [w, h] = area.unwrap_or([w, h]);
+                let now = image::imageops::crop_imm(&whole, x, y, w, h).to_image();
+                now.save(out.join(&name)).unwrap();
+                if save {
+                    assert!(!coarse, "coarse glass is not worth saving: once more");
+                    return now.save(saved.join(&name)).unwrap();
+                }
+                match image::open(saved.join(&name)) {
+                    Ok(before) => {
+                        let (pixels, first) = unlike(&now, &before.to_rgb8());
+                        if pixels > if coarse { 1000 } else { 40 } {
+                            wrong.push(format!("{name}: {pixels} pixels, the first at {first:?}"));
+                        }
+                    }
+                    Err(e) => wrong.push(format!("{name}: {e}")),
+                }
+            };
+            s.pointer(1599, 899);
+            shoot(&mut s, "rest", None);
+            if look != "liquid" {
+                continue;
+            }
+            // Under the pointer, then a menu and the level below it.
+            let area = Some([440, 660]);
+            let [x, y, ..] = parts(&mut s).unwrap();
+            s.pointer(x + 220, y + 46);
+            shoot(&mut s, "lit", area);
+            s.pointer(x + 120, y + 396);
+            std::thread::sleep(Duration::from_millis(100));
+            s.button(LEFT, true);
+            std::thread::sleep(Duration::from_millis(60));
+            s.button(LEFT, false);
+            shoot(&mut s, "menu", area);
+            s.press("down");
+            s.press("down");
+            s.press("right");
+            shoot(&mut s, "submenu", area);
+            // Back, past the line that is off, and Delete is chosen.
+            s.press("left");
+            s.press("down");
+            s.press("return");
+            shoot(&mut s, "menu-chosen", area);
+        }
+    }
+    let _ = std::fs::remove_file(&wall);
+    assert!(wrong.is_empty(), "not as saved (see {}):\n{}", out.display(), wrong.join("\n"));
+}
+
 /// Pictures of every part in the shell's `ui`, and of the screens that use
 /// them, in both tones over a busy wallpaper, for a person to look at:
 /// saved to `/tmp/jelly-parts/`. The shell shows its parts through

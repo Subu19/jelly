@@ -13,6 +13,8 @@
 //! `cx.listener`'s, so a view writes
 //! `switch("wifi", on).on_toggle(cx.listener(|view, on: &bool, _, cx| …))`.
 
+#![allow(deprecated)] // the old functions draw the closed parts until step 5 of docs/jelly-ui.md
+
 use std::{rc::Rc, sync::Arc, time::Duration, time::Instant};
 
 use gpui::{

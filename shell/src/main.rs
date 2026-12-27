@@ -1,6 +1,8 @@
 //! Bar, launcher and notifications of Jelly. Draws only content: the glass
 //! below is the compositor's work, which also decides what is where.
 
+#![allow(deprecated)] // screens move to the closed parts in step 5 of docs/jelly-ui.md
+
 mod apps;
 mod asking;
 mod audio;
@@ -63,7 +65,7 @@ use jelly_core::{
     },
 };
 
-use jelly_ui::{gallery, theme, ui};
+use jelly_ui::{gallery, parts, theme, ui};
 
 use crate::{
     apps::AppEntry,
@@ -1849,7 +1851,13 @@ fn main() {
             displays: displays::Displays::default(),
             thumbs: HashMap::new(),
         });
-        if testing && std::env::var_os("JELLY_TEST_GALLERY").is_some() {
+        if testing && std::env::var_os("JELLY_TEST_GALLERY").is_some_and(|which| which == "parts") {
+            let requests = model.read(cx).requests.clone();
+            let send = move |lenses: Vec<_>| {
+                requests.send(ui::lens_request(parts::APP_ID, &lenses));
+            };
+            parts::open(send, cx);
+        } else if testing && std::env::var_os("JELLY_TEST_GALLERY").is_some() {
             let requests = model.read(cx).requests.clone();
             let send = move |lenses: Vec<_>| {
                 requests.send(ui::lens_request(gallery::APP_ID, &lenses));

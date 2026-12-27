@@ -3,6 +3,7 @@
 use super::*;
 
 /// Use for: a card of [`row`]s, with a hairline between each two.
+#[deprecated(note = "use `List`")]
 pub fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
     let mut card = card();
     for (at, row) in rows.into_iter().enumerate() {
@@ -17,22 +18,24 @@ pub fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
 /// Use for: one setting or thing in a [`list`]: title, an optional
 /// one-line explanation, and one control at the end. 52 px, 64 with a
 /// slider ([`Row::tall`]).
+#[deprecated(note = "use `Row::new`")]
 pub fn row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Row {
-    Row {
-        id: id.into(),
-        title: title.into(),
-        explain: None,
-        glyph: None,
-        end: None,
-        opens: false,
-        tall: false,
-        focused: false,
-        click: None,
-    }
+    Row::new(id, title)
 }
 
+/// Which of the three rows it is.
+enum Kind {
+    Setting,
+    Hero(Hsla),
+    Pick(AnyElement, bool),
+}
+
+/// Use for: one setting or thing in a [`List`] ([`Row::new`]), the first
+/// row of a page about one thing ([`Row::hero`]), or one of a list to
+/// choose from ([`Row::pick`]).
 #[derive(IntoElement)]
 pub struct Row {
+    kind: Kind,
     id: ElementId,
     title: SharedString,
     explain: Option<SharedString>,
@@ -45,6 +48,37 @@ pub struct Row {
 }
 
 impl Row {
+    /// A title, an optional line under it, and one control at the end.
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Row {
+        Row {
+            kind: Kind::Setting,
+            id: id.into(),
+            title: title.into(),
+            explain: None,
+            glyph: None,
+            end: None,
+            opens: false,
+            tall: false,
+            focused: false,
+            click: None,
+        }
+    }
+
+    /// Its large tile, its name, its state in words and its main control.
+    pub fn hero(glyph: &'static [u8], colour: Hsla, name: impl Into<SharedString>) -> Row {
+        Row { kind: Kind::Hero(colour), glyph: Some(glyph), ..Row::new("hero", name) }
+    }
+
+    /// A 32 px picture, a name and a quiet line; the chosen one is raised.
+    pub fn pick(
+        id: impl Into<ElementId>,
+        picture: impl IntoElement,
+        title: impl Into<SharedString>,
+        chosen: bool,
+    ) -> Row {
+        Row { kind: Kind::Pick(picture.into_any_element(), chosen), ..Row::new(id, title) }
+    }
+
     /// The one line under the title.
     pub fn explain(mut self, text: impl Into<SharedString>) -> Self {
         self.explain = Some(text.into());
@@ -88,6 +122,26 @@ impl Row {
 
 impl RenderOnce for Row {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let explain = self.explain.clone().unwrap_or_default();
+        match self.kind {
+            Kind::Setting => {}
+            Kind::Hero(colour) => {
+                let end = div().flex_none().children(self.end);
+                return hero_row(self.glyph.unwrap_or_default(), colour, self.title, explain, end)
+                    .into_any_element();
+            }
+            Kind::Pick(picture, chosen) => {
+                let row = pick_row(self.id, picture, self.title, explain, chosen)
+                    .children(self.end)
+                    .when(self.focused, |row| row.child(ring(ROW_HIGHLIGHT_RADIUS)));
+                return match self.click {
+                    Some(click) => row
+                        .on_click(move |event, window, cx| click(event, window, cx))
+                        .into_any_element(),
+                    None => row.into_any_element(),
+                };
+            }
+        }
         let words = div()
             .flex_1()
             .min_w_0()
@@ -120,11 +174,13 @@ impl RenderOnce for Row {
             .children(self.end)
             .when(self.opens, |row| row.child(icon(icons::MORE, ICON_SMALL, quiet())))
             .when(self.focused, |row| row.child(ring(ROW_HIGHLIGHT_RADIUS)))
+            .into_any_element()
     }
 }
 
 /// Use for: the first row of a page about one thing (Wi-Fi, Bluetooth):
 /// its 44 px tile, its name, its state in words, and its main control.
+#[deprecated(note = "use `Row::hero`")]
 pub fn hero_row(
     glyph: &'static [u8],
     colour: Hsla,
@@ -170,6 +226,7 @@ pub fn hero_row(
 /// to open something with, the tray): a 32 px picture, a name and a quiet
 /// line under it. The chosen one rides the raised pill, as in the sidebar.
 /// Anything at the end goes on with `.child`.
+#[deprecated(note = "use `Row::pick`")]
 pub fn pick_row(
     id: impl Into<ElementId>,
     picture: impl IntoElement,
@@ -210,3 +267,21 @@ pub fn pick_row(
 
 /// How tall a [`pick_row`] is.
 pub const PICK_ROW: f32 = 48.0;
+
+/// Use for: [`Row`]s in one card, with a hairline between each two.
+#[derive(IntoElement)]
+pub struct List {
+    rows: Vec<AnyElement>,
+}
+
+impl List {
+    pub fn new(rows: impl IntoIterator<Item = impl IntoElement>) -> List {
+        List { rows: rows.into_iter().map(IntoElement::into_any_element).collect() }
+    }
+}
+
+impl RenderOnce for List {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        list(self.rows)
+    }
+}
