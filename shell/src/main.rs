@@ -148,6 +148,9 @@ pub struct Model {
     statuses: HashMap<String, Option<WindowHandle<StatusView>>>,
     /// The tray's drop on each monitor, and how far from the edge it was put.
     trays: HashMap<String, (Option<WindowHandle<bar::TrayChip>>, f32)>,
+    /// How wide the pill may be on each monitor: what is beside it on the bar
+    /// is never covered.
+    pub rooms: HashMap<String, f32>,
     centres: HashMap<String, Option<WindowHandle<CentreView>>>,
     panel: Option<Open>,
     /// What the open panel shows.
@@ -217,6 +220,14 @@ impl Open {
             Open::Tray(open) => open.update(cx, |_, window, _| window.remove_window()),
         };
     }
+}
+
+/// How wide a window of the shell is, 0 before it is open.
+fn across<V: 'static>(window: Option<WindowHandle<V>>, cx: &mut gpui::App) -> f32 {
+    let width = |window: WindowHandle<V>| {
+        window.update(cx, |_, window, _| f32::from(window.viewport_size().width)).ok()
+    };
+    window.and_then(width).unwrap_or(0.0)
 }
 
 /// Panels that are switches and sliders rather than a list to search.
@@ -464,7 +475,7 @@ impl Model {
             News::Captured(captured) => return self.inputs.captured(captured),
             News::Tray(items) => {
                 self.tray = items;
-                self.keep_trays(cx);
+                self.bar_resized(cx);
             }
             News::Radio(heard) => {
                 let asks = matches!(heard, radio::Heard::Ask(_));
@@ -691,6 +702,27 @@ impl Model {
         // Below the windows, in the middle: seen only when nothing is open.
         let middle = (Anchor::empty(), None, (CENTRE_SIZE, CENTRE_SIZE), Layer::Bottom);
         self.keep(cx, |m| &mut m.centres, CENTRE, middle, CentreView::new);
+    }
+
+    /// What is beside the pill changed its width: the tray's chip is placed
+    /// after the status icons, and the pill told its room.
+    pub fn bar_resized(&mut self, cx: &mut Context<Self>) {
+        self.keep_trays(cx);
+        let mut rooms = HashMap::new();
+        for monitor in &self.state.monitors {
+            let name = &monitor.name;
+            let left = across(self.workspaces.get(name).copied().flatten(), cx);
+            let right = across(self.statuses.get(name).copied().flatten(), cx);
+            let tray = self.trays.get(name).map_or(0.0, |(window, _)| 8.0 + across(*window, cx));
+            // It hangs from the middle, so the wider side decides. 12 at the
+            // screen's edge, and as much beside the pill.
+            let beside = left.max(right + tray) + 2.0 * 12.0;
+            rooms.insert(name.clone(), monitor.width - 2.0 * beside);
+        }
+        if rooms != self.rooms {
+            self.rooms = rooms;
+            cx.notify();
+        }
     }
 
     /// The tray's own drop, just left of the status icons, on monitors whose
@@ -1824,6 +1856,7 @@ fn main() {
             workspaces: HashMap::new(),
             statuses: HashMap::new(),
             trays: HashMap::new(),
+            rooms: HashMap::new(),
             centres: HashMap::new(),
             panel: None,
             panel_anchor: Anchor::TOP,

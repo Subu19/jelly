@@ -6,7 +6,10 @@ use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton,
     SharedString, Size, Subscription, Window, div, ease_out_quint, prelude::*, px, relative,
 };
-use jelly_core::desktop::Action;
+use jelly_core::{
+    activity::{Activity, Part, Rank, Room, arrange},
+    desktop::Action,
+};
 
 use crate::{
     Model,
@@ -104,15 +107,12 @@ const FADE: Duration = Duration::from_millis(200);
 const CLOSE: Duration = Duration::from_millis(140);
 /// The least the pill is across, so it stays the same drop for a small thing.
 const LEAST: f32 = 120.0;
-/// Sides of the clock this near in width are made equal, so it stays in the
-/// middle.
-const NEAR: f32 = 12.0;
 /// Across: the microphone's dot, a cover and the battery.
 const DOT: f32 = 6.0;
 const COVER: f32 = 20.0;
 const BATTERY: f32 = 24.0;
 
-/// What sits at an end of the pill at rest.
+/// What sits beside the clock at rest.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum End {
     /// The screen is seen: a red dot, and for how long.
@@ -126,57 +126,6 @@ enum End {
     Critical,
     Deck,
     Battery,
-}
-
-/// What goes on, for the ends of the pill.
-#[derive(Clone, Copy, Default)]
-struct Going {
-    sharing: bool,
-    remote: bool,
-    playing: bool,
-    art: bool,
-    critical: bool,
-    deck: bool,
-    low: bool,
-}
-
-/// One thing at each end, the most pressing first: a share, then remote
-/// keys, then music; then a critical notice, the deck and a low battery.
-fn ends(now: Going) -> (Option<End>, Option<End>) {
-    let lead = if now.sharing {
-        Some(End::Recording)
-    } else if now.remote {
-        Some(End::Keyboard)
-    } else if now.playing {
-        Some(if now.art { End::Art } else { End::Meter })
-    } else {
-        None
-    };
-    let trail = if now.sharing {
-        Some(End::Elapsed)
-    } else if now.playing && lead != Some(End::Meter) {
-        Some(End::Meter)
-    } else if now.critical {
-        Some(End::Critical)
-    } else if now.deck {
-        Some(End::Deck)
-    } else if now.low {
-        Some(End::Battery)
-    } else {
-        None
-    };
-    (lead, trail)
-}
-
-/// The room to add before and after the clock, for what is on either side of
-/// it: about as wide as each other, they are made equal; otherwise none, and
-/// the clock slides a little.
-fn evened(before: f32, after: f32) -> (f32, f32) {
-    if (before - after).abs() > NEAR {
-        return (0.0, 0.0);
-    }
-    let most = before.max(after);
-    (most - before, most - after)
 }
 
 /// How wide a [`number`] is drawn in the pill.
@@ -561,19 +510,12 @@ impl PillView {
         let track = model.track.as_ref().filter(|track| track.playing);
         let app = app_sound(model, &levels);
         let low = model.battery.filter(|b| b.level <= 0.15 && !b.charging);
-        let now = Going {
-            sharing: !model.shared.is_empty(),
-            remote: model.inputs_on,
-            playing: track.is_some() || app.is_some(),
-            art: match track {
-                Some(track) => track.art.is_some(),
-                None => app.as_ref().is_some_and(|(_, icon)| icon.is_some()),
-            },
-            critical: model.shelf.shown.iter().any(|n| n.urgency == Urgency::Critical),
-            deck: model.state.deck > 0,
-            low: low.is_some(),
+        let playing = track.is_some() || app.is_some();
+        let cover = match track {
+            Some(track) => track.art.is_some(),
+            None => app.as_ref().is_some_and(|(_, icon)| icon.is_some()),
         };
-        let (lead, trail) = ends(now);
+        let critical = model.shelf.shown.iter().any(|n| n.urgency == Urgency::Critical);
         let shown = |end: End| -> AnyElement {
             match end {
                 End::Recording => dot(8.0, recording()).into_any_element(),
@@ -621,11 +563,29 @@ impl PillView {
         };
         // Like a phone: a dot while something listens. It is the clock's own.
         let mic = model.listening.then(|| dot(DOT, crate::theme::microphone()));
-        let before = lead.map_or(0.0, |end| wide(end) + S2);
-        let after =
-            trail.map_or(0.0, |end| S2 + wide(end)) + if mic.is_some() { S1 + DOT } else { 0.0 };
-        let (before, after) = evened(before, after);
-        let room = |wide: f32| div().flex_none().w(px(wide));
+        let part_of = |end: End| Part { what: end, wide: wide(end) };
+        let goes = |on: bool, rank, lead: Option<End>, trail: Option<End>| {
+            on.then(|| Activity { rank, lead: lead.map(part_of), trail: trail.map(part_of) })
+        };
+        let still = if cover { End::Art } else { End::Meter };
+        let list = [
+            goes(!model.shared.is_empty(), Rank::Share, Some(End::Recording), Some(End::Elapsed)),
+            goes(model.inputs_on, Rank::Keys, Some(End::Keyboard), None),
+            goes(playing, Rank::Music, Some(still), Some(End::Meter)),
+            goes(critical, Rank::Critical, None, Some(End::Critical)),
+            goes(model.state.deck > 0, Rank::Deck, None, Some(End::Deck)),
+            goes(low.is_some(), Rank::Battery, None, Some(End::Battery)),
+        ];
+        let room = Room {
+            most: model.rooms.get(&self.monitor).copied().unwrap_or(f32::MAX),
+            clock: number_width(model.clock.clone(), window),
+            dot: if mic.is_some() { S1 + DOT } else { 0.0 },
+            gap: S2,
+            pad: S3,
+        };
+        let jelly_core::activity::Shown { lead, trail, before, after } =
+            arrange(list.into_iter().flatten().collect(), room);
+        let space = |wide: f32| div().flex_none().w(px(wide));
         let requests = model.requests.clone();
         let clock = number(model.clock.clone()).id("clock");
         // A click on the clock opens the launcher; right click the notices.
@@ -640,10 +600,10 @@ impl PillView {
             .justify_center()
             .px(px(S3))
             .children(lead.map(|end| div().flex_none().mr(px(S2)).child(named(end))))
-            .child(room(before))
+            .child(space(before))
             .child(part("rest-clock", clock))
             .children(mic.map(|dot| div().flex_none().ml(px(S1)).child(part("rest-mic", dot))))
-            .child(room(after))
+            .child(space(after))
             .children(trail.map(|end| div().flex_none().ml(px(S2)).child(named(end))))
     }
 }
@@ -913,35 +873,6 @@ impl Render for DropView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn each_end_holds_the_most_pressing_thing() {
-        let rest = Going::default();
-        assert_eq!(ends(rest), (None, None), "at rest: only the clock");
-        let music = Going { playing: true, ..rest };
-        assert_eq!(ends(music), (Some(End::Meter), None));
-        let cover = Going { art: true, ..music };
-        assert_eq!(ends(cover), (Some(End::Art), Some(End::Meter)));
-        let shared = Going { sharing: true, remote: true, ..cover };
-        assert_eq!(ends(shared), (Some(End::Recording), Some(End::Elapsed)));
-        let keys = Going { remote: true, ..music };
-        assert_eq!(ends(keys), (Some(End::Keyboard), Some(End::Meter)), "music keeps its end");
-        let all = Going { critical: true, deck: true, low: true, ..rest };
-        assert_eq!(ends(all), (None, Some(End::Critical)));
-        assert_eq!(ends(Going { deck: true, low: true, ..rest }), (None, Some(End::Deck)));
-        assert_eq!(ends(Going { low: true, ..rest }), (None, Some(End::Battery)));
-        assert_eq!(ends(Going { deck: true, ..music }), (Some(End::Meter), Some(End::Deck)));
-    }
-
-    #[test]
-    fn the_clock_stays_in_the_middle_between_sides_about_as_wide() {
-        assert_eq!(evened(0.0, 0.0), (0.0, 0.0), "alone");
-        assert_eq!(evened(0.0, S1 + DOT), (S1 + DOT, 0.0), "the microphone does not move it");
-        assert_eq!(evened(30.0, 24.0), (0.0, 6.0));
-        assert_eq!(evened(28.0, 28.0 + NEAR), (NEAR, 0.0), "just near enough");
-        assert_eq!(evened(28.0, 0.0), (0.0, 0.0), "one side only: nothing is reserved");
-        assert_eq!(evened(16.0, 40.0), (0.0, 0.0));
-    }
 
     #[test]
     fn a_share_counts_minutes_and_seconds() {

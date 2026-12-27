@@ -60,12 +60,27 @@ fn fit(content: Div) -> Div {
         })
 }
 
+/// Tells the shell when this part of the bar changes width: it is as wide as
+/// its icons, known only once they are laid out, as when the update ring comes.
+fn resized<V: 'static>(
+    model: Entity<Model>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    cx.observe_window_bounds(window, move |_, _, cx| {
+        // After this: a window cannot be asked its width in its own update.
+        let model = model.clone();
+        cx.defer(move |cx| model.update(cx, |model, cx| model.bar_resized(cx)));
+    })
+}
+
 pub struct WorkspacesView {
     model: Entity<Model>,
     monitor: String,
     /// Where the compositor was last told the active workspace is.
     told: Rc<Cell<Option<Option<(f32, f32)>>>>,
     scrolled: Rc<Cell<f32>>,
+    resized: Option<Subscription>,
     _seen: Subscription,
 }
 
@@ -73,7 +88,7 @@ impl WorkspacesView {
     pub fn new(model: Entity<Model>, monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
         let (told, scrolled) = (Rc::default(), Rc::default());
-        WorkspacesView { model, monitor, told, scrolled, _seen: seen }
+        WorkspacesView { model, monitor, told, scrolled, resized: None, _seen: seen }
     }
 }
 
@@ -90,7 +105,10 @@ fn neighbour(used: &[u8], now: u8, by: i32) -> u8 {
 }
 
 impl Render for WorkspacesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.resized.is_none() {
+            self.resized = Some(resized(self.model.clone(), window, cx));
+        }
         let model = self.model.read(cx);
         let Some(monitor) = model.state.monitors.iter().find(|m| m.name == self.monitor) else {
             return div();
@@ -189,14 +207,7 @@ fn level(battery: Battery) -> SharedString {
 impl Render for StatusView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.resized.is_none() {
-            // It is as wide as its icons, known only once they are laid out,
-            // as when the update ring comes: the tray chip is placed after.
-            let model = self.model.clone();
-            self.resized = Some(cx.observe_window_bounds(window, move |_, _, cx| {
-                // After this: a window cannot be asked its width in its own update.
-                let model = model.clone();
-                cx.defer(move |cx| model.update(cx, |model, cx| model.keep_trays(cx)));
-            }));
+            self.resized = Some(resized(self.model.clone(), window, cx));
         }
         let model = self.model.read(cx);
         let accent = color(model.state.accent);
@@ -314,18 +325,22 @@ impl Render for StatusView {
 /// icons, the rest in the drop it opens.
 pub struct TrayChip {
     model: Entity<Model>,
+    resized: Option<Subscription>,
     _seen: Subscription,
 }
 
 impl TrayChip {
     pub fn new(model: Entity<Model>, _monitor: String, cx: &mut Context<Self>) -> Self {
         let seen = cx.observe(&model, |_, _, cx| cx.notify());
-        TrayChip { model, _seen: seen }
+        TrayChip { model, resized: None, _seen: seen }
     }
 }
 
 impl Render for TrayChip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.resized.is_none() {
+            self.resized = Some(resized(self.model.clone(), window, cx));
+        }
         let model = self.model.read(cx);
         // Apps in the background: a few of their icons, and the rest in the drop.
         let tray = (!model.tray.is_empty()).then(|| {

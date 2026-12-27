@@ -1,5 +1,6 @@
 //! Layout and motion logic for Jelly. No graphics, no Wayland, no I/O.
 
+pub mod activity;
 pub mod blob;
 pub mod caps;
 pub mod centre;
