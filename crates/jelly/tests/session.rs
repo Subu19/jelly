@@ -1524,9 +1524,17 @@ fn reel_is_an_app_like_any_other() {
     wait(&mut [], || frames(&mut s) > was + 10);
     s.act("workspace 2");
     std::thread::sleep(Duration::from_millis(1000));
-    let hidden = frames(&mut s);
-    std::thread::sleep(Duration::from_millis(500));
+    // Decoding would take far more of the processor than this.
+    let busy = |pid: u32| -> u64 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let after = stat.rsplit_once(')').unwrap().1;
+        after.split_whitespace().skip(11).take(2).map(|n| n.parse::<u64>().unwrap()).sum()
+    };
+    let (hidden, spent) = (frames(&mut s), busy(child.id()));
+    std::thread::sleep(Duration::from_secs(1));
     assert_eq!(frames(&mut s), hidden, "nothing is drawn unseen");
+    let spent = busy(child.id()) - spent;
+    assert!(spent <= 3, "nor decoded: {spent} ticks of the processor in a second");
     s.act("workspace 1");
     wait(&mut [], || frames(&mut s) > hidden + 10);
     child.kill().unwrap();

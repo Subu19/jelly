@@ -2971,9 +2971,11 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "gpui",
+ "gpui_platform",
  "jelly-core",
  "log",
  "raw-window-handle",
+ "serde_json",
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",

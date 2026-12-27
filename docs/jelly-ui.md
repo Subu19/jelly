@@ -138,7 +138,9 @@ Heights: Small 28, Regular 40, Large 44. The odd ones there now go to the neares
 - **`examples/hello`**: a whole app in one short file, with its `.desktop` entry and icon. Copy it, rename it, run it.
 - **The gallery** as a program anyone can start, `jelly-gallery`: every part, every state, with the code beside it.
 - **`docs/apps.md`** rewritten for outsiders: a window in five minutes, then files, media, notices, and the rules in one page.
-- **A checker**, `jelly-gallery --check <program>`: starts the app and says what is missing: names on controls, keys, both tones, still drawing while hidden.
+- **A checker**, `jelly-gallery --check <program>`: starts the app out of sight, in a Jelly and on a bus of its own, and says what is missing: a window, drawing while nothing happens, keys, the light tone, work while hidden. Names on controls are not looked at yet.
+
+What it found first: Tab does nothing in `hello`, the gallery or Reel. A part shows the keys' ring when told `.focused(true)`, but each app has to keep where the keys are by itself, as Settings does. The parts should do that before outsiders are asked to.
 
 ## How it stays consistent
 
