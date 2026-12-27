@@ -114,6 +114,16 @@ impl Choice {
     pub fn ticked(&self) -> bool {
         self.chosen == "true"
     }
+
+    /// Which option shows as chosen: the first when the app named none of them.
+    fn shown(&self) -> usize {
+        self.options.iter().position(|o| o.0 == self.chosen).unwrap_or(0)
+    }
+
+    /// What the app is told: what is shown.
+    fn answer(&self) -> String {
+        self.options.get(self.shown()).map_or(&self.chosen, |o| &o.0).clone()
+    }
 }
 
 /// What is asked for.
@@ -456,7 +466,7 @@ impl FilesView {
         let picked = Picked {
             paths,
             filter: (!ask.filters.is_empty()).then_some(ask.filter),
-            choices: ask.choices.iter().map(|c| (c.id.clone(), c.chosen.clone())).collect(),
+            choices: ask.choices.iter().map(|c| (c.id.clone(), c.answer())).collect(),
         };
         let (app, folder) = (ask.app.clone(), self.pane().folder.dir.clone());
         if !self.pane().folder.listed() {
@@ -571,7 +581,7 @@ impl FilesView {
                 continue;
             }
             let labels = choice.options.iter().map(|o| SharedString::from(o.1.clone()));
-            let now = choice.options.iter().position(|o| o.0 == choice.chosen).unwrap_or(0);
+            let now = choice.shown();
             let files = cx.entity().downgrade();
             bar = bar
                 .child(
@@ -603,6 +613,20 @@ mod tests {
 
     fn opening(multiple: bool) -> Ask {
         Ask { multiple, ..Ask::default() }
+    }
+
+    #[test]
+    fn an_app_is_told_the_choice_that_shows() {
+        let options = vec![("utf8".into(), "UTF-8".into()), ("latin".into(), "Latin".into())];
+        let choice = |chosen: &str| Choice {
+            options: options.clone(),
+            chosen: chosen.into(),
+            ..Choice::default()
+        };
+        assert_eq!(choice("latin").answer(), "latin");
+        assert_eq!(choice("").answer(), "utf8");
+        // A tick box has no options.
+        assert_eq!(Choice { chosen: "true".into(), ..Choice::default() }.answer(), "true");
     }
 
     fn nothing_there(_: &Path) -> Option<bool> {

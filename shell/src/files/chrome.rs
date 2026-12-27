@@ -480,6 +480,7 @@ impl FilesView {
                 .flex_1()
                 .min_w_0()
                 .rounded_full()
+                .cursor_pointer()
                 .text_size(tx(LABEL))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(if on { ink() } else { quiet() })
