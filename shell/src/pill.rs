@@ -13,6 +13,7 @@ use gpui::{
 use jelly_core::{
     activity::{Activity, Part, Rank, Room, arrange},
     desktop::Action,
+    ipc::Carried,
     timer::Timer,
 };
 
@@ -579,7 +580,8 @@ fn mic_row(model: &Model, entity: &Entity<Model>) -> AnyElement {
             entity.update(cx, |model, _| model.adjust(Adjust::MicMute));
         });
     let lead = icon(glyph, ICON, crate::theme::microphone());
-    activity("mic", lead, who, off.then(|| "muted".to_string()), [mute])
+    // Not "mic", the dot beside the clock: that would be stretched into this.
+    activity("listens", lead, who, off.then(|| "muted".to_string()), [mute])
 }
 
 /// The pill opened under the pointer: every activity, one row each, and
@@ -822,19 +824,24 @@ fn shelf_rows(model: &Model, entity: &Entity<Model>) -> Vec<AnyElement> {
 impl PillView {
     /// Files are dragged somewhere: the island is a place to let them go.
     /// Once they are over it, it says what it can do with them.
-    fn drop_place(&self, accent: gpui::Hsla, cx: &Context<Self>) -> Div {
+    fn drop_place(&self, what: Carried, accent: gpui::Hsla, cx: &Context<Self>) -> Div {
         type Does = fn(Vec<PathBuf>, &mut gpui::App);
         let picture = matches!(self.carries.as_slice(), [one] if held::picture(one));
         let place = |id: &'static str, glyph, words: &'static str, does: Does| {
             // one-off: a place to drop on, which no button is.
             let place = div().id(id).flex_1().h(px(44.0)).rounded(px(CARD_RADIUS)).bg(well());
-            place
+            let place = place
                 .flex()
                 .items_center()
                 .justify_center()
                 .gap(px(S2))
                 .child(icon(glyph, ICON, ink()))
-                .child(words)
+                .child(words);
+            // Only files come here themselves; the rest the compositor takes.
+            if what != Carried::Files {
+                return place;
+            }
+            place
                 .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_tint_item(accent)))
                 .on_drop(cx.listener(move |view, paths: &ExternalPaths, _, cx| {
                     cx.stop_propagation();
@@ -847,9 +854,14 @@ impl PillView {
         let wall: Does = |mut paths, _| {
             paths.pop().map(held::wallpaper);
         };
-        let first = if self.carries.is_empty() { "Hold it here" } else { "Hold" };
+        let first = match what {
+            Carried::Window => "Float, or a tile again",
+            _ if self.carries.is_empty() => "Hold it here",
+            _ => "Hold",
+        };
+        let glyph = if what == Carried::Window { icons::WINDOW } else { icons::TRAY };
         let places = [
-            Some(place("drop-hold", icons::TRAY, first, hold)),
+            Some(place("drop-hold", glyph, first, hold)),
             picture.then(|| place("drop-wall", icons::PICTURE, "Wallpaper", wall)),
             (!self.carries.is_empty()).then(|| place("drop-copy", icons::COPY, "Copy", copy)),
         ];
@@ -1016,7 +1028,7 @@ impl Render for PillView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A drag that ends says nothing of the pointer: it is taken to have
         // left, and the next move over the island opens it again.
-        let dragging = self.model.read(cx).dragging;
+        let dragging = self.model.read(cx).dragging.is_some();
         if std::mem::replace(&mut self.dragging, dragging) && !dragging {
             (self.hovered, self.leaving) = (false, false);
             self.carries.clear();
@@ -1042,9 +1054,11 @@ impl Render for PillView {
             || model.works.shown().is_some()
             || !model.listening.is_empty()
             || !shelf(model).is_empty();
-        let takes = model.dragging && !model.taking && monitor.focused;
-        let (content, key) = if takes {
-            (self.drop_place(accent, cx), Some("hold".to_string()))
+        let takes = model
+            .dragging
+            .filter(|what| !model.taking && monitor.focused && *what != Carried::Other);
+        let (content, key) = if let Some(what) = takes {
+            (self.drop_place(what, accent, cx), Some("hold".to_string()))
         } else if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
             (flash(now), Some("flash".to_string()))
         } else if let Some(top) = stack.first().filter(|_| monitor.focused) {
@@ -1108,8 +1122,9 @@ impl Render for PillView {
             .id("master")
             .child(content)
             .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let files = view.model.read(cx).dragging == Some(Carried::Files);
                 let paths = event.drag(cx).paths().to_vec();
-                if view.carries != paths {
+                if files && view.carries != paths {
                     view.carries = paths;
                     cx.notify();
                 }
@@ -1117,6 +1132,11 @@ impl Render for PillView {
             // Beside a place is on the first one: nothing is lost by it.
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 view.carries.clear();
+                // A web page's picture says it is files too.
+                let web = [Some(Carried::Picture), Some(Carried::Text)];
+                if paths.paths().is_empty() || web.contains(&view.model.read(cx).dragged) {
+                    return;
+                }
                 held::hold(paths.paths().to_vec(), cx);
             }))
             .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {

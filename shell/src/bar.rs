@@ -122,8 +122,11 @@ impl Render for WorkspacesView {
             }
         };
         let requests = model.requests.clone();
-        let dots = monitor.workspaces.iter().map(|number| {
-            let (number, requests) = (*number, requests.clone());
+        // Something is dragged: one empty workspace more, to take it to.
+        let past = monitor.workspaces.iter().max().map_or(1, |last| last + 1);
+        let past = model.dragging.is_some().then_some(past).filter(|past| *past <= 9);
+        let dots = monitor.workspaces.iter().copied().chain(past).map(|number| {
+            let requests = requests.clone();
             let active = number == monitor.workspace;
             // one-off: a workspace's dot, 24 high in the bar's pill.
             let dot = div().h(px(24.0)).min_w(px(24.0)).flex().items_center().justify_center();
@@ -134,9 +137,12 @@ impl Render for WorkspacesView {
                 dot.text_color(quiet()).hover(|dot| dot.text_color(ink()))
             };
             // The active one too: a click on it leaves the deck.
-            ui::Pressable::bare(("workspace", number as usize), format!("Workspace {number}"))
+            let name = format!("Workspace {number}");
+            let press = ui::Pressable::bare(("workspace", number as usize), name)
                 .on_click(move |_, _, _| requests.act(Action::Workspace(number)))
-                .child(dot.child(SharedString::from(number.to_string())))
+                .child(dot.child(SharedString::from(number.to_string())));
+            // The compositor opens it under a drag, by this name.
+            ui::Part::new(format!("workspace.{number}"), press)
         });
         let active = monitor.workspaces.iter().position(|n| *n == monitor.workspace);
         let numbers = div().flex().items_center().gap(px(S2)).px(px(S2)).children(dots);
@@ -154,7 +160,7 @@ impl Render for WorkspacesView {
             }
         });
         let numbers = div().h_full().flex().items_center().font_features(tabular()).child(numbers);
-        fit(numbers.text_size(px(BODY)))
+        fit(numbers.text_size(px(BODY)).child(ui::name_parts()))
     }
 }
 

@@ -3070,6 +3070,8 @@ fn film_of_the_island() {
         "mic on",
         "music Midnight City",
         "clock 14:59",
+        // Again: the machine's own microphone may have spoken since.
+        "mic on",
         "over",
         "away",
         "notice Ana",
@@ -3100,7 +3102,8 @@ fn film_of_the_island() {
             s.step(25);
         }
         s.step(3000);
-        if scene == "mic on" {
+        // Before music plays, which moves its bars.
+        if nth == 1 {
             std::thread::sleep(Duration::from_millis(300));
             let drawn = s.perf().frames;
             std::thread::sleep(Duration::from_millis(700));
@@ -3184,6 +3187,179 @@ fn a_file_dropped_on_the_island_is_held_and_goes_on_from_there() {
     assert!(shelf.contains("held.txt"), "it stays on the shelf");
     drop(s);
     let _ = std::fs::remove_dir_all(&mine);
+}
+
+/// A text dragged out of an app goes onto the shelf as a file, and resting
+/// on a workspace's number on the way opens that workspace. A window let go
+/// on a number goes there. Needs a built `jelly-shell`; skipped without one.
+#[test]
+fn what_is_dragged_over_the_bar_is_held_or_goes_to_another_workspace() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let mine = std::env::temp_dir().join(format!("jelly-carry-{}", std::process::id()));
+    std::fs::create_dir_all(&mine).unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_CACHE_HOME", mine.to_str().unwrap()),
+        ("XDG_DATA_HOME", mine.to_str().unwrap()),
+        ("XDG_STATE_HOME", mine.to_str().unwrap()),
+    ];
+    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &env) else { return };
+    let mut app = App::open(&mut s, "one");
+    app.watch_pointer();
+    idle(&mut [&mut app], Duration::from_millis(2500));
+    let picture = |s: &mut Session, name: &str| {
+        s.screenshot();
+        if let Some(out) = std::env::var_os("JELLY_UI_OUT") {
+            let to = std::path::Path::new(&out).join(format!("carry-{name}.png"));
+            std::fs::copy(s.dir.join("shot.png"), to).unwrap();
+        }
+    };
+    let go = |s: &mut Session, app: &mut App, to: (i32, i32), wait: u64| {
+        s.pointer(to.0 - 1, to.1);
+        s.pointer(to.0, to.1);
+        idle(&mut [app], Duration::from_millis(wait));
+    };
+    const TWO: (i32, i32) = (74, 32);
+    // A text, over the empty workspace's number, then to the island.
+    go(&mut s, &mut app, (800, 500), 200);
+    s.button(LEFT, true);
+    app.drag(&["text/plain"], "Dear Ana, the cake was good");
+    go(&mut s, &mut app, (700, 400), 700);
+    go(&mut s, &mut app, TWO, 200);
+    assert_eq!(s.workspace(), 1, "it only passes");
+    // A busy machine may draw the number only after the pointer came.
+    for nth in 0..40 {
+        if s.workspace() == 2 {
+            break;
+        }
+        go(&mut s, &mut app, (TWO.0 + nth % 2, TWO.1), 150);
+    }
+    picture(&mut s, "rests");
+    assert_eq!(s.workspace(), 2, "the number opens under it");
+    go(&mut s, &mut app, (800, 30), 800);
+    picture(&mut s, "island");
+    s.button(LEFT, false);
+    idle(&mut [&mut app], Duration::from_millis(1200));
+    picture(&mut s, "held");
+    let held = mine.join("jelly/held/Dear Ana, the cake was.txt");
+    let text = std::fs::read_to_string(&held).unwrap_or_default();
+    assert_eq!(text, "Dear Ana, the cake was good", "{}", s.log());
+    let shelf = std::fs::read_to_string(mine.join("jelly/shelf")).unwrap_or_default();
+    assert!(shelf.contains("Dear%20Ana"), "not on the shelf: {shelf:?}");
+    // Let go beside the island, nothing is kept.
+    s.act("workspace 1");
+    go(&mut s, &mut app, (800, 500), 600);
+    s.button(LEFT, true);
+    app.drag(&["text/plain"], "Not this");
+    go(&mut s, &mut app, (800, 30), 800);
+    go(&mut s, &mut app, (700, 500), 300);
+    s.button(LEFT, false);
+    idle(&mut [&mut app], Duration::from_millis(500));
+    assert!(!mine.join("jelly/held/Not this.txt").exists(), "kept, though let go elsewhere");
+    // The window itself, with Super.
+    s.key(SUPER, true);
+    s.button(LEFT, true);
+    go(&mut s, &mut app, (400, 300), 600);
+    go(&mut s, &mut app, TWO, 200);
+    picture(&mut s, "window");
+    s.button(LEFT, false);
+    s.key(SUPER, false);
+    idle(&mut [&mut app], Duration::from_millis(400));
+    assert_eq!((s.workspace(), s.window("one").role.as_str()), (1, "hidden"));
+    s.act("workspace 2");
+    assert_eq!(s.window("one").role, "tile", "the window went to that number");
+    // Resting on a number takes it along, still held. The bar has 2 now, and 3 to
+    // take things to; 1 is empty and gone.
+    go(&mut s, &mut app, (800, 500), 600);
+    s.key(SUPER, true);
+    s.button(LEFT, true);
+    go(&mut s, &mut app, (400, 300), 600);
+    for nth in 0..40 {
+        if s.workspace() == 3 {
+            break;
+        }
+        go(&mut s, &mut app, (TWO.0 + nth % 2, TWO.1), 150);
+    }
+    picture(&mut s, "along");
+    assert_eq!((s.workspace(), s.window("one").role.as_str()), (3, "tile"));
+    go(&mut s, &mut app, (800, 500), 300);
+    s.button(LEFT, false);
+    s.key(SUPER, false);
+    assert_eq!((s.workspace(), s.window("one").role.as_str()), (3, "tile"));
+    drop(s);
+    let _ = std::fs::remove_dir_all(&mine);
+}
+
+/// A picture dragged out of a web page is held as a picture. By hand:
+/// `JELLY_TEST_BROWSER` is the command, with a profile of its own, and gets
+/// the page's address last.
+#[test]
+#[ignore = "needs a browser"]
+fn a_picture_from_a_web_page_is_held() {
+    let shell = std::env::var("JELLY_TEST_SHELL").unwrap();
+    let browser = std::env::var("JELLY_TEST_BROWSER").unwrap();
+    let mine = std::env::temp_dir().join(format!("jelly-web-{}", std::process::id()));
+    std::fs::create_dir_all(&mine).unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.as_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_STATE_HOME", mine.to_str().unwrap()),
+    ];
+    let mut s = Session::start_with("look = 'liquid'", &[], &env).unwrap();
+    image::RgbImage::from_pixel(1500, 700, image::Rgb([30, 160, 90]))
+        .save(mine.join("green.png"))
+        .unwrap();
+    let page = mine.join("page.html");
+    std::fs::write(&page, "<title>web</title><body><img src=green.png>").unwrap();
+    let mut words = browser.split_whitespace();
+    let mut browser = std::process::Command::new(words.next().unwrap())
+        .args(words)
+        .arg(format!("file://{}", page.display()))
+        .env("WAYLAND_DISPLAY", &s.display)
+        .env("XDG_RUNTIME_DIR", &s.dir)
+        .env("HOME", &mine)
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env_remove("DISPLAY")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let picture = |s: &mut Session, name: &str| {
+        s.screenshot();
+        if let Some(out) = std::env::var_os("JELLY_UI_OUT") {
+            let to = std::path::Path::new(&out).join(format!("web-{name}.png"));
+            std::fs::copy(s.dir.join("shot.png"), to).unwrap();
+        }
+    };
+    let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+    pause(9000);
+    picture(&mut s, "a");
+    // Right of the middle: a new browser may greet with a window on the left.
+    s.pointer(1200, 600);
+    pause(200);
+    s.button(LEFT, true);
+    for step in 1..30 {
+        s.pointer(1200 - step * 13, 600 - step * 19);
+        pause(30);
+    }
+    pause(1000);
+    picture(&mut s, "b");
+    s.button(LEFT, false);
+    pause(1500);
+    picture(&mut s, "c");
+    let shelf = std::fs::read_to_string(mine.join("jelly/shelf")).unwrap_or_default();
+    let log = s.log();
+    let _ = browser.kill();
+    let _ = browser.wait();
+    drop(s);
+    let held = image::open(mine.join("jelly/held/Picture.png")).map(|held| held.to_rgb8());
+    let _ = std::fs::remove_dir_all(&mine);
+    let held = held.unwrap_or_else(|error| panic!("{error}, the shelf: {shelf}\n{log}"));
+    assert_eq!(held.get_pixel(700, 300).0, [30, 160, 90]);
+    assert_eq!(shelf.matches("file://").count(), 1, "held once: {shelf}");
 }
 
 /// How many pixels of `now` differ from `saved` by more than a rounding of

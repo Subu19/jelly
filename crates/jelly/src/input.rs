@@ -776,6 +776,7 @@ impl Jelly {
         pointer.frame(self);
         self.update_constraint();
         self.drag_moved();
+        self.carry_moved(location);
         // The screen the pointer left and the one it is on; all of them while
         // something is dragged, which may be drawn on any.
         let was = self.screen_at(before).map(|s| s.id);

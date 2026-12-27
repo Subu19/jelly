@@ -1,6 +1,6 @@
 # The island: one living drop
 
-**Status: approved by the owner on 2026-12-27. [Steps 1 to 6](#the-steps) are built.** Tick a step in the table in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. [All steps](#the-steps) are built.** Tick a step in the table in the pull request that finishes it.
 
 The island should feel like one drop of jelly that always fits what it holds. Nothing in it appears, vanishes or jumps: every piece moves from where it was to where it belongs. And it should earn its place: what is going on, and what you are holding, live there.
 
@@ -168,7 +168,7 @@ Each lands alone and leaves the desktop whole.
 | 4 ✓ | **It opens as one.** Cover, title and meter grow into the card; notices and fullscreen use the same island; only shared parts and icons | `pill.rs`, `ui.rs` | `DropView`, `notice_height` and every part drawn by hand in `pill.rs` are gone |
 | 5 ✓ | **More to show**: who listens, with Mute; file copies; screenshots; the scrub bar; the timer | the shell | one small pull request each |
 | 6 ✓ | **The shelf, for files** | `handlers.rs`, `ipc.rs`, `pill.rs` | a file goes from one workspace to another without a window in between |
-| 7 | **The shelf, for everything**: pictures and text, windows, workspaces under a drag | the same | an image goes from a web page to Files |
+| 7 ✓ | **The shelf, for everything**: pictures and text, windows, workspaces under a drag | the same | an image goes from a web page to Files |
 
 Step 1 is small, needs nothing else, and fixes what annoys most: do it first. `pill.rs`, `island.rs` and `main.rs` have one owner at a time, so not while another agent holds them.
 
