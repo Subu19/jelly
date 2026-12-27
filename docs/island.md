@@ -52,6 +52,34 @@ Why this way and not animating in the shell: the glass and its words cannot drif
 - **Text is measured**, never counted in letters. `notice_height` and `short(…, 40)` go.
 - **Sizes come from the theme**, so larger text or tighter spacing makes a larger or tighter island by itself.
 
+## One family
+
+The island gets **no look of its own**. Everything in it comes from what Jelly has; what is missing is added to the shared set, never drawn in `pill.rs`.
+
+**Icons** come from the one library, Phosphor in `theme::icons`, through `icon()`: Regular weight, Fill for media controls, `ICON_SMALL` beside the clock, `ICON` in the opened island. One meaning has one icon everywhere: the microphone here is the one in Sound.
+
+| For | Icon | |
+|---|---|---|
+| Microphone, mute | `MIC`, `MIC_OFF` | there |
+| Volume, brightness, charger, network, Bluetooth, keys | `SPEAKER` and `MUTED`, `SUN`, `CHARGE`, `WIFI`, `BLUETOOTH`, `KEYBOARD` | there |
+| Music | `PREVIOUS`, `PLAY`, `PAUSE`, `NEXT` | there |
+| Sharing, screenshot | `SCREEN`, `CROP`, `PEN` for Edit | there |
+| Copying files, done, cancel | `COPY`, `CHECK`, `CLOSE` | there |
+| Notices, update | `BELL`, `RESTART` | there |
+| A held file, folder, picture, text, window | `FILE`, `FOLDER`, `PICTURE`, `TEXT`, `WINDOW`; its own small picture where it has one | there |
+| Pin, Clear | `PIN`, `TRASH` is **not** used: clearing deletes nothing, so it is `CLOSE` | `PIN` is in Files' own set |
+| The shelf, camera, headphones, timer | Phosphor's `tray`, `video-camera`, `headphones`, `timer` | to add |
+
+Files keeps a second set (`files/icons.rs`, `glyph`), which repeats some of these. Step 1 of [jelly-ui.md](jelly-ui.md) joins the two into one, so an icon is there once, under one name.
+
+**Parts** are the toolkit's: `Button` for Stop, Mute, Hold and the rest, `Slider` for scrubbing and volume, `Progress::ring`, `Meter`, `Row` in the opened island, `Pressable` for a held file. Until jelly-ui has them, the same ones in `ui.rs` (`word_capsule`, `bare_glyph`, `slider`, `progress_ring`, `music_meter`). The hand-drawn volume line in `flash` and the notice's progress line go; so does the battery drawn in `pill.rs`, for one shared part that the status icons use too.
+
+**Colours have the meaning they have elsewhere**: `recording()` red for being seen, `microphone()` orange for being heard, `remote()` for remote keys, `alarm()` for trouble, the accent for progress and what plays. Colour is never the only sign: the opened island says it in words.
+
+**Type, space and corners** are tokens: `LABEL` and `CAPTION`, `S1` to `S6` through `sp`, corners inside the glass from `nested`. A number typed into the island's code is refused by `dev/check`, as jelly-ui's step 2 has it.
+
+**Words** follow the same rules as buttons elsewhere: sentence case, what it does, one word where one will do.
+
 ## Activities
 
 ```rust
@@ -136,7 +164,7 @@ Each lands alone and leaves the desktop whole.
 | 1 | **It hugs, and stops blinking.** No slots; the mic's dot by the clock; only what changed fades | `pill.rs` | the dot alone does not widen the pill; the clock never fades when music starts |
 | 2 | **The rule.** Activities, what shows, the room there is, in `jelly-core`, with tests | `jelly-core`, `pill.rs` | `ends()`, `Going` and the special cases are gone; looks the same |
 | 3 | **Parts move.** Names and places with the picture; the compositor springs them; digits roll | `pane.rs`, `island.rs`, `scene.rs`, `pill.rs` | the smoothness tests below pass. Needs jelly-ui's step 0 |
-| 4 | **It opens as one.** Cover, title and meter grow into the card; notices and fullscreen use the same island | `pill.rs` | `DropView` and `notice_height` are gone |
+| 4 | **It opens as one.** Cover, title and meter grow into the card; notices and fullscreen use the same island; only shared parts and icons | `pill.rs`, `ui.rs` | `DropView`, `notice_height` and every part drawn by hand in `pill.rs` are gone |
 | 5 | **More to show**: who listens, with Mute; file copies; screenshots; the scrub bar; the timer | the shell | one small pull request each |
 | 6 | **The shelf, for files** | `handlers.rs`, `ipc.rs`, `pill.rs` | a file goes from one workspace to another without a window in between |
 | 7 | **The shelf, for everything**: pictures and text, windows, workspaces under a drag | the same | an image goes from a web page to Files |

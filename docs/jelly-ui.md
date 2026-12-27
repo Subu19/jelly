@@ -108,6 +108,10 @@ A part is a type of its own, not a `Div`. It offers what may differ and nothing 
 
 `Pressable` is the one way to make something the table does not have: an emoji, a workspace's dot, a wallpaper. It takes an id, a name and any content, and brings the press, the ring and the role. So a one-off still behaves like the rest.
 
+### Icons
+
+One set, Phosphor, in `jelly_ui::icons`, open to every app. Files' own set (`files/icons.rs`, `glyph`) joins it in step 1, and what is there twice goes. One meaning has one icon in all of Jelly. A missing one is added from Phosphor to the set, never drawn in a screen. A part takes an icon from the set, at the part's own size and colour.
+
 ### Patterns
 
 Two apps can use the same buttons and still feel different. These settle how a window is put together:
