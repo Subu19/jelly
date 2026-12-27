@@ -281,6 +281,7 @@ impl Jelly {
     fn animate(&mut self, frame: Duration) {
         // Before the step, so a popup that just came moves from this frame.
         self.track_popovers();
+        self.follow_parts();
         if !self.options.manual_time {
             let now = Instant::now();
             // After a rest the first picture already shows some motion. A

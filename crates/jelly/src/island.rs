@@ -43,9 +43,9 @@ use smithay::{
             net::sockopt::socket_peercred,
             process::{Pid, Signal, kill_process},
         },
-        wayland_server::Resource,
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
-    utils::{IsAlive, Logical, Physical, Point, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Physical, Point, Rectangle, SERIAL_COUNTER},
 };
 use tracing::{info, warn};
 
@@ -54,6 +54,7 @@ use crate::{
     ipc::names,
     paint::{Shaders, Still},
     pane::{Material, Pane, Skin, glass, on_output, style},
+    parts::PillParts,
     state::{ClientState, Jelly},
 };
 
@@ -120,6 +121,10 @@ pub struct Island {
     /// The master in the middle of an empty workspace, below the windows.
     pub centre: Centre,
     centre_id: Id,
+    /// What the pill holds, each part on its way.
+    pub parts: PillParts,
+    /// The shell names them, so that each is cut to the glass by itself.
+    pub named: bool,
     /// What the shell says the open panel's knobs are.
     pub knobs: Vec<[f32; 5]>,
     /// Their glass, and what kind each is: 0 a frosted thumb, 1 one held
@@ -168,6 +173,15 @@ enum Parent {
     Body,
     /// The status icons or the tray beside it.
     Icons,
+}
+
+/// Where the pill is: it hangs from the middle of the monitor. Asked for
+/// another size, a surface is placed for that at once, while its picture
+/// still has the old one: without this it would jump aside for a frame.
+fn hung(place: Rectangle<i32, Logical>, area: Rectangle<i32, Logical>) -> Rect {
+    let (w, h) = (place.size.w as f32, place.size.h as f32);
+    let middle = area.loc.x as f32 + area.size.w as f32 / 2.0;
+    Rect { x: middle - w / 2.0, y: place.loc.y as f32, w, h }
 }
 
 fn rect_of(shape: GlassShape) -> Rect {
@@ -263,6 +277,21 @@ impl Island {
         self.low
     }
 
+    /// How much of the pill's parts shows: all while the glass is about where
+    /// the pill hangs, none while it travels to or from the middle.
+    fn near_home(&self) -> f32 {
+        let (glass, home) = (rect_of(self.pane.shape()), self.home);
+        let ([x, _], [hx, _]) = (glass.center(), home.center());
+        let off = (glass.y - home.y).abs().max((x - hx).abs());
+        self.pane.opacity() * (1.0 - (off - 16.0) / 24.0).clamp(0.0, 1.0)
+    }
+
+    /// The island's glass, from the middle of the top edge of `pill`.
+    pub fn glass_on(&self, pill: Rect) -> Rect {
+        let glass = rect_of(self.pane.shape());
+        Rect { x: glass.x - pill.center()[0], y: glass.y - pill.y, ..glass }
+    }
+
     /// True while anything that is drawn moves. `covered`: a fullscreen
     /// window hides the pill and what sits on it, as in [`Island::glass`],
     /// so their motion is no reason to draw.
@@ -270,6 +299,12 @@ impl Island {
         let travels = self.pane.step(dt);
         let mut hidden = self.lens.step(dt) | self.notice.step(dt);
         let mut moving = self.panel.step(dt);
+        // Where the pill is not seen, what it holds need not travel.
+        if covered || self.low {
+            self.parts.rest();
+        } else {
+            hidden |= self.parts.step(dt);
+        }
         self.give_back();
         // On the bar a fullscreen window hides it; down, it is what shows.
         if self.low {
@@ -389,6 +424,7 @@ impl Island {
 
     fn settle(&mut self) {
         self.pane.settle();
+        self.parts.rest();
         self.lens.settle();
         self.panel.settle();
         self.notice.settle();
@@ -858,10 +894,40 @@ impl Jelly {
         }
         // Down, what the pill says is on the notice that flew up from it.
         if name.starts_with(PILL) {
-            return if island.low { island.notice.text() } else { island.pane.text() };
+            return match (island.low, island.named) {
+                (true, _) => island.notice.text(),
+                // Its parts are cut to the glass, one by one.
+                (false, true) => island.near_home(),
+                (false, false) => island.pane.text(),
+            };
         }
         let mut drops = island.drops.iter();
         drops.find(|(drop, _)| drop == layer).map_or(1.0, |(_, pane)| pane.text())
+    }
+
+    /// The pill of the monitor `id`: its surface, and where that lies.
+    pub fn pill_on(&self, id: OutputId) -> Option<(WlSurface, Rect)> {
+        let screen = self.screens.iter().find(|screen| screen.id == id)?;
+        let map = layer_map_for_output(&screen.output);
+        let ours = |l: &&LayerSurface| l.namespace().starts_with(PILL) && self.is_shell(l);
+        let layer = map.layers().find(ours)?;
+        let mut place = map.layer_geometry(layer)?;
+        place.loc += screen.output.current_location();
+        Some((layer.wl_surface().clone(), hung(place, screen.area())))
+    }
+
+    /// Lets the parts of each pill follow what the shell drew last.
+    pub fn follow_parts(&mut self) {
+        let ids: Vec<OutputId> = self.islands.keys().copied().collect();
+        for id in ids {
+            let still = !self.animates() || self.hides_panels(id);
+            let Some((surface, place)) = self.pill_on(id) else { continue };
+            let Some(island) = self.islands.get_mut(&id) else { continue };
+            let glass = island.glass_on(place);
+            let still = still || island.low || !island.pane.shown();
+            island.parts.follow(&surface, glass, still);
+            island.named = island.parts.known();
+        }
     }
 
     /// Lets the glass follow the surfaces of the shell.
@@ -877,6 +943,9 @@ impl Jelly {
             let place = |layer: &LayerSurface| {
                 let mut place = map.layer_geometry(layer)?;
                 place.loc += corner;
+                if layer.namespace().starts_with(PILL) {
+                    return Some(hung(place, screen.area()));
+                }
                 let (x, y) = (place.loc.x as f32, place.loc.y as f32);
                 Some(Rect { x, y, w: place.size.w as f32, h: place.size.h as f32 })
             };
@@ -920,6 +989,8 @@ impl Jelly {
                     goo,
                     centre,
                     centre_id,
+                    parts: PillParts::default(),
+                    named: false,
                 }
             });
             island.home = pill.unwrap_or(island.home);

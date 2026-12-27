@@ -200,7 +200,8 @@ fn button(id: &'static str, glyph: &'static [u8], words: Option<SharedString>) -
     )
 }
 
-fn level(battery: Battery) -> SharedString {
+/// "62%", as it stands beside the battery's icon.
+pub fn level(battery: Battery) -> SharedString {
     format!("{:.0}%", battery.level * 100.0).into()
 }
 

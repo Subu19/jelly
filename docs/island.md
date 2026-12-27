@@ -1,6 +1,6 @@
 # The island: one living drop
 
-**Status: approved by the owner on 2026-12-27. [Steps 1 and 2](#the-steps) are built.** Tick a step in the table in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. [Steps 1 to 4](#the-steps) are built.** Tick a step in the table in the pull request that finishes it.
 
 The island should feel like one drop of jelly that always fits what it holds. Nothing in it appears, vanishes or jumps: every piece moves from where it was to where it belongs. And it should earn its place: what is going on, and what you are holding, live there.
 
@@ -164,8 +164,8 @@ Each lands alone and leaves the desktop whole.
 |---|---|---|---|
 | 1 ✓ | **It hugs, and stops blinking.** No slots; the mic's dot by the clock; only what changed fades | `pill.rs` | the dot alone does not widen the pill; the clock never fades when music starts |
 | 2 ✓ | **The rule.** Activities, what shows, the room there is, in `jelly-core`, with tests | `jelly-core`, `pill.rs` | `ends()`, `Going` and the special cases are gone; looks the same |
-| 3 | **Parts move.** Names and places with the picture; the compositor springs them; digits roll | `pane.rs`, `island.rs`, `scene.rs`, `pill.rs` | the smoothness tests below pass. Needs jelly-ui's step 0 |
-| 4 | **It opens as one.** Cover, title and meter grow into the card; notices and fullscreen use the same island; only shared parts and icons | `pill.rs`, `ui.rs` | `DropView`, `notice_height` and every part drawn by hand in `pill.rs` are gone |
+| 3 ✓ | **Parts move.** Names and places with the picture; the compositor springs them; digits roll | `pane.rs`, `island.rs`, `scene.rs`, `pill.rs` | the smoothness tests below pass. Needs jelly-ui's step 0 |
+| 4 ✓ | **It opens as one.** Cover, title and meter grow into the card; notices and fullscreen use the same island; only shared parts and icons | `pill.rs`, `ui.rs` | `DropView`, `notice_height` and every part drawn by hand in `pill.rs` are gone |
 | 5 | **More to show**: who listens, with Mute; file copies; screenshots; the scrub bar; the timer | the shell | one small pull request each |
 | 6 | **The shelf, for files** | `handlers.rs`, `ipc.rs`, `pill.rs` | a file goes from one workspace to another without a window in between |
 | 7 | **The shelf, for everything**: pictures and text, windows, workspaces under a drag | the same | an image goes from a web page to Files |

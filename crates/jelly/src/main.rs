@@ -18,6 +18,7 @@ mod logind;
 mod overview;
 mod paint;
 mod pane;
+mod parts;
 mod password;
 mod popover;
 mod regions;

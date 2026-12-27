@@ -74,7 +74,7 @@ use crate::{
     media::Track,
     notices::{Closed, Notice, Told, Urgency},
     panel::PanelView,
-    pill::{DropView, PillView},
+    pill::PillView,
     theme::{CENTRE_SIZE, PILL_HEIGHT, TOP},
 };
 
@@ -157,7 +157,8 @@ pub struct Model {
     showing: Option<Panel>,
     /// Where the open panel hangs.
     panel_anchor: Anchor,
-    drop: Option<WindowHandle<DropView>>,
+    /// The island over a fullscreen window, and the monitor it is on.
+    drop: Option<(String, WindowHandle<PillView>)>,
     panel_opens: bool,
     /// What plays, in bands: only the pill and the middle watch it.
     pub audio: Entity<audio::Heard>,
@@ -402,7 +403,6 @@ impl Model {
                     });
                 })
                 .detach();
-                self.keep_drop(cx);
             }
             News::Track(track) => {
                 // GPUI keeps every picture it decoded, at full size: a cover
@@ -537,6 +537,7 @@ impl Model {
             }
         }
         self.keep_bubble(cx);
+        self.keep_drop(cx);
         cx.notify();
     }
 
@@ -1465,6 +1466,7 @@ impl Model {
                 }
                 model.peek.clear();
                 model.keep_bubble(cx);
+                model.keep_drop(cx);
                 cx.notify();
             });
         })
@@ -1538,23 +1540,28 @@ impl Model {
         self.state.monitors.iter().any(|monitor| monitor.focused && monitor.covered)
     }
 
-    /// Opens and closes the drop below the pill. It has the notices, and
-    /// what would show in the pill if that were not covered.
+    /// Over a fullscreen window the island comes down while it has something
+    /// to say, on a surface of its own: the bar's lies under the window.
     fn keep_drop(&mut self, cx: &mut Context<Self>) {
-        let height = DropView::height(self);
-        if height == 0.0 {
-            if let Some(window) = self.drop.take() {
+        let says = !self.peek.is_empty() || self.flash.is_some();
+        let on = self.state.monitors.iter().find(|m| m.focused && m.covered && says);
+        let Some(monitor) = on.map(|monitor| monitor.name.clone()) else {
+            if let Some((_, window)) = self.drop.take() {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
             return;
-        }
-        let size = (pill::DROP_WIDTH, height);
-        if let Some(window) = &self.drop {
-            let to = Size::new(px(size.0), px(size.1));
-            if window.update(cx, |_, window, _| window.resize(to)).is_ok() {
+        };
+        if let Some((on, window)) = &self.drop {
+            let here = *on == monitor;
+            // An error: its monitor is gone.
+            let alive = window.update(cx, |_, window, _| {
+                if !here {
+                    window.remove_window();
+                }
+            });
+            if here && alive.is_ok() {
                 return;
             }
-            // Its monitor is gone.
             self.drop = None;
         }
         if std::mem::replace(&mut self.drop_opens, true) {
@@ -1563,8 +1570,9 @@ impl Model {
         let model = cx.entity();
         let surface = Surface {
             name: DROP,
-            size,
-            below: TOP + PILL_HEIGHT + 20.0,
+            // It fits what it shows once drawn.
+            size: (pill::DROP_WIDTH, PILL_HEIGHT),
+            below: TOP,
             layer: Layer::Overlay,
             keys: false,
             room: None,
@@ -1572,12 +1580,12 @@ impl Model {
             side: 0.0,
         };
         let view = {
-            let model = model.clone();
-            move |_: &mut Window, cx: &mut Context<DropView>| DropView::new(model, cx)
+            let (model, monitor) = (model.clone(), monitor.clone());
+            move |_: &mut Window, cx: &mut Context<PillView>| PillView::over(model, monitor, cx)
         };
         open(surface, cx, view, move |window, cx| {
             model.update(cx, |model, cx| {
-                (model.drop, model.drop_opens) = (Some(window), false);
+                (model.drop, model.drop_opens) = (Some((monitor, window)), false);
                 // It may be over already, or need more room.
                 model.keep_drop(cx);
             });
@@ -1648,15 +1656,52 @@ fn fake_island(what: &str, tell: link::Teller) {
         let _ = tell.unbounded_send(News::Sharing(shown));
     }
     let _ = tell.unbounded_send(News::Inputs(says("inputs")));
-    let (flash, notice, mic) = (says("flash"), says("notice"), says("mic"));
+    let (flash, notice, mut mic) = (says("flash"), says("notice"), says("mic"));
+    // A test's film: what happens next is written there, a scene at a time.
+    let film = std::env::var_os("JELLY_TEST_FILM");
+    let (mut scene, mut loud) = (String::new(), film.is_none());
     let (stacked, game) = (says("stack"), says("game"));
     // Music that moves, a flash that never runs out, and a notice once the
     // island has settled.
     std::thread::spawn(move || {
         for step in 0u32.. {
             let level = |band: usize| ((step as f32 / 3.0 + band as f32).sin() + 1.0) / 2.0;
-            if tell.unbounded_send(News::Audio(std::array::from_fn(level))).is_err() {
+            // In a film only music is heard: at rest nothing may be drawn.
+            if loud && tell.unbounded_send(News::Audio(std::array::from_fn(level))).is_err() {
                 return;
+            }
+            let next = film.as_ref().and_then(|film| std::fs::read_to_string(film).ok());
+            if let Some(next) = next.filter(|next| *next != scene) {
+                match next.split_once(' ').unwrap_or((&next, "")) {
+                    ("clock", time) => {
+                        let _ = tell.unbounded_send(News::Clock(time.into()));
+                    }
+                    ("mic", on) => {
+                        mic = on == "on";
+                        let _ = tell.unbounded_send(News::Listening(mic));
+                    }
+                    ("music", title) => {
+                        loud = !title.is_empty();
+                        let track = (!title.is_empty()).then(|| media::Track {
+                            player: "test".into(),
+                            title: title.into(),
+                            artist: "M83".into(),
+                            playing: true,
+                            art: std::env::var_os("JELLY_TEST_ART").map(PathBuf::from),
+                        });
+                        let _ = tell.unbounded_send(News::Track(track));
+                    }
+                    ("notice", title) => {
+                        let _ = tell.unbounded_send(News::Notice(notices::Notice {
+                            app: "Messages".into(),
+                            title: title.into(),
+                            body: "Are we still on for tonight?".into(),
+                            ..notices::Notice::default()
+                        }));
+                    }
+                    _ => {}
+                }
+                scene = next;
             }
             if flash && step % 30 == 0 {
                 let icon = theme::icons::SPEAKER;
@@ -1668,7 +1713,7 @@ fn fake_island(what: &str, tell: link::Teller) {
                 let _ = tell.unbounded_send(News::Sounding(Some(("Minecraft".into(), None))));
             }
             // Again and again: the real microphone watch says it is off.
-            if mic {
+            if mic && film.is_none() {
                 let _ = tell.unbounded_send(News::Listening(true));
             }
             if notice && step == 45 {

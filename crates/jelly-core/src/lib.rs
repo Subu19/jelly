@@ -14,6 +14,7 @@ pub mod ipc;
 pub mod loopwall;
 pub mod night;
 pub mod outputs;
+pub mod parts;
 pub mod session;
 pub mod spring;
 pub mod stack;

@@ -11,7 +11,7 @@
     The version only grows. A request is never removed or changed within v1.
   </description>
 
-  <interface name="jelly_glass_manager_v1" version="1">
+  <interface name="jelly_glass_manager_v1" version="2">
     <request name="destroy" type="destructor">
       <description summary="glass made with it stays"/>
     </request>
@@ -34,7 +34,7 @@
     </event>
   </interface>
 
-  <interface name="jelly_glass_v1" version="1">
+  <interface name="jelly_glass_v1" version="2">
     <request name="destroy" type="destructor">
       <description summary="takes all the surface's glass away"/>
     </request>
@@ -67,7 +67,7 @@
     </event>
   </interface>
 
-  <interface name="jelly_glass_region_v1" version="1">
+  <interface name="jelly_glass_region_v1" version="2">
     <enum name="error">
       <entry name="invalid_size" value="0" summary="a size that is not positive"/>
     </enum>
@@ -117,6 +117,17 @@
       <description summary="how far a hand that holds it has drawn it out"/>
       <arg name="x" type="fixed"/>
       <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="set_part" since="2">
+      <description summary="it is not glass, but a part of the picture">
+        A piece of what the app drew, known by its name. Where the surface is
+        one whose parts Jelly moves (its island), a part that is there before
+        and after a commit travels from its old place to its new one; one with
+        another face changes in place. Said once, before its place.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="face" type="string" summary="what it shows now"/>
     </request>
   </interface>
 </protocol>

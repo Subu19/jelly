@@ -36,6 +36,7 @@ use crate::{
     label::{Label, Labels},
     paint::{Fitted, FrameLook, MarkLook, Scene, Shaders, Still},
     pane::{Material, Skin, glass, on_output, style},
+    parts::{PillParts, Spot},
     state::{Jelly, KeyList, area},
 };
 
@@ -49,6 +50,15 @@ const LIGHT_QUIET: [u8; 3] = [79, 85, 96];
 /// The list of keys: size of the text and height of a row.
 const KEY_TEXT: f32 = 15.0;
 const KEY_ROW: i32 = 28;
+
+/// The island's pill while it is drawn: where it hangs, its glass from the
+/// middle of its top edge, and what it holds.
+struct Pill {
+    surface: WlSurface,
+    place: Rect,
+    glass: Rect,
+    parts: PillParts,
+}
 
 /// A window that is closed but still fades out.
 pub struct Ghost {
@@ -77,6 +87,7 @@ struct Painter<'a> {
     /// The shell's open panel, and what it showed as drawn here.
     keep: Option<LayerSurface>,
     kept: Option<(Point<i32, Physical>, Vec<Still>)>,
+    pill: Option<Pill>,
     /// A fullscreen window covers all behind it, which is then not drawn:
     /// the display can show its picture with no work of ours.
     alone: bool,
@@ -130,8 +141,30 @@ impl Painter<'_> {
             let Some(place) = map.layer_geometry(layer) else { continue };
             let at = self.corner + place.loc;
             self.popups(layer.wl_surface(), at);
-            let at = self.point(at.to_f64());
+            let mut at = self.point(at.to_f64());
+            // The pill's picture hangs from the middle of its place.
+            let pill = self.pill.as_ref().filter(|pill| pill.surface == *layer.wl_surface());
+            let hangs = pill.and_then(|pill| {
+                Some((crate::parts::width(layer.wl_surface())? as f32, pill.place))
+            });
+            if let Some((wide, place)) = hangs {
+                let x = f64::from(place.center()[0] - wide / 2.0);
+                at = self.point(Point::from((x, f64::from(place.y))));
+            }
             let parts = self.surfaces(layer.wl_surface(), at, alpha(layer));
+            if let (Some((wide, place)), Some(pill)) = (hangs, &mut self.pill) {
+                let still = |part| Still::of_surface(part, at, self.scale);
+                let stills = parts.iter().filter_map(still).collect();
+                let top = [place.center()[0], place.y].map(f64::from);
+                let top = Point::<f64, Logical>::from((top[0], top[1]));
+                let top = (top - self.corner.to_f64()).to_physical(self.scale);
+                let spot = Spot { top: [top.x, top.y], scale: self.scale };
+                let pieces = pill.parts.pieces(stills, wide, pill.glass, spot, alpha(layer));
+                if let Some(pieces) = pieces {
+                    self.scene.extend(pieces.into_iter().map(Scene::from));
+                    continue;
+                }
+            }
             if self.keep.as_ref() == Some(layer) {
                 let still = |part| Still::of_surface(part, at, self.scale);
                 self.kept = Some((at, parts.iter().filter_map(still).collect()));
@@ -254,6 +287,7 @@ impl Jelly {
             rung: self.rung(id),
             keep,
             kept: None,
+            pill: None,
             renderer,
             shaders: &shaders,
             labels: &mut labels,
@@ -298,6 +332,13 @@ impl Jelly {
             self.add_panes(&mut p, id);
         }
         let hides = self.hides_panels(id) || shooting;
+        // What the pill holds is drawn from its parts while they travel.
+        p.pill = self.pill_on(id).and_then(|(surface, place)| {
+            let island = self.islands.get_mut(&id)?;
+            let mut parts = std::mem::take(&mut island.parts);
+            parts.keep(p.renderer);
+            Some(Pill { surface, place, glass: island.glass_on(place), parts })
+        });
         // The knobs of a panel lie on it, in front of what it draws.
         if let Some(island) = self.islands.get(&id).filter(|_| !hides) {
             let (look, scale) = (self.skin(), p.scale as f32);
@@ -307,6 +348,11 @@ impl Jelly {
         p.layers(&output, Layer::Overlay, |layer| self.island_text(id, layer));
         if !hides {
             p.layers(&output, Layer::Top, |layer| self.island_text(id, layer));
+        }
+        if let Some(Pill { parts, .. }) = p.pill.take()
+            && let Some(island) = self.islands.get_mut(&id)
+        {
+            island.parts = parts;
         }
         let (look, rung, scale) = (self.skin(), self.rung(id), p.scale as f32);
         let shown = self.stage.picture(&self.desktop, id);
