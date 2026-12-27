@@ -140,6 +140,12 @@ impl Placement {
     }
 }
 
+/// Whether an app is told it can stop drawing: its window is not placed, only
+/// its title strip shows, or nothing can be seen (locked, screens off).
+pub fn suspended(place: Option<&Placement>, unseen: bool) -> bool {
+    unseen || !place.is_some_and(Placement::drawn_in_full)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct NewWindow {
     pub id: WindowId,
@@ -1319,6 +1325,22 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspended_when_it_cannot_be_seen() {
+        let at = |role| Placement {
+            window: WindowId(1),
+            output: OutputId(1),
+            rect: IRect::default(),
+            role,
+        };
+        assert!(!suspended(Some(&at(Role::Tile)), false));
+        assert!(!suspended(Some(&at(Role::Fullscreen)), false));
+        assert!(suspended(Some(&at(Role::Tile)), true), "locked or dark");
+        assert!(suspended(Some(&at(Role::StackEdge { depth: 1 })), false));
+        assert!(suspended(Some(&at(Role::DeckEdge { depth: 1 })), false));
+        assert!(suspended(None, false), "put away, or covered by a fullscreen window");
+    }
     use std::collections::HashSet;
 
     const FULL: IRect = IRect { x: 0, y: 0, w: 2560, h: 1440 };

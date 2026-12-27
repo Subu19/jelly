@@ -390,6 +390,8 @@ pub struct TestWindow {
     pub animate: bool,
     pub frames: u32,
     pub configures: u32,
+    /// Whether the last configure said nobody sees it.
+    pub suspended: bool,
     pub close_asked: bool,
 }
 
@@ -544,6 +546,7 @@ impl App {
             animate: false,
             frames: 0,
             configures: 0,
+            suspended: false,
             close_asked: false,
         });
     }
@@ -1045,8 +1048,10 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Data {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure { width, height, states } => {
                 data.windows[*index].asked = (width, height);
+                let suspended = u32::from(xdg_toplevel::State::Suspended).to_ne_bytes();
+                data.windows[*index].suspended = states.as_chunks::<4>().0.contains(&suspended);
             }
             xdg_toplevel::Event::Close => data.windows[*index].close_asked = true,
             _ => {}
