@@ -5,8 +5,8 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Role, ScrollEvent, SharedString, Size, Subscription, Window, div, img,
-    prelude::*, px,
+    MouseDownEvent, ScrollEvent, SharedString, Size, Subscription, Window, div, img, prelude::*,
+    px,
 };
 use jelly_core::ipc::Panel;
 use jelly_core::{
@@ -20,9 +20,8 @@ use crate::{
     link::Requests,
     notices::Icon,
     theme::{
-        BODY, CAPTION, CARD_RADIUS, ICON_SMALL, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, PILL_HEIGHT,
-        S1, S2, S3, card_fill, color, disabled, icon, icons, ink, quiet, recording, remote, rule,
-        tabular,
+        BODY, CAPTION, CARD_RADIUS, ICON_SMALL, LABEL, PANEL_INSET, PILL_HEIGHT, S1, S2, S3, SMALL,
+        card_fill, color, disabled, icon, icons, ink, quiet, recording, remote, rule, tabular,
     },
     tray::{self, Entry, Item},
     ui,
@@ -108,19 +107,18 @@ impl Render for WorkspacesView {
         let dots = monitor.workspaces.iter().map(|number| {
             let (number, requests) = (*number, requests.clone());
             let active = number == monitor.workspace;
-            let dot =
-                div().id(("workspace", number as usize)).relative().h(px(24.0)).min_w(px(24.0));
-            let dot = dot.flex().items_center().justify_center().rounded_full();
+            // one-off: a workspace's dot, 24 high in the bar's pill.
+            let dot = div().h(px(24.0)).min_w(px(24.0)).flex().items_center().justify_center();
             // The compositor puts a lens of glass behind the active one.
             let dot = if active {
                 dot.px(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(ink())
             } else {
-                let dot =
-                    dot.text_color(quiet()).cursor_pointer().hover(|dot| dot.text_color(ink()));
-                ui::jelly(dot, ui::Look::Bare, None)
+                dot.text_color(quiet()).hover(|dot| dot.text_color(ink()))
             };
-            dot.child(SharedString::from(number.to_string()))
+            // The active one too: a click on it leaves the deck.
+            ui::Pressable::bare(("workspace", number as usize), format!("Workspace {number}"))
                 .on_click(move |_, _, _| requests.act(Action::Workspace(number)))
+                .child(dot.child(SharedString::from(number.to_string())))
         });
         let active = monitor.workspaces.iter().position(|n| *n == monitor.workspace);
         let numbers = div().flex().items_center().gap(px(S2)).px(px(S2)).children(dots);
@@ -164,11 +162,9 @@ impl StatusView {
 
 /// A round button with an icon, and maybe a few words after it. Its name
 /// is what screen readers say: the id, in words.
-fn button(
-    id: &'static str,
-    glyph: &'static [u8],
-    words: Option<SharedString>,
-) -> gpui::Stateful<Div> {
+// one-off: the bar's items, with words after the glyph; what hovers and
+// scrolls them is laid round them, in [`StatusView`].
+fn button(id: &'static str, glyph: &'static [u8], words: Option<SharedString>) -> ui::Pressable {
     let name = match id {
         "wifi" => "Wi-Fi".to_string(),
         id => crate::pages::capital(id),
@@ -177,13 +173,13 @@ fn button(
         Some(words) => format!("{name}, {words}"),
         None => name,
     };
-    let button = div().id(id).relative().role(Role::Button).aria_label(SharedString::from(named));
-    let button = button.h(px(28.0)).min_w(px(28.0)).px(px(5.0)).rounded_full();
-    let button = button.flex().items_center().justify_center().gap(px(5.0));
-    // Lights under the pointer, swells and stretches under a press.
-    ui::jelly(button.cursor_pointer(), ui::Look::Bare, None)
-        .child(icon(glyph, 17.0, ink()))
-        .children(words.map(|w| div().text_size(px(LABEL)).font_features(tabular()).child(w)))
+    let content = div().h(px(SMALL)).min_w(px(SMALL)).px(px(5.0));
+    let content = content.flex().items_center().justify_center().gap(px(5.0));
+    ui::Pressable::bare(id, named).child(
+        content
+            .child(icon(glyph, 17.0, ink()))
+            .children(words.map(|w| div().text_size(px(LABEL)).font_features(tabular()).child(w))),
+    )
 }
 
 fn level(battery: Battery) -> SharedString {
@@ -232,20 +228,21 @@ impl Render for StatusView {
             }
         };
         let mute = model.requests.clone();
+        // What a pointer over one of them, or the wheel, is heard by.
+        let item = |id: &'static str, pressable: ui::Pressable| div().id(id).child(pressable);
         // A click opens the sound panel; a right click mutes.
         let sound = button("sound", icons::SPEAKER, None)
             .on_click(act(Action::Sound))
+            .on_right_click(move |_, _, _| mute.act(Action::Adjust(Adjust::Mute)));
+        let sound = item("sound", sound)
             .on_hover(hover(Panel::Sound, Action::Sound))
-            .on_mouse_down(MouseButton::Right, move |_, _, _| {
-                mute.act(Action::Adjust(Adjust::Mute));
-            })
             .on_scroll(scroll(Adjust::Louder, Adjust::Quieter));
         let battery = model.battery.map(|now| {
             let glyph = if now.charging { icons::CHARGE } else { icons::POWER };
             let tone = if now.charging { crate::theme::accent_text(accent) } else { ink() };
-            button("battery", glyph, Some(level(now)))
+            let button = button("battery", glyph, Some(level(now))).on_click(act(Action::Power));
+            item("battery", button)
                 .text_color(tone)
-                .on_click(act(Action::Power))
                 .on_hover(hover(Panel::Power, Action::Power))
                 .on_scroll(scroll(Adjust::Brighter, Adjust::Darker))
         });
@@ -265,7 +262,7 @@ impl Render for StatusView {
                     Some(p) => format!("Jelly is updating, {p}%"),
                     None => format!("Jelly is updating: {}", update.words()),
                 };
-                Some((label, ui::progress_ring(done, 15.0, accent).into_any_element()))
+                Some((label, ui::Progress::ring(done).glyph().into_any_element()))
             }
             Update::Restart => {
                 let glyph = icon(icons::RESTART, 17.0, crate::theme::accent_text(accent));
@@ -280,18 +277,9 @@ impl Render for StatusView {
         let restart = matches!(update, Update::Restart);
         let (about, requests) = (self.model.clone(), model.requests.clone());
         let mark = mark.map(|(label, glyph)| {
-            let mark = div()
-                .id("update")
-                .relative()
-                .size(px(28.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer();
-            ui::jelly(mark, ui::Look::Bare, None)
-                .role(Role::Button)
-                .aria_label(SharedString::from(label))
-                .child(glyph)
+            let content = div().size(px(SMALL)).flex().items_center().justify_center();
+            // one-off: a ring that fills, or a mark, where no glyph stands.
+            ui::Pressable::bare("update", label)
                 .on_click(move |_, _, cx| {
                     if restart {
                         return requests.act(Action::Restart);
@@ -300,29 +288,24 @@ impl Render for StatusView {
                     let page = crate::pages::page("About");
                     about.update(cx, |model, cx| model.open_settings(Some(page), cx));
                 })
+                .child(content.child(glyph))
         });
         // Asleep while notices wait quietly.
         let bell = if model.quiet { icons::SLEEP } else { icons::BELL };
         let row = div().h_full().flex().items_center().gap(px(2.0)).px(px(5.0)).text_color(ink());
+        let wifi = button("wifi", icons::WIFI, None).on_click(act(Action::Wifi));
+        let bluetooth =
+            button("bluetooth", icons::BLUETOOTH, None).on_click(act(Action::Bluetooth));
+        let notices = button("notices", bell, None).on_click(act(Action::Notices));
         let row = row
             .children(mark)
+            .child(item("wifi", wifi).on_hover(hover(Panel::Wifi, Action::Wifi)))
             .child(
-                button("wifi", icons::WIFI, None)
-                    .on_click(act(Action::Wifi))
-                    .on_hover(hover(Panel::Wifi, Action::Wifi)),
-            )
-            .child(
-                button("bluetooth", icons::BLUETOOTH, None)
-                    .on_click(act(Action::Bluetooth))
-                    .on_hover(hover(Panel::Bluetooth, Action::Bluetooth)),
+                item("bluetooth", bluetooth).on_hover(hover(Panel::Bluetooth, Action::Bluetooth)),
             )
             .child(sound)
             .children(battery)
-            .child(
-                button("notices", bell, None)
-                    .on_click(act(Action::Notices))
-                    .on_hover(hover(Panel::Notices, Action::Notices)),
-            );
+            .child(item("notices", notices).on_hover(hover(Panel::Notices, Action::Notices)));
         fit(row)
     }
 }
@@ -351,19 +334,16 @@ impl Render for TrayChip {
                 div().text_size(px(CAPTION)).text_color(quiet()).child(format!("+{more}"))
             });
             let opens = self.model.clone();
-            let chip = div()
-                .id("tray")
-                .relative()
-                .h(px(28.0))
-                .px(px(6.0))
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .cursor_pointer();
-            ui::jelly(chip, ui::Look::Bare, None)
-                .children(model.tray.iter().take(TRAY_CHIP).map(|item| picture(item, ICON_SMALL)))
-                .children(more)
+            let chip = div().h(px(SMALL)).px(px(6.0)).flex().items_center().gap(px(5.0));
+            // one-off: a few of the tray's pictures.
+            ui::Pressable::bare("tray", "Apps in the background")
                 .on_click(move |_, _, cx| opens.update(cx, |model, cx| model.open_tray(cx)))
+                .child(
+                    chip.children(
+                        model.tray.iter().take(TRAY_CHIP).map(|item| picture(item, ICON_SMALL)),
+                    )
+                    .children(more),
+                )
         });
         let row = div().h_full().flex().items_center().px(px(3.0)).text_color(ink());
         fit(row.children(tray))
@@ -472,17 +452,15 @@ impl TrayView {
         }
     }
 
-    fn row(id: (&'static str, usize)) -> gpui::Stateful<Div> {
-        let row = div().id(id).relative().h(px(TRAY_ROW)).flex_none().flex().items_center();
-        row.gap(px(S3)).px(px(S3)).rounded(px(PANEL_ROW_RADIUS))
+    fn row() -> Div {
+        let row = div().h(px(TRAY_ROW)).flex_none().flex().items_center();
+        row.gap(px(S3)).px(px(S3))
     }
 
     fn items(&self, cx: &mut Context<Self>) -> Vec<(AnyElement, f32)> {
         let items = self.model.read(cx).tray.clone();
         if items.is_empty() {
-            let row = Self::row(("none", 0))
-                .text_color(quiet())
-                .child("Apps in the background show up here");
+            let row = Self::row().text_color(quiet()).child("Apps in the background show up here");
             return vec![(row.into_any_element(), TRAY_ROW)];
         }
         // The apps as tiles, three to a line: their icons, not a list of names.
@@ -490,34 +468,28 @@ impl TrayView {
         for (at, item) in items.iter().enumerate() {
             let more = item.menu.is_some().then(|| {
                 let item = item.clone();
-                let button = div()
-                    .id(("menu", at))
-                    .absolute()
-                    .top(px(S1))
-                    .right(px(S1))
-                    .size(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer();
-                ui::jelly(button, ui::Look::Bare, None)
-                    .role(Role::Button)
-                    .aria_label(format!("{} menu", item.title))
-                    .child(icon(icons::MORE, ICON_SMALL, quiet()))
+                // one-off: a quiet glyph in a tile's corner, with no tooltip.
+                let button = ui::Pressable::bare(("menu", at), format!("{} menu", item.title))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         // Not the tile's own click as well.
                         cx.stop_propagation();
                         view.open_menu(item.clone(), None, window, cx);
                     }))
+                    .child(
+                        div().size(px(SMALL)).flex().items_center().justify_center().child(icon(
+                            icons::MORE,
+                            ICON_SMALL,
+                            quiet(),
+                        )),
+                    );
+                div().absolute().top(px(S1)).right(px(S1)).child(button)
             });
             let (click, menu, middle, scroll) =
                 (item.clone(), item.clone(), item.clone(), item.clone());
             let scrolled = self.scrolled.clone();
-            let tile = div()
-                .id(("item", at))
+            let content = div()
                 .relative()
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .h(px(TRAY_TILE))
                 .flex()
                 .flex_col()
@@ -525,10 +497,6 @@ impl TrayView {
                 .justify_center()
                 .gap(px(S2))
                 .px(px(S2))
-                .cursor_pointer();
-            let tile = ui::jelly(tile, ui::Look::Fill(card_fill()), Some(CARD_RADIUS))
-                .role(Role::Button)
-                .aria_label(item.title.clone())
                 .child(picture(item, TRAY_ICON))
                 .child(
                     div()
@@ -538,16 +506,25 @@ impl TrayView {
                         .truncate()
                         .child(item.title.clone()),
                 )
-                .children(more)
+                .children(more);
+            // one-off: an app's picture and name, on a fill of its own.
+            let tile = ui::Pressable::bare(("item", at), item.title.clone())
+                .corner(ui::Corner::Card)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.activate(click.clone(), window, cx);
                 }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, _: &MouseDownEvent, window, cx| {
-                        view.open_menu(menu.clone(), None, window, cx);
-                    }),
-                )
+                .on_right_click(cx.listener(move |view, _: &MouseDownEvent, window, cx| {
+                    view.open_menu(menu.clone(), None, window, cx);
+                }))
+                .child(content);
+            // Its fill, and what else the pointer does there, round it.
+            let tile = div()
+                .id(("app", at))
+                .flex_1()
+                .min_w_0()
+                .rounded(px(CARD_RADIUS))
+                .bg(card_fill())
+                .child(tile)
                 .on_mouse_down(
                     MouseButton::Middle,
                     cx.listener(move |_, _: &MouseDownEvent, window, cx| {
@@ -591,21 +568,26 @@ impl TrayView {
         accent: gpui::Hsla,
         cx: &mut Context<Self>,
     ) -> Vec<(AnyElement, f32)> {
-        let head = ui::jelly(Self::row(("back", 0)), ui::Look::Flush, Some(PANEL_ROW_RADIUS))
-            .cursor_pointer()
-            .text_color(quiet())
-            .child(icon(icons::BACK, ICON_SMALL, quiet()))
-            .child(div().flex_1().min_w_0().truncate().child(menu.item.title.clone()))
+        // one-off: the lines of a menu inside the drop, not one that pours out.
+        let head = ui::Pressable::flush("back", "Back")
+            .corner(ui::Corner::Card)
             .on_click(cx.listener(|view, _, window, cx| {
                 view.back(window);
                 cx.notify();
-            }));
+            }))
+            .child(
+                Self::row()
+                    .text_color(quiet())
+                    .child(icon(icons::BACK, ICON_SMALL, quiet()))
+                    .child(div().flex_1().min_w_0().truncate().child(menu.item.title.clone())),
+            );
         let mut rows = vec![(head.into_any_element(), TRAY_ROW)];
         let checks = menu.entries.iter().any(|entry| entry.check.is_some());
         let deeper = menu.up.is_none();
         for (at, entry) in menu.entries.iter().enumerate() {
             if entry.separator {
                 let line = div().h(px(TRAY_LINE)).flex_none().flex().items_center().px(px(S3));
+                // one-off: a hairline between lines.
                 let line = line.child(div().h(px(1.0)).w_full().bg(rule()));
                 rows.push((line.into_any_element(), TRAY_LINE));
                 continue;
@@ -615,29 +597,32 @@ impl TrayView {
                 _ => div().size(px(ICON_SMALL)).flex_none().into_any_element(),
             });
             let opens = entry.submenu && deeper;
-            let row = Self::row(("entry", at));
-            let row = match entry.enabled {
-                true => ui::jelly(row, ui::Look::Flush, Some(PANEL_ROW_RADIUS)),
-                false => row,
-            };
-            let row = row
+            let row = Self::row()
                 .children(tick)
                 .child(div().flex_1().min_w_0().truncate().child(entry.label.clone()))
                 .children(opens.then(|| icon(icons::MORE, ICON_SMALL, quiet())));
             let row = if !entry.enabled {
-                row.text_color(disabled())
+                row.text_color(disabled()).into_any_element()
             } else {
                 let (item, entry) = (menu.item.clone(), entry.clone());
-                row.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
-                    if opens {
-                        return view.open_menu(item.clone(), Some(entry.clone()), window, cx);
-                    }
-                    let (item, id) = (item.clone(), entry.id);
-                    cx.background_executor().spawn(async move { tray::click(&item, id) }).detach();
-                    window.remove_window();
-                }))
+                // one-off: a line of the menu inside the drop.
+                ui::Pressable::flush(("entry", at), entry.label.clone())
+                    .corner(ui::Corner::Card)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if opens {
+                            let under = Some(entry.clone());
+                            return view.open_menu(item.clone(), under, window, cx);
+                        }
+                        let (item, id) = (item.clone(), entry.id);
+                        cx.background_executor()
+                            .spawn(async move { tray::click(&item, id) })
+                            .detach();
+                        window.remove_window();
+                    }))
+                    .child(row)
+                    .into_any_element()
             };
-            rows.push((row.into_any_element(), TRAY_ROW));
+            rows.push((row, TRAY_ROW));
         }
         rows
     }
@@ -707,6 +692,7 @@ impl Render for CentreView {
         let date = chrono::Local::now().format("%A %-d %B").to_string();
         let requests = model.requests.clone();
         // Never thin on glass: it would vanish on a busy wallpaper.
+        // one-off: the clock, the centre's whole point.
         let clock =
             crate::pill::number(model.clock.clone()).text_size(px(58.0)).line_height(px(62.0));
         // The one thing going on, in its own colour, as the pill shows it.

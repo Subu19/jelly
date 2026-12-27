@@ -11,8 +11,7 @@ use super::*;
 /// its shape and only fades lit and pressed. Only the fill moves, never the
 /// words or the icon. A jelly inside another (a button in a row) is the only one lit
 /// or pressed under the pointer.
-#[deprecated(note = "use `Pressable`")]
-pub fn jelly(mut el: Stateful<Div>, look: Look, radius: Option<f32>) -> Stateful<Div> {
+pub(super) fn jelly(mut el: Stateful<Div>, look: Look, radius: Option<f32>) -> Stateful<Div> {
     let id = el.interactivity().element_id.clone().unwrap_or_else(|| "jelly".into());
     el.child(Jelly::new(&id, look, radius))
 }
@@ -35,7 +34,7 @@ impl Jelly {
     }
 }
 
-/// What a [`jelly`] is filled with.
+/// What a pressed thing's fill is made of.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
     /// A round button's glass.
@@ -233,21 +232,10 @@ impl RenderOnce for Jelly {
     }
 }
 
-/// The chosen thing's raised pill: white in the light, glass in the dark;
-/// the others only light up under the pointer. Laid on what has its
-/// content already; [`lifted`] is the same laid before it.
-#[deprecated(note = "use `Pressable::chosen`")]
-pub fn raised(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
-    match chosen {
-        true => lifted(el, true),
-        false => el.hover(|s| s.bg(lit())).active(|s| s.bg(pressed())),
-    }
-}
-
-/// Use for: [`raised`] on a line (`.relative()`, rounded as a row's
-/// highlight) before its content: the others are flush jellies.
-#[deprecated(note = "use `Pressable::chosen`")]
-pub fn lifted(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
+/// The chosen thing's raised pill on a line (`.relative()`, rounded as a
+/// row's highlight) before its content: white in the light, glass in the
+/// dark. The others are flush jellies.
+pub(super) fn lifted(el: Stateful<Div>, chosen: bool) -> Stateful<Div> {
     match (chosen, light()) {
         (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
         (true, false) => el.bg(theme::raised_glass()),
@@ -270,7 +258,7 @@ pub enum Corner {
 }
 
 impl Corner {
-    fn radius(self) -> Option<f32> {
+    pub(super) fn radius(self) -> Option<f32> {
         match self {
             Corner::Capsule => None,
             Corner::Row => Some(ROW_HIGHLIGHT_RADIUS),
@@ -289,10 +277,13 @@ pub struct Pressable {
     name: SharedString,
     look: Look,
     corner: Corner,
+    role: Role,
     chosen: bool,
+    unraised: bool,
     disabled: bool,
     focused: bool,
     tip: bool,
+    press: Option<Handler<MouseDownEvent>>,
     click: Option<Handler<ClickEvent>>,
     right: Option<Handler<MouseDownEvent>>,
     content: Vec<AnyElement>,
@@ -315,10 +306,13 @@ impl Pressable {
             name,
             look,
             corner: Corner::Capsule,
+            role: Role::Button,
             chosen: false,
+            unraised: false,
             disabled: false,
             focused: false,
             tip: false,
+            press: None,
             click: None,
             right: None,
             content: Vec::new(),
@@ -333,6 +327,33 @@ impl Pressable {
     /// The chosen one of several: raised.
     pub fn chosen(mut self, on: bool) -> Self {
         self.chosen = on;
+        self
+    }
+
+    /// Its content shows that it is chosen: no raised fill behind it.
+    pub fn unraised(mut self) -> Self {
+        self.unraised = true;
+        self
+    }
+
+    /// One of several of which exactly one is chosen.
+    pub fn radio(mut self) -> Self {
+        self.role = Role::RadioButton;
+        self
+    }
+
+    /// A line or card of a list to choose from.
+    pub fn option(mut self) -> Self {
+        self.role = Role::ListBoxOption;
+        self
+    }
+
+    /// Told as the button goes down, not as it comes up: what starts a drag.
+    pub fn on_press(
+        mut self,
+        f: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.press = Some(Rc::new(f));
         self
     }
 
@@ -378,14 +399,14 @@ impl RenderOnce for Pressable {
         let el = div()
             .id(self.id.clone())
             .relative()
-            .role(Role::Button)
+            .role(self.role)
             .aria_label(self.name.clone())
             .aria_selected(self.chosen);
         let el = match radius {
             Some(radius) => el.rounded(px(radius)),
             None => el.rounded_full(),
         };
-        let el = match (self.chosen, light()) {
+        let el = match (self.chosen && !self.unraised, light()) {
             (true, true) => el.bg(theme::pure_white()).shadow(theme::raised_shadows()),
             (true, false) => el.bg(theme::raised_glass()),
             (false, _) => {
@@ -402,6 +423,14 @@ impl RenderOnce for Pressable {
         let el = match self.click {
             Some(click) => {
                 el.cursor_pointer().on_click(move |event, window, cx| click(event, window, cx))
+            }
+            None => el,
+        };
+        let el = match self.press {
+            Some(press) => {
+                el.cursor_pointer().on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    press(event, window, cx)
+                })
             }
             None => el,
         };

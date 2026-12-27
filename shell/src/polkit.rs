@@ -517,9 +517,9 @@ impl Render for AskView {
         let note = self.note.clone().map(|note| {
             div().text_size(tx(CAPTION)).text_color(quiet()).child(SharedString::from(note))
         });
-        let cancel = ui::button("cancel", "Cancel")
+        let cancel = ui::Button::new("cancel", "Cancel")
             .on_click(cx.listener(|_, _, window, _| window.remove_window()));
-        let go = ui::primary_button("go", "Continue")
+        let go = ui::Button::primary("go", "Continue")
             .on_click(cx.listener(|view, _, window, cx| view.send(window, cx)));
         let content = div()
             .flex()
@@ -532,7 +532,13 @@ impl Render for AskView {
                     .flex()
                     .flex_col()
                     .gap(sp(S2))
-                    .child(ui::typing_field("password", None, dots, ask))
+                    // The field is given only dots, never what was typed.
+                    .child(
+                        ui::Field::password("password", ask)
+                            .value(dots)
+                            .caret(Some(self.count))
+                            .size(ui::Size::Large),
+                    )
                     .children(note),
             )
             .child(div().flex().justify_end().gap(sp(S3)).child(cancel).child(go));

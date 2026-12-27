@@ -14,9 +14,9 @@ use crate::{
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
-        alarm, color, faint, icon, icons, ink, quiet, recording, remote, rule, tabular, well,
+        alarm, color, icon, icons, ink, quiet, recording, remote, rule, tabular, well,
     },
-    ui::music_meter,
+    ui::{self, Beat, Meter},
 };
 
 pub const DROP_WIDTH: f32 = 400.0;
@@ -81,19 +81,21 @@ impl Render for BubbleView {
         let model = self.model.read(cx);
         let (levels, accent) = (model.audio.read(cx).0, color(model.state.accent));
         let toggle = self.model.clone();
-        div()
-            .font_family(crate::theme::font())
-            .id("bubble")
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(music_meter(levels, accent, 18.0))
+        let meter = div().size(px(BUBBLE)).flex().items_center().justify_center();
+        // one-off: the whole round drop is the button, and the music its face.
+        let button = ui::Pressable::bare("bubble", "Play or pause")
             .on_click(move |_, _, cx| {
                 use jelly_core::desktop::Adjust;
                 toggle.update(cx, |model, _| model.adjust(Adjust::PlayPause));
             })
+            .child(meter.child(Meter::music(levels, accent).beat(Beat::Drop)));
+        div()
+            .font_family(crate::theme::font())
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(button)
     }
 }
 
@@ -226,6 +228,7 @@ fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
     } else {
         crate::theme::soft_ink()
     };
+    // one-off: a drawing of a battery, not a control.
     div()
         .w(px(24.0))
         .h(px(12.0))
@@ -242,8 +245,8 @@ fn flash(flash: &Flash) -> Div {
     let row = row.child(icon(flash.icon, ICON, ink()));
     match flash.level {
         Some(level) => {
-            let fill = div().h_full().w(relative(level.clamp(0.0, 1.0))).rounded_full().bg(ink());
-            row.child(div().w(px(120.0)).h(px(4.0)).rounded_full().bg(faint()).child(fill))
+            let bar = ui::Progress::bar(level).on_glass().fill(ui::Fill::Ink);
+            row.child(div().w(px(120.0)).child(bar))
         }
         None => row.child(SharedString::from(flash.text.clone())),
     }
@@ -295,7 +298,7 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
         let choose = close(Some(key.clone()));
         let key = id as usize * 8 + nth;
         choices = choices.child(
-            crate::ui::word_capsule(("peek-choice", key), name.clone(), well()).on_click(
+            ui::Button::new(("peek-choice", key), name.clone()).size(ui::Size::Small).on_click(
                 move |_, _, cx| {
                     cx.stop_propagation();
                     choose(cx);
@@ -311,7 +314,7 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
         .gap(px(2.0))
         .child(head)
         .child(body)
-        .children(progress(notice, tone))
+        .children(progress(notice, notice.urgency == Urgency::Critical))
         .when(buttons(notice).next().is_some(), |d| d.child(choices));
     let click = close(default.then(|| "default".into()));
     let away = close(None);
@@ -334,6 +337,7 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
 fn lip(more: usize) -> Div {
     let sliver = |n: usize| {
         let inset = S5 + S3 * n as f32;
+        // one-off: the edge of a card underneath.
         div().mx(px(inset)).h(px(4.0)).rounded_b(px(4.0)).bg(well().opacity(1.0 - 0.35 * n as f32))
     };
     div().flex().flex_col().pb(px(S2)).gap(px(2.0)).children((0..more.min(2)).map(sliver))
@@ -377,7 +381,7 @@ fn activity(
         .gap(px(S3))
         .child(div().size(px(ICON)).flex_none().flex().items_center().justify_center().child(lead))
         .child(words)
-        .child(crate::ui::word_capsule(id, "Stop", recording()).on_click(move |_, _, cx| {
+        .child(ui::Button::stop(id, "Stop").on_click(move |_, _, cx| {
             cx.stop_propagation();
             stop();
         }))
@@ -424,7 +428,7 @@ fn opened(
             well.flex()
                 .items_center()
                 .justify_center()
-                .child(music_meter(levels, accent, 20.0))
+                .child(Meter::music(levels, accent).beat(Beat::Art))
                 .into_any_element()
         };
         let words = div()
@@ -440,16 +444,22 @@ fn opened(
             .gap(px(S3))
             .child(app_icon(picture, 52.0, still))
             .child(words)
-            .child(music_meter(levels, accent, 20.0));
+            .child(Meter::music(levels, accent).beat(Beat::Art));
         return card.child(about);
     }
     let Some(track) = &model.track else { return card };
-    let button = |id: &'static str, picture: &'static [u8], what: Adjust, size: f32| {
+    let button = |id: &'static str, picture: &'static [u8], name: &'static str, what, size: f32| {
         let model = entity.clone();
-        crate::ui::bare_glyph(id, picture, size).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            model.update(cx, |model, _| model.adjust(what));
-        })
+        let glyph = div().p(px(4.0)).child(icon(picture, size, ink()));
+        // one-off: a bare glyph larger than a button's; its jelly reaches a
+        // little past it, in room it gives back.
+        let button = ui::Pressable::bare(id, name)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                model.update(cx, |model, _| model.adjust(what));
+            })
+            .child(glyph);
+        div().flex_none().m(px(-4.0)).child(button)
     };
     let toggle = if track.playing { icons::PAUSE } else { icons::PLAY };
     let still = move || {
@@ -457,7 +467,7 @@ fn opened(
         well.flex()
             .items_center()
             .justify_center()
-            .child(music_meter(levels, accent, 20.0))
+            .child(Meter::music(levels, accent).beat(Beat::Art))
             .into_any_element()
     };
     let words = div()
@@ -473,15 +483,15 @@ fn opened(
         .gap(px(S3))
         .child(art(track, 52.0, still))
         .child(words)
-        .child(music_meter(levels, accent, 20.0));
+        .child(Meter::music(levels, accent).beat(Beat::Art));
     let buttons = div()
         .flex()
         .justify_center()
         .items_center()
         .gap(px(S6))
-        .child(button("previous", icons::PREVIOUS, Adjust::PreviousTrack, 22.0))
-        .child(button("play", toggle, Adjust::PlayPause, 28.0))
-        .child(button("next", icons::NEXT, Adjust::NextTrack, 22.0));
+        .child(button("previous", icons::PREVIOUS, "Previous", Adjust::PreviousTrack, 22.0))
+        .child(button("play", toggle, "Play or pause", Adjust::PlayPause, 28.0))
+        .child(button("next", icons::NEXT, "Next", Adjust::NextTrack, 22.0));
     card.child(about).child(buttons)
 }
 
@@ -526,13 +536,14 @@ impl PillView {
                 }
                 End::Keyboard => icon(icons::KEYBOARD, ICON_SMALL, remote()).into_any_element(),
                 End::Art => {
-                    let still = move || music_meter(levels, accent, 16.0).into_any_element();
+                    let still =
+                        move || Meter::music(levels, accent).beat(Beat::Glyph).into_any_element();
                     match track {
                         Some(track) => art(track, 20.0, still),
                         None => app_icon(app.as_ref().and_then(|app| app.1.clone()), 20.0, still),
                     }
                 }
-                End::Meter => music_meter(levels, accent, 16.0).into_any_element(),
+                End::Meter => Meter::music(levels, accent).beat(Beat::Glyph).into_any_element(),
                 End::Critical => dot(6.0, recording()).into_any_element(),
                 End::Deck => div()
                     .flex()
@@ -726,10 +737,10 @@ fn picture(notice: &Notice, size: f32, tone: gpui::Hsla) -> gpui::AnyElement {
 }
 
 /// A thin bar for how far along it is.
-fn progress(notice: &Notice, tone: gpui::Hsla) -> Option<Div> {
+fn progress(notice: &Notice, urgent: bool) -> Option<Div> {
     let done = f32::from(notice.progress?) / 100.0;
-    let bar = div().h(px(3.0)).w(relative(done)).rounded_full().bg(tone);
-    Some(div().mt(px(S1)).h(px(3.0)).w_full().rounded_full().bg(faint()).child(bar))
+    let fill = if urgent { ui::Fill::Alarm } else { ui::Fill::Accent };
+    Some(div().mt(px(S1)).child(ui::Progress::bar(done).thin().on_glass().fill(fill)))
 }
 
 /// The actions that get a button. The one called `default` is the click.
@@ -793,14 +804,15 @@ impl Render for DropView {
             let words = div().flex_1().min_w_0().flex().flex_col().gap(px(1.0));
             let words =
                 words.child(head).child(body.child(SharedString::from(notice.body.clone())));
-            let words = words.children(progress(notice, tone));
+            let words = words.children(progress(notice, notice.urgency == Urgency::Critical));
             let mut choices = div().flex().gap(px(S2)).pt(px(S2));
             let mut any = false;
             for (nth, (key, name)) in buttons(notice).enumerate() {
                 any = true;
                 let choose = close(Some(key.clone()));
                 choices = choices.child(
-                    crate::ui::word_capsule(("choice", at * 10 + nth), name.clone(), well())
+                    ui::Button::new(("choice", at * 10 + nth), name.clone())
+                        .size(ui::Size::Small)
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             choose(cx);

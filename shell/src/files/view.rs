@@ -32,6 +32,26 @@ enum Part {
     Inside,
 }
 
+/// How a file's tile or row is pressed: a flush jelly, ringed where the keys
+/// are. A selected one only keeps its tint.
+fn lit_face(
+    id: impl Into<gpui::ElementId>,
+    entry: &Entry,
+    corner: ui::Corner,
+    selected: bool,
+    cursor: bool,
+    face: Div,
+) -> AnyElement {
+    if selected {
+        return face.into_any_element();
+    }
+    ui::Pressable::flush(id, SharedString::from(entry.shown().to_string()))
+        .corner(corner)
+        .focused(cursor)
+        .child(face)
+        .into_any_element()
+}
+
 impl FilesView {
     pub(super) fn pane_view(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let tab = &self.tabs[self.tab];
@@ -160,7 +180,9 @@ impl FilesView {
                 .justify_center()
                 .gap(sp(S2))
                 .pb(px(40.0))
-                .child(ui::icon_tile(glyph, theme::color(theme::SLATE), 44.0).mb(sp(S2)))
+                .child(div().mb(sp(S2)).child(
+                    ui::IconTile::new(glyph, theme::color(theme::SLATE)).size(ui::Size::Large),
+                ))
                 .child(
                     div()
                         .text_size(tx(HERO))
@@ -394,8 +416,7 @@ impl FilesView {
             let cursor = item == p.folder.chosen && self.tabs[tab].active == pane;
             let picture = self.entry_art(&dir, &entry, icon, cx);
             let (caption, accented) = self.caption(&dir, &entry, cx);
-            let tile = div()
-                .id(("item", item))
+            let face = div()
                 .relative()
                 .w(px(grid.cell_w - 12.0))
                 .h(px(grid.cell_h - 10.0))
@@ -404,18 +425,9 @@ impl FilesView {
                 .items_center()
                 .pt(sp(S2))
                 .px(px(6.0))
-                .rounded(px(CARD_RADIUS))
                 .text_size(tx(LABEL))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
-                // Selected: the accent, tinted; the sidebar's white pill says
-                // where one is. The others are flush jellies.
-                .when(selected, |b| b.bg(chosen(self.accent)));
-            let tile = match selected {
-                true => tile,
-                false => ui::jelly(tile, ui::Look::Flush, Some(CARD_RADIUS)),
-            };
-            let tile = tile
                 .child(picture)
                 .child(div().mt(px(6.0)).w_full().child(self.name_view(&entry, true)))
                 .child(
@@ -427,8 +439,15 @@ impl FilesView {
                         .font_weight(FontWeight::NORMAL)
                         .text_color(if accented { accent_text(self.accent) } else { quiet() })
                         .child(caption),
-                )
-                .when(cursor && !selected, |b| b.child(ui::ring(CARD_RADIUS)));
+                );
+            // Selected: the accent, tinted; the sidebar's white pill says
+            // where one is.
+            let tile = div()
+                .id(("item", item))
+                .rounded(px(CARD_RADIUS))
+                .when(selected, |b| b.bg(chosen(self.accent)))
+                // one-off: a file's tile, which drags and takes drops.
+                .child(lit_face(("item", item), &entry, ui::Corner::Card, selected, cursor, face));
             let tile = self.item_events(tile, pane, item, &entry, &dir, cx);
             row = row.child(
                 div()
@@ -498,9 +517,11 @@ impl FilesView {
         let scrolled = -f32::from(scroll.0.borrow().base_handle.offset().y);
         let band = active.then(|| self.band_view(scrolled)).flatten();
         let tab = self.tab;
-        ui::card()
+        let list = div()
             .flex_1()
             .min_h_0()
+            .flex()
+            .flex_col()
             .p(sp(S1))
             .child(self.list_head(searching, cx))
             .child(
@@ -527,8 +548,8 @@ impl FilesView {
                         .pt(px(3.0)),
                     )
                     .children(band),
-            )
-            .into_any_element()
+            );
+        ui::Card::new().fill().child(list).into_any_element()
     }
 
     /// Name, kind, size and modified: click one to sort by it, again to
@@ -564,20 +585,28 @@ impl FilesView {
                 (true, false) => " ↓",
                 (true, true) => " ↑",
             };
-            let cell = div()
-                .id(("head", col))
-                .h_full()
+            let face = div()
+                .h(px(theme::SMALL))
                 .flex()
                 .items_center()
-                .cursor_pointer()
-                .hover(|b| b.text_color(ink()))
-                .when(sort == by, |b| b.text_color(ink()))
-                .when(col == 0, |b| b.flex_1().min_w_0().pl(px(30.0)))
-                .when(col > 0, |b| b.w(px(widths[col])).flex_none().pl(px(10.0)))
+                .when(col == 0, |b| b.pl(px(30.0)))
+                .when(col > 0, |b| b.pl(px(10.0)))
                 .when(col == 1, |b| b.justify_end().pr(px(10.0)))
+                .child(format!("{words}{arrow}"));
+            // one-off: a column's heading, as wide as its column.
+            let press = ui::Pressable::flush(("head", col), words)
+                .on_click(cx.listener(move |view, _, _, cx| view.set_sort(by, cx)))
+                .child(face);
+            let cell = div()
                 .relative()
-                .child(format!("{words}{arrow}"))
-                .on_click(cx.listener(move |view, _, _, cx| view.set_sort(by, cx)));
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .when(sort == by, |b| b.text_color(ink()))
+                .when(col == 0, |b| b.flex_1().min_w_0())
+                .when(col > 0, |b| b.w(px(widths[col])).flex_none())
+                .child(press);
             let cell = if col > 0 {
                 cell.child(
                     div()
@@ -657,28 +686,26 @@ impl FilesView {
                     .text_color(quiet())
                     .child(SharedString::from(w.to_string()))
             }));
-        let el = div()
-            .id(("row", row))
+        let face = div()
             .relative()
             .w_full()
             .h(px(ROW))
             .flex()
             .items_center()
             .px(sp(S2))
-            .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .text_size(tx(BODY))
             .text_color(ink())
-            .when(selected, |b| b.bg(chosen(accent)));
-        let el = match selected {
-            true => el,
-            false => ui::jelly(el, ui::Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
-        };
-        let el = el
-            .when(cursor && !selected, |b| b.child(ui::ring(ROW_HIGHLIGHT_RADIUS - 3.0)))
             .child(name)
             .child(small(widths[3]).child(entry.kind_text.clone()))
             .child(small(widths[1]).flex().justify_end().pr(px(10.0)).child(size))
             .child(small(widths[2]).child(entry.date_text.clone()));
+        let el = div()
+            .id(("row", row))
+            .w_full()
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
+            .when(selected, |b| b.bg(chosen(accent)))
+            // one-off: a file's row, which drags and takes drops.
+            .child(lit_face(("row", row), &entry, ui::Corner::Row, selected, cursor, face));
         self.item_events(el, pane, row, &entry, &dir, cx).into_any_element()
     }
 
@@ -690,7 +717,10 @@ impl FilesView {
         let (id, scroll, above_scroll) = (p.id, p.scroll.clone(), p.above_scroll.clone());
         let chosen_dir = p.folder.entry().is_some_and(|e| e.dir);
         let above = !p.above.dir.as_os_str().is_empty() && p.folder.dir.parent().is_some();
-        let column = |el: AnyElement| ui::card().flex_1().min_w_0().h_full().child(el);
+        let column = |el: AnyElement| {
+            let card = ui::Card::new().fill().child(el);
+            div().flex_1().min_w_0().h_full().flex().flex_col().child(card)
+        };
         let mut row = div().flex_1().min_h_0().flex().gap(sp(S2));
         if above {
             row = row.child(column(self.column(pane, Part::Above, id, above_scroll, cx)));
@@ -775,8 +805,8 @@ impl FilesView {
         let path = entry.path_in(&dir);
         let (is_dir, parent) = (entry.dir, dir.clone());
         let name = entry.name.clone();
-        let el = div()
-            .id((if part == Part::Above { "above" } else { "inside" }, row))
+        let id = (if part == Part::Above { "above" } else { "inside" }, row);
+        let face = div()
             .relative()
             .w_full()
             .h(px(ROW - 4.0))
@@ -784,16 +814,9 @@ impl FilesView {
             .items_center()
             .gap(sp(S2))
             .px(sp(S2))
-            .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .text_size(tx(LABEL))
             .text_color(if here { ink() } else { quiet() })
-            .when(here, |b| b.bg(chosen(accent)))
-            .cursor_pointer();
-        let el = match here {
-            true => el,
-            false => ui::jelly(el, ui::Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
-        };
-        el.child(picture)
+            .child(picture)
             .child(
                 div()
                     .flex_1()
@@ -801,8 +824,9 @@ impl FilesView {
                     .truncate()
                     .child(SharedString::from(entry.shown().to_string())),
             )
-            .when(is_dir, |b| b.child(theme::icon(g::FORWARD, 12.0, quiet())))
-            .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.pressed_item = true))
+            .when(is_dir, |b| b.child(theme::icon(g::FORWARD, 12.0, quiet())));
+        // one-off: a folder or file in a column beside the one in use.
+        let press = ui::Pressable::flush(id, SharedString::from(entry.shown().to_string()))
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.focus_pane(pane);
                 match (part, is_dir) {
@@ -815,6 +839,13 @@ impl FilesView {
                     }
                 }
             }))
+            .child(face);
+        div()
+            .w_full()
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
+            .when(here, |b| b.bg(chosen(accent)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.pressed_item = true))
+            .child(press)
             .into_any_element()
     }
 
@@ -835,8 +866,7 @@ impl FilesView {
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
         let accent = self.accent;
         let picture = self.entry_art(&dir, &entry, 18.0, cx);
-        let el = div()
-            .id(("row", row))
+        let face = div()
             .relative()
             .w_full()
             .h(px(ROW - 4.0))
@@ -844,18 +874,17 @@ impl FilesView {
             .items_center()
             .gap(sp(S2))
             .px(sp(S2))
-            .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .text_size(tx(LABEL))
-            .when(selected, |b| b.bg(chosen(accent)));
-        let el = match selected {
-            true => el,
-            false => ui::jelly(el, ui::Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
-        };
-        let el = el
-            .when(cursor && !selected, |b| b.child(ui::ring(ROW_HIGHLIGHT_RADIUS - 3.0)))
             .child(picture)
             .child(self.name_view(&entry, false))
             .when(entry.dir, |b| b.child(theme::icon(g::FORWARD, 12.0, quiet())));
+        let el = div()
+            .id(("row", row))
+            .w_full()
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
+            .when(selected, |b| b.bg(chosen(accent)))
+            // one-off: a file's row, which drags and takes drops.
+            .child(lit_face(("row", row), &entry, ui::Corner::Row, selected, cursor, face));
         self.item_events(el, pane, row, &entry, &dir, cx).into_any_element()
     }
 

@@ -9,14 +9,13 @@ use std::{
 };
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 
 use super::{
-    Field, FilesView, MenuOn, Overlay, Which,
-    chrome::{Act, Item},
+    Field, FilesView, Overlay, Which,
     model::{Line, Mode},
 };
-use crate::theme::{LABEL, S2, S3, quiet, sp, tx};
+use crate::theme::{LABEL, S2, quiet, sp, tx};
 
 /// Its own app id, so the compositor floats it at its size.
 pub const APP_ID: &str = "jelly-files-picker";
@@ -114,6 +113,16 @@ pub struct Choice {
 impl Choice {
     pub fn ticked(&self) -> bool {
         self.chosen == "true"
+    }
+
+    /// Which option shows as chosen: the first when the app named none of them.
+    fn shown(&self) -> usize {
+        self.options.iter().position(|o| o.0 == self.chosen).unwrap_or(0)
+    }
+
+    /// What the app is told: what is shown.
+    fn answer(&self) -> String {
+        self.options.get(self.shown()).map_or(&self.chosen, |o| &o.0).clone()
     }
 }
 
@@ -457,7 +466,7 @@ impl FilesView {
         let picked = Picked {
             paths,
             filter: (!ask.filters.is_empty()).then_some(ask.filter),
-            choices: ask.choices.iter().map(|c| (c.id.clone(), c.chosen.clone())).collect(),
+            choices: ask.choices.iter().map(|c| (c.id.clone(), c.answer())).collect(),
         };
         let (app, folder) = (ask.app.clone(), self.pane().folder.dir.clone());
         if !self.pane().folder.listed() {
@@ -519,66 +528,26 @@ impl FilesView {
         cx.notify();
     }
 
-    pub(super) fn pick_menu_items(&self, on: &MenuOn) -> Vec<Item> {
-        let Some(ask) = self.asked() else { return Vec::new() };
-        let item = |words: String, act| Item { words: words.into(), keys: "", act, on: true };
-        let mark = |on: bool, words: &str| format!("{}{words}", if on { "✓  " } else { "     " });
-        match on {
-            MenuOn::Filters => ask
-                .filters
-                .iter()
-                .enumerate()
-                .map(|(at, f)| item(mark(at == ask.filter, &f.name), Act::Filter(at)))
-                .collect(),
-            MenuOn::Choice(at) => {
-                let Some(choice) = ask.choices.get(*at) else { return Vec::new() };
-                let options = choice.options.iter().enumerate();
-                let act = |option| Act::Choose(*at, option);
-                options
-                    .map(|(o, (id, label))| item(mark(*id == choice.chosen, label), act(o)))
-                    .collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
     /// Below the folder: the name to save under, the filter, the app's
     /// questions, and Cancel beside the app's button.
     pub(super) fn pick_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.asked()?;
-        let accent = self.accent;
-        // A choice that opens a menu: a glass capsule, as `ui::button` is.
-        let pill = |id: SharedString| {
-            let pill = div().id(id).relative().h(px(crate::theme::CONTROL)).flex().items_center();
-            let pill = pill.flex_none().gap(sp(S2)).px(px(16.0)).cursor_pointer();
-            crate::ui::jelly(pill.text_size(tx(LABEL)), crate::ui::Look::Capsule, None)
-        };
         let mut bar = div().h(px(52.0)).flex_none().flex().items_center().gap(sp(S2)).pb(sp(S2));
         if ask.save.is_some() {
             let typing = matches!(self.field, Some(Field::Name));
             bar =
                 bar.child(div().flex_none().text_size(tx(LABEL)).text_color(quiet()).child("Name"));
-            bar = bar.child(
-                div()
-                    .id("pick-name")
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .max_w(px(380.0))
-                    .h(px(crate::theme::FIELD_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .px(px(S3 + 2.0))
-                    .rounded_full()
-                    .cursor_text()
-                    .bg(crate::theme::field_fill())
-                    .child(name_view(&self.name, typing, accent))
-                    .when(typing, |b| b.child(crate::ui::ring(18.0)))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.field = Some(Field::Name);
-                        cx.notify();
-                    })),
-            );
+            let fresh = self.name.fresh;
+            let field = crate::ui::Field::text("pick-name", "File name")
+                .value(self.name.line.text.clone())
+                .selected(fresh.then(|| self.name.stem()))
+                .caret((typing && !fresh).then_some(self.name.line.cursor))
+                .focused(typing)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.field = Some(Field::Name);
+                    cx.notify();
+                }));
+            bar = bar.child(div().flex_1().min_w_0().max_w(px(380.0)).child(field));
         } else {
             let words = match (ask.files.len(), self.pane().sel.len()) {
                 (0, 0 | 1) => String::new(),
@@ -591,72 +560,51 @@ impl FilesView {
         if ask.save.is_some() {
             bar = bar.child(div().flex_1());
         }
-        if let Some(filter) = ask.filters.get(ask.filter).filter(|_| ask.filters.len() > 1) {
-            let words = format!("{}  ▾", filter.name);
-            let place = crate::ui::Place::default();
-            bar = bar.child(
-                pill("pick-filter".into())
-                    .max_w(px(220.0))
-                    .child(div().truncate().child(words))
-                    .child(place.keep())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_menu(MenuOn::Filters, Some(place.under()), window, cx)
-                    })),
-            );
+        if ask.filters.len() > 1 {
+            let names = ask.filters.iter().map(|f| SharedString::from(f.name.clone()));
+            let files = cx.entity().downgrade();
+            bar = bar.child(crate::ui::PopUp::new("pick-filter", names, ask.filter).on_change(
+                move |at, _, cx| {
+                    let _ = files.update(cx, |view, cx| view.set_pick_filter(*at, cx));
+                },
+            ));
         }
         for (at, choice) in ask.choices.iter().enumerate() {
             let id: SharedString = format!("pick-choice-{at}").into();
-            let el = if choice.options.is_empty() {
+            if choice.options.is_empty() {
                 let tick = if choice.ticked() { "☑" } else { "☐" };
-                pill(id)
-                    .child(format!("{tick}  {}", choice.label))
-                    .on_click(cx.listener(move |view, _, _, cx| view.set_choice(at, None, cx)))
-            } else {
-                let now = choice.options.iter().find(|o| o.0 == choice.chosen).map_or("", |o| &o.1);
-                let place = crate::ui::Place::default();
-                pill(id)
-                    .child(div().text_color(quiet()).child(choice.label.clone()))
-                    .child(format!("{now}  ▾"))
-                    .child(place.keep())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_menu(MenuOn::Choice(at), Some(place.under()), window, cx)
-                    }))
-            };
-            bar = bar.child(el);
+                let words = format!("{tick}  {}", choice.label);
+                bar = bar
+                    .child(crate::ui::Button::new(id, words).on_click(
+                        cx.listener(move |view, _, _, cx| view.set_choice(at, None, cx)),
+                    ));
+                continue;
+            }
+            let labels = choice.options.iter().map(|o| SharedString::from(o.1.clone()));
+            let now = choice.shown();
+            let files = cx.entity().downgrade();
+            bar = bar
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(tx(LABEL))
+                        .text_color(quiet())
+                        .child(choice.label.clone()),
+                )
+                .child(crate::ui::PopUp::new(id, labels, now).on_change(move |o, _, cx| {
+                    let _ = files.update(cx, |view, cx| view.set_choice(at, Some(*o), cx));
+                }));
         }
         bar = bar.child(
-            crate::ui::button("pick-cancel", "Cancel")
+            crate::ui::Button::new("pick-cancel", "Cancel")
                 .on_click(cx.listener(|view, _, window, _| view.pick_cancel(window))),
         );
         bar = bar.child(
-            crate::ui::primary_button("pick-accept", ask.accept_word())
+            crate::ui::Button::primary("pick-accept", ask.accept_word())
                 .on_click(cx.listener(|view, _, window, cx| view.pick_accept(true, window, cx))),
         );
         Some(bar.into_any_element())
     }
-}
-
-/// The name, its fresh part as if selected, the caret while typed.
-fn name_view(name: &Name, typing: bool, accent: Hsla) -> AnyElement {
-    let text = &name.line.text;
-    let at = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
-    let row = div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap();
-    if name.fresh {
-        let stem = at(name.stem());
-        return row
-            .child(
-                div()
-                    .rounded(px(crate::theme::BAR_RADIUS))
-                    .bg(crate::theme::selection(accent, typing))
-                    .child(SharedString::from(text[..stem].to_string())),
-            )
-            .child(SharedString::from(text[stem..].to_string()))
-            .into_any_element();
-    }
-    if !typing {
-        return row.child(SharedString::from(text.clone())).into_any_element();
-    }
-    super::chrome::line_view(&name.line).into_any_element()
 }
 
 #[cfg(test)]
@@ -665,6 +613,20 @@ mod tests {
 
     fn opening(multiple: bool) -> Ask {
         Ask { multiple, ..Ask::default() }
+    }
+
+    #[test]
+    fn an_app_is_told_the_choice_that_shows() {
+        let options = vec![("utf8".into(), "UTF-8".into()), ("latin".into(), "Latin".into())];
+        let choice = |chosen: &str| Choice {
+            options: options.clone(),
+            chosen: chosen.into(),
+            ..Choice::default()
+        };
+        assert_eq!(choice("latin").answer(), "latin");
+        assert_eq!(choice("").answer(), "utf8");
+        // A tick box has no options.
+        assert_eq!(Choice { chosen: "true".into(), ..Choice::default() }.answer(), "true");
     }
 
     fn nothing_there(_: &Path) -> Option<bool> {

@@ -2,7 +2,7 @@
 //! in and a list.
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, KeyDownEvent, ObjectFit, SharedString, Size,
+    AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, ObjectFit, SharedString, Size,
     Subscription, Window, div, img, prelude::*, px,
 };
 use jelly_core::{
@@ -14,8 +14,8 @@ use crate::{
     Model,
     find::{self, Do, Item, Picture, Sources},
     theme::{
-        BODY, CAPTION, CARD_RADIUS, ICON_LARGE, LABEL, PANEL_INSET, PANEL_ROW_RADIUS, S1, S2, S3,
-        icon, icons, ink, nested, quiet, sp, tx,
+        BODY, CAPTION, CARD_RADIUS, ICON_LARGE, LABEL, PANEL_INSET, S1, S2, S3, icon, icons, ink,
+        nested, quiet, sp, tx,
     },
     ui::{self, PICK_ROW},
 };
@@ -264,19 +264,14 @@ impl PanelView {
         }
     }
 
-    /// Follows the pointer, and runs on a click.
-    fn pointed<E: InteractiveElement + StatefulInteractiveElement>(
-        el: E,
-        at: usize,
-        cx: &mut Context<Self>,
-    ) -> E {
-        el.on_mouse_move(cx.listener(move |view, _, _, cx| {
+    /// Laid round a row or cell: the choice follows the pointer over it.
+    fn pointed(el: impl IntoElement, at: usize, cx: &mut Context<Self>) -> Div {
+        div().flex_none().child(el).on_mouse_move(cx.listener(move |view, _, _, cx| {
             if view.chosen != at {
                 view.chosen = at;
                 cx.notify();
             }
         }))
-        .on_click(cx.listener(move |view, _, window, cx| view.run(at, false, window, cx)))
     }
 
     fn row(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -287,42 +282,44 @@ impl PanelView {
             true => format!("Again to {}", item.title.to_lowercase()),
             false => item.about.clone(),
         };
-        let row = ui::pick_row(
-            ("row", at),
-            Self::picture(item, here, 22.0),
-            item.title.clone(),
-            about,
-            here,
-        );
-        Self::pointed(row.child(ui::chip(key)), at, cx)
+        let picture = Self::picture(item, here, 22.0);
+        let row = ui::Row::pick(("row", at), picture, item.title.clone(), here)
+            .explain(about)
+            .end(ui::Chip::new(key))
+            .on_click(cx.listener(move |view, _, window, cx| view.run(at, false, window, cx)));
+        Self::pointed(row, at, cx)
     }
 
     /// An emoji in the grid; its name shows under the grid when chosen.
     fn cell(&self, at: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let here = at == self.chosen;
-        let cell = div()
-            .id(("emoji", at))
-            .size(px(CELL))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(PANEL_ROW_RADIUS))
-            .cursor_pointer()
-            .aria_label(SharedString::from(item.title.clone()))
-            .child(Self::picture(item, here, 30.0));
-        Self::pointed(ui::raised(cell, here), at, cx)
+        // one-off: an emoji in the grid.
+        let cell = ui::Pressable::bare(("emoji", at), item.title.clone())
+            .corner(ui::Corner::Card)
+            .chosen(here)
+            .on_click(cx.listener(move |view, _, window, cx| view.run(at, false, window, cx)))
+            .child(
+                div()
+                    .size(px(CELL))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Self::picture(item, here, 30.0)),
+            );
+        Self::pointed(cell, at, cx)
     }
 }
 
 impl PanelView {
     /// The chosen copy, whole: the text as it was, or the picture.
     fn preview(&self) -> impl IntoElement + use<> {
-        // Long words on a card, never on the clear glass.
-        let pane =
-            ui::card().w(px(PREVIEW - S3)).flex_none().gap(sp(S3)).p(sp(S3)).overflow_hidden();
-        let Some(item) = self.items.get(self.chosen) else { return pane };
-        let Do::Copy(copy) = &item.does else { return pane };
+        // Long words on a card, never on the clear glass. The card stands in
+        // a row, so that it is as tall as the list beside it.
+        let pane = div().w(px(PREVIEW - S3)).flex_1().min_h_0().flex().flex_col();
+        let pane = pane.gap(sp(S3)).p(sp(S3)).overflow_hidden();
+        let carded = |pane: Div| div().flex().flex_none().child(ui::Card::new().child(pane));
+        let Some(item) = self.items.get(self.chosen) else { return carded(pane) };
+        let Do::Copy(copy) = &item.does else { return carded(pane) };
         let (body, about) = match copy {
             crate::copies::Copy::Text(text) => {
                 // Enough to see what it is; the rest is copied all the same.
@@ -378,7 +375,7 @@ impl PanelView {
             .text_color(quiet())
             .child(SharedString::from(about))
             .child(SharedString::from(item.about.rsplit(" · ").next().unwrap_or("").to_string()));
-        pane.child(body).child(foot)
+        carded(pane.child(body).child(foot))
     }
 }
 
@@ -399,7 +396,11 @@ impl Render for PanelView {
             // The rest are switches and sliders, in controls.rs.
             _ => (icons::FIND, ""),
         };
-        let field = ui::typing_field("find", Some(sign), self.typed.clone(), ask);
+        let field = ui::Field::search("find", ask)
+            .icon(sign)
+            .value(self.typed.clone())
+            .caret(Some(self.typed.chars().count()))
+            .size(ui::Size::Large);
         let shown: Vec<(usize, Item)> =
             self.items.iter().cloned().enumerate().skip(self.top).take(self.page()).collect();
         // What to do when there is nothing: never a bare "nothing found".

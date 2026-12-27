@@ -44,7 +44,7 @@ thread_local! {
 }
 
 /// Use for: telling a control the key that does the same, shown in its
-/// tooltip: `round_button("full", icons::EXPAND, "Full screen").key("F")`.
+/// tooltip: an element given to the key before [`Button::key`].
 pub trait Keyed: Sized {
     fn key(self, key: impl Into<SharedString>) -> Self;
 }
@@ -63,13 +63,50 @@ impl Keyed for Stateful<Div> {
 /// name); this is for the rest: a labelled button, a slider in a wrapper.
 /// It shows after the pointer rests, under the control (above it near the
 /// bottom), and goes as the pointer leaves or a button goes down.
-#[deprecated(note = "use `tip` of the part")]
-pub fn tipped(mut el: Stateful<Div>, words: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn tipped(mut el: Stateful<Div>, words: impl Into<SharedString>) -> Stateful<Div> {
     let words = words.into();
     let Some(id) = el.interactivity().element_id.clone().filter(|_| !words.is_empty()) else {
         return el;
     };
     el.child(Tip { id, words })
+}
+
+/// Use for: a tooltip, and the key that does the same, on a control that
+/// takes none itself: a slider, a choice. Every part that is pressed has
+/// its own.
+#[derive(IntoElement)]
+pub struct Tipped {
+    id: ElementId,
+    words: SharedString,
+    key: Option<SharedString>,
+    content: Vec<AnyElement>,
+}
+
+impl Tipped {
+    pub fn new(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Tipped {
+        Tipped { id: id.into(), words: words.into(), key: None, content: Vec::new() }
+    }
+
+    pub fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+}
+
+impl ParentElement for Tipped {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl RenderOnce for Tipped {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let el = tipped(div().id(self.id).children(self.content), self.words);
+        match self.key {
+            Some(key) => el.key(key),
+            None => el,
+        }
+    }
 }
 
 /// The overlay that carries a control's tooltip: it covers the control,

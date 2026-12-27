@@ -2,82 +2,6 @@
 
 use super::*;
 
-/// Use for: what is typed to find something, at the top of a sidebar or
-/// list. The view owns the typing; this shows it, or `placeholder`.
-#[deprecated(note = "use `Field::search`")]
-pub fn search_field(
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    placeholder: impl Into<SharedString>,
-    focused: bool,
-) -> Stateful<Div> {
-    let text = text.into();
-    let at = focused.then(|| text.chars().count());
-    search_field_at(id, text, placeholder, at, focused)
-}
-
-/// A [`search_field`] with its caret at char `at` while it has the keys,
-/// and its ring when `ring`: for a field whose caret moves (Files), or that
-/// takes the keys before it shows a ring (Settings).
-#[deprecated(note = "use `Field::search`")]
-pub fn search_field_at(
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    placeholder: impl Into<SharedString>,
-    at: Option<usize>,
-    ring: bool,
-) -> Stateful<Div> {
-    let (text, placeholder) = (text.into(), placeholder.into());
-    div()
-        .id(id.into())
-        .relative()
-        .flex()
-        .items_center()
-        .gap(sp(S2))
-        .h(px(theme::FIELD_HEIGHT))
-        .px(px(S3 + 2.0))
-        .rounded_full()
-        .bg(theme::field_fill())
-        .shadow(theme::search_shadows())
-        .role(Role::SearchInput)
-        .aria_label(placeholder.clone())
-        .cursor_text()
-        .child(icon(icons::FIND, ICON_SMALL, quiet()))
-        .child(field_words(&text, &placeholder, at, 18.0).flex_1().text_size(tx(BODY)))
-        .when(ring, |el| el.child(self::ring(18.0)))
-}
-
-/// Use for: a line the keys type into right now (the launcher's search, a
-/// password): a [`search_field`]'s capsule, taller, with a caret after the
-/// words. `glyph` leads it; the view owns the typing.
-#[deprecated(note = "use `Field::text`, large")]
-pub fn typing_field(
-    id: impl Into<ElementId>,
-    glyph: Option<&'static [u8]>,
-    text: impl Into<SharedString>,
-    placeholder: impl Into<SharedString>,
-) -> Stateful<Div> {
-    let (text, placeholder) = (text.into(), placeholder.into());
-    let words = field_words(&text, &placeholder, Some(text.chars().count()), 22.0);
-    div()
-        .id(id.into())
-        .relative()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(sp(S3))
-        .h(px(theme::CONTROL_LARGE))
-        .px(sp(S4))
-        .rounded_full()
-        .bg(theme::field_fill())
-        .shadow(theme::typing_shadows())
-        .text_size(theme::tx(theme::HEADLINE))
-        .aria_label(placeholder)
-        .cursor_text()
-        .when_some(glyph, |el, glyph| el.child(icon(glyph, ICON, quiet())))
-        .child(words.flex_1().min_w_0())
-}
-
 /// How long a caret shows, then hides, as it blinks.
 pub(super) const BLINK: std::time::Duration = std::time::Duration::from_millis(530);
 
@@ -150,7 +74,7 @@ pub fn caret(typed: &str, tall: f32, colour: Hsla) -> impl IntoElement {
             if wake.is_some() {
                 window
                     .spawn(cx, async move |cx| {
-                        // cost: see `progress_ring`: 8 a second while a ring turns and is seen.
+                        // cost: see [`Progress`]: 8 a second while a ring turns and is seen.
                         cx.background_executor().timer(turns).await;
                         cx.update(|window, _| window.refresh()).ok();
                     })
@@ -182,6 +106,23 @@ pub fn field_words(text: &str, placeholder: &str, at: Option<usize>, tall: f32) 
     }
 }
 
+/// `text` with its first `letters` selected, brighter while it has the keys.
+fn selected_words(text: &str, letters: usize, keys: bool) -> Div {
+    let at = text.char_indices().nth(letters).map_or(text.len(), |(at, _)| at);
+    let selected = div()
+        .rounded(px(theme::BAR_RADIUS))
+        .bg(theme::selection(theme::accent(), keys))
+        .child(SharedString::from(text[..at].to_string()));
+    div()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_color(ink())
+        .child(selected)
+        .child(SharedString::from(text[at..].to_string()))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Text,
@@ -199,6 +140,8 @@ pub struct Field {
     value: SharedString,
     glyph: Option<&'static [u8]>,
     caret: Option<usize>,
+    selected: Option<usize>,
+    end: Vec<AnyElement>,
     focused: bool,
     size: Size,
     click: Option<Handler<ClickEvent>>,
@@ -214,6 +157,8 @@ impl Field {
             value: "".into(),
             glyph: None,
             caret: None,
+            selected: None,
+            end: Vec::new(),
             focused: false,
             size: Size::Regular,
             click: None,
@@ -243,6 +188,19 @@ impl Field {
     /// It has the keys, and typing goes in at this letter.
     pub fn caret(mut self, at: Option<usize>) -> Self {
         self.caret = at;
+        self
+    }
+
+    /// The first `letters` are selected, so typing replaces them: a new
+    /// name's stem. No caret shows meanwhile.
+    pub fn selected(mut self, letters: Option<usize>) -> Self {
+        self.selected = letters;
+        self
+    }
+
+    /// Inside the capsule, after the words: a hint, the keys that do more.
+    pub fn end(mut self, el: impl IntoElement) -> Self {
+        self.end.push(el.into_any_element());
         self
     }
 
@@ -280,7 +238,10 @@ impl RenderOnce for Field {
             true => (22.0, theme::HEADLINE, ICON),
             false => (18.0, BODY, ICON_SMALL),
         };
-        let words = field_words(&shown, &self.ask, self.caret, caret);
+        let words = match self.selected {
+            Some(letters) => selected_words(&shown, letters, self.focused),
+            None => field_words(&shown, &self.ask, self.caret, caret),
+        };
         let role = match self.kind {
             Kind::Text => Role::TextInput,
             Kind::Search => Role::SearchInput,
@@ -305,6 +266,7 @@ impl RenderOnce for Field {
             .cursor_text()
             .children(self.glyph.map(|image| icon(image, glyph, quiet())))
             .child(words.flex_1().min_w_0())
+            .children(self.end)
             .when(self.focused, |el| el.child(ring(self.size.tall() / 2.0)));
         match self.click {
             Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),

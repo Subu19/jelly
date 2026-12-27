@@ -19,7 +19,7 @@ use jelly_ui::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, HONEY, ICON_SMALL, LABEL, NAME_RADIUS, S1, S2, S3,
         S5, SLATE, TILE_RADIUS, color, icon, icons, ink, quiet, sp, tabular, tx,
     },
-    ui::{self, Keyed},
+    ui,
 };
 
 /// Music's cover, on the stage.
@@ -396,18 +396,15 @@ impl ReelView {
                 gap(a).total_cmp(&gap(b))
             })
             .unwrap_or(0);
-        let speed = ui::tipped(
-            div().id("speed").child(
-                ui::choice("speed-choice", engine::SPEEDS.map(engine::speed_text), nearest)
-                    .on_change(cx.listener(|view, at: &usize, _, cx| {
-                        if let Some(speed) = engine::SPEEDS.get(*at) {
-                            view.set_speed(*speed, cx);
-                        }
-                    })),
+        let speed = ui::Tipped::new("speed", "Speed").key("[ ]").child(
+            ui::choice("speed-choice", engine::SPEEDS.map(engine::speed_text), nearest).on_change(
+                cx.listener(|view, at: &usize, _, cx| {
+                    if let Some(speed) = engine::SPEEDS.get(*at) {
+                        view.set_speed(*speed, cx);
+                    }
+                }),
             ),
-            "Speed",
-        )
-        .key("[ ]");
+        );
 
         let has = film.subtitles.is_some();
         let words = if has { "Captions" } else { "No captions found" };
@@ -437,9 +434,8 @@ impl ReelView {
         let level = ui::slider("volume", self.volume)
             .name("Volume")
             .on_change(cx.listener(|view, at: &f32, _, cx| view.set_volume(*at, cx)));
-        let level =
-            ui::tipped(div().id("volume-zone").w(px(LEVEL)).mr(sp(S2)).child(level), "Volume")
-                .key("↑ ↓");
+        let level = ui::Tipped::new("volume-zone", "Volume").key("↑ ↓").child(level);
+        let level = div().w(px(LEVEL)).mr(sp(S2)).child(level);
 
         let side_on = self.side_wanted();
         let side_name = if side_on { "Hide the playlist" } else { "Show the playlist" };
@@ -541,8 +537,12 @@ impl ReelView {
                     )
                     .children(rows)
             });
-            let card = ui::card()
+            // one-off: a sheet of the keys over the picture, not a page's card.
+            let card = div()
                 .id("keys-card")
+                .flex()
+                .flex_col()
+                .rounded(px(CARD_RADIUS))
                 .bg(theme::float_fill())
                 .shadow_lg()
                 .max_h(gpui::relative(0.92))
@@ -570,9 +570,8 @@ impl ReelView {
     /// The playlist beside the picture: each film by its title and length,
     /// the one playing under the sliding glass marker. Click to play, drag
     /// onto another to move it there, × to take it off.
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let accent = theme::accent();
-        let mut column = div().flex().flex_col().gap(px(2.0));
+    fn sidebar(&self, cx: &mut Context<Self>) -> ui::Sidebar {
+        let mut column = ui::Sidebar::new("playlist");
         for (index, item) in self.list.items.iter().enumerate() {
             let chosen = self.list.at == Some(index);
             let music = engine::music(&item.path);
@@ -599,35 +598,33 @@ impl ReelView {
                 }));
             let held = Held { index, name: name.clone() };
             let row =
-                ui::sidebar_pick(("film", index), glyph, colour, name, chosen)
+                ui::SidebarItem::new(("film", index), glyph, colour, name)
+                    .chosen(chosen)
                     .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                         if view.list.at != Some(index) {
                             view.go(index, window, cx)
                         }
                     }))
                     .on_drag(held, |held, _, _, cx| cx.new(|_| held.clone()))
-                    .drag_over::<Held>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
                     .on_drop(cx.listener(move |view, held: &Held, _, cx| {
                         view.reorder(held.index, index, cx)
-                    }))
-                    .child(div().flex_1())
-                    .children(length)
-                    .child(remove)
-                    .pr(px(5.0));
-            column = column.child(row);
+                    }));
+            let row = match length {
+                Some(length) => row.end(length),
+                None => row,
+            };
+            column = column.item(row.end(remove));
         }
-        // The marker scrolls with the films it marks, so it sits in the scroll.
-        let scroll = div().id("playlist").flex_1().min_h_0().overflow_y_scroll();
-        let scroll =
-            scroll.when(self.list.at.is_some(), |s| s.child(ui::sidebar_marker("film-marker")));
-        ui::sidebar(window).h_full().flex_none().child(scroll.child(column))
+        column
     }
 
     /// A word of news over the top of the picture.
     fn news(&self) -> Option<Div> {
         let words = self.news.clone()?;
         Some(div().absolute().top(sp(S3)).left_0().right_0().flex().justify_center().child(
-            ui::card().px(sp(S3)).py(sp(S1)).text_size(tx(LABEL)).text_color(ink()).child(words),
+            ui::Card::new().child(
+                div().px(sp(S3)).py(sp(S1)).text_size(tx(LABEL)).text_color(ink()).child(words),
+            ),
         ))
     }
 }
@@ -707,7 +704,7 @@ impl Render for ReelView {
                 cx.listener(|view, _: &MouseMoveEvent, window, cx| view.stirred(window, cx)),
             )
             .child(main)
-            .children(side.then(|| self.sidebar(window, cx)))
+            .children(side.then(|| self.sidebar(cx)))
             .child(ui::lenses(|_| {}))
     }
 }

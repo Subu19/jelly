@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, Context, Div, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, Window, div, prelude::*, px,
 };
 
 use super::{
@@ -18,8 +17,8 @@ use super::{
 use crate::{
     fileops::{State, Task},
     theme::{
-        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SLATE, alarm, color, faint, icon, ink,
-        quiet, smoke, sp, tx,
+        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SLATE, alarm, color, ink, quiet, smoke,
+        sp, tx,
     },
     ui,
 };
@@ -65,10 +64,6 @@ pub enum Act {
     Preview,
     Zoom(bool),
     Keys,
-    /// A file chooser's filter, by its place.
-    Filter(usize),
-    /// An option of a file chooser's question: the question's place, its.
-    Choose(usize, usize),
 }
 
 pub struct Item {
@@ -81,21 +76,6 @@ pub struct Item {
 fn item(words: impl Into<SharedString>, keys: &'static str, act: Act) -> Item {
     Item { words: words.into(), keys, act, on: true }
 }
-
-/// A small heading in the sidebar.
-fn head(words: &'static str) -> Div {
-    div()
-        .px(px(S2 + 2.0))
-        .pt(sp(S4))
-        .pb(px(S1 + 2.0))
-        .text_size(tx(CAPTION))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(quiet())
-        .child(words)
-}
-
-/// A menu's width.
-const MENU_WIDE: f32 = 260.0;
 
 /// A typed line with its caret.
 pub fn line_view(line: &Line) -> Div {
@@ -110,13 +90,9 @@ impl FilesView {
             content = content.child(self.pane_view(at, cx));
         }
         if self.prefs.preview && self.prefs.view != View::Columns {
-            content = content.child(
-                ui::card()
-                    .w(px(PREVIEW))
-                    .flex_none()
-                    .h_full()
-                    .child(self.preview_pane(PREVIEW, cx)),
-            );
+            let preview = ui::Card::new().fill().child(self.preview_pane(PREVIEW, cx));
+            content = content
+                .child(div().w(px(PREVIEW)).flex_none().h_full().flex().flex_col().child(preview));
         }
         // A lens lies over all the window draws: flat while a dialog or the
         // preview is over them.
@@ -180,7 +156,7 @@ impl FilesView {
             // Frost over the glass, so names read on any wallpaper, and
             // without glass (the plain look) on any window behind.
             .bg(smoke())
-            .child(self.sidebar(window, cx))
+            .child(self.sidebar(cx))
             .child(main)
             .children(overlay)
             .child(self.lenses())
@@ -194,55 +170,43 @@ impl FilesView {
 
     // The sidebar.
 
-    fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let here = self.pane().folder.dir.clone();
         // In a list, no folder in the sidebar is where one is.
         let listed = self.pane().folder.listed();
         let recent = matches!(self.pane().folder.source, Source::Recent(_));
         let in_trash = self.pane().folder.trash();
-        let mut bar = div().flex().flex_col().gap(px(2.0));
-        // Whether a place here is where one is: only then is there glass to mark it.
-        let mut chosen = recent || in_trash;
         // Dropping folders on Favourites pins them there.
-        let favourites = head("Favourites")
-            .id("pins-head")
-            .drag_over::<Dragged>(|s, _, _, _| s.text_color(ink()))
-            .on_drop(cx.listener(|view, dragged: &Dragged, _, cx| {
-                for path in view.drag_paths(dragged) {
-                    view.pin(path, cx);
-                }
-            }));
-        bar = bar.child(favourites.pt(sp(S1)));
+        let pin = cx.listener(|view, dragged: &Dragged, _, cx| {
+            for path in view.drag_paths(dragged) {
+                view.pin(path, cx);
+            }
+        });
+        let mut bar = ui::Sidebar::new("places").drop_heading("Favourites", pin);
         for (at, place) in self.places.clone().into_iter().enumerate() {
             let on = place.path == here && !listed;
-            chosen |= on;
             let name = place.name.into();
-            bar = bar.child(self.place(("fav", at), place.icon, name, place.path, on, false, cx));
+            bar = bar.item(self.place(("fav", at), place.icon, name, place.path, on, false, cx));
         }
         for (at, path) in self.prefs.pins.clone().into_iter().enumerate() {
             let name = path.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned());
             let on = path == here && !listed;
-            chosen |= on;
-            bar = bar.child(self.place(("pin", at), g::PIN, name.into(), path, on, true, cx));
+            bar = bar.item(self.place(("pin", at), g::PIN, name.into(), path, on, true, cx));
         }
-        bar = bar.child(head("Places"));
-        bar = bar.child(
-            ui::sidebar_pick("recent", g::RECENT, color(HONEY), "Recent", recent)
+        bar = bar.heading("Places");
+        bar = bar.item(
+            ui::SidebarItem::new("recent", g::RECENT, color(HONEY), "Recent")
+                .chosen(recent)
                 .on_click(cx.listener(|view, _, window, cx| view.recent(window, cx))),
         );
-        let accent = self.accent;
-        bar = bar.child(
-            ui::sidebar_pick("trash", g::TRASH, color(SLATE), "Trash", in_trash)
+        bar = bar.item(
+            ui::SidebarItem::new("trash", g::TRASH, color(SLATE), "Trash")
+                .chosen(in_trash)
                 .on_click(cx.listener(|view, _, window, cx| view.show_trash(window, cx)))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|view, event: &MouseDownEvent, window, cx| {
-                        let at = Some(ui::Hang::At(event.position));
-                        view.open_menu(MenuOn::Trash, at, window, cx);
-                    }),
-                )
-                .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
+                .on_right_click(cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    let at = Some(ui::Hang::At(event.position));
+                    view.open_menu(MenuOn::Trash, at, window, cx);
+                }))
                 .on_drop(cx.listener(|view, dragged: &Dragged, _, cx| {
                     let paths = view.drag_paths(dragged);
                     view.start(Task::Trash(paths), None, cx);
@@ -251,18 +215,10 @@ impl FilesView {
                     view.start(Task::Trash(paths.paths().to_vec()), None, cx);
                 })),
         );
-        bar = bar.child(head("Devices"));
+        bar = bar.heading("Devices");
         let on = here == Path::new("/") && !listed;
-        chosen |= on;
-        bar = bar.child(self.place(
-            "root",
-            g::DRIVE,
-            "File system".into(),
-            "/".into(),
-            on,
-            false,
-            cx,
-        ));
+        bar =
+            bar.item(self.place("root", g::DRIVE, "File system".into(), "/".into(), on, false, cx));
         let drives = self.drives.iter().filter(|d| !d.system).cloned().enumerate();
         for (at, drive) in drives.collect::<Vec<_>>() {
             let name: SharedString = match (drive.label.is_empty(), drive.size) {
@@ -274,34 +230,37 @@ impl FilesView {
             match drive.mount.clone() {
                 Some(mount) => {
                     let on = here == mount && !listed;
-                    chosen |= on;
-                    let row = self.place(("drive", at), g::DRIVE, name, mount, on, false, cx);
+                    let mut row = self.place(("drive", at), g::DRIVE, name, mount, on, false, cx);
                     let task = match drive.ejectable {
                         true => Task::Eject(id),
                         false => Task::Unmount(id),
                     };
                     let away = drive.removable || drive.ejectable;
-                    let free = drive.free.filter(|_| !away).map(|free| {
+                    if let Some(free) = drive.free.filter(|_| !away) {
                         let words = format!("{} free", size_text(free));
-                        div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(words)
-                    });
-                    let eject = away.then(|| {
-                        ui::round_button(("eject", at), g::EJECT, "Eject")
-                            .size(px(theme::SMALL))
+                        let free = div()
+                            .flex_none()
+                            .text_size(tx(CAPTION))
+                            .text_color(quiet())
+                            .child(words);
+                        row = row.end(free);
+                    }
+                    if away {
+                        let eject = ui::Button::icon(("eject", at), g::EJECT, "Eject")
+                            .size(ui::Size::Small)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 cx.stop_propagation();
                                 view.start(task.clone(), None, cx)
-                            }))
-                    });
-                    bar = bar.child(
-                        row.child(div().flex_1()).children(free).children(eject).pr(px(5.0)),
-                    );
+                            }));
+                        row = row.end(eject);
+                    }
+                    bar = bar.item(row);
                 }
                 // Opened on a click, and gone to once it is.
                 None => {
-                    bar = bar.child(
-                        ui::sidebar_pick(("drive", at), g::DRIVE, color(SLATE), name, false)
-                            .opacity(0.7)
+                    bar = bar.item(
+                        ui::SidebarItem::new(("drive", at), g::DRIVE, color(SLATE), name)
+                            .faded(true)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.start(Task::Mount(id.clone()), Some(super::Then::Go), cx)
                             })),
@@ -309,10 +268,7 @@ impl FilesView {
                 }
             }
         }
-        // The marker scrolls with the places it marks, so it sits in the scroll.
-        let scroll = div().id("sidebar").flex_1().min_h_0().overflow_y_scroll();
-        let scroll = scroll.when(chosen, |s| s.child(ui::sidebar_marker("place-marker")));
-        ui::sidebar(window).h_full().flex_none().child(scroll.child(bar))
+        bar
     }
 
     /// A place to go to, drop onto and right-click, in its folder's
@@ -327,25 +283,19 @@ impl FilesView {
         on: bool,
         pinned: bool,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let accent = self.accent;
+    ) -> ui::SidebarItem {
         let colour = match glyph == g::DRIVE {
             true => color(SLATE),
             false => folder_colour(&path.file_name().unwrap_or_default().to_string_lossy()),
         };
         let (go, menu, drop, ext) = (path.clone(), path.clone(), path.clone(), path.clone());
-        let mut row = ui::sidebar_pick(id, glyph, colour, name, on)
+        let mut row = ui::SidebarItem::new(id, glyph, colour, name)
+            .chosen(on)
             .on_click(cx.listener(move |view, _, window, cx| view.go(go.clone(), None, window, cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    let (on, at) =
-                        (MenuOn::Place(menu.clone(), pinned), ui::Hang::At(event.position));
-                    view.open_menu(on, Some(at), window, cx);
-                }),
-            )
-            .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
+            .on_right_click(cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                let (on, at) = (MenuOn::Place(menu.clone(), pinned), ui::Hang::At(event.position));
+                view.open_menu(on, Some(at), window, cx);
+            }))
             .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                 let paths = view.drag_paths(dragged);
                 view.drop_paths(paths, Some(dragged.dev), drop.clone(), None, window, cx);
@@ -357,7 +307,6 @@ impl FilesView {
             let to = path.clone();
             row = row
                 .on_drag(PinDrag(path), |pin, _, _, cx| cx.new(|_| super::DragView::pin(&pin.0)))
-                .drag_over::<PinDrag>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
                 .on_drop(cx.listener(move |view, pin: &PinDrag, _, cx| {
                     view.move_pin(&pin.0.clone(), &to, cx);
                 }));
@@ -379,7 +328,7 @@ impl FilesView {
         let more = ui::Place::default();
         // Glass buttons, as the ⋯ beside them; one with nowhere to go fades.
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
-            ui::lens_button(id, glyph, name).when(!on, |b| b.opacity(0.4).cursor_default())
+            ui::Button::icon(id, glyph, name).floating().disabled(!on)
         };
         let history = div()
             .flex()
@@ -400,7 +349,7 @@ impl FilesView {
             .items_center()
             .gap(sp(S3))
             .child(history)
-            .child(self.title(window, cx))
+            .child(self.title(cx))
             .child(self.search_box(window, cx))
             .child(
                 ui::tabs(
@@ -413,30 +362,24 @@ impl FilesView {
                     v.set_view(to, cx)
                 })),
             )
-            .child(ui::lens_button("more", g::DOTS, "More").child(more.keep()).on_click(
+            .child(ui::Button::icon("more", g::DOTS, "More").floating().place(&more).on_click({
+                let more = more.clone();
                 cx.listener(move |v, _, window, cx| {
                     v.open_menu(MenuOn::More, Some(more.over(g::DOTS)), window, cx)
-                }),
-            ))
+                })
+            }))
     }
 
     /// Where this is, as the page's title; a click shows the way here to
     /// go up it, and Ctrl+L turns it into a field to type a path into,
     /// with Tab filling in folder names.
-    fn title(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn title(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(Field::Path(line)) = &self.field {
-            let field = div().relative();
-            return ui::float(field, None, ui::Material::Control, window)
-                .flex_1()
-                .min_w_0()
-                .h(px(theme::FIELD_HEIGHT))
-                .flex()
-                .items_center()
-                .px(px(S3 + 2.0))
-                .text_size(tx(BODY))
-                .child(line_view(line))
-                .child(ui::ring(18.0))
-                .into_any_element();
+            let field = ui::Field::text("path", "Path")
+                .value(line.text.clone())
+                .caret(Some(line.cursor))
+                .focused(true);
+            return div().flex_1().min_w_0().child(field).into_any_element();
         }
         let folder = &self.pane().folder;
         let name = match (folder.label(), &folder.search) {
@@ -445,24 +388,32 @@ impl FilesView {
             _ => folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
         };
         let fixed = folder.label().is_none();
-        let title = div().id("title").relative().min_w_0().px(sp(S1));
+        let folder_name = SharedString::from(name.clone());
+        let words = div()
+            .relative()
+            .px(sp(S1))
+            .child(self.title_place.keep())
+            .child(ui::page_title(name).relative().min_w_0().truncate());
         // A click shows the way here: a drop of jelly, as a popover's button.
         let title = match fixed {
             true => {
                 let place = ui::Place::default();
-                let radius = Some(theme::TITLE_RADIUS);
-                ui::jelly(title.cursor_pointer(), ui::Look::Bare, radius)
-                    .child(place.keep())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_menu(MenuOn::Way, Some(place.under()), window, cx)
-                    }))
+                let name = folder_name;
+                ui::Pressable::bare("title", name)
+                    .corner(ui::Corner::Row)
+                    .on_click({
+                        let place = place.clone();
+                        cx.listener(move |view, _, window, cx| {
+                            view.open_menu(MenuOn::Way, Some(place.under()), window, cx)
+                        })
+                    })
+                    .child(words.child(place.keep()))
+                    .into_any_element()
             }
-            false => title,
+            false => words.into_any_element(),
         };
-        let title = title
-            .child(self.title_place.keep())
-            .child(ui::page_title(name).relative().min_w_0().truncate());
-        div().flex_1().min_w_0().flex().child(title).into_any_element()
+        // Shrinks with the toolbar, so a long name is cut short.
+        div().flex_1().min_w_0().flex().child(div().min_w_0().child(title)).into_any_element()
     }
 
     fn search_box(&mut self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -479,15 +430,18 @@ impl FilesView {
         } else {
             None
         };
-        let field = ui::search_field_at("search", now, "Search", at, typing);
-        // A field is a well, as everywhere: never a floating pane of glass.
-        field
-            .w(px(240.0))
-            .flex_none()
-            .children(
-                hint.map(|h| div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(h)),
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.start_search(cx)))
+        let field = ui::Field::search("search", "Search")
+            .value(now)
+            .caret(at)
+            .focused(typing)
+            .on_click(cx.listener(|view, _, _, cx| view.start_search(cx)));
+        let field = match hint {
+            Some(hint) => {
+                field.end(div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(hint))
+            }
+            None => field,
+        };
+        div().w(px(240.0)).flex_none().child(field)
     }
 
     fn tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -504,40 +458,36 @@ impl FilesView {
             };
             let into = folder.dir.clone();
             let on = at == self.tab;
-            let tab = div()
-                .id(("tab", at))
-                .relative()
-                .flex_1()
-                .min_w_0()
+            // The chosen one rides its pill; the others are drops of jelly.
+            let close = ui::Button::icon(("close-tab", at), g::CLOSE, "Close tab")
+                .size(ui::Size::Small)
+                .on_glass()
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    cx.stop_propagation();
+                    v.close_tab(at, window, cx)
+                }));
+            let face = div()
                 .flex()
                 .items_center()
                 .gap(sp(S2))
+                .min_h(px(theme::SMALL - 4.0))
                 .pl(px(S3 + 2.0))
                 .pr(sp(S1))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .child(close);
+            let tab = div()
+                .id(("tab", at))
+                .flex_1()
+                .min_w_0()
                 .rounded_full()
                 .cursor_pointer()
                 .text_size(tx(LABEL))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(if on { ink() } else { quiet() })
                 .role(gpui::Role::Tab)
-                .aria_selected(on);
-            // The chosen one rides its pill; the others are drops of jelly.
-            let tab = match on {
-                true => ui::lifted(tab, true),
-                false => ui::jelly(tab, ui::Look::Bare, None),
-            };
-            let close = div().id(("close-tab", at)).relative().size(px(24.0)).flex();
-            let close = close.items_center().justify_center().role(gpui::Role::Button);
-            let tab = tab
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(
-                    ui::jelly(close.aria_label("Close tab"), ui::Look::Bare, None)
-                        .child(icon(g::CLOSE, 12.0, quiet()))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            cx.stop_propagation();
-                            v.close_tab(at, window, cx)
-                        })),
-                )
+                .aria_selected(on)
+                // one-off: a tab takes drops and holds its own close button.
+                .child(ui::Pressable::bare(("tab-face", at), name).chosen(on).child(face))
                 .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
                 .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                     let paths = view.drag_paths(dragged);
@@ -549,7 +499,7 @@ impl FilesView {
                 }));
             strip = strip.child(tab);
         }
-        let new = ui::lens_button("new-tab", g::PLUS, "New tab").size(px(theme::TAB_ROUND));
+        let new = ui::Button::icon("new-tab", g::PLUS, "New tab").size(ui::Size::Small).floating();
         div().flex().flex_none().items_center().gap(sp(S1)).h(px(34.0)).child(strip).child(
             new.on_click(
                 cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
@@ -603,50 +553,38 @@ impl FilesView {
             if self.jobs.len() > 1 {
                 words += &format!(" (+{})", self.jobs.len() - 1);
             }
-            let fill = div().h_full().w(gpui::relative(part.max(0.04))).rounded_full();
             let (id, paused) = (job.id, job.state == State::Paused);
             let glyph = if paused { g::PLAY } else { g::PAUSE };
             let small = |id: &'static str, glyph, name: &'static str| {
-                let small = div().id(id).relative().size(px(24.0)).flex().items_center();
-                let small = small.justify_center().cursor_pointer().role(gpui::Role::Button);
-                ui::jelly(small.aria_label(name), ui::Look::Bare, None).child(icon(
-                    glyph,
-                    12.0,
-                    ink(),
-                ))
+                ui::Button::icon(id, glyph, name).size(ui::Size::Small).on_glass()
             };
             let name = if paused { "Go on" } else { "Pause" };
-            right = right.child(
-                ui::float(
-                    ui::glass_capsule(("job", id as usize), theme::INLINE).relative(),
-                    None,
-                    ui::Material::Control,
-                    window,
-                )
-                .gap(sp(S2))
-                .pl(sp(S3))
-                .pr(sp(S1))
-                .min_w_0()
-                .text_color(ink())
-                .child(div().min_w_0().truncate().child(words))
-                .child(
-                    div()
-                        .w(px(110.0))
-                        .h(px(4.0))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(faint())
-                        .child(fill.bg(if paused { quiet() } else { self.accent })),
-                )
-                .child(
-                    small("pause-job", glyph, name)
-                        .on_click(cx.listener(move |view, _, _, _| view.engine.pause(id, !paused))),
-                )
-                .child(
-                    small("cancel-job", g::CLOSE, "Stop")
-                        .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
-                ),
-            );
+            let bar = ui::Progress::bar(part.max(0.04)).on_glass().fill(if paused {
+                ui::Fill::Paused
+            } else {
+                ui::Fill::Accent
+            });
+            // one-off: a capsule of glass holding the running job.
+            let capsule =
+                div().relative().h(px(theme::INLINE)).flex().items_center().rounded_full();
+            right =
+                right.child(
+                    ui::float(capsule, None, ui::Material::Control, window)
+                        .gap(sp(S2))
+                        .pl(sp(S3))
+                        .pr(sp(S1))
+                        .min_w_0()
+                        .text_color(ink())
+                        .child(div().min_w_0().truncate().child(words))
+                        .child(div().w(px(110.0)).flex_none().child(bar))
+                        .child(small("pause-job", glyph, name).on_click(
+                            cx.listener(move |view, _, _, _| view.engine.pause(id, !paused)),
+                        ))
+                        .child(
+                            small("cancel-job", g::CLOSE, "Stop")
+                                .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
+                        ),
+                );
         } else if let Some(trouble) = &folder.trouble {
             right = right.child(div().truncate().text_color(alarm()).child(trouble.clone()));
         } else if let Some((words, warn, at)) = &self.note
@@ -689,18 +627,16 @@ impl FilesView {
         if items.is_empty() {
             return self.close_menu(cx);
         }
-        let picks = items
-            .iter()
-            .map(|it| ui::Pick { on: it.on, ..ui::pick(it.words.clone(), it.keys) })
-            .collect();
-        let acts: Vec<Act> = items.into_iter().map(|it| it.act).collect();
         let files = cx.entity().downgrade();
-        let chose = move |at: &usize, window: &mut Window, cx: &mut App| {
-            if let Some(act) = acts.get(*at).cloned() {
-                let _ = files.update(cx, |view, cx| view.run(act, window, cx));
-            }
-        };
-        let pop = ui::popover(hang.clone(), MENU_WIDE, picks, chose, window, cx);
+        let lines = items.into_iter().map(|it| {
+            let (files, act) = (files.clone(), it.act);
+            ui::MenuItem::new(it.words, move |window, cx| {
+                let _ = files.update(cx, |view, cx| view.run(act.clone(), window, cx));
+            })
+            .key(it.keys)
+            .disabled(!it.on)
+        });
+        let pop = ui::Menu::new(lines).open(hang.clone(), window, cx);
         self.menu = Some(Menu { hang, on, pop });
         cx.notify();
     }
@@ -718,7 +654,6 @@ impl FilesView {
             None => Item { on: false, ..item(words.to_string(), keys, act) },
         };
         match on {
-            MenuOn::Filters | MenuOn::Choice(_) => self.pick_menu_items(on),
             MenuOn::Files if trash => vec![
                 item("Put back", "", Act::Restore),
                 item("Delete for good", "Del", Act::Forget),
@@ -916,8 +851,6 @@ impl FilesView {
             Act::Preview => self.toggle_preview(cx),
             Act::Zoom(bigger) => self.zoom(bigger, cx),
             Act::Keys => self.overlay = Some(Overlay::Keys),
-            Act::Filter(at) => self.set_pick_filter(at, cx),
-            Act::Choose(at, option) => self.set_choice(at, Some(option), cx),
         }
         cx.notify();
     }

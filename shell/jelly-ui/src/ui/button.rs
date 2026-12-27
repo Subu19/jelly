@@ -2,72 +2,7 @@
 
 use super::*;
 
-/// Use for: a capsule of drawn glass `tall` high in a toolbar or on a page,
-/// holding what the screen lays in it.
-#[deprecated(note = "use `Card`, or a part of its own")]
-pub fn glass_capsule(id: impl Into<ElementId>, tall: f32) -> Stateful<Div> {
-    glass(div().id(id.into())).h(px(tall)).flex().items_center().rounded_full()
-}
-
-/// Use for: a bare glyph to press, on a notice or in the music's controls:
-/// a drop of jelly lights round it under the pointer and stretches after
-/// a press. It takes no more room than the glyph.
-#[deprecated(note = "use `Button::icon(..).on_glass()`")]
-pub fn bare_glyph(id: &'static str, picture: &'static [u8], size: f32) -> Stateful<Div> {
-    // The jelly reaches a little past the glyph, in room it gives back.
-    let el = div().id(id).relative().flex_none().p(px(4.0)).m(px(-4.0)).cursor_pointer();
-    jelly(el.role(Role::Button), Look::Bare, None).child(icon(picture, size, ink()))
-}
-
-/// Use for: a small capsule for a word to press on a notice; `fill` is
-/// solid for the one thing to do.
-#[deprecated(note = "use `Button::new(..).size(Size::Small)`")]
-pub fn word_capsule(
-    id: impl Into<ElementId>,
-    name: impl Into<SharedString>,
-    fill: Hsla,
-) -> Stateful<Div> {
-    let el = div()
-        .id(id.into())
-        .relative()
-        .flex_none()
-        .h(px(theme::SMALL))
-        .px(px(S3))
-        .flex()
-        .items_center()
-        .cursor_pointer()
-        .role(Role::Button)
-        .text_size(px(LABEL))
-        .font_weight(FontWeight::SEMIBOLD);
-    jelly(el, Look::Fill(fill), None).child(name.into())
-}
-
-/// Use for: an action beside others: Cancel, Forget, Add. A glass capsule;
-/// pressed, it swells after the pointer and springs back.
-#[deprecated(note = "use `Button::new`")]
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let (id, label) = (id.into(), label.into());
-    capsule(id.clone())
-        .px(px(18.0))
-        .text_color(ink())
-        .aria_label(label.clone())
-        .child(Jelly::new(&id, Look::Capsule, None))
-        .child(div().relative().child(label))
-}
-
-/// Use for: the one main action in view (Connect, Save): the accent.
-/// Never two at once. Pressed, it swells and springs back.
-#[deprecated(note = "use `Button::primary`")]
-pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let (id, label) = (id.into(), label.into());
-    capsule(id.clone())
-        .px(px(20.0))
-        .text_color(theme::on_accent())
-        .aria_label(label.clone())
-        .child(Jelly::new(&id, Look::Accent, None))
-        .child(div().relative().child(label))
-}
-
+/// A capsule with words in it, as tall as a control: a pop-up's face.
 pub(super) fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id.into())
@@ -83,55 +18,6 @@ pub(super) fn capsule(id: impl Into<ElementId>) -> Stateful<Div> {
         .cursor_pointer()
         .role(Role::Button)
 }
-
-/// Use for: an action shown as an icon (+, mute, the mic). `name` is what
-/// screen readers say. Pressed, it swells.
-#[deprecated(note = "use `Button::icon`")]
-pub fn round_button(
-    id: impl Into<ElementId>,
-    glyph: &'static [u8],
-    name: impl Into<SharedString>,
-) -> Stateful<Div> {
-    round(id.into(), glyph, name.into(), Look::Round)
-}
-
-/// Use for: a round button that is real glass at rest, as the blobs on the
-/// bar are, where the window has [`lenses`] and nothing is ever drawn over
-/// the button; elsewhere it is a [`round_button`]. A menu hung
-/// [`Hang::Over`] pours out of one of these.
-#[deprecated(note = "use `Button::icon(..).floating()`")]
-pub fn lens_button(
-    id: impl Into<ElementId>,
-    glyph: &'static [u8],
-    name: impl Into<SharedString>,
-) -> Stateful<Div> {
-    round(id.into(), glyph, name.into(), Look::Lens)
-}
-
-pub(super) fn round(
-    id: ElementId,
-    glyph: &'static [u8],
-    name: SharedString,
-    look: Look,
-) -> Stateful<Div> {
-    let button = div()
-        .id(id.clone())
-        .relative()
-        .flex_none()
-        .size(px(ROUND))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .role(Role::Button)
-        .aria_label(name.clone())
-        .child(Jelly::new(&id, look, None))
-        .child(icon(glyph, ICON, ink()));
-    tipped(button, name)
-}
-
-/// A round button's size at rest.
-pub(super) const ROUND: f32 = theme::CONTROL;
 
 /// How tall a control is. No other heights.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -168,6 +54,7 @@ enum Kind {
     Plain,
     Primary,
     Danger,
+    Stop,
 }
 
 type MenuOf = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
@@ -227,6 +114,12 @@ impl Button {
     /// What cannot be undone: Forget, Delete. Red words, never a red fill.
     pub fn danger(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Button {
         Button { kind: Kind::Danger, ..Button::new(id, words) }
+    }
+
+    /// Ends what is being recorded or shared: a small capsule filled in the
+    /// recording colour.
+    pub fn stop(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Button {
+        Button { kind: Kind::Stop, size: Size::Small, ..Button::new(id, words) }
     }
 
     /// An action shown as a glyph; `name` is what screen readers and its
@@ -312,6 +205,7 @@ impl Button {
 
     pub(super) fn look(&self) -> Look {
         match (self.kind, self.glyph, self.size) {
+            (Kind::Stop, ..) => Look::Fill(theme::recording()),
             (Kind::Primary, ..) if self.on_glass || self.size == Size::Small => {
                 Look::Fill(theme::accent())
             }
@@ -329,7 +223,7 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let colour = match self.kind {
-            Kind::Plain => ink(),
+            Kind::Plain | Kind::Stop => ink(),
             Kind::Primary => theme::on_accent(),
             Kind::Danger => theme::alarm(),
         };

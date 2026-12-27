@@ -1,6 +1,6 @@
 //! One toolkit for Jelly's own apps and everyone's: the parts ([`ui`]), the
 //! colours, sizes and icons they are drawn with ([`theme`]), and windows
-//! that show them all ([`parts`]; [`gallery`] has the functions they replace). The plan is `docs/jelly-ui.md`.
+//! that show them all ([`parts`]; [`gallery`] is what the session tests click). The plan is `docs/jelly-ui.md`.
 
 pub mod app;
 pub mod appearance;

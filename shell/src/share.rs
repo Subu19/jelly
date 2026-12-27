@@ -276,12 +276,7 @@ impl ShareView {
         cx.notify();
     }
 
-    fn card(
-        &self,
-        at: usize,
-        choice: &Choice,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    fn card(&self, at: usize, choice: &Choice, cx: &mut Context<Self>) -> ui::Pressable {
         let here = at == self.chosen;
         let picture = self.pictures.get(&choice.key).cloned();
         let shot = div()
@@ -306,9 +301,9 @@ impl ShareView {
                         }
                         None => shot.child(icon(icons::PICTURE, 2.0 * ICON_SMALL, quiet())),
                     }),
-            )
-            // The chosen one is ringed in the accent, like the keys' place.
-            .when(here, |shot| shot.child(ui::ring(OUTER)));
+            );
+        // The chosen one is ringed in the accent, like the keys' place.
+        let shot = ui::Group::new(ui::Corner::Card).focused(here).child(shot);
         let badge = match &choice.icon {
             Some(path) => img(path.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
             None => match &choice.own {
@@ -323,26 +318,21 @@ impl ShareView {
                 }
             },
         };
-        div()
-            .id(("share", at))
-            .w(px(CARD.0))
-            .flex()
-            .flex_col()
-            .gap(sp(S2))
-            .cursor_pointer()
-            .role(gpui::Role::ListBoxOption)
-            .aria_selected(here)
-            .aria_label(choice.name.clone())
-            .child(shot)
-            .child(
-                div().px(sp(S1)).flex().items_center().gap(sp(S2)).child(badge).child(
-                    div()
-                        .truncate()
-                        .text_size(tx(LABEL))
-                        .text_color(if here { ink() } else { quiet() })
-                        .child(choice.name.clone()),
-                ),
-            )
+        let face = div().w(px(CARD.0)).flex().flex_col().gap(sp(S2)).child(shot).child(
+            div().px(sp(S1)).flex().items_center().gap(sp(S2)).child(badge).child(
+                div()
+                    .truncate()
+                    .text_size(tx(LABEL))
+                    .text_color(if here { ink() } else { quiet() })
+                    .child(choice.name.clone()),
+            ),
+        );
+        // one-off: a screen or window to share, its picture and its name.
+        ui::Pressable::flush(("share", at), choice.name.clone())
+            .corner(ui::Corner::Card)
+            .option()
+            .chosen(here)
+            .unraised()
             .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                 view.chosen = at;
                 // A second click on it shares, like Enter.
@@ -351,12 +341,13 @@ impl ShareView {
                 }
                 cx.notify();
             }))
+            .child(face)
     }
 }
 
 /// Cancel, and the main action on the right when there is something to do
 /// it to: Esc and Return do the same.
-fn buttons(cancel: impl IntoElement, main: Option<gpui::Stateful<gpui::Div>>) -> impl IntoElement {
+fn buttons(cancel: ui::Button, main: Option<ui::Button>) -> impl IntoElement {
     div().flex().justify_end().gap(sp(S3)).child(cancel).children(main)
 }
 
@@ -392,9 +383,9 @@ impl Render for ShareView {
                 .child(words)
         });
         let said = format!("{} will see what you choose", self.app);
-        let share = ui::primary_button("go", "Share")
+        let share = ui::Button::primary("go", "Share")
             .on_click(cx.listener(|view, _, window, cx| view.finish(true, window, cx)));
-        let cancel = ui::button("cancel", "Cancel")
+        let cancel = ui::Button::new("cancel", "Cancel")
             .on_click(cx.listener(|view, _, window, cx| view.finish(false, window, cx)));
         let content = div()
             .flex()
@@ -554,9 +545,9 @@ impl Render for ConsentView {
             .body
             .clone()
             .map(|body| div().text_size(tx(LABEL)).text_color(quiet()).child(body));
-        let deny = ui::button("deny", self.deny.clone())
+        let deny = ui::Button::new("deny", self.deny.clone())
             .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
-        let allow = ui::primary_button("allow", self.grant.clone())
+        let allow = ui::Button::primary("allow", self.grant.clone())
             .on_click(cx.listener(|view, _, window, _| view.finish(true, window)));
         let content = div()
             .flex()
@@ -690,17 +681,17 @@ impl Render for OpenWithView {
                     None => icon(icons::WINDOW, ICON_LARGE, quiet()).into_any_element(),
                 },
             };
-            list =
-                list.child(ui::pick_row(("app", at), badge, row.name.clone(), "", here).on_click(
-                    cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                        view.chosen = at;
-                        // A second click opens, like Enter.
-                        if event.click_count() > 1 {
-                            return view.finish(true, window);
-                        }
-                        cx.notify();
-                    }),
-                ));
+            let row = ui::Row::pick(("app", at), badge, row.name.clone(), here).on_click(
+                cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                    view.chosen = at;
+                    // A second click opens, like Enter.
+                    if event.click_count() > 1 {
+                        return view.finish(true, window);
+                    }
+                    cx.notify();
+                }),
+            );
+            list = list.child(row);
         }
         let ready = !self.rows.is_empty();
         // Nothing to choose: say what to do, and no Open that cannot open.
@@ -722,9 +713,9 @@ impl Render for OpenWithView {
                         .child("Install one that can, then try again."),
                 )
         });
-        let cancel = ui::button("cancel", "Cancel")
+        let cancel = ui::Button::new("cancel", "Cancel")
             .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
-        let open = ui::primary_button("open", "Open")
+        let open = ui::Button::primary("open", "Open")
             .on_click(cx.listener(|view, _, window, _| view.finish(true, window)));
         div()
             .font_family(crate::theme::font())

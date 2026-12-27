@@ -160,7 +160,11 @@ impl Choice {
                     all.get(&self.id).is_some_and(|at| at.elapsed().as_secs_f32() < 1.0)
                 }));
         capsule(self.id.clone())
-            .h(px(theme::CONTROL))
+            // An app's words can be any length: they are cut before they
+            // push what stands beside them out of the window.
+            .flex_shrink(1.0)
+            .min_w(px(64.0))
+            .min_h(px(theme::CONTROL))
             .when(homing, |el| el.child(home_spot()))
             .px(px(16.0))
             .gap(sp(S2))
