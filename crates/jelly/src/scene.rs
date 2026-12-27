@@ -649,7 +649,10 @@ impl Jelly {
             } else {
                 16.0 + 18.0 * s.focus
             } * s.zoom,
-            alpha: s.alpha,
+            // Out of the island or going back, its glass is the island's
+            // and has its own edge and shadow: a second one round it would
+            // lie across the two as they merge.
+            alpha: s.alpha * s.sprout.unwrap_or(1.0),
         };
         p.frame(&halo, shows, s.radius.min(s.rect.h / 2.0), look);
     }

@@ -10,11 +10,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    blob::GlassShape,
+    blob::{Blob, GlassShape},
     desktop::{Desktop, OutputId, Placement, Role, card_behind},
     dwindle::WindowId,
     geom::{IRect, Rect},
     spring::{Spring, SpringRect, Tuning},
+    theme::PANEL_RADIUS,
 };
 
 /// Between the cells of the overview, and between workspaces that slide.
@@ -44,7 +45,7 @@ const FADE_UNIT: f32 = 0.1;
 const SPROUT_OPEN: Tuning = Tuning { response: 0.34, damping: 0.78 };
 /// Slower than a panel going back (0.22): a window is several times its
 /// size, and at a panel's pace it is gone before it is seen to flow in.
-const SPROUT_CLOSE: Tuning = Tuning { response: 0.3, damping: 1.0 };
+const SPROUT_CLOSE: f32 = 0.3;
 
 /// Where a window lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,6 +109,9 @@ struct Actor {
     sprout: Option<(Rect, f32)>,
     /// Its size when it began to close.
     was: Rect,
+    /// Its glass on the way back into the island: the same jelly as a
+    /// panel's, so both go in alike. `rect` follows it.
+    glass: Option<Blob>,
 }
 
 /// What a window is to the deck, in [`Stage::picture`].
@@ -219,9 +223,17 @@ fn under_bar(desktop: &Desktop, output: OutputId, rect: Rect, by: f32) -> Rect {
     Rect { y: top, ..scaled(rect, by) }
 }
 
+/// How much of a window going back into the island still shows: gone early,
+/// as a panel's words, so only its glass is seen to flow in.
+fn leaving(now: Rect, was: Rect) -> f32 {
+    let left = (now.w / was.w.max(1.0)).min(now.h / was.h.max(1.0));
+    let t = ((left - 0.8) / 0.18).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// How much of a window growing out of the island shows, by how far its
 /// glass has come: nothing until the shape is mostly there, all of it near
-/// the end, as a panel's words come. Going back, the same from the size it had.
+/// the end, as a panel's words come.
 fn sprouted(now: Rect, target: Rect) -> f32 {
     let far = (now.w / target.w.max(1.0)).min(now.h / target.h.max(1.0));
     ((far - 0.7) / 0.28).clamp(0.0, 1.0)
@@ -694,6 +706,7 @@ impl Stage {
             lifted: false,
             sprout,
             was: target,
+            glass: None,
         }
     }
 
@@ -755,6 +768,17 @@ impl Stage {
             }
             let zoom = view.w / area.w;
             let Rect { x, y, w, h } = through(view, area, actor.rect.rect());
+            if let Some(glass) = &actor.glass {
+                let shape = glass.shape();
+                shapes.push(GlassShape {
+                    center: [x + w / 2.0, y + h / 2.0],
+                    half: shape.half.map(|half| half * zoom),
+                    radius: shape.radius * zoom,
+                    wobble: shape.wobble * zoom,
+                    ..shape
+                });
+                continue;
+            }
             let radius = (actor.radius.value * zoom).min(w / 2.0).min(h / 2.0).max(0.0);
             let shape = GlassShape {
                 center: [x + w / 2.0, y + h / 2.0],
@@ -788,6 +812,8 @@ impl Stage {
             None if crate::spring::reduced() => actor.rect.rect(),
             None => scaled(actor.rect.rect(), SMALL),
         };
+        let (rect, radius, jelly) = (actor.rect, actor.radius.value, self.style.jelly);
+        actor.glass = actor.sprout.map(|_| Blob::going_on(rect, radius, jelly, SPROUT_CLOSE));
         true
     }
 
@@ -835,7 +861,6 @@ impl Stage {
             let held = self.held.is_some_and(|(window, _)| window == actor.window);
             let (center, size) = match actor.home {
                 _ if held => (HELD, size),
-                _ if actor.sprout.is_some() && actor.closing => (SPROUT_CLOSE, SPROUT_CLOSE),
                 _ if actor.sprout.is_some() => {
                     let open = SPROUT_OPEN.with_jelly(self.style.jelly);
                     (open, open)
@@ -845,7 +870,7 @@ impl Stage {
             };
             // Going back into the island it stays glass until it is there.
             if actor.closing && actor.sprout.is_some() {
-                let there = sprouted(actor.rect.rect(), actor.was) == 0.0
+                let there = leaving(actor.rect.rect(), actor.was) == 0.0
                     && near(actor.rect.rect(), actor.target, 4.0);
                 // Once there it is gone, even if the island moves on and
                 // it falls behind again.
@@ -856,7 +881,17 @@ impl Stage {
                 actor.alpha.target = f32::from(u8::from(!(there || gone)));
             }
             let fades = actor.alpha.step(dt);
-            let moves = actor.rect.step(actor.target, center, size, dt);
+            let moves = match &mut actor.glass {
+                Some(glass) => {
+                    // Round as a panel all the way: its corners end as the
+                    // island's, being no more than half its height.
+                    glass.retarget(actor.target, radius.max(PANEL_RADIUS));
+                    let moves = glass.step(dt);
+                    actor.rect = glass.body();
+                    moves
+                }
+                None => actor.rect.step(actor.target, center, size, dt),
+            };
             actor.lifted &= moves;
             let shifts =
                 moves | actor.radius.step(radius, FADE, dt) | fades | actor.content.step(dt);
@@ -967,9 +1002,9 @@ impl Stage {
                     // Its own place only: a fade elsewhere, or of its shade,
                     // must not change how it is drawn.
                     at_rest: actor.rect.is_at(actor.target) && view_rests,
-                    sprout: actor.sprout.map(|_| {
-                        let from = if actor.closing { actor.was } else { actor.target };
-                        sprouted(actor.rect.rect(), from)
+                    sprout: actor.sprout.map(|_| match actor.closing {
+                        true => leaving(actor.rect.rect(), actor.was),
+                        false => sprouted(actor.rect.rect(), actor.target),
                     }),
                 };
                 (visible && alpha > 0.004).then_some((shown, depth(actor)))
@@ -1248,6 +1283,18 @@ mod tests {
         let leaving = play.find(1).unwrap();
         assert!(leaving.alpha == 1.0 && leaving.rect.h < grown.rect.h, "{leaving:?}");
         assert!(play.stage.landed().is_empty(), "not there yet");
+        // Its glass is a panel's: round, and it ripples as it slows down.
+        let screen = Rect { x: 0.0, y: 0.0, w: 2560.0, h: 1440.0 };
+        let (mut ripple, mut roundest) = (0f32, 0f32);
+        for _ in 0..40 {
+            play.stage.step(DT);
+            for glass in play.stage.sprouting(A, screen, Some((island, 14.0))) {
+                ripple = ripple.max(glass.wobble.abs());
+                roundest = roundest.max(glass.radius);
+                assert!(glass.radius <= glass.half[0].min(glass.half[1]) + 0.01, "{glass:?}");
+            }
+        }
+        assert!(ripple > 0.5 && roundest > 20.0, "{ripple} {roundest}");
         play.rest();
         assert!(play.find(1).is_none(), "gone into the island");
         assert_eq!(play.stage.landed().len(), 1, "landed once");
