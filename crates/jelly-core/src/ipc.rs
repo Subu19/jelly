@@ -315,6 +315,8 @@ pub enum Event {
     /// Opens the Files window, or brings the open one forward.
     Files,
     Adjust(Adjust),
+    /// Where the screenshot that is told of next was saved.
+    PictureAt(PathBuf),
     /// A screenshot is in the pictures and the clipboard.
     PictureSaved,
     /// A screenshot did not get to both: why, in a few words for the user.

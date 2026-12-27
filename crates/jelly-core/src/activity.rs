@@ -8,6 +8,10 @@ pub enum Rank {
     Share,
     /// Another computer has the keys.
     Keys,
+    /// Time runs out.
+    Timer,
+    /// Files are copied.
+    Work,
     Music,
     /// A critical notice waits.
     Critical,
