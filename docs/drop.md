@@ -1,6 +1,6 @@
 # Drop: send things to what is near
 
-**Status: proposed. The owner has decided that it is part of Jelly, on by default and always ready. No code until the plan is approved.**
+**Status: approved by the owner on 2026-12-27. Next is [step 0](#start-here-step-0), which needs the owner's phone.** Tick a step in the table below in the pull request that finishes it.
 
 Send a photo from your phone, and the island asks. Drag a file to the island, and your phone is there to drop it on. There is no app to open: your devices are simply there, wherever Jelly handles a file. Drop is Jelly's own, and it speaks LocalSend's language: phones and other computers keep the LocalSend app they have.
 
@@ -95,7 +95,7 @@ It listens to a whole network, so this is not optional:
 - **Received files are never made executable.**
 - The unit has no more rights than it needs (`NoNewPrivileges`, a read-only system).
 
-**The firewall.** Port 53317 has to be open, TCP and UDP. Where `ufw` or `firewalld` is active, the installer opens it **for the local network only**, says so, and `install.sh remove` closes it again. *(Decision 1.)*
+**The firewall.** Port 53317 has to be open, TCP and UDP. Where `ufw` or `firewalld` is active, the installer opens it **for the local network only**, says so, and `install.sh remove` closes it again.
 
 **LocalSend itself** uses the same port, so only one can run. If it is there first, Drop says so once, with *Close LocalSend*, and tries again when you next use Drop.
 
@@ -164,8 +164,9 @@ If the phone does not find it, look at the firewall first, then whether the Wi-F
 
 Sending over the internet, a clipboard that shares itself, phone notifications, a remote control, a web page for devices without LocalSend. The engine can do the last one, but only unencrypted.
 
-## Decisions for the owner
+## Decided by the owner, 2026-12-27
 
-1. **May the installer open the port for the local network?** Proposed: yes. Without it, "on by default" does nothing on a computer with a firewall, such as yours.
-2. **No app and no window**, only the Nearby panel, Files and the island. Proposed: yes.
-3. **A device you trust**: do its files come in without asking (proposed), or with a quick question each time?
+1. Drop is part of Jelly, on by default and always loaded; it can be turned off.
+2. The installer may open port 53317, for the local network only.
+3. No app and no window: the Nearby panel, Files and the island.
+4. Files from a trusted device come in without asking. Everyone else is asked about each time.
