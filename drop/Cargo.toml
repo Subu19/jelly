@@ -1,0 +1,37 @@
+# Drop: files to and from phones, see docs/drop.md. A workspace of its own:
+# the engine brings tokio, hyper and rustls, which neither the compositor nor
+# the shell should build or carry.
+[package]
+name = "jelly-dropd"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace]
+exclude = ["engine"]
+
+[profile.release]
+lto = "thin"
+
+[dependencies]
+bytes = "1"
+env_logger = { version = "0.11", default-features = false }
+futures-util = "0.3"
+# LocalSend's own engine, as its phone apps use it. Only src/engine.rs touches it.
+# A copy, see engine/JELLY.md.
+localsend = { path = "engine", default-features = false, features = ["discovery"] }
+log = "0.4"
+mime_guess = { version = "2", default-features = false }
+# Under the engine already.
+pem = "4"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,6 +1,6 @@
 # Drop: send things to what is near
 
-**Status: approved by the owner on 2026-12-27. Next is [step 0](#start-here-step-0), which needs the owner's phone.** Tick a step in the table below in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. Step 1 and the sending half of step 3 are built; the test with the owner's phone ([step 0](#start-here-step-0)) is still open.** Tick a step in the table below in the pull request that finishes it.
 
 Send a photo from your phone, and the island asks. Drag a file to the island, and your phone is there to drop it on. There is no app to open: your devices are simply there, wherever Jelly handles a file. Drop is Jelly's own, and it speaks LocalSend's language: phones and other computers keep the LocalSend app they have.
 
@@ -10,7 +10,7 @@ LocalSend's own engine: the Rust library `packages/core` in [its repository](htt
 
 - **We take**: finding devices, encryption, sending, receiving, checksums, cleaning file names. Features `discovery` and `http` only: no WebRTC, no outside server. **Nothing leaves the local network.**
 - **We write**: when it runs, who may send, where things land, and everything you see.
-- **Pinned to a release**, `v1.19.1` to begin with. It is not published as a library and promises no stable interface, so only one small file of ours touches it, and an update is a pull request with a test against a real phone.
+- **A copy of a release**, `v1.19.1` to begin with, in `drop/engine`. Taken by Cargo from its repository, it would bring all of Flutter along, on every computer that updates Jelly. It promises no stable interface, so only one small file of ours touches it, and an update is a pull request with a test against a real phone.
 - **Versions**: it speaks protocol 2.2 and still answers 1.17 and older. A version 3 is begun in the code, but its receiving side is still version 2. If LocalSend drops version 2 one day, we update the engine.
 - **The name** is Drop, "works with LocalSend". Not their name, not their icon.
 
@@ -35,7 +35,7 @@ Drop is **the one thing in Jelly that runs unseen on purpose**: a phone cannot f
 
 - It starts with the session (`jelly-dropd.service`, wanted by `jelly-session.target`) and ends with it. Not in other desktops, not before you log in.
 - **It sleeps on its sockets.** It answers when another device looks. It never searches by itself: it looks for devices only while something shows them (the Nearby panel, *Send to…*, Files' sidebar, a drag over the island), and stops when that closes.
-- No timers while idle. The budget is under **1 wake a second** and **30 MB**, measured in step 0. If the engine cannot do that, we fix it there or say so.
+- No timers while idle. The budget is under **1 wake a second** and **30 MB**, and it keeps it: measured idle on the owner's laptop at **0 wakes a second in 15 s, and 14 MB**. Still to be measured with phones around.
 - It restarts if it crashes, at most a few times, and is held to a memory limit. A laptop that sleeps cannot receive.
 
 **Settings › Drop**, four rows:
@@ -108,7 +108,7 @@ Drop has no look of its own: `jelly-ui`'s parts, the icon library, the theme's c
 | | Step | Needs | Done when |
 |---|---|---|---|
 | 0 | **Prove it with a real phone.** A throwaway program on the engine | the owner's phone, LocalSend closed on the laptop | see below |
-| 1 | **`jelly-dropd` receives**: the engine behind one file, the D-Bus name, the rules for names, room and limits | 0 | tests with the engine's own sender on the same machine: good, declined, cut off, a hostile name, too big |
+| 1 ✓ | **`jelly-dropd` receives**: the engine behind one file, the D-Bus name, the rules for names, room and limits | 0 | tests with the engine's own sender on the same machine: good, declined, cut off, a hostile name, too big |
 | 2 | **It asks**: a notice with Accept and Decline, progress, trust; Settings › Drop | 1 | a photo comes from a phone with Jelly's own notices, no new surface |
 | 3 | **It sends**: *Send to…* in Files, with the devices nearby | 1 | one, many, a folder, cancelled half way |
 | 4 | **On by default**: the unit, the firewall, install, update, remove | 2 | a fresh install receives; idle cost measured |
@@ -123,6 +123,8 @@ Step 7 needs no island and is the best idea here, so it may go before 5 and 6. T
 Steps 0 to 4 do not touch the island or the parts, so they can go on beside the other two plans. They share `main.rs`, `pages.rs` and Files' menu with others: one owner at a time.
 
 ### Start here: step 0
+
+*The throwaway became the real program: what is left of this step is points 2 to 5, with `jelly-dropd` itself.*
 
 A throwaway on a branch that is **not merged**. The answers go into this page.
 
@@ -158,7 +160,7 @@ If the phone does not find it, look at the firewall first, then whether the Wi-F
 
 - **The engine changes under us.** Pinned, behind one file, tested with a phone. The protocol is open, so there is always another way.
 - **A program that listens is a way in.** That is why it is a process of its own, asks, and has few rights. It gets a security review before step 4.
-- **Longer updates**: the engine takes time to build on every Jelly laptop, though only when `drop/` changes. Measured in step 0.
+- **Longer updates**: the engine takes time to build on every Jelly laptop, though only when `drop/` changes. From nothing about a minute and a half on the owner's laptop; the program is 14 MB.
 
 ## Not in this
 

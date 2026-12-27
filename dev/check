@@ -17,6 +17,10 @@ run() {
     echo "+ $*"
     [ -n "${DRY:-}" ] || "$@"
 }
+in_drop() {
+    echo "+ (drop) $*"
+    [ -n "${DRY:-}" ] || (cd drop && "$@")
+}
 in_shell() {
     echo "+ (shell) $*"
     [ -n "${DRY:-}" ] || (cd shell && "$@")
@@ -33,7 +37,7 @@ unexplained() {
             line = substr($0, 2)
             if (line ~ /^[ \t]*\/\//) { if (line ~ /cost:/) costed = 1; next }
             if (line ~ /thread::sleep|Timer::(after|interval|from_duration)|TimeoutAction::ToDuration|recv_timeout|wait_timeout|\.timer\(|tokio::time::(sleep|interval)/ \
-                && line !~ /cost:/ && !costed && file ~ /\.rs$/ && file !~ /tests?(\/|\.rs)/)
+                && line !~ /cost:/ && !costed && file ~ /\.rs$/ && file !~ /tests?(\/|\.rs)|^drop\/engine\//)
                 print file ": " line
             costed = 0
         }
@@ -127,7 +131,7 @@ sweep)
     # Every file as if all of it were new: what the diff check never saw.
     # Not spikes, benches or test modules: they never run in a session.
     git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' 'shell/src/*.rs' 'shell/src/**/*.rs' \
-        'shell/jelly-ui/src/*.rs' 'shell/jelly-ui/src/**/*.rs' 'shell/reel/src/*.rs' |
+        'shell/jelly-ui/src/*.rs' 'shell/jelly-ui/src/**/*.rs' 'shell/reel/src/*.rs' 'drop/src/*.rs' |
         grep -v '/bin/' | while read -r f; do
             echo "+++ b/$f"
             echo "@@"
@@ -149,6 +153,9 @@ full)
     run cargo clippy --locked --workspace --all-targets -- -D warnings
     run cargo test --locked --workspace
     in_shell cargo test --locked --workspace
+    in_drop cargo fmt --check
+    in_drop cargo clippy --locked --all-targets -- -D warnings
+    in_drop cargo test --locked
     exit 0
     ;;
 "") ;;
@@ -222,5 +229,11 @@ if has '^shell/(src/|build\.rs|Cargo\.)'; then
     in_shell cargo test --locked -p jelly-shell -- $mods
 elif [ -n "$core" ] || has '^shell/'; then
     in_shell cargo check --locked --all-targets
+fi
+# Drop is a workspace of its own, on a copy of LocalSend's engine.
+if has '^drop/'; then
+    in_drop cargo fmt --check
+    in_drop cargo test --locked
+    echo "Drop changed: also run drop/tests/two.py on a release build."
 fi
 echo "dev/check: passed"
