@@ -5,6 +5,7 @@ use super::*;
 /// Use for: a number that is the point of a card, "84 %" or "62 %":
 /// [`DISPLAY`] (38) in tiles, [`theme::HUGE`] (64) in a dial. Tabular, so
 /// it does not shake as it counts.
+#[deprecated(note = "use `BigValue`")]
 pub fn big_value(text: impl Into<SharedString>, unit: impl Into<SharedString>, size: f32) -> Div {
     let size = theme::text_size(size);
     div()
@@ -25,6 +26,7 @@ pub fn big_value(text: impl Into<SharedString>, unit: impl Into<SharedString>, s
 
 /// Use for: music playing, beside what plays: bars that dance, one per
 /// band, low to high, centred. Never a level the user sets; see [`meter`].
+#[deprecated(note = "use `Meter::music`")]
 pub fn music_meter(levels: [f32; 8], colour: Hsla, tall: f32) -> Div {
     let mut row = div().flex().items_center().gap(px(tall / 9.0)).h(px(tall));
     for level in levels {
@@ -36,6 +38,7 @@ pub fn music_meter(levels: [f32; 8], colour: Hsla, tall: f32) -> Div {
 
 /// Use for: a live level, the microphone's: bars that rise and fall,
 /// quiet bands as dots. In [`theme::live`] green, never decoration.
+#[deprecated(note = "use `Meter::level`")]
 pub fn meter(levels: &[f32], colour: Hsla, tall: f32) -> Div {
     let mut bars = div().flex().items_end().gap(px(4.0)).h(px(tall));
     for &level in levels {
@@ -63,6 +66,7 @@ pub(super) const TURN: std::time::Duration = std::time::Duration::from_millis(12
 /// clockwise from the top to `done` (0 to 1) in `colour`, or, while how far
 /// is not known, a short arc that turns. Only a turning ring wakes its
 /// window, eight times a second and only while it is drawn.
+#[deprecated(note = "use `Progress::ring`")]
 pub fn progress_ring(done: Option<f32>, size: f32, colour: Hsla) -> impl IntoElement {
     let stroke = (size / 8.0).max(2.0);
     let ring = canvas(
@@ -138,5 +142,118 @@ pub(super) fn turn_again(window: &mut Window, cx: &mut App, due: Instant) {
                 cx.update(|window, _| window.refresh()).ok();
             })
             .detach();
+    }
+}
+
+/// Use for: a number that is the point of a card: "84 %".
+#[derive(IntoElement)]
+pub struct BigValue {
+    text: SharedString,
+    unit: SharedString,
+    huge: bool,
+}
+
+impl BigValue {
+    pub fn new(text: impl Into<SharedString>, unit: impl Into<SharedString>) -> BigValue {
+        BigValue { text: text.into(), unit: unit.into(), huge: false }
+    }
+
+    /// Alone in the middle of a dial or a page.
+    pub fn huge(mut self) -> Self {
+        self.huge = true;
+        self
+    }
+}
+
+impl RenderOnce for BigValue {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        big_value(self.text, self.unit, if self.huge { theme::HUGE } else { DISPLAY })
+    }
+}
+
+enum Bars {
+    Level(Vec<f32>),
+    Music([f32; 8], Hsla),
+}
+
+/// Use for: sound as it is now: the microphone's level ([`Meter::level`]),
+/// or music beside what plays ([`Meter::music`]). Never one the user sets.
+#[derive(IntoElement)]
+pub struct Meter {
+    bars: Bars,
+    size: Size,
+}
+
+impl Meter {
+    /// Each band 0 to 1.
+    pub fn level(levels: &[f32]) -> Meter {
+        Meter { bars: Bars::Level(levels.to_vec()), size: Size::Regular }
+    }
+
+    pub fn music(levels: [f32; 8], colour: Hsla) -> Meter {
+        Meter { bars: Bars::Music(levels, colour), size: Size::Small }
+    }
+
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl RenderOnce for Meter {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let tall = self.size.tall();
+        match self.bars {
+            Bars::Level(levels) => meter(&levels, theme::live(), tall),
+            Bars::Music(levels, colour) => music_meter(levels, colour, tall),
+        }
+    }
+}
+
+/// Use for: work under way, 0 to 1; `None` while how far is not known.
+#[derive(IntoElement)]
+pub struct Progress {
+    done: Option<f32>,
+    ring: bool,
+    size: Size,
+}
+
+impl Progress {
+    /// As an icon, beside words.
+    pub fn ring(done: Option<f32>) -> Progress {
+        Progress { done, ring: true, size: Size::Small }
+    }
+
+    /// As wide as its room, under words.
+    pub fn bar(done: f32) -> Progress {
+        Progress { done: Some(done), ring: false, size: Size::Small }
+    }
+
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl RenderOnce for Progress {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.ring {
+            return progress_ring(self.done, self.size.tall(), theme::accent()).into_any_element();
+        }
+        let done = self.done.unwrap_or(0.0).clamp(0.0, 1.0);
+        let fill = div().h_full().w(relative(done)).rounded_full().bg(theme::accent());
+        div()
+            .id("progress")
+            .w_full()
+            .h(px(S1))
+            .rounded_full()
+            .overflow_hidden()
+            .bg(well())
+            .role(Role::ProgressIndicator)
+            .aria_numeric_value(f64::from(done))
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(1.0)
+            .child(fill)
+            .into_any_element()
     }
 }

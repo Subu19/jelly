@@ -63,6 +63,7 @@ impl Keyed for Stateful<Div> {
 /// name); this is for the rest: a labelled button, a slider in a wrapper.
 /// It shows after the pointer rests, under the control (above it near the
 /// bottom), and goes as the pointer leaves or a button goes down.
+#[deprecated(note = "use `tip` of the part")]
 pub fn tipped(mut el: Stateful<Div>, words: impl Into<SharedString>) -> Stateful<Div> {
     let words = words.into();
     let Some(id) = el.interactivity().element_id.clone().filter(|_| !words.is_empty()) else {

@@ -196,3 +196,23 @@ fn a_dial_reads_the_angle_and_its_gap_goes_to_the_nearer_end() {
     assert_eq!(at(5.0, 50.0), 1.0);
     assert_eq!(at(-5.0, 50.0), 0.0);
 }
+
+#[test]
+fn a_password_shows_only_how_long_it_is() {
+    assert_eq!(dots("hé llo"), "••••••");
+    assert_eq!(dots(""), "");
+}
+
+#[test]
+fn a_button_brings_glass_only_where_there_is_none() {
+    let icon = || Button::icon("a", icons::PLUS, "Add");
+    assert!(icon().look() == Look::Round && icon().floating().look() == Look::Lens);
+    assert!(icon().on_glass().look() == Look::Bare);
+    assert!(icon().floating().on_glass().look() == Look::Bare, "never glass on glass");
+    let word = || Button::new("b", "Later");
+    assert!(word().look() == Look::Capsule);
+    assert!(matches!(word().on_glass().look(), Look::Fill(_)));
+    assert!(matches!(word().size(Size::Small).look(), Look::Fill(_)));
+    assert!(Button::primary("c", "Save").look() == Look::Accent);
+    assert!(Button::danger("d", "Forget").look() == Look::Capsule, "never a red fill");
+}

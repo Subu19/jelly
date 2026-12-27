@@ -2,6 +2,8 @@
 //! hand. Opened by tests through `JELLY_TEST_GALLERY`; see
 //! `pictures_of_the_parts` in the compositor's session tests.
 
+#![allow(deprecated)] // it shows the old functions, and goes with them in step 5
+
 use std::rc::Rc;
 
 use gpui::{

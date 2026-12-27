@@ -4,6 +4,7 @@ use super::*;
 
 /// Use for: what is typed to find something, at the top of a sidebar or
 /// list. The view owns the typing; this shows it, or `placeholder`.
+#[deprecated(note = "use `Field::search`")]
 pub fn search_field(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -18,6 +19,7 @@ pub fn search_field(
 /// A [`search_field`] with its caret at char `at` while it has the keys,
 /// and its ring when `ring`: for a field whose caret moves (Files), or that
 /// takes the keys before it shows a ring (Settings).
+#[deprecated(note = "use `Field::search`")]
 pub fn search_field_at(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
@@ -48,6 +50,7 @@ pub fn search_field_at(
 /// Use for: a line the keys type into right now (the launcher's search, a
 /// password): a [`search_field`]'s capsule, taller, with a caret after the
 /// words. `glyph` leads it; the view owns the typing.
+#[deprecated(note = "use `Field::text`, large")]
 pub fn typing_field(
     id: impl Into<ElementId>,
     glyph: Option<&'static [u8]>,
@@ -175,6 +178,137 @@ pub fn field_words(text: &str, placeholder: &str, at: Option<usize>, tall: f32) 
         Some(at) => {
             let (before, caret, after) = split(at);
             line.text_color(ink()).child(before).child(caret).child(after)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    Search,
+    Password,
+}
+
+/// Use for: words the user types. The view owns the typing and says what
+/// has been typed and where the caret is; this shows it.
+#[derive(IntoElement)]
+pub struct Field {
+    id: ElementId,
+    kind: Kind,
+    ask: SharedString,
+    value: SharedString,
+    glyph: Option<&'static [u8]>,
+    caret: Option<usize>,
+    focused: bool,
+    size: Size,
+    click: Option<Handler<ClickEvent>>,
+}
+
+impl Field {
+    /// `ask` shows while it is empty, and names it.
+    pub fn text(id: impl Into<ElementId>, ask: impl Into<SharedString>) -> Field {
+        Field {
+            id: id.into(),
+            kind: Kind::Text,
+            ask: ask.into(),
+            value: "".into(),
+            glyph: None,
+            caret: None,
+            focused: false,
+            size: Size::Regular,
+            click: None,
+        }
+    }
+
+    pub fn search(id: impl Into<ElementId>, ask: impl Into<SharedString>) -> Field {
+        Field { kind: Kind::Search, glyph: Some(icons::FIND), ..Field::text(id, ask) }
+    }
+
+    /// Shows a dot for each letter, and tells a screen reader no more.
+    pub fn password(id: impl Into<ElementId>, ask: impl Into<SharedString>) -> Field {
+        Field { kind: Kind::Password, ..Field::text(id, ask) }
+    }
+
+    pub fn value(mut self, typed: impl Into<SharedString>) -> Self {
+        self.value = typed.into();
+        self
+    }
+
+    /// Before the words.
+    pub fn icon(mut self, glyph: &'static [u8]) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
+    /// It has the keys, and typing goes in at this letter.
+    pub fn caret(mut self, at: Option<usize>) -> Self {
+        self.caret = at;
+        self
+    }
+
+    /// The keys' ring round it.
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    /// Large for the one thing a window is there to be typed into.
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
+        self
+    }
+}
+
+/// What a password shows: how long it is, never what it is.
+pub(super) fn dots(typed: &str) -> String {
+    "•".repeat(typed.chars().count())
+}
+
+impl RenderOnce for Field {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let shown = match self.kind {
+            Kind::Password => dots(&self.value),
+            _ => self.value.to_string(),
+        };
+        let large = self.size == Size::Large;
+        let (caret, text, glyph) = match large {
+            true => (22.0, theme::HEADLINE, ICON),
+            false => (18.0, BODY, ICON_SMALL),
+        };
+        let words = field_words(&shown, &self.ask, self.caret, caret);
+        let role = match self.kind {
+            Kind::Text => Role::TextInput,
+            Kind::Search => Role::SearchInput,
+            Kind::Password => Role::PasswordInput,
+        };
+        let el = div()
+            .id(self.id)
+            .relative()
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(sp(if large { S3 } else { S2 }))
+            .h(px(self.size.tall()))
+            .px(if large { sp(S4) } else { px(S3 + 2.0) })
+            .rounded_full()
+            .bg(theme::field_fill())
+            .shadow(if large { theme::typing_shadows() } else { theme::search_shadows() })
+            .text_size(tx(text))
+            .role(role)
+            .aria_label(self.ask)
+            .cursor_text()
+            .children(self.glyph.map(|image| icon(image, glyph, quiet())))
+            .child(words.flex_1().min_w_0())
+            .when(self.focused, |el| el.child(ring(self.size.tall() / 2.0)));
+        match self.click {
+            Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),
+            None => el,
         }
     }
 }

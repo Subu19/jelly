@@ -78,7 +78,7 @@ Rules:
 - Reduce motion: shapes snap into place, content still fades.
 - The user's motion (Settings › Appearance › Customise, `[ui] motion` 0.5 calm – 2 snappy) divides every spring's response, in the compositor and the shell alike (`spring::set_motion`). `reduce_motion = true` makes every `SpringRect` jump while fades still play, takes the wobble away, and opens and closes windows in place instead of out of the island.
 - No bounce on content, no elastic easing on anything but the glass.
-- Every pressable part moves through `ui::jelly`: floating glass swells under the pointer and under a press, leaning a few pixels after the pointer; what sits flush in a card or list (rows, lines, sidebar items) keeps its shape and only fades lit and pressed. Nothing stretches after a drag.
+- Every pressable part moves the same way (`Button`, `Pressable`): floating glass swells under the pointer and under a press, leaning a few pixels after the pointer; what sits flush in a card or list (rows, lines, sidebar items) keeps its shape and only fades lit and pressed. Nothing stretches after a drag.
 - A tap plays a whole press: it never lets go before it shows.
 
 ## 4. Layout
@@ -167,6 +167,23 @@ Every colour and shadow is made in jelly-ui's `theme.rs` or `ui/`; `dev/check` r
 **Heights.** Every part that is pressed or typed into has one of three: small 28 px (`theme::SMALL`: a notice's words), default 40 px (`theme::CONTROL`: buttons, choices, tabs, search fields, capsules) and large 44 px (`theme::CONTROL_LARGE`: a field the keys type into now, a window's tab bar). A variant is a size from this list, never a number of its own.
 
 The parts every screen is built from live in `shell/jelly-ui/src/ui/`; `JELLY_TEST_GALLERY` shows them all in either tone (pictures: `pictures_of_the_parts` in the session tests). A screen draws no part of its own: it uses one of these, or adds one here. Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.
+
+**New code uses the closed parts.** Each is a type that offers what may differ and nothing else; `JELLY_TEST_GALLERY=parts` shows them all, and `dev/check` refuses hand-made ones.
+
+| Closed part | Use for |
+|---|---|
+| `Button::new`, `::primary`, `::danger`, `::icon` `.size .on_glass .floating .chosen .disabled .focused .tip .key .menu .on_click .on_right_click` | an action: plain, the one main one, one that cannot be undone (red words, never a red fill), a glyph |
+| `Link::new` | words that lead elsewhere: "Sound ›" |
+| `Menu::new([MenuItem::new, ::more])` `.key .ticked .disabled` | what is behind a button (`Button::menu`) or a right-click (`Menu::open`); a level below opens in the same place, with a way back |
+| `PopUp::new` | one of several, where they do not fit side by side |
+| `Field::text`, `::search`, `::password` `.value .caret .icon .size` | words the user types |
+| `Row::new`, `::hero`, `::pick`, `List`, `Section`, `Card` | a page's content |
+| `Sidebar` `.top .heading .item`, `SidebarItem` | a window's places; the marker comes with it |
+| `Meter::level`, `::music`, `Progress::ring`, `::bar`, `BigValue`, `Chip`, `IconTile` | what is shown, not pressed |
+| `Pressable::flush`, `::bare` `.corner .chosen .tip` | anything to press that has no part: an emoji, a workspace's dot |
+| `switch`, `slider`, `dial`, `choice`, `tabs`, `tile` | as below |
+
+The functions below are what the screens still use until step 5 of [jelly-ui.md](jelly-ui.md); the compiler names what replaces each.
 
 | Part | Use for |
 |---|---|

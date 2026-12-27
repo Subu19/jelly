@@ -4,6 +4,7 @@ use super::*;
 
 /// Use for: content, the words and rows of a page. Near solid, no border;
 /// group with cards, never with lines around them.
+#[deprecated(note = "use `Card`")]
 pub fn card() -> Div {
     solid(div()).flex().flex_col().rounded(px(CARD_RADIUS))
 }
@@ -15,6 +16,7 @@ pub(super) fn solid<E: Styled>(el: E) -> E {
 
 /// Use for: a part of a page: a small heading, then (as its child) one
 /// card. `section("Output").child(list([...]))`.
+#[deprecated(note = "use `Section`")]
 pub fn section(title: impl Into<SharedString>) -> Div {
     div().flex().flex_col().gap(sp(S2)).child(
         div()
@@ -33,6 +35,7 @@ pub fn page_title(title: impl Into<SharedString>) -> Div {
 
 /// Use for: the keys' place, laid over anything with `radius` corners:
 /// `.relative().when(focused, |e| e.child(ring(20.0)))`.
+#[deprecated(note = "use `focused` of any part")]
 pub fn ring(radius: f32) -> Div {
     div()
         .absolute()
@@ -47,6 +50,7 @@ pub fn ring(radius: f32) -> Div {
 
 /// Use for: a page's colour as a picture: a white glyph on a rounded
 /// square, 24 in the sidebar, 32 to 44 in hero rows and tiles.
+#[deprecated(note = "use `IconTile`")]
 pub fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
     div()
         .flex_none()
@@ -61,6 +65,7 @@ pub fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
 
 /// Use for: a small quiet word beside something, a key ("Alt 2") or a
 /// count. A fill, never a border.
+#[deprecated(note = "use `Chip`")]
 pub fn chip(text: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
@@ -109,4 +114,109 @@ pub fn fit_height(content: impl IntoElement) -> Div {
             window.defer(cx, move |window, _| window.resize(to));
         }
     })
+}
+
+/// Use for: content, the words and rows of a page, one under another. Group
+/// with cards, never with lines round them.
+#[derive(IntoElement, Default)]
+pub struct Card {
+    inset: bool,
+    content: Vec<AnyElement>,
+}
+
+impl Card {
+    pub fn new() -> Card {
+        Card::default()
+    }
+
+    /// Room round what it holds, and between: for words and controls, not
+    /// for rows, which bring their own.
+    pub fn inset(mut self) -> Self {
+        self.inset = true;
+        self
+    }
+}
+
+impl ParentElement for Card {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl RenderOnce for Card {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        card().when(self.inset, |card| card.p(sp(S4)).gap(sp(S3))).children(self.content)
+    }
+}
+
+/// Use for: a part of a page: a small heading over one card or list.
+#[derive(IntoElement)]
+pub struct Section {
+    title: SharedString,
+    content: Vec<AnyElement>,
+}
+
+impl Section {
+    pub fn new(title: impl Into<SharedString>) -> Section {
+        Section { title: title.into(), content: Vec::new() }
+    }
+}
+
+impl ParentElement for Section {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl RenderOnce for Section {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        section(self.title).children(self.content)
+    }
+}
+
+/// Use for: a page's colour as a picture: a white glyph on a rounded square.
+#[derive(IntoElement)]
+pub struct IconTile {
+    glyph: &'static [u8],
+    colour: Hsla,
+    size: Size,
+}
+
+impl IconTile {
+    pub fn new(glyph: &'static [u8], colour: Hsla) -> IconTile {
+        IconTile { glyph, colour, size: Size::Regular }
+    }
+
+    /// 26 in a sidebar, 32 in a row, 44 in a hero row.
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+impl RenderOnce for IconTile {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let size = match self.size {
+            Size::Small => 26.0,
+            Size::Regular => 32.0,
+            Size::Large => 44.0,
+        };
+        icon_tile(self.glyph, self.colour, size)
+    }
+}
+
+/// Use for: a small quiet word beside something: a key ("Alt 2"), a count.
+#[derive(IntoElement)]
+pub struct Chip(SharedString);
+
+impl Chip {
+    pub fn new(text: impl Into<SharedString>) -> Chip {
+        Chip(text.into())
+    }
+}
+
+impl RenderOnce for Chip {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        chip(self.0)
+    }
 }
