@@ -367,6 +367,11 @@ impl Jelly {
 
     // Nobody there
 
+    /// Nothing can be seen: the screens are off, or locked.
+    pub fn unseen(&self) -> bool {
+        self.dark || self.lock.is_some()
+    }
+
     /// Someone used a key, the pointer or the touchpad. Returns whether that
     /// only turned the screens back on.
     pub fn user_active(&mut self) -> bool {
@@ -378,8 +383,8 @@ impl Jelly {
         }
         info!("turning the screens on");
         self.backend.light_up();
-        self.watch_wall();
-        self.queue_redraw();
+        // Windows are no longer suspended; this also redraws.
+        self.refresh();
         // Both rest while the screens are off.
         self.next_minute();
         self.watch_idle();
@@ -392,9 +397,9 @@ impl Jelly {
         self.dark = self.backend.go_dark();
         if !self.dark {
             self.backend.light_up();
-            self.queue_redraw();
         }
-        self.watch_wall();
+        // Tells the windows they are suspended.
+        self.refresh();
         // Nobody reports pictures that were on their way.
         for screen in &mut self.screens {
             (screen.flip_since, screen.failing_since) = (None, None);
