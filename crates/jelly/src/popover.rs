@@ -14,7 +14,7 @@ use jelly_core::{
 use jelly_glass::{GlassElement, GlassStyle, Rung};
 use smithay::{
     backend::renderer::element::Id,
-    desktop::{PopupKind, PopupManager},
+    desktop::{PopupKind, PopupManager, utils::bbox_from_surface_tree},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Physical, Point, Size},
 };
@@ -44,7 +44,9 @@ pub struct Popover {
     app: String,
     origin: [f32; 2],
     /// The region of its parent it was poured from, where the app said so.
-    source: Option<(WindowId, Source)>,
+    source: Option<Source>,
+    /// The window it hangs from.
+    window: WindowId,
     /// Where on the popup the app was told that region lies.
     told: Option<[f32; 2]>,
     /// Where its content was last drawn and what that was, to fade on its
@@ -121,11 +123,12 @@ fn neck(t: f32) -> f32 {
 }
 
 impl Popover {
-    /// Its glass stands in for the live lens at `lens` (on the desktop),
+    /// Its glass stands in for the live lens of `window` at `lens` (on the desktop),
     /// the button it pours out of, which is not drawn meanwhile.
-    pub fn stands_for(&self, lens: Rect) -> bool {
+    pub fn stands_for(&self, window: WindowId, lens: Rect) -> bool {
         let ([x, y], a) = (lens.center(), self.anchor);
-        self.mouth.as_ref().is_some_and(Pane::shown)
+        self.window == window
+            && self.mouth.as_ref().is_some_and(Pane::shown)
             && x >= a.x
             && x <= a.x + a.w
             && y >= a.y
@@ -211,14 +214,16 @@ impl Jelly {
                     state.map(|s| (s.geometry, s.positioner.anchor_rect))
                 });
                 let Some((geometry, anchor)) = state else { continue };
-                let own = popup.geometry().size;
+                // An app may say any size: no more than what it draws.
+                let drawn = bbox_from_surface_tree(xdg.wl_surface(), (0, 0));
+                let own = popup.geometry().intersection(drawn).unwrap_or_default().size;
                 let size = if own.w > 0 && own.h > 0 { own } else { geometry.size };
                 let anchor = (anchor.loc, anchor.size);
                 let (whole, from) = places(at + offset, size, geometry.loc, anchor);
                 let origin = [from.x - anchor.0.x as f32, from.y - anchor.0.y as f32];
                 // Said to pour, it comes out of its region wherever it lies.
                 let corner = win.window.geometry().loc;
-                let region = source.as_ref().and_then(|source| source.place(win.surface()));
+                let region = source.as_ref().and_then(|source| source.place(&win.window));
                 let from = region.map_or(from, |region| on_desktop(region, at, corner));
                 let menu = poured(from, whole).or(region.map(|_| whole));
                 let told = region.map(|_| [from.x - whole.x, from.y - whole.y]);
@@ -227,7 +232,6 @@ impl Jelly {
                         glass.region_at(x.into(), y.into());
                     }
                 };
-                let source = source.map(|source| (place.window, source));
                 let to = menu.unwrap_or(whole);
                 seen.push(xdg.wl_surface().clone());
                 let known = self.popovers.iter_mut().find(|p| p.surface == *xdg.wl_surface());
@@ -277,6 +281,7 @@ impl Jelly {
                             app: app.clone(),
                             origin,
                             source,
+                            window: place.window,
                             told,
                             last,
                             gone,
@@ -303,13 +308,14 @@ impl Jelly {
         let jelly = self.config.wobble();
         let mut popovers = std::mem::take(&mut self.popovers);
         for p in &mut popovers {
-            let Some((window, source)) = &p.source else { continue };
-            let Some(win) = self.win(*window) else { continue };
-            let Some(place) = self.placements.iter().find(|p| p.window == *window) else {
+            let Some(source) = &p.source else { continue };
+            let window = p.window;
+            let Some(win) = self.win(window) else { continue };
+            let Some(place) = self.placements.iter().find(|p| p.window == window) else {
                 continue;
             };
             let (at, corner) = (area(place.rect).loc, win.window.geometry().loc);
-            let Some(region) = source.place(win.surface()) else { continue };
+            let Some(region) = source.place(&win.window) else { continue };
             let home = on_desktop(region, at, corner);
             if home != p.anchor {
                 p.move_home(home, jelly);

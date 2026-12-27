@@ -528,9 +528,11 @@ impl Jelly {
                     false => self.lenses.get(&crate::ipc::names(&win.window).0),
                 };
                 let placed = match frosted {
-                    true => crate::regions::lenses(win.surface()),
+                    true => crate::regions::lenses(&win.window),
                     false => Vec::new(),
                 };
+                // Some are only a place, for a menu to come out of.
+                let placed: Vec<_> = placed.into_iter().filter(|lens| lens.shown > 0.0).collect();
                 let direct = alone(s, radius, by, size, p.size, geometry)
                     && lenses.is_none()
                     && placed.is_empty();
@@ -545,10 +547,6 @@ impl Jelly {
                     // The later lies on the earlier: a chosen pill's on its
                     // capsule's. The scene is front to back.
                     for lens in lenses.into_iter().flatten().chain(&placed).rev() {
-                        // Only a place, for a menu to come out of.
-                        if lens.shown <= 0.0 {
-                            continue;
-                        }
                         let [x, y, w, h] = lens.rect;
                         let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
                         let rect = Rect {
@@ -558,7 +556,7 @@ impl Jelly {
                             h: h * sy,
                         };
                         // A menu pouring out of it has it in its own glass.
-                        if self.popovers.iter().any(|pop| pop.stands_for(rect)) {
+                        if self.popovers.iter().any(|pop| pop.stands_for(win.id, rect)) {
                             continue;
                         }
                         let capsule = rect.w.min(rect.h) / 2.0;

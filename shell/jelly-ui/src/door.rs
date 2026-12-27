@@ -3,7 +3,7 @@
 //! has no such door (an older Jelly, another desktop) nothing here does
 //! anything, and the caller falls back.
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop};
 
 use gpui::{App, Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -37,7 +37,9 @@ use proto::{
 pub type Region = JellyGlassRegionV1;
 
 thread_local! {
-    static DOOR: RefCell<Option<Door>> = const { RefCell::new(None) };
+    /// Never dropped: as the program ends GPUI may have closed the display
+    /// first, and giving a queue back to that would crash.
+    static DOOR: RefCell<Option<ManuallyDrop<Door>>> = const { RefCell::new(None) };
 }
 
 struct Door {
@@ -53,6 +55,10 @@ struct Door {
 struct Pane {
     glass: JellyGlassV1,
     regions: Vec<(Region, Lens)>,
+    /// Where the button lies that a menu came out of last: a region that does
+    /// not show, for the menu alone. The others are told apart by their order,
+    /// so one of them is another control's once any comes or goes.
+    home: Option<(Region, [f32; 4])>,
 }
 
 #[derive(Default)]
@@ -161,6 +167,7 @@ impl Door {
                 let keep = open.contains(of);
                 if !keep {
                     pane.regions.iter().for_each(|(region, _)| region.destroy());
+                    pane.home.iter().for_each(|(region, _)| region.destroy());
                     pane.glass.destroy();
                 }
                 keep
@@ -173,7 +180,7 @@ impl Door {
             };
             let surface = WlSurface::from_id(&self.conn, surface).ok()?;
             let glass = self.heard.manager.as_ref()?.get_glass(&surface, &self.queue.handle(), id);
-            self.windows.insert(id, Pane { glass, regions: Vec::new() });
+            self.windows.insert(id, Pane { glass, regions: Vec::new(), home: None });
         }
         self.windows.get_mut(&id)
     }
@@ -184,10 +191,11 @@ impl Door {
 pub(crate) fn knock(window: &Window, cx: &mut App) -> Knock {
     let (knock, drawn) = DOOR.with_borrow_mut(|door| {
         if door.is_none() {
-            *door = Door::knock(window);
+            *door = Door::knock(window).map(ManuallyDrop::new);
         }
         let Some(door) = door else { return (Knock::None, None) };
-        if door.queue.dispatch_pending(&mut door.heard).is_err() {
+        let Door { queue, heard, .. } = &mut **door;
+        if queue.dispatch_pending(heard).is_err() {
             return (Knock::None, None);
         }
         let knock = match (&door.heard.manager, door.heard.all) {
@@ -241,6 +249,15 @@ pub(crate) fn lay(window: &Window, lenses: &[Lens], cx: &App) {
             *told = *lens;
             tell(region, lens, known.as_ref());
         }
+        // The button may have moved: a little at a time, so it is the one
+        // nearest to where it was.
+        if let Some((region, was)) = &mut pane.home
+            && let Some(now) = nearest(lenses, *was)
+            && now != *was
+        {
+            *was = now;
+            region.set_place(now[0].into(), now[1].into(), now[2].into(), now[3].into());
+        }
     });
 }
 
@@ -271,17 +288,39 @@ fn tell(region: &Region, lens: &Lens, old: Option<&Lens>) {
     }
 }
 
-/// The glass of `window` that lies in `button`, for a menu to come out of.
-pub(crate) fn region_in(window: &Window, button: Bounds<Pixels>) -> Option<Region> {
+/// The place of the control of `lenses` that lay at `was`: the nearest whose
+/// middle is still about there.
+fn nearest(lenses: &[Lens], was: [f32; 4]) -> Option<[f32; 4]> {
+    let off = |lens: &&Lens| {
+        let x = (lens[0] + lens[2] / 2.0) - (was[0] + was[2] / 2.0);
+        let y = (lens[1] + lens[3] / 2.0) - (was[1] + was[3] / 2.0);
+        x.hypot(y)
+    };
+    let near = lenses.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
+    (off(&near) <= was[2].max(was[3])).then(|| [near[0], near[1], near[2], near[3]])
+}
+
+/// A place for a menu to come out of, where `window` has glass on `button`; it
+/// follows that glass. Counts from the window's next picture on.
+pub(crate) fn home(window: &Window, button: Bounds<Pixels>) -> Option<Region> {
     let id = window.window_handle().window_id().as_u64();
-    DOOR.with_borrow(|door| {
-        let regions = &door.as_ref()?.windows.get(&id)?.regions;
-        let inside = |lens: &Lens| {
+    DOOR.with_borrow_mut(|door| {
+        let door = door.as_mut()?;
+        let qh = door.queue.handle();
+        let pane = door.windows.get_mut(&id)?;
+        let on = |(_, lens): &&(Region, Lens)| {
             let [x, y, w, h, ..] = *lens;
             button.contains(&gpui::point(gpui::px(x + w / 2.0), gpui::px(y + h / 2.0)))
         };
         // The later lies on the earlier.
-        regions.iter().rev().find(|(_, lens)| inside(lens)).map(|(region, _)| region.clone())
+        let [x, y, w, h, ..] = pane.regions.iter().rev().find(on)?.1;
+        let region = pane.glass.create_region(&qh, ());
+        region.set_shown(0.0);
+        region.set_place(x.into(), y.into(), w.into(), h.into());
+        if let Some((old, _)) = pane.home.replace((region.clone(), [x, y, w, h])) {
+            old.destroy();
+        }
+        Some(region)
     })
 }
 
@@ -306,7 +345,26 @@ pub(crate) fn mouth(window: &Window) -> Option<[f32; 2]> {
     let id = window.window_handle().window_id().as_u64();
     DOOR.with_borrow_mut(|door| {
         let door = door.as_mut()?;
+        let door: &mut Door = door;
         door.queue.dispatch_pending(&mut door.heard).ok()?;
         door.heard.mouths.get(&id).copied()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_menus_button_is_found_again_whatever_else_comes_and_goes() {
+        let lens = |x: f32, y: f32| {
+            let mut lens = [0.0; 11];
+            lens[..4].copy_from_slice(&[x, y, 40.0, 40.0]);
+            lens
+        };
+        let was = [100.0, 10.0, 40.0, 40.0];
+        let all = [lens(20.0, 10.0), lens(104.0, 10.0), lens(160.0, 10.0)];
+        assert_eq!(nearest(&all, was), Some([104.0, 10.0, 40.0, 40.0]));
+        assert_eq!(nearest(&all[..1], was), None, "gone: it stays where it was");
+    }
 }

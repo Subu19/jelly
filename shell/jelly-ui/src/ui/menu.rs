@@ -133,9 +133,16 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
     // Out of glass laid over `jelly_glass_v1`: the compositor turns or slides
     // the menu as its screen asks, and says where that glass is on it.
     let source = match &hang {
-        Hang::Over(bounds, _) => door::region_in(window, *bounds),
+        Hang::Over(bounds, _) => door::home(window, *bounds),
         _ => None,
     };
+    if source.is_some() {
+        // It counts with the window's next picture.
+        let of = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = of.update(cx, |_, window, _| window.refresh());
+        });
+    }
     use PopupGravity::{BottomLeft as Leftward, BottomRight as Rightward};
     let lines = lines_tall(items.len());
     // Near a screen's edge it flips, then slides, then shortens and scrolls.

@@ -3,7 +3,8 @@
 
 use jelly_core::geom::Rect;
 use smithay::{
-    backend::renderer::{element::Id, utils::with_renderer_surface_state},
+    backend::renderer::element::Id,
+    desktop::Window,
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource, Weak, backend::ClientId,
         protocol::wl_surface::WlSurface,
@@ -11,6 +12,7 @@ use smithay::{
     wayland::{
         Dispatch2, GlobalDispatch2,
         compositor::{Cacheable, with_states},
+        seat::WaylandFocus,
     },
 };
 
@@ -66,32 +68,34 @@ impl Cacheable for Regions {
     }
 }
 
-/// The part of `rect` on a surface of `size`; none when nothing is left.
-fn cut([x, y, w, h]: [f32; 4], size: [f32; 2]) -> Option<[f32; 4]> {
-    let (left, top) = (x.max(0.0), y.max(0.0));
-    let (right, bottom) = ((x + w).min(size[0]), (y + h).min(size[1]));
+/// The part of `rect` inside `room`; none when nothing is left.
+fn cut([x, y, w, h]: [f32; 4], room: [f32; 4]) -> Option<[f32; 4]> {
+    let (left, top) = (x.max(room[0]), y.max(room[1]));
+    let (right, bottom) = ((x + w).min(room[0] + room[2]), (y + h).min(room[1] + room[3]));
     (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
 
-/// The glass of the picture `surface` shows now, cut to it.
-pub fn lenses(surface: &WlSurface) -> Vec<Lens> {
-    let mut lenses = with_states(surface, |states| {
+/// The glass of the picture `window` shows now, cut to the window: its surface
+/// may be larger, and nothing of that is drawn.
+pub fn lenses(window: &Window) -> Vec<Lens> {
+    let Some(surface) = window.wl_surface() else { return Vec::new() };
+    let mut lenses = with_states(&surface, |states| {
         let mut state = states.cached_state.get::<Regions>();
         state.current().lenses.iter().filter(|l| l.rect[2] > 0.0).cloned().collect::<Vec<_>>()
     });
     if lenses.is_empty() {
         return lenses;
     }
-    let size = with_renderer_surface_state(surface, |state| state.surface_size()).flatten();
-    let Some(size) = size else { return Vec::new() };
-    let size = [size.w as f32, size.h as f32];
+    // Already within what the surface covers.
+    let room = window.geometry();
+    let room = [room.loc.x, room.loc.y, room.size.w, room.size.h].map(|v| v as f32);
     lenses.retain_mut(|lens| {
-        let Some(rect) = cut(lens.rect, size) else { return false };
+        let Some(rect) = cut(lens.rect, room) else { return false };
         lens.rect = rect;
-        // What a hand draws out stays on the surface too.
+        // What a hand draws out stays in it too.
         for at in 0..2 {
-            let least = -rect[at];
-            let most = (size[at] - rect[at] - rect[at + 2]).max(least);
+            let least = room[at] - rect[at];
+            let most = (room[at] + room[at + 2] - rect[at] - rect[at + 2]).max(least);
             lens.pull[at] = lens.pull[at].clamp(least, most);
         }
         true
@@ -111,8 +115,8 @@ pub fn poured(surface: &WlSurface) -> (Option<Weak<JellyGlassV1>>, Option<Source
 
 impl Source {
     /// Where it lies on `window` now, from its surface's corner.
-    pub fn place(&self, window: &WlSurface) -> Option<Rect> {
-        if self.surface.upgrade().ok()? != *window {
+    pub fn place(&self, window: &Window) -> Option<Rect> {
+        if self.surface.upgrade().ok()? != *window.wl_surface()? {
             return None;
         }
         let lens = lenses(window).into_iter().find(|lens| lens.id == self.id)?;
@@ -264,10 +268,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn glass_is_cut_to_its_surface() {
-        let size = [100.0, 50.0];
+    fn glass_is_cut_to_its_window() {
+        let size = [0.0, 0.0, 100.0, 50.0];
         assert_eq!(cut([10.0, 10.0, 20.0, 20.0], size), Some([10.0, 10.0, 20.0, 20.0]));
         assert_eq!(cut([-10.0, 40.0, 200.0, 20.0], size), Some([0.0, 40.0, 100.0, 10.0]));
         assert_eq!(cut([100.0, 0.0, 20.0, 20.0], size), None, "beside it");
+        let shadowed = [20.0, 20.0, 60.0, 60.0];
+        assert_eq!(cut([0.0, 0.0, 100.0, 100.0], shadowed), Some(shadowed), "in its margins");
     }
 }
