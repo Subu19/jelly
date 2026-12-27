@@ -5,11 +5,7 @@
 use std::path::PathBuf;
 
 use futures::channel::mpsc::UnboundedSender;
-use zbus::{
-    blocking::Connection,
-    fdo::{RequestNameFlags, RequestNameReply},
-    interface,
-};
+use zbus::{blocking::Connection, fdo::RequestNameFlags, interface};
 
 use super::mpris::{self, Asked};
 use jelly_ui::files::{from_uri, to_uri};
@@ -41,17 +37,21 @@ pub enum Taken {
 }
 
 pub fn serve(play: UnboundedSender<Vec<PathBuf>>, asked: UnboundedSender<Asked>) -> Taken {
-    let start = || {
+    let start = || -> zbus::Result<Option<Connection>> {
         let bus = zbus::blocking::connection::Builder::session()?
             .serve_at(PATH, Reel { play })?
             .serve_at(mpris::PATH, mpris::Root { asked: asked.clone() })?
             .serve_at(mpris::PATH, mpris::Control { asked })?
             .build()?;
-        let reply = bus.request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into())?;
-        zbus::Result::Ok((bus, reply))
+        // Taken by another Reel is an error to zbus.
+        match bus.request_name_with_flags(NAME, RequestNameFlags::DoNotQueue.into()) {
+            Ok(_) => Ok(Some(bus)),
+            Err(zbus::Error::NameTaken) => Ok(None),
+            Err(error) => Err(error),
+        }
     };
     match start() {
-        Ok((bus, RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner)) => {
+        Ok(Some(bus)) => {
             // Without the controls' name Reel still plays; the island
             // just does not see it.
             match bus.request_name(mpris::NAME) {
@@ -60,7 +60,7 @@ pub fn serve(play: UnboundedSender<Vec<PathBuf>>, asked: UnboundedSender<Asked>)
             }
             Taken::Ours(bus)
         }
-        Ok(_) => Taken::Elsewhere,
+        Ok(None) => Taken::Elsewhere,
         Err(error) => {
             log::warn!("Reel cannot be asked to open files: {error}");
             Taken::Alone
