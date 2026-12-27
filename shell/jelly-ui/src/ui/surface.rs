@@ -4,8 +4,7 @@ use super::*;
 
 /// Use for: content, the words and rows of a page. Near solid, no border;
 /// group with cards, never with lines around them.
-#[deprecated(note = "use `Card`")]
-pub fn card() -> Div {
+pub(super) fn card() -> Div {
     solid(div()).flex().flex_col().rounded(px(CARD_RADIUS))
 }
 
@@ -16,8 +15,7 @@ pub(super) fn solid<E: Styled>(el: E) -> E {
 
 /// Use for: a part of a page: a small heading, then (as its child) one
 /// card. `section("Output").child(list([...]))`.
-#[deprecated(note = "use `Section`")]
-pub fn section(title: impl Into<SharedString>) -> Div {
+pub(super) fn section(title: impl Into<SharedString>) -> Div {
     div().flex().flex_col().gap(sp(S2)).child(
         div()
             .px(sp(S1))
@@ -35,8 +33,7 @@ pub fn page_title(title: impl Into<SharedString>) -> Div {
 
 /// Use for: the keys' place, laid over anything with `radius` corners:
 /// `.relative().when(focused, |e| e.child(ring(20.0)))`.
-#[deprecated(note = "use `focused` of any part")]
-pub fn ring(radius: f32) -> Div {
+pub(super) fn ring(radius: f32) -> Div {
     div()
         .absolute()
         .top(px(-3.0))
@@ -50,8 +47,7 @@ pub fn ring(radius: f32) -> Div {
 
 /// Use for: a page's colour as a picture: a white glyph on a rounded
 /// square, 24 in the sidebar, 32 to 44 in hero rows and tiles.
-#[deprecated(note = "use `IconTile`")]
-pub fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
+pub(super) fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
     div()
         .flex_none()
         .size(px(size))
@@ -65,8 +61,7 @@ pub fn icon_tile(glyph: &'static [u8], colour: Hsla, size: f32) -> Div {
 
 /// Use for: a small quiet word beside something, a key ("Alt 2") or a
 /// count. A fill, never a border.
-#[deprecated(note = "use `Chip`")]
-pub fn chip(text: impl Into<SharedString>) -> Div {
+pub(super) fn chip(text: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .h(px(22.0))
@@ -120,7 +115,12 @@ pub fn fit_height(content: impl IntoElement) -> Div {
 /// with cards, never with lines round them.
 #[derive(IntoElement, Default)]
 pub struct Card {
+    /// A tile's id and name.
+    tile: Option<(ElementId, SharedString)>,
     inset: bool,
+    fill: bool,
+    focused: bool,
+    click: Option<Handler<ClickEvent>>,
     content: Vec<AnyElement>,
 }
 
@@ -129,10 +129,34 @@ impl Card {
         Card::default()
     }
 
+    /// A tile of an overview, holding what the screen lays in it, top and
+    /// bottom: it fills its room, has a tile's corners and says its name.
+    pub fn tile(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Card {
+        Card { tile: Some((id.into(), name.into())), ..Card::default() }
+    }
+
     /// Room round what it holds, and between: for words and controls, not
     /// for rows, which bring their own.
     pub fn inset(mut self) -> Self {
         self.inset = true;
+        self
+    }
+
+    /// As large as the room it is given, not as what it holds.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
+        self
+    }
+
+    /// The keys' ring round it.
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+
+    /// A tile pressed as a whole. A card that is not a tile takes no press.
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.click = Some(Rc::new(f));
         self
     }
 }
@@ -145,7 +169,70 @@ impl ParentElement for Card {
 
 impl RenderOnce for Card {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        card().when(self.inset, |card| card.p(sp(S4)).gap(sp(S3))).children(self.content)
+        let radius = if self.tile.is_some() { TILE_RADIUS } else { CARD_RADIUS };
+        let card = card()
+            .when(self.inset, |card| card.p(sp(S4)).gap(sp(S3)))
+            .when(self.fill, |card| card.flex_1().min_w_0().min_h_0())
+            .children(self.content)
+            .when(self.focused, |card| card.relative().child(ring(radius)));
+        let Some((id, name)) = self.tile else { return card.into_any_element() };
+        let tile = card
+            .id(id)
+            .relative()
+            .size_full()
+            .min_h(px(150.0))
+            .p(px(18.0))
+            .gap(sp(S3))
+            .justify_between()
+            .rounded(px(TILE_RADIUS))
+            .role(Role::Group)
+            .aria_label(name);
+        match self.click {
+            Some(click) => tile
+                .cursor_pointer()
+                .on_click(move |event, window, cx| click(event, window, cx))
+                .into_any_element(),
+            None => tile.into_any_element(),
+        }
+    }
+}
+
+/// Use for: the keys' place round several things at once (a row of tiles to
+/// choose from), or round the picture inside something pressed. A part that
+/// takes the keys itself says `.focused(true)`.
+#[derive(IntoElement)]
+pub struct Group {
+    corner: Corner,
+    focused: bool,
+    content: Vec<AnyElement>,
+}
+
+impl Group {
+    /// `corner`: those of what it holds.
+    pub fn new(corner: Corner) -> Group {
+        Group { corner, focused: false, content: Vec::new() }
+    }
+
+    pub fn focused(mut self, on: bool) -> Self {
+        self.focused = on;
+        self
+    }
+}
+
+impl ParentElement for Group {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.content.extend(elements);
+    }
+}
+
+impl RenderOnce for Group {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let radius = self.corner.radius().unwrap_or(theme::CONTROL / 2.0);
+        div()
+            .relative()
+            .flex_none()
+            .children(self.content)
+            .when(self.focused, |group| group.child(ring(radius)))
     }
 }
 

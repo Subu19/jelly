@@ -1,15 +1,15 @@
-//! Every part in `ui`, on one window, for pictures and for trying them by
-//! hand. Opened by tests through `JELLY_TEST_GALLERY`; see
-//! `pictures_of_the_parts` in the compositor's session tests.
-
-#![allow(deprecated)] // it shows the old functions, and goes with them in step 5
+//! The parts in use on one window, held mid-motion and next to each other,
+//! for tests that click them: `pictures_of_the_parts` and
+//! `frames_of_lenses` in the compositor's session tests, through
+//! `JELLY_TEST_GALLERY`. Those click fixed places: keep the left column's
+//! layout. Every closed part in every state is [`crate::parts`].
 
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, FontWeight, IntoElement, MouseButton, Render, Size,
-    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
-    div, point, prelude::*, px,
+    App, AppContext, Bounds, Context, FontWeight, IntoElement, Render, Size, TitlebarOptions,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point,
+    prelude::*, px,
 };
 
 use crate::{
@@ -18,11 +18,9 @@ use crate::{
         icons, quiet, smoke, sp, tx,
     },
     ui::{
-        Hang, Lens, Pick, Place, bare_glyph, big_value, button, card, chip, choice, dial,
-        dialog_head, glass_capsule, hero_row, icon_tile, lens_button, lenses, list, meter,
-        music_meter, page_title, pick, pick_row, popover, primary_button, progress_ring,
-        round_button, row, search_field, section, sidebar, sidebar_item, sketch_pill, slider,
-        switch, tabs, tile, typing_field, word_capsule,
+        BigValue, Button, Card, Chip, Field, Hang, IconTile, Lens, List, Menu, MenuItem, Meter,
+        Progress, Row, Section, Sidebar, SidebarItem, Size as Tall, choice, dial, dialog_head,
+        lenses, page_title, sketch_pill, slider, switch, tabs, tile,
     },
 };
 
@@ -101,49 +99,40 @@ fn line(name: &str, states: Vec<(gpui::AnyElement, &str)>) -> impl IntoElement {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let send = self.send.clone();
         let tone = if theme::tone() == Tone::Light { "Light" } else { "Dark" };
         let looks = ["Liquid", "Solid", "Minimal"];
         let said = self.said;
-        let menu_lines = ["Open", "Rename", "Share", "Delete"];
-        let menu = move |me: gpui::Entity<Gallery>| {
-            move |at: &usize, _: &mut Window, cx: &mut App| {
-                let line = menu_lines[*at % menu_lines.len()];
-                me.update(cx, |view, cx| {
-                    view.said = line;
-                    cx.notify();
-                });
-            }
-        };
-        let picks = || -> Vec<Pick> {
-            vec![
-                pick("Open", "Enter"),
-                pick("Rename", "F2"),
-                Pick { on: false, ..pick("Share", "") },
-                pick("Delete", "Del"),
-            ]
+        let me = cx.entity();
+        let menu = move || {
+            let line = |words: &'static str, keys: &'static str| {
+                let me = me.clone();
+                MenuItem::new(words, move |_, cx| {
+                    me.update(cx, |view, cx| {
+                        view.said = words;
+                        cx.notify();
+                    });
+                })
+                .key(keys)
+            };
+            Menu::new([
+                line("Open", "Enter"),
+                line("Rename", "F2"),
+                line("Share", "").disabled(true),
+                line("Delete", "Del"),
+            ])
         };
         // Poured out of its own button: the menu hangs over it and carries its glyph.
-        let more = Place::default();
-        let (here, again) = (cx.entity(), cx.entity());
-        let menu_button = {
-            let place = more.clone();
-            lens_button("menu", icons::DOTS, "More").child(more.keep()).on_click(
-                move |_, window, cx| {
-                    let hang = place.over(icons::DOTS);
-                    let _ = popover(hang, 200.0, picks(), menu(here.clone()), window, cx);
-                },
-            )
-        };
+        let again = menu.clone();
+        let menu_button =
+            Button::icon("menu", icons::DOTS, "More").floating().menu(move |_, _| menu());
         // At the pointer, where a right-click was.
-        let right_click = glass_capsule("right-click", theme::CONTROL)
-            .px(px(S4))
-            .child("Right-click me")
-            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                let at = Hang::At(event.position);
-                let _ = popover(at, 200.0, picks(), menu(again.clone()), window, cx);
-            });
+        let right_click = Button::new("right-click", "Right-click me").on_right_click(
+            move |event, window, cx| {
+                again().open(Hang::At(event.position), window, cx);
+            },
+        );
         let controls = div()
             .flex()
             .flex_col()
@@ -238,11 +227,11 @@ impl Render for Gallery {
             .child(line(
                 "Buttons",
                 vec![
-                    (round_button("add", icons::PLUS, "Add").into_any_element(), "round"),
-                    (button("cancel", "Cancel").into_any_element(), "plain"),
-                    (primary_button("connect", "Connect").into_any_element(), "main action"),
+                    (Button::icon("add", icons::PLUS, "Add").into_any_element(), "round"),
+                    (Button::new("cancel", "Cancel").into_any_element(), "plain"),
+                    (Button::primary("connect", "Connect").into_any_element(), "main action"),
                     (
-                        button("focused", "Forget").child(crate::ui::ring(20.0)).into_any_element(),
+                        Button::new("focused", "Forget").focused(true).into_any_element(),
                         "keys here",
                     ),
                 ],
@@ -290,17 +279,14 @@ impl Render for Gallery {
             .child(line(
                 "Values",
                 vec![
-                    (big_value("84", "%", theme::DISPLAY).into_any_element(), "big value"),
+                    (BigValue::new("84", "%").into_any_element(), "big value"),
                     (
-                        meter(
-                            &[0.3, 0.55, 0.8, 1.0, 0.7, 0.45, 0.0, 0.0, 0.0],
-                            theme::live(),
-                            42.0,
-                        )
-                        .into_any_element(),
+                        Meter::level(&[0.3, 0.55, 0.8, 1.0, 0.7, 0.45, 0.0, 0.0, 0.0])
+                            .size(Tall::Large)
+                            .into_any_element(),
                         "meter",
                     ),
-                    (big_value("21:40", "", theme::HUGE).into_any_element(), "huge"),
+                    (BigValue::new("21:40", "").huge().into_any_element(), "huge"),
                 ],
             ))
             .child(line(
@@ -320,8 +306,8 @@ impl Render for Gallery {
                         "choice",
                     ),
                     (
-                        round_button("k-less", icons::MINUS, "Quieter")
-                            .child(crate::ui::ring(20.0))
+                        Button::icon("k-less", icons::MINUS, "Quieter")
+                            .focused(true)
                             .into_any_element(),
                         "round",
                     ),
@@ -336,18 +322,15 @@ impl Render for Gallery {
             (icons::CHARGE, LEAF, "Power"),
             (icons::BELL, HONEY, "Notifications"),
         ];
-        let mut side = sidebar(window)
-            .child(search_field("search", "", "Search", false))
-            .child(div().h(sp(S2)));
+        let mut side = Sidebar::new("side").top(Field::search("search", "Search"));
         for (at, (glyph, colour, name)) in pages.into_iter().enumerate() {
-            side = side.child(
-                sidebar_item(("page", at), glyph, color(colour), name, at == self.page).on_click(
-                    cx.listener(move |view, _, _, cx| {
-                        view.page = at;
-                        cx.notify();
-                    }),
-                ),
-            );
+            let item = SidebarItem::new(("page", at), glyph, color(colour), name)
+                .chosen(at == self.page)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.page = at;
+                    cx.notify();
+                }));
+            side = side.item(item);
         }
         let swatches =
             div().flex().flex_wrap().gap(sp(S2)).children(
@@ -392,90 +375,68 @@ impl Render for Gallery {
                         .caption("3 h 10 min left"),
                 ),
             );
-        let rows = section("Sound").child(list([
-            row("chime", "Play a sound when the volume changes")
+        let rows = Section::new("Sound").child(List::new([
+            Row::new("chime", "Play a sound when the volume changes")
                 .icon(icons::BELL)
-                .end(switch("chime-on", !on).name("Chime"))
-                .into_any_element(),
-            row("output", "Output")
+                .end(switch("chime-on", !on).name("Chime")),
+            Row::new("output", "Output")
                 .explain("AirPods Pro · 80% battery")
                 .icon(icons::INFO)
                 .focused(true)
                 .opens()
-                .on_click(|_, _, _| {})
-                .into_any_element(),
-            row("wobble", "Jelly")
+                .on_click(|_, _, _| {}),
+            Row::new("wobble", "Jelly")
                 .explain("Calm, wobbly")
                 .tall()
-                .end(div().w(px(180.0)).flex().child(slider("wobble-level", 0.4)))
-                .into_any_element(),
+                .end(div().w(px(180.0)).flex().child(slider("wobble-level", 0.4))),
         ]));
-        let sound = card()
-            .flex_row()
-            .items_center()
-            .gap(sp(S6))
-            .p(sp(S4))
-            .child(dial("volume", self.volume, "Volume").size(150.0).on_change(cx.listener(
-                |view, volume: &f32, _, cx| {
-                    view.volume = *volume;
-                    cx.notify();
-                },
-            )))
+        let microphone = div()
+            .flex()
+            .flex_col()
+            .gap(sp(S3))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Microphone"))
+            .child(Meter::level(&[0.2, 0.5, 0.7, 0.9, 0.6, 0.4, 0.0, 0.0]))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(sp(S3))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Microphone"))
-                    .child(meter(&[0.2, 0.5, 0.7, 0.9, 0.6, 0.4, 0.0, 0.0], theme::live(), 36.0))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(sp(S2))
-                            .child(round_button("mute", icons::MUTED, "Mute"))
-                            .child(round_button("mic", icons::MIC, "Microphone")),
-                    ),
+                    .gap(sp(S2))
+                    .child(Button::icon("mute", icons::MUTED, "Mute"))
+                    .child(Button::icon("mic", icons::MIC, "Microphone")),
             );
+        let volume = dial("volume", self.volume, "Volume").size(150.0).on_change(cx.listener(
+            |view, volume: &f32, _, cx| {
+                view.volume = *volume;
+                cx.notify();
+            },
+        ));
+        let sound = Card::new()
+            .inset()
+            .child(div().flex().items_center().gap(sp(S6)).child(volume).child(microphone));
         // The parts the screens above do not show: under the rest, so nothing
         // the tests click moves.
         let line = || div().flex().flex_wrap().items_center().gap(sp(S3));
         let small = line()
-            .child(lens_button("lens", icons::PLUS, "Real glass"))
+            .child(Button::icon("lens", icons::PLUS, "Real glass").floating())
             .child(tabs("views", [(icons::GRID, "Icons"), (icons::CLOCK, "Recent")], 0))
-            .child(glass_capsule("capsule", theme::CONTROL).px(px(S4)).child("Capsule"))
-            .child(chip("Alt 2"))
-            .child(icon_tile(icons::BELL, color(HONEY), 32.0))
-            .child(word_capsule("open", "Open", theme::accent()).text_color(theme::on_accent()))
-            .child(word_capsule("later", "Later", theme::well()))
-            .child(bare_glyph("play", icons::PLAY, theme::ICON))
+            .child(Chip::new("Alt 2"))
+            .child(IconTile::new(icons::BELL, color(HONEY)))
+            .child(Button::primary("open", "Open").size(Tall::Small))
+            .child(Button::new("later", "Later").size(Tall::Small))
+            .child(Button::icon("play", icons::PLAY, "Play").on_glass())
             .child(sketch_pill(46.0, 11.0, theme::sketch_glass()))
-            .child(music_meter([0.2, 0.6, 1.0, 0.7, 0.5, 0.8, 0.4, 0.2], color(ROSE), 24.0))
-            .child(progress_ring(Some(0.6), 24.0, theme::accent()));
+            .child(Meter::music([0.2, 0.6, 1.0, 0.7, 0.5, 0.8, 0.4, 0.2], color(ROSE)))
+            .child(Progress::ring(Some(0.6)));
+        let pick = |id, glyph, colour, name, about: &'static str, chosen| {
+            let row = Row::pick(id, IconTile::new(glyph, color(colour)), name, chosen);
+            if about.is_empty() { row } else { row.explain(about) }
+        };
         let wide = div()
             .flex()
             .flex_col()
             .gap(sp(S3))
-            .child(typing_field("typing", Some(icons::FIND), "jel", "Search").w_full())
-            .child(
-                pick_row(
-                    "pick",
-                    icon_tile(icons::FOLDER, color(SKY), 32.0),
-                    "Files",
-                    "Folders",
-                    true,
-                )
-                .w_full(),
-            )
-            .child(
-                pick_row(
-                    "pick-other",
-                    icon_tile(icons::BELL, color(HONEY), 32.0),
-                    "Alerts",
-                    "",
-                    false,
-                )
-                .w_full(),
-            );
+            .child(Field::text("typing", "Search").value("jel").icon(icons::FIND).size(Tall::Large))
+            .child(pick("pick", icons::FOLDER, SKY, "Files", "Folders", true))
+            .child(pick("pick-other", icons::BELL, HONEY, "Alerts", "", false));
         let side = middle.child(wide);
         let content = div()
             .flex_1()
@@ -483,13 +444,11 @@ impl Render for Gallery {
             .flex()
             .flex_col()
             .gap(sp(S4))
-            .child(hero_row(
-                icons::WIFI,
-                color(SKY),
-                "Wi-Fi",
-                "Connected to Home",
-                switch("hero", on).name("Wi-Fi"),
-            ))
+            .child(
+                Row::hero(icons::WIFI, color(SKY), "Wi-Fi")
+                    .explain("Connected to Home")
+                    .end(switch("hero", on).name("Wi-Fi")),
+            )
             .child(tiles)
             .child(rows)
             .child(sound)

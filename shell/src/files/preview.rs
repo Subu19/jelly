@@ -24,8 +24,8 @@ use super::{
 };
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
-    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, ink, nested, quiet, sp,
-    tx, well,
+    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, icon, ink, nested, quiet,
+    sp, tx, well,
 };
 use crate::ui;
 
@@ -285,7 +285,18 @@ impl FilesView {
                 f.entries.iter().filter(|e| pane.sel.has(&e.name)).map(|e| e.size).sum();
             return col
                 .justify_center()
-                .child(ui::icon_tile(g::FILE, theme::color(theme::SLATE), 56.0))
+                .child(
+                    // one-off: the picture of many files at once, larger than any tile.
+                    div()
+                        .flex_none()
+                        .size(px(56.0))
+                        .rounded(px(17.0)) // one-off: see above.
+                        .bg(theme::color(theme::SLATE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(g::FILE, 31.0, theme::pure_white())),
+                )
                 .child(
                     div()
                         .text_size(tx(HERO))

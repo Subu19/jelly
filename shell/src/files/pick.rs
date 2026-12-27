@@ -9,13 +9,13 @@ use std::{
 };
 
 use futures::channel::oneshot;
-use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px};
 
 use super::{
     Field, FilesView, Overlay, Which,
     model::{Line, Mode},
 };
-use crate::theme::{LABEL, S2, S3, quiet, sp, tx};
+use crate::theme::{LABEL, S2, quiet, sp, tx};
 
 /// Its own app id, so the compositor floats it at its size.
 pub const APP_ID: &str = "jelly-files-picker";
@@ -522,33 +522,22 @@ impl FilesView {
     /// questions, and Cancel beside the app's button.
     pub(super) fn pick_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.asked()?;
-        let accent = self.accent;
         let mut bar = div().h(px(52.0)).flex_none().flex().items_center().gap(sp(S2)).pb(sp(S2));
         if ask.save.is_some() {
             let typing = matches!(self.field, Some(Field::Name));
             bar =
                 bar.child(div().flex_none().text_size(tx(LABEL)).text_color(quiet()).child("Name"));
-            bar = bar.child(
-                div()
-                    .id("pick-name")
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .max_w(px(380.0))
-                    .h(px(crate::theme::FIELD_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .px(px(S3 + 2.0))
-                    .rounded_full()
-                    .cursor_text()
-                    .bg(crate::theme::field_fill())
-                    .child(name_view(&self.name, typing, accent))
-                    .when(typing, |b| b.child(crate::ui::ring(18.0)))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.field = Some(Field::Name);
-                        cx.notify();
-                    })),
-            );
+            let fresh = self.name.fresh;
+            let field = crate::ui::Field::text("pick-name", "File name")
+                .value(self.name.line.text.clone())
+                .selected(fresh.then(|| self.name.stem()))
+                .caret((typing && !fresh).then_some(self.name.line.cursor))
+                .focused(typing)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.field = Some(Field::Name);
+                    cx.notify();
+                }));
+            bar = bar.child(div().flex_1().min_w_0().max_w(px(380.0)).child(field));
         } else {
             let words = match (ask.files.len(), self.pane().sel.len()) {
                 (0, 0 | 1) => String::new(),
@@ -606,29 +595,6 @@ impl FilesView {
         );
         Some(bar.into_any_element())
     }
-}
-
-/// The name, its fresh part as if selected, the caret while typed.
-fn name_view(name: &Name, typing: bool, accent: Hsla) -> AnyElement {
-    let text = &name.line.text;
-    let at = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
-    let row = div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap();
-    if name.fresh {
-        let stem = at(name.stem());
-        return row
-            .child(
-                div()
-                    .rounded(px(crate::theme::BAR_RADIUS))
-                    .bg(crate::theme::selection(accent, typing))
-                    .child(SharedString::from(text[..stem].to_string())),
-            )
-            .child(SharedString::from(text[stem..].to_string()))
-            .into_any_element();
-    }
-    if !typing {
-        return row.child(SharedString::from(text.clone())).into_any_element();
-    }
-    super::chrome::line_view(&name.line).into_any_element()
 }
 
 #[cfg(test)]

@@ -276,12 +276,7 @@ impl ShareView {
         cx.notify();
     }
 
-    fn card(
-        &self,
-        at: usize,
-        choice: &Choice,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    fn card(&self, at: usize, choice: &Choice, cx: &mut Context<Self>) -> ui::Pressable {
         let here = at == self.chosen;
         let picture = self.pictures.get(&choice.key).cloned();
         let shot = div()
@@ -306,9 +301,9 @@ impl ShareView {
                         }
                         None => shot.child(icon(icons::PICTURE, 2.0 * ICON_SMALL, quiet())),
                     }),
-            )
-            // The chosen one is ringed in the accent, like the keys' place.
-            .when(here, |shot| shot.child(ui::ring(OUTER)));
+            );
+        // The chosen one is ringed in the accent, like the keys' place.
+        let shot = ui::Group::new(ui::Corner::Card).focused(here).child(shot);
         let badge = match &choice.icon {
             Some(path) => img(path.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
             None => match &choice.own {
@@ -323,26 +318,21 @@ impl ShareView {
                 }
             },
         };
-        div()
-            .id(("share", at))
-            .w(px(CARD.0))
-            .flex()
-            .flex_col()
-            .gap(sp(S2))
-            .cursor_pointer()
-            .role(gpui::Role::ListBoxOption)
-            .aria_selected(here)
-            .aria_label(choice.name.clone())
-            .child(shot)
-            .child(
-                div().px(sp(S1)).flex().items_center().gap(sp(S2)).child(badge).child(
-                    div()
-                        .truncate()
-                        .text_size(tx(LABEL))
-                        .text_color(if here { ink() } else { quiet() })
-                        .child(choice.name.clone()),
-                ),
-            )
+        let face = div().w(px(CARD.0)).flex().flex_col().gap(sp(S2)).child(shot).child(
+            div().px(sp(S1)).flex().items_center().gap(sp(S2)).child(badge).child(
+                div()
+                    .truncate()
+                    .text_size(tx(LABEL))
+                    .text_color(if here { ink() } else { quiet() })
+                    .child(choice.name.clone()),
+            ),
+        );
+        // one-off: a screen or window to share, its picture and its name.
+        ui::Pressable::flush(("share", at), choice.name.clone())
+            .corner(ui::Corner::Card)
+            .option()
+            .chosen(here)
+            .unraised()
             .on_click(cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
                 view.chosen = at;
                 // A second click on it shares, like Enter.
@@ -351,6 +341,7 @@ impl ShareView {
                 }
                 cx.notify();
             }))
+            .child(face)
     }
 }
 

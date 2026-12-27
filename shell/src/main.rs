@@ -1,8 +1,6 @@
 //! Bar, launcher and notifications of Jelly. Draws only content: the glass
 //! below is the compositor's work, which also decides what is where.
 
-#![allow(deprecated)] // screens move to the closed parts in step 5 of docs/jelly-ui.md
-
 mod appearance;
 mod apps;
 mod asking;

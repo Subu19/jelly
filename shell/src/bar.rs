@@ -262,7 +262,7 @@ impl Render for StatusView {
                     Some(p) => format!("Jelly is updating, {p}%"),
                     None => format!("Jelly is updating: {}", update.words()),
                 };
-                Some((label, ui::progress_ring(done, 15.0, accent).into_any_element()))
+                Some((label, ui::Progress::ring(done).glyph().into_any_element()))
             }
             Update::Restart => {
                 let glyph = icon(icons::RESTART, 17.0, crate::theme::accent_text(accent));

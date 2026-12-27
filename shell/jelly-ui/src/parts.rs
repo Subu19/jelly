@@ -14,8 +14,9 @@ use crate::{
         self, CAPTION, HONEY, LEAF, LILAC, ROSE, S2, S3, S4, S6, SKY, color, icons, quiet, sp, tx,
     },
     ui::{
-        self, BigValue, Button, Card, Chip, Corner, Field, Hang, IconTile, Lens, Link, List, Menu,
-        MenuItem, Meter, PopUp, Pressable, Progress, Row, Section, Sidebar, SidebarItem, Size,
+        self, Beat, BigValue, Button, Card, Chip, Corner, Field, Fill, Group, Hang, IconTile, Lens,
+        Link, List, Menu, MenuItem, Meter, PopUp, Pressable, Progress, Row, Section, Sidebar,
+        SidebarItem, Size, Tipped,
     },
 };
 
@@ -154,6 +155,32 @@ impl Parts {
             ))
     }
 
+    /// What the pill and the bar draw smaller than a control.
+    fn small(&self) -> impl IntoElement {
+        line(
+            "Small",
+            vec![
+                Button::stop("stop", "Stop").into_any_element(),
+                Progress::ring(Some(0.6)).glyph().into_any_element(),
+                Meter::music([0.2, 0.6, 1.0, 0.7, 0.5, 0.8, 0.4, 0.2], color(ROSE))
+                    .beat(Beat::Art)
+                    .into_any_element(),
+                div()
+                    .w(px(80.0))
+                    .child(Progress::bar(0.6).thin().on_glass().fill(Fill::Alarm))
+                    .into_any_element(),
+                Group::new(Corner::Capsule)
+                    .focused(true)
+                    .child(Chip::new("A group"))
+                    .into_any_element(),
+                Tipped::new("hinted", "A hint")
+                    .key("H")
+                    .child(Chip::new("Hover"))
+                    .into_any_element(),
+            ],
+        )
+    }
+
     fn odd(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let faces = ["😀", "🦊", "🌊", "🍋"].into_iter().enumerate().map(|(at, face)| {
             Pressable::flush(("emoji", at), face)
@@ -222,6 +249,23 @@ impl Render for Parts {
                         .into_any_element(),
                     IconTile::new(icons::BELL, color(HONEY)).into_any_element(),
                 ],
+            ))
+            // Below all the above, so what the pictures hold does not move.
+            .child(self.small())
+            .child(line(
+                "Typed",
+                vec![
+                    div()
+                        .w(px(300.0))
+                        .child(
+                            Field::text("end", "Command")
+                                .value("notes.txt")
+                                .selected(Some(5))
+                                .focused(true)
+                                .end(Chip::new("Enter")),
+                        )
+                        .into_any_element(),
+                ],
             ));
         let pages = [
             (icons::SUN, LILAC, "Appearance"),
@@ -255,15 +299,19 @@ impl Render for Parts {
                     cx.notify();
                 }))
         });
-        let middle = div()
-            .flex()
-            .flex_col()
-            .gap(sp(S4))
-            .w(px(236.0))
-            .flex_none()
-            .child(side)
-            .child(fields)
-            .child(div().flex().flex_col().children(apps));
+        let middle =
+            div()
+                .flex()
+                .flex_col()
+                .gap(sp(S4))
+                .w(px(236.0))
+                .flex_none()
+                .child(side)
+                .child(fields)
+                .child(div().flex().flex_col().children(apps))
+                .child(div().h(px(150.0)).flex_none().child(
+                    Card::tile("whole", "A tile").focused(true).child("A tile").child("Card"),
+                ));
         let on = self.on;
         let right = div()
             .flex()

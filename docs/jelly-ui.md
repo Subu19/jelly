@@ -1,6 +1,6 @@
 # jelly-ui: one toolkit for Jelly and for everyone's apps
 
-**Status: approved by the owner on 2026-12-27. [Step 0](#step-0-what-it-showed) is done: both answers are yes. So is step 1; next is step 2.** Tick a step in the table below in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. [Step 0](#step-0-what-it-showed) is done: both answers are yes. So are steps 1 to 5; next is step 6.** Tick a step in the table below in the pull request that finishes it.
 
 Anyone should be able to write an app that looks, moves and behaves like Jelly's own, without living in this repository and without asking for anything special. Apps built from the standard parts get the glass for free, and get the next look for free too.
 
@@ -157,7 +157,7 @@ Each is a pull request or a few, lands on its own and leaves the desktop whole. 
 | 2 ✓ | **Close.** `Button`, `Pressable`, `Menu`, `Row`, `Field`, then the rest. Picture tests. `dev/check` guards new code | every part is in the gallery; the old functions are marked deprecated |
 | 3 ✓ | **Open the doors.** The protocol, the portal, `suspended`. `jelly-ui` uses them, and `Request::Lenses` where the compositor is older | an unknown program gets a glass button and a pouring menu |
 | 4 ✓ | **Reel leaves the shell.** Its own crate and binary, only `jelly-ui` and the doors | Reel looks and moves the same, with no trust from its program |
-| 5 | **The rest moves**: the bar, Settings, Files, screenshots, one at a time | no hand-made controls left; the deprecated functions are gone |
+| 5 ✓ | **The rest moves**: the bar, Settings, Files, screenshots, one at a time | no hand-made controls left; the deprecated functions are gone |
 | 6 | **Close the private way.** `Request::Lenses` and `is_jelly_app` go, one release after step 5 | the compositor treats every app alike |
 | 7 | **The app kit** | someone who has never seen Jelly's code makes an app from the guide |
 

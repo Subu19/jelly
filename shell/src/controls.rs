@@ -35,8 +35,7 @@ use crate::{
     system::{self, System},
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, ICON, ICON_LARGE, ICON_SMALL, LABEL, PANEL_INSET,
-        S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, quiet, smoke, sp, tx,
-        well,
+        S1, S2, S3, S4, S5, S6, color, icon, icons, ink, nested, quiet, smoke, sp, tx, well,
     },
     ui, walls,
 };
@@ -1798,7 +1797,7 @@ impl ControlView {
                     .px(sp(S4))
                     .flex()
                     .items_center()
-                    .child(typed_field(typed, hint).child(words(keys)))
+                    .child(typed_field(at, typed, hint, keys))
                     .into_any_element()
             }
             Line::Ask { prompt, field } => self.question(prompt, *field, cx),
@@ -1810,7 +1809,14 @@ impl ControlView {
                     Some(false) => theme::accent(),
                     None => quiet(),
                 };
-                let pill = ui::glass_capsule(("hello", at), theme::FIELD_HEIGHT).relative();
+                // one-off: a floating capsule of words with a leading dot.
+                let pill = div()
+                    .id(("hello", at))
+                    .relative()
+                    .h(px(theme::FIELD_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .rounded_full();
                 let pill = ui::float(pill, None, ui::Material::Control, window)
                     .flex_none()
                     .px(sp(S4))
@@ -1825,8 +1831,10 @@ impl ControlView {
                             .text_color(ink())
                             .child(update.clone()),
                     )
-                    .when(act.is_some(), |pill| pill.cursor_pointer().on_click(pressing(at, 0, cx)))
-                    .when(focused, |pill| pill.child(ui::ring(18.0)));
+                    .when(act.is_some(), |pill| {
+                        pill.cursor_pointer().on_click(pressing(at, 0, cx)) // one-off: see above.
+                    });
+                let pill = ui::Group::new(ui::Corner::Capsule).focused(focused).child(pill);
                 div()
                     .flex()
                     .items_end()
@@ -1996,7 +2004,9 @@ impl ControlView {
             grid = grid.child(
                 ui::Pressable::bare(("wall", i), name)
                     .corner(ui::Corner::Card)
+                    .radio()
                     .chosen(here)
+                    .unraised()
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.stop_at(at, 0, cx);
                         view.wall(picture.clone(), cx)
@@ -2045,12 +2055,8 @@ impl ControlView {
         let from = div().px(sp(S4)).pb(sp(S3)).text_size(tx(CAPTION)).text_color(quiet()).child(
             "Pictures and videos in ~/Pictures/Wallpapers show here; Add picture takes any other",
         );
-        ui::card()
-            .relative()
-            .child(grid)
-            .child(from)
-            .when(focus == Some(0), |c| c.child(ui::ring(CARD_RADIUS)))
-            .into_any_element()
+        let card = ui::Card::new().focused(focus == Some(0)).child(grid).child(from);
+        card.into_any_element()
     }
 
     /// The monitors to scale where they are, to drag about.
@@ -2084,43 +2090,40 @@ impl ControlView {
                     .into_iter()
                     .filter_map(|(on, word)| on.then_some(word))
                     .collect();
+            let face = div()
+                .w(px((w - 4.0).max(8.0)))
+                .h(px((h - 4.0).max(8.0)))
+                .rounded(px(nested(CARD_RADIUS, 6.0)))
+                .bg(if here { theme::monitor_chosen(accent) } else { well() })
+                .border_1()
+                .border_color(if here { accent } else { theme::sketch_edge() })
+                .when(!tile.on, |t| t.opacity(0.45))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(div().truncate().text_size(tx(LABEL)).child(tile.label.clone()))
+                .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(marks.join(" · ")));
+            // one-off: a monitor to drag about, as large as it is to scale.
+            let press = ui::Pressable::bare(("tile", i), tile.label.clone())
+                .corner(ui::Corner::Card)
+                .chosen(here)
+                .unraised()
+                .on_press(cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    view.grab(at, i, event.position, cx)
+                }))
+                .child(face);
             area = area.child(
                 div()
-                    .id(("tile", i))
                     .absolute()
                     .left(px(frame.x + x + 2.0))
                     .top(px(frame.y + y + 2.0))
-                    .w(px((w - 4.0).max(8.0)))
-                    .h(px((h - 4.0).max(8.0)))
-                    .rounded(px(nested(CARD_RADIUS, 6.0)))
-                    .bg(if here { theme::monitor_chosen(accent) } else { well() })
-                    .border_1()
-                    .border_color(if here { accent } else { theme::sketch_edge() })
-                    .when(!tile.on, |t| t.opacity(0.45))
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .child(div().truncate().text_size(tx(LABEL)).child(tile.label.clone()))
-                    .child(
-                        div().text_size(tx(CAPTION)).text_color(quiet()).child(marks.join(" · ")),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
-                            view.grab(at, i, event.position, cx)
-                        }),
-                    ),
+                    .child(press),
             );
         }
-        ui::card()
-            .relative()
-            .p(sp(S3))
-            .child(area)
-            .when(focused, |c| c.child(ui::ring(CARD_RADIUS)))
-            .into_any_element()
+        let room = div().p(sp(S3)).child(area);
+        ui::Card::new().focused(focused).child(room).into_any_element()
     }
 
     /// The radios' question: what it asks, the field, and its buttons.
@@ -2247,55 +2250,51 @@ impl ControlView {
                         .child(pill)
                         .child(window),
                 );
-            row = row.child(
-                div()
-                    .id(("look", i))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(2.0))
-                    .cursor_pointer()
-                    .role(Role::RadioButton)
-                    .aria_label(name)
-                    .aria_selected(here)
-                    .child(
-                        div()
-                            .w_full()
-                            .mb(sp(S2))
-                            .p(px(3.0))
-                            .rounded(px(theme::SKETCH_RADIUS + 3.0))
-                            .border_2()
-                            .border_color(if here {
-                                theme::accent()
-                            } else {
-                                gpui::transparent_black()
-                            })
-                            .hover(|b| b.opacity(0.88))
-                            .child(picture),
-                    )
-                    .child(
-                        div()
-                            .text_size(tx(BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ink())
-                            .child(name),
-                    )
-                    .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(about))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.stop_at(at, 0, cx);
-                        if i != chosen {
-                            view.pick(at, &Pick::Setting("Look"), i, cx);
-                        }
-                    })),
-            );
+            let face = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .w_full()
+                        .mb(sp(S2))
+                        .p(px(3.0))
+                        .rounded(px(theme::SKETCH_RADIUS + 3.0))
+                        .border_2()
+                        .border_color(if here {
+                            theme::accent()
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .hover(|b| b.opacity(0.88))
+                        .child(picture),
+                )
+                .child(
+                    div()
+                        .text_size(tx(BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink())
+                        .child(name),
+                )
+                .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(about));
+            // one-off: a look to choose, drawn as it would be.
+            let press = ui::Pressable::flush(("look", i), name)
+                .corner(ui::Corner::Card)
+                .radio()
+                .chosen(here)
+                .unraised()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.stop_at(at, 0, cx);
+                    if i != chosen {
+                        view.pick(at, &Pick::Setting("Look"), i, cx);
+                    }
+                }))
+                .child(face);
+            row = row.child(div().flex_1().min_w_0().child(press));
         }
-        ui::card()
-            .relative()
-            .child(row)
-            .when(focused, |c| c.child(ui::ring(CARD_RADIUS)))
-            .into_any_element()
+        ui::Card::new().focused(focused).child(row).into_any_element()
     }
 
     /// Where sound plays, as tiles; the one in use is marked.
@@ -2366,7 +2365,9 @@ impl ControlView {
             // one-off: an output to choose, a card of its own.
             let tile = ui::Pressable::flush(("output", at * 16 + i), output.name.clone())
                 .corner(ui::Corner::Card)
+                .radio()
                 .chosen(output.chosen)
+                .unraised()
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.stop_at(at, 0, cx);
                     view.act(act.clone(), window, cx)
@@ -2374,7 +2375,7 @@ impl ControlView {
                 .child(ui::Card::new().child(card));
             row = row.child(div().flex_1().min_w_0().child(tile));
         }
-        row.when(focused, |r| r.child(ui::ring(CARD_RADIUS))).into_any_element()
+        ui::Group::new(ui::Corner::Card).focused(focused).child(row).into_any_element()
     }
 
     /// A tile of the Overview.
@@ -2505,21 +2506,13 @@ impl ControlView {
                             cx,
                         )),
                 );
-                ui::card()
-                    .id(("glance", at))
-                    .relative()
-                    .size_full()
-                    .p(px(18.0))
-                    .rounded(px(TILE_RADIUS))
-                    .gap(sp(S3))
-                    .role(Role::Group)
-                    .aria_label("Sound")
+                ui::Card::tile(("glance", at), "Sound")
+                    .focused(focused)
                     .child(link("Sound", opening(at, page, cx)))
                     .children(tabs)
                     .child(
                         div().flex_1().flex().items_center().gap(sp(S5)).child(dial).child(playing),
                     )
-                    .when(focused, |c| c.child(ui::ring(TILE_RADIUS)))
                     .into_any_element()
             }
             Glance::Display { level, night } => {
@@ -2545,16 +2538,8 @@ impl ControlView {
                     }
                     None => words("Brightness is set on the display itself").into_any_element(),
                 };
-                ui::card()
-                    .id(("glance", at))
-                    .relative()
-                    .size_full()
-                    .min_h(px(150.0))
-                    .p(px(18.0))
-                    .rounded(px(TILE_RADIUS))
-                    .justify_between()
-                    .role(Role::Group)
-                    .aria_label("Display")
+                ui::Card::tile(("glance", at), "Display")
+                    .focused(focused)
                     .child(
                         div()
                             .flex()
@@ -2564,7 +2549,6 @@ impl ControlView {
                             .child(words(night)),
                     )
                     .child(bottom)
-                    .when(focused, |c| c.child(ui::ring(TILE_RADIUS)))
                     .into_any_element()
             }
             Glance::Look { name, colors, chosen } => {
@@ -2605,17 +2589,8 @@ impl ControlView {
                             .justify_center()
                             .child(ui::sketch_pill(34.0, 9.0, theme::sketch_glass_small())),
                     );
-                ui::card()
-                    .id(("glance", at))
-                    .relative()
-                    .size_full()
-                    .min_h(px(150.0))
-                    .p(px(18.0))
-                    .rounded(px(TILE_RADIUS))
-                    .justify_between()
-                    .cursor_pointer()
-                    .role(Role::Group)
-                    .aria_label("Appearance")
+                ui::Card::tile(("glance", at), "Appearance")
+                    .focused(focused)
                     .on_click(opening(at, page, cx))
                     .child(
                         div()
@@ -2651,7 +2626,6 @@ impl ControlView {
                                 .child(dots),
                         ),
                     )
-                    .when(focused, |c| c.child(ui::ring(TILE_RADIUS)))
                     .into_any_element()
             }
         }
@@ -2717,7 +2691,7 @@ impl ControlView {
     }
 
     /// The list of pages, under the search.
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // A click on the field, or letters typed while the list has the
         // keys, search: the caret says so.
         let searching = !self.query.is_empty() || self.finding;
@@ -2730,16 +2704,13 @@ impl ControlView {
                 view.finding = true;
                 cx.notify();
             }));
-        let mut side = ui::sidebar(window)
-            .flex_none()
-            .child(ui::sidebar_marker("page-marker"))
-            .child(div().mb(sp(S2)).child(find));
+        let mut side = ui::Sidebar::new("pages").top(find);
         for (i, (glyph, name, colour)) in pages::PAGES.iter().enumerate() {
             let here = i == self.page && self.query.is_empty();
-            let ringed = here && self.side && self.keyed;
-            side = side.child(
-                ui::sidebar_pick(("page", i), glyph, color(*colour), *name, here)
-                    .when(ringed, |item| item.child(ui::ring(theme::ROW_HIGHLIGHT_RADIUS)))
+            side = side.item(
+                ui::SidebarItem::new(("page", i), glyph, color(*colour), *name)
+                    .chosen(here)
+                    .focused(here && self.side && self.keyed)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         (view.side, view.finding) = (true, false);
                         view.page_to(i, cx)
@@ -2889,6 +2860,7 @@ fn words(text: &str) -> gpui::Div {
 }
 
 /// A tile's name that opens its page: "Sound ›".
+// one-off: a link at a tile's title size, in ink.
 fn link(
     name: &'static str,
     open: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -2925,28 +2897,16 @@ fn swatch(id: impl Into<gpui::ElementId>, rgb: [u8; 3], chosen: bool, size: f32)
         .border_color(if chosen { color(rgb) } else { gpui::transparent_black() })
         .hover(|s| s.opacity(0.8))
         .child(div().size_full().rounded_full().bg(color(rgb)));
-    ui::Pressable::bare(id, name).chosen(chosen).child(dot)
+    ui::Pressable::bare(id, name).radio().chosen(chosen).unraised().child(dot)
 }
 
-/// What is typed: a capsule with the keys' ring and caret, as it has them.
-fn typed_field(typed: &str, hint: &str) -> gpui::Div {
-    div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .h(px(theme::FIELD_HEIGHT))
-        .px(px(S3 + 2.0))
-        .rounded_full()
-        .bg(well())
-        .flex()
-        .items_center()
-        .gap(sp(S2))
-        .child(
-            ui::field_words(typed, hint, Some(typed.chars().count()), 18.0)
-                .flex_1()
-                .text_size(tx(BODY)),
-        )
-        .child(ui::ring(18.0))
+/// What is typed, in a field that has the keys, with what they do at its end.
+fn typed_field(at: usize, typed: &str, hint: &str, keys: &str) -> ui::Field {
+    ui::Field::text(("typed", at), hint.to_string())
+        .value(typed.to_string())
+        .caret(Some(typed.chars().count()))
+        .focused(true)
+        .end(words(keys))
 }
 
 /// Whom Settings greets: the first word of the full name, else the login.
@@ -3152,7 +3112,7 @@ impl Render for ControlView {
             .p(px(10.0))
             // Smoke over the glass, as in Files, so words read on any wallpaper.
             .bg(smoke())
-            .child(self.sidebar(window, cx))
+            .child(self.sidebar(cx))
             .child(page)
             .child(self.lenses(cx))
     }

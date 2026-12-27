@@ -436,6 +436,7 @@ impl Selection {
         self.names.is_empty()
     }
 
+    #[cfg(test)]
     pub fn names(&self) -> impl Iterator<Item = &String> {
         self.names.iter()
     }

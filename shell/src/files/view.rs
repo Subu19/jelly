@@ -517,9 +517,11 @@ impl FilesView {
         let scrolled = -f32::from(scroll.0.borrow().base_handle.offset().y);
         let band = active.then(|| self.band_view(scrolled)).flatten();
         let tab = self.tab;
-        ui::card()
+        let list = div()
             .flex_1()
             .min_h_0()
+            .flex()
+            .flex_col()
             .p(sp(S1))
             .child(self.list_head(searching, cx))
             .child(
@@ -546,8 +548,8 @@ impl FilesView {
                         .pt(px(3.0)),
                     )
                     .children(band),
-            )
-            .into_any_element()
+            );
+        ui::Card::new().fill().child(list).into_any_element()
     }
 
     /// Name, kind, size and modified: click one to sort by it, again to
@@ -715,7 +717,10 @@ impl FilesView {
         let (id, scroll, above_scroll) = (p.id, p.scroll.clone(), p.above_scroll.clone());
         let chosen_dir = p.folder.entry().is_some_and(|e| e.dir);
         let above = !p.above.dir.as_os_str().is_empty() && p.folder.dir.parent().is_some();
-        let column = |el: AnyElement| ui::card().flex_1().min_w_0().h_full().child(el);
+        let column = |el: AnyElement| {
+            let card = ui::Card::new().fill().child(el);
+            div().flex_1().min_w_0().h_full().flex().flex_col().child(card)
+        };
         let mut row = div().flex_1().min_h_0().flex().gap(sp(S2));
         if above {
             row = row.child(column(self.column(pane, Part::Above, id, above_scroll, cx)));

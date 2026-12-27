@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// Use for: a card of [`row`]s, with a hairline between each two.
-#[deprecated(note = "use `List`")]
-pub fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
+/// Use for: a card of [`Row`]s, with a hairline between each two.
+pub(super) fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
     let mut card = card();
     for (at, row) in rows.into_iter().enumerate() {
         if at > 0 {
@@ -13,14 +12,6 @@ pub fn list(rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
         card = card.child(row);
     }
     card
-}
-
-/// Use for: one setting or thing in a [`list`]: title, an optional
-/// one-line explanation, and one control at the end. 52 px, 64 with a
-/// slider ([`Row::tall`]).
-#[deprecated(note = "use `Row::new`")]
-pub fn row(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Row {
-    Row::new(id, title)
 }
 
 /// Which of the three rows it is.
@@ -180,8 +171,7 @@ impl RenderOnce for Row {
 
 /// Use for: the first row of a page about one thing (Wi-Fi, Bluetooth):
 /// its 44 px tile, its name, its state in words, and its main control.
-#[deprecated(note = "use `Row::hero`")]
-pub fn hero_row(
+pub(super) fn hero_row(
     glyph: &'static [u8],
     colour: Hsla,
     name: impl Into<SharedString>,
@@ -226,8 +216,7 @@ pub fn hero_row(
 /// to open something with, the tray): a 32 px picture, a name and a quiet
 /// line under it. The chosen one rides the raised pill, as in the sidebar.
 /// Anything at the end goes on with `.child`.
-#[deprecated(note = "use `Row::pick`")]
-pub fn pick_row(
+pub(super) fn pick_row(
     id: impl Into<ElementId>,
     picture: impl IntoElement,
     title: impl Into<SharedString>,

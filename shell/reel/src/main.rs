@@ -10,8 +10,6 @@
 //! again from where it was. Music is heard, not seen: it plays on hidden,
 //! with nothing drawn and no clock read.
 
-#![allow(deprecated)] // the playlist and cards wait for step 5 of docs/jelly-ui.md
-
 mod app;
 mod bus;
 mod engine;

@@ -2,15 +2,12 @@
 
 use super::*;
 
-/// How wide a [`sidebar`] is.
+/// How wide a [`Sidebar`] is.
 pub const SIDEBAR_WIDTH: f32 = 236.0;
 
-/// Use for: the left column of a Settings-style window, holding a
-/// [`search_field`] and [`sidebar_item`]s: a floating pane of Panel glass,
-/// behind what the window draws. What scrolls goes in a child, so the glass
-/// stays put.
-#[deprecated(note = "use `Sidebar`")]
-pub fn sidebar(window: &Window) -> Div {
+/// The sidebar's pane: a floating pane of Panel glass, behind what the
+/// window draws. What scrolls goes in a child, so the glass stays put.
+fn pane(window: &Window) -> Div {
     let pane = div().relative().flex().flex_col().gap(px(2.0)).p(px(10.0)).w(px(SIDEBAR_WIDTH));
     if floats_drawn() && lenses_here(window) {
         float(pane, Some(SIDEBAR_RADIUS), Material::Panel, window)
@@ -18,79 +15,6 @@ pub fn sidebar(window: &Window) -> Div {
         let pane = pane.rounded(px(SIDEBAR_RADIUS)).bg(theme::sidebar_fill());
         pane.when(liquid(), |pane| pane.shadow(theme::panel_rim()))
     }
-}
-
-/// Use for: a page in a Settings-style sidebar: its colour tile, its
-/// name; the chosen one rides on a raised glass pill.
-#[deprecated(note = "use `SidebarItem`")]
-pub fn sidebar_item(
-    id: impl Into<ElementId>,
-    glyph: &'static [u8],
-    colour: Hsla,
-    label: impl Into<SharedString>,
-    chosen: bool,
-) -> Stateful<Div> {
-    let label = label.into();
-    let el = div()
-        .id(id.into())
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(38.0))
-        .px(px(10.0))
-        .rounded(px(ROW_HIGHLIGHT_RADIUS))
-        .cursor_pointer()
-        .role(Role::Tab)
-        .aria_selected(chosen)
-        .aria_label(label.clone());
-    lifted(el, chosen).child(icon_tile(glyph, colour, 26.0)).child(
-        div()
-            .text_size(tx(BODY))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ink())
-            .truncate()
-            .child(label),
-    )
-}
-
-/// Use for: a page in a sidebar that has a [`sidebar_marker`]: as
-/// [`sidebar_item`], but the chosen one has no pill of its own; it tells the
-/// marker where it lies, and the marker slides there.
-#[deprecated(note = "use `SidebarItem`")]
-pub fn sidebar_pick(
-    id: impl Into<ElementId>,
-    glyph: &'static [u8],
-    colour: Hsla,
-    label: impl Into<SharedString>,
-    chosen: bool,
-) -> Stateful<Div> {
-    let label = label.into();
-    let el = div()
-        .id(id.into())
-        .relative()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(38.0))
-        .px(px(10.0))
-        .rounded(px(ROW_HIGHLIGHT_RADIUS))
-        .cursor_pointer()
-        .role(Role::Tab)
-        .aria_selected(chosen)
-        .aria_label(label.clone());
-    let el = match chosen {
-        true => el.child(mark_here()),
-        false => jelly(el, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
-    };
-    el.child(icon_tile(glyph, colour, 26.0)).child(
-        div()
-            .text_size(tx(BODY))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ink())
-            .truncate()
-            .child(label),
-    )
 }
 
 thread_local! {
@@ -129,16 +53,10 @@ pub(super) fn mark_here() -> impl IntoElement {
 /// How far the marker reaches past the page it marks, each side.
 pub(super) const MARK_OUT: f32 = 0.0;
 
-/// Use for: the first child of a sidebar with [`sidebar_pick`]s: a pane of
-/// clear glass behind the chosen page, which slides to the page chosen next
-/// on a spring, as the pill of an iPhone's tab bar does. Real glass where
-/// the window has lenses, so it bends the icon and the words under it;
-/// elsewhere a raised pill.
-#[deprecated(note = "use `Sidebar`, which has it")]
-pub fn sidebar_marker(id: impl Into<ElementId>) -> impl IntoElement {
-    SidebarMarker { id: id.into() }
-}
-
+/// A pane of clear glass behind the chosen page, which slides to the page
+/// chosen next on a spring, as the pill of an iPhone's tab bar does. Real
+/// glass where the window has lenses, so it bends the icon and the words
+/// under it; elsewhere a raised pill.
 #[derive(IntoElement)]
 pub(super) struct SidebarMarker {
     id: ElementId,
@@ -238,9 +156,22 @@ impl RenderOnce for SidebarMarker {
     }
 }
 
+/// What is done to the element under a part once it is built: a drag, a
+/// drop. Their types are the screen's, so they cannot be kept as they are.
+type Wire = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
+
 enum Entry {
-    Heading(SharedString),
+    Heading(SharedString, Option<Wire>),
     Item(SidebarItem),
+}
+
+/// Lights a place while a `T` is dragged over it, and takes the drop.
+fn takes<T: 'static>(on: Handler<T>) -> Wire {
+    Box::new(move |el| {
+        let tint = theme::drop_tint(theme::accent());
+        el.drag_over::<T>(move |s, _, _, _| s.bg(tint))
+            .on_drop(move |dropped: &T, window, cx| on(dropped, window, cx))
+    })
 }
 
 /// Use for: a window's places, down its left side: what stays put on top
@@ -265,7 +196,17 @@ impl Sidebar {
     }
 
     pub fn heading(mut self, words: impl Into<SharedString>) -> Self {
-        self.entries.push(Entry::Heading(words.into()));
+        self.entries.push(Entry::Heading(words.into(), None));
+        self
+    }
+
+    /// A heading that takes what is dropped on it (folders, on Favourites).
+    pub fn drop_heading<T: 'static>(
+        mut self,
+        words: impl Into<SharedString>,
+        on: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.entries.push(Entry::Heading(words.into(), Some(takes(Rc::new(on)))));
         self
     }
 
@@ -277,25 +218,45 @@ impl Sidebar {
 
 impl RenderOnce for Sidebar {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        let marker = sidebar_marker(part(&self.id, "marker"));
-        let mut items = div().relative().flex().flex_col().gap(px(2.0)).child(marker);
-        for entry in self.entries {
+        // With nothing chosen there is nothing to mark: a marker would stay
+        // where it last was.
+        let chosen = self.entries.iter().any(|e| matches!(e, Entry::Item(item) if item.chosen));
+        let marker = chosen.then(|| SidebarMarker { id: part(&self.id, "marker") });
+        let mut items = div().relative().flex().flex_col().gap(px(2.0)).children(marker);
+        let bare = self.top.is_empty();
+        for (at, entry) in self.entries.into_iter().enumerate() {
             items = items.child(match entry {
-                Entry::Heading(words) => div()
-                    .px(px(10.0))
-                    .pt(sp(S3))
-                    .pb(sp(S1))
-                    .text_size(tx(CAPTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(quiet())
-                    .child(words)
-                    .into_any_element(),
+                Entry::Heading(words, wire) => {
+                    let heading = div()
+                        .id(("heading", at))
+                        .px(px(10.0))
+                        // Nothing over it to stand off from.
+                        .pt(sp(if at == 0 && bare { S1 } else { S3 }))
+                        .pb(sp(S1))
+                        .text_size(tx(CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(quiet())
+                        .child(words);
+                    match wire {
+                        Some(wire) => wire(heading).into_any_element(),
+                        None => heading.into_any_element(),
+                    }
+                }
                 Entry::Item(item) => item.into_any_element(),
             });
         }
-        let scroll = div().id(part(&self.id, "items")).flex_1().min_h_0().overflow_y_scroll();
-        sidebar(window)
+        // The keys' ring lies 3 px outside an item, and a scroll box clips
+        // what leaves it: it is given that room, and gives it back.
+        let scroll = div()
+            .id(part(&self.id, "items"))
+            .flex_1()
+            .min_h_0()
+            .m(px(-RING_OUT))
+            .p(px(RING_OUT))
+            .overflow_y_scroll();
+        pane(window)
             .id(self.id)
+            .flex_none()
             .role(Role::TabList)
             .when(!self.top.is_empty(), |side| {
                 side.child(div().flex().flex_col().gap(sp(S2)).pb(sp(S2)).children(self.top))
@@ -304,7 +265,11 @@ impl RenderOnce for Sidebar {
     }
 }
 
-/// One place in a [`Sidebar`].
+/// How far the keys' ring reaches past what it rings.
+const RING_OUT: f32 = 3.0;
+
+/// One place in a [`Sidebar`]: its colour tile and its name, and what may be
+/// done with it or stand after the name.
 #[derive(IntoElement)]
 pub struct SidebarItem {
     id: ElementId,
@@ -313,7 +278,11 @@ pub struct SidebarItem {
     name: SharedString,
     chosen: bool,
     focused: bool,
+    faded: bool,
+    end: Vec<AnyElement>,
     click: Option<Handler<ClickEvent>>,
+    right: Option<Handler<MouseDownEvent>>,
+    wires: Vec<Wire>,
 }
 
 impl SidebarItem {
@@ -330,7 +299,11 @@ impl SidebarItem {
             name: name.into(),
             chosen: false,
             focused: false,
+            faded: false,
+            end: Vec::new(),
             click: None,
+            right: None,
+            wires: Vec::new(),
         }
     }
 
@@ -344,19 +317,94 @@ impl SidebarItem {
         self
     }
 
+    /// Not there yet: a drive that is not mounted.
+    pub fn faded(mut self, on: bool) -> Self {
+        self.faded = on;
+        self
+    }
+
+    /// After the name, at the far end: free space, a length, a small button.
+    pub fn end(mut self, el: impl IntoElement) -> Self {
+        self.end.push(el.into_any_element());
+        self
+    }
+
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.click = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_right_click(
+        mut self,
+        f: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.right = Some(Rc::new(f));
+        self
+    }
+
+    /// It can be dragged, carrying `value`, shown as `picture` draws it.
+    pub fn on_drag<T: 'static, W: Render + 'static>(
+        mut self,
+        value: T,
+        picture: impl Fn(&T, gpui::Point<Pixels>, &mut Window, &mut App) -> gpui::Entity<W> + 'static,
+    ) -> Self {
+        self.wires.push(Box::new(move |el| el.on_drag(value, picture)));
+        self
+    }
+
+    /// A `T` can be dropped on it: it lights while one is over it.
+    pub fn on_drop<T: 'static>(mut self, f: impl Fn(&T, &mut Window, &mut App) + 'static) -> Self {
+        self.wires.push(takes(Rc::new(f)));
         self
     }
 }
 
 impl RenderOnce for SidebarItem {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let el = sidebar_pick(self.id, self.glyph, self.colour, self.name, self.chosen)
+        let el = div()
+            .id(self.id)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .h(px(38.0))
+            .px(px(10.0))
+            .rounded(px(ROW_HIGHLIGHT_RADIUS))
+            .cursor_pointer()
+            .role(Role::Tab)
+            .aria_selected(self.chosen)
+            .aria_label(self.name.clone());
+        // The chosen one has no pill of its own: it tells the marker where
+        // it lies, and the marker slides there.
+        let el = match self.chosen {
+            true => el.child(mark_here()),
+            false => jelly(el, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
+        };
+        let el = el.child(icon_tile(self.glyph, self.colour, 26.0)).child(
+            div()
+                .text_size(tx(BODY))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink())
+                .truncate()
+                .child(self.name),
+        );
+        let el = match self.end.is_empty() {
+            true => el,
+            false => el.child(div().flex_1()).children(self.end).pr(px(5.0)),
+        };
+        let el = el
+            .when(self.faded, |el| el.opacity(0.7))
             .when(self.focused, |el| el.child(ring(ROW_HIGHLIGHT_RADIUS)));
-        match self.click {
+        let el = match self.click {
             Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),
             None => el,
-        }
+        };
+        let el = match self.right {
+            Some(right) => el.on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                right(event, window, cx)
+            }),
+            None => el,
+        };
+        self.wires.into_iter().fold(el, |el, wire| wire(el))
     }
 }

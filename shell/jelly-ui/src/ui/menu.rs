@@ -13,8 +13,7 @@ pub struct Pick {
 }
 
 /// A line of a popover that can be chosen.
-#[deprecated(note = "use `MenuItem`")]
-pub fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pick {
+pub(super) fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>) -> Pick {
     Pick { words: words.into(), keys: keys.into(), on: true, chosen: false }
 }
 
@@ -76,8 +75,7 @@ pub(super) const POP_LINE: f32 = 32.0;
 /// under a click; arrows, Return and Esc. Esc, a choice or a click outside
 /// closes it. `chose` is told the line chosen, in `window`. When the
 /// platform cannot open one, a line in the log says why.
-#[deprecated(note = "use `Menu`")]
-pub fn popover(
+pub(super) fn popover(
     hang: Hang,
     width: f32,
     picks: Vec<Pick>,
