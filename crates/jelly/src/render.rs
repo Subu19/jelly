@@ -57,6 +57,10 @@ pub struct Perf {
     slow: bool,
     /// How long the GPU has kept well within its time while slow.
     calm: Duration,
+    /// GPU times since the last rest: older ones judge no more.
+    fresh: usize,
+    /// Waiting to see whether nothing draws for [`QUIET_FOR`].
+    pub resting: bool,
 }
 
 /// Above this share of the frame time the GPU is slow.
@@ -64,6 +68,8 @@ const SLOW: f32 = 0.6;
 /// Below this share, for [`CALM_FOR`] without a break, it has caught up.
 const CALM: f32 = 0.3;
 const CALM_FOR: Duration = Duration::from_secs(2);
+/// Nothing drawn for this long: the best glass comes back.
+const QUIET_FOR: Duration = Duration::from_secs(1);
 /// A monitor failing this long is retried once a second.
 const FAILING_FOR: Duration = Duration::from_secs(5);
 /// GPU time under this was a frame that drew nothing.
@@ -90,7 +96,11 @@ impl Perf {
             self.gpu_ms.pop_front();
         }
         // One slow frame says nothing.
-        let last: Vec<f32> = self.gpu_ms.iter().rev().take(6).copied().collect();
+        self.fresh += 1;
+        if self.fresh < 3 {
+            return;
+        }
+        let last: Vec<f32> = self.gpu_ms.iter().rev().take(self.fresh.min(6)).copied().collect();
         let usual = share_of(last, 0.5) / (frame.as_secs_f32() * 1000.0);
         self.judge(usual, frame);
     }
@@ -113,7 +123,7 @@ impl Perf {
 
     /// Nothing draws any more: the next frames start with the best glass.
     fn rest(&mut self) {
-        (self.slow, self.calm) = (false, Duration::ZERO);
+        (self.slow, self.calm, self.fresh) = (false, Duration::ZERO, 0);
     }
 
     pub fn is_slow(&self) -> bool {
@@ -353,11 +363,6 @@ impl Jelly {
         self.moving = stage || panes || !islands.is_empty() || !popped.is_empty() || pointer;
         if !self.moving {
             self.last_step = None;
-            // Best glass again once nothing draws at all; while something
-            // behind the glass still does, the GPU's time keeps judging it.
-            if self.screens.iter().all(|screen| screen.redraw == Redraw::Idle) {
-                self.perf.rest();
-            }
         }
         let stage = &self.stage;
         self.ghosts.retain(|ghost| stage.closing().any(|id| id == ghost.id));
@@ -406,6 +411,32 @@ impl Jelly {
         }
         screen.flip_since = None;
         screen.redraw = if again { Redraw::Queued } else { Redraw::Idle };
+        self.rest_if_quiet();
+    }
+
+    /// Once nothing draws at all, one more picture with the best glass; while
+    /// something behind the glass still does (a video), the GPU's time keeps
+    /// judging it.
+    fn rest_if_quiet(&mut self) {
+        let idle = self.screens.iter().all(|screen| screen.redraw == Redraw::Idle);
+        if !idle || self.perf.resting || !self.perf.is_slow() {
+            return;
+        }
+        let drawn = self.perf.frames;
+        // cost: nobody says that nothing will be drawn; one wake, only after
+        // a slow GPU came to rest, and one a second while it draws on slowly.
+        let timer =
+            self.handle.insert_source(Timer::from_duration(QUIET_FOR), move |_, _, jelly| {
+                jelly.perf.resting = false;
+                if jelly.perf.frames != drawn {
+                    jelly.rest_if_quiet();
+                } else if jelly.perf.is_slow() && !jelly.dark {
+                    jelly.perf.rest();
+                    jelly.queue_redraw();
+                }
+                TimeoutAction::Drop
+            });
+        self.perf.resting = timer.is_ok();
     }
 
     fn feedback(
@@ -531,6 +562,18 @@ mod tests {
         feed(&mut perf, 0.7, 1);
         perf.rest();
         assert!(!perf.is_slow());
+    }
+
+    #[test]
+    fn slow_frames_before_a_rest_judge_no_more() {
+        let mut perf = Perf::default();
+        let frame = Duration::from_millis(16);
+        (0..6).for_each(|_| perf.add_gpu(Duration::from_millis(14), frame));
+        assert!(perf.is_slow());
+        perf.rest();
+        // The one picture with the best glass, itself slow.
+        perf.add_gpu(Duration::from_millis(14), frame);
+        assert!(!perf.is_slow(), "one says nothing");
     }
 
     #[test]

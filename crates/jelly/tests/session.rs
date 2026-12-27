@@ -3018,9 +3018,13 @@ fn closed_parts_look_as_they_did() {
             let mut shoot = |s: &mut Session, what: &str, area: Option<[u32; 2]>| {
                 let name = format!("{look}-{tone}-{what}.png");
                 std::thread::sleep(Duration::from_millis(900));
-                // After slow frames the glass is coarser at its rims, at rest
-                // too until something moves.
-                let coarse = look == "liquid" && !s.outputs()[0].full_glass;
+                // The best glass is back once nothing has moved for a while.
+                let waited = Instant::now();
+                while look == "liquid" && !s.outputs()[0].full_glass {
+                    assert!(waited.elapsed() < Duration::from_secs(20), "the glass stays coarse");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                std::thread::sleep(Duration::from_millis(100));
                 s.screenshot();
                 let whole = image::open(s.dir.join("shot.png")).unwrap().to_rgb8();
                 // Only the window: the bar has a clock.
@@ -3029,13 +3033,12 @@ fn closed_parts_look_as_they_did() {
                 let now = image::imageops::crop_imm(&whole, x, y, w, h).to_image();
                 now.save(out.join(&name)).unwrap();
                 if save {
-                    assert!(!coarse, "coarse glass is not worth saving: once more");
                     return now.save(saved.join(&name)).unwrap();
                 }
                 match image::open(saved.join(&name)) {
                     Ok(before) => {
                         let (pixels, first) = unlike(&now, &before.to_rgb8());
-                        if pixels > if coarse { 1000 } else { 40 } {
+                        if pixels > 40 {
                             wrong.push(format!("{name}: {pixels} pixels, the first at {first:?}"));
                         }
                     }
