@@ -16,7 +16,7 @@ use crate::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
         alarm, color, faint, icon, icons, ink, quiet, recording, remote, rule, tabular, well,
     },
-    ui::music_meter,
+    ui::{self, music_meter},
 };
 
 pub const DROP_WIDTH: f32 = 400.0;
@@ -81,19 +81,21 @@ impl Render for BubbleView {
         let model = self.model.read(cx);
         let (levels, accent) = (model.audio.read(cx).0, color(model.state.accent));
         let toggle = self.model.clone();
-        div()
-            .font_family(crate::theme::font())
-            .id("bubble")
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .child(music_meter(levels, accent, 18.0))
+        let meter = div().size(px(BUBBLE)).flex().items_center().justify_center();
+        // one-off: the whole round drop is the button, and the music its face.
+        let button = ui::Pressable::bare("bubble", "Play or pause")
             .on_click(move |_, _, cx| {
                 use jelly_core::desktop::Adjust;
                 toggle.update(cx, |model, _| model.adjust(Adjust::PlayPause));
             })
+            .child(meter.child(music_meter(levels, accent, 18.0)));
+        div()
+            .font_family(crate::theme::font())
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(button)
     }
 }
 
@@ -226,6 +228,7 @@ fn battery(battery: Battery, accent: gpui::Hsla) -> impl IntoElement {
     } else {
         crate::theme::soft_ink()
     };
+    // one-off: a drawing of a battery, not a control.
     div()
         .w(px(24.0))
         .h(px(12.0))
@@ -295,7 +298,7 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
         let choose = close(Some(key.clone()));
         let key = id as usize * 8 + nth;
         choices = choices.child(
-            crate::ui::word_capsule(("peek-choice", key), name.clone(), well()).on_click(
+            ui::Button::new(("peek-choice", key), name.clone()).size(ui::Size::Small).on_click(
                 move |_, _, cx| {
                     cx.stop_propagation();
                     choose(cx);
@@ -334,6 +337,7 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
 fn lip(more: usize) -> Div {
     let sliver = |n: usize| {
         let inset = S5 + S3 * n as f32;
+        // one-off: the edge of a card underneath.
         div().mx(px(inset)).h(px(4.0)).rounded_b(px(4.0)).bg(well().opacity(1.0 - 0.35 * n as f32))
     };
     div().flex().flex_col().pb(px(S2)).gap(px(2.0)).children((0..more.min(2)).map(sliver))
@@ -800,7 +804,8 @@ impl Render for DropView {
                 any = true;
                 let choose = close(Some(key.clone()));
                 choices = choices.child(
-                    crate::ui::word_capsule(("choice", at * 10 + nth), name.clone(), well())
+                    ui::Button::new(("choice", at * 10 + nth), name.clone())
+                        .size(ui::Size::Small)
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             choose(cx);

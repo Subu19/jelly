@@ -356,7 +356,7 @@ impl ShareView {
 
 /// Cancel, and the main action on the right when there is something to do
 /// it to: Esc and Return do the same.
-fn buttons(cancel: impl IntoElement, main: Option<gpui::Stateful<gpui::Div>>) -> impl IntoElement {
+fn buttons(cancel: ui::Button, main: Option<ui::Button>) -> impl IntoElement {
     div().flex().justify_end().gap(sp(S3)).child(cancel).children(main)
 }
 
@@ -392,9 +392,9 @@ impl Render for ShareView {
                 .child(words)
         });
         let said = format!("{} will see what you choose", self.app);
-        let share = ui::primary_button("go", "Share")
+        let share = ui::Button::primary("go", "Share")
             .on_click(cx.listener(|view, _, window, cx| view.finish(true, window, cx)));
-        let cancel = ui::button("cancel", "Cancel")
+        let cancel = ui::Button::new("cancel", "Cancel")
             .on_click(cx.listener(|view, _, window, cx| view.finish(false, window, cx)));
         let content = div()
             .flex()
@@ -554,9 +554,9 @@ impl Render for ConsentView {
             .body
             .clone()
             .map(|body| div().text_size(tx(LABEL)).text_color(quiet()).child(body));
-        let deny = ui::button("deny", self.deny.clone())
+        let deny = ui::Button::new("deny", self.deny.clone())
             .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
-        let allow = ui::primary_button("allow", self.grant.clone())
+        let allow = ui::Button::primary("allow", self.grant.clone())
             .on_click(cx.listener(|view, _, window, _| view.finish(true, window)));
         let content = div()
             .flex()
@@ -690,17 +690,17 @@ impl Render for OpenWithView {
                     None => icon(icons::WINDOW, ICON_LARGE, quiet()).into_any_element(),
                 },
             };
-            list =
-                list.child(ui::pick_row(("app", at), badge, row.name.clone(), "", here).on_click(
-                    cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
-                        view.chosen = at;
-                        // A second click opens, like Enter.
-                        if event.click_count() > 1 {
-                            return view.finish(true, window);
-                        }
-                        cx.notify();
-                    }),
-                ));
+            let row = ui::Row::pick(("app", at), badge, row.name.clone(), here).on_click(
+                cx.listener(move |view, event: &gpui::ClickEvent, window, cx| {
+                    view.chosen = at;
+                    // A second click opens, like Enter.
+                    if event.click_count() > 1 {
+                        return view.finish(true, window);
+                    }
+                    cx.notify();
+                }),
+            );
+            list = list.child(row);
         }
         let ready = !self.rows.is_empty();
         // Nothing to choose: say what to do, and no Open that cannot open.
@@ -722,9 +722,9 @@ impl Render for OpenWithView {
                         .child("Install one that can, then try again."),
                 )
         });
-        let cancel = ui::button("cancel", "Cancel")
+        let cancel = ui::Button::new("cancel", "Cancel")
             .on_click(cx.listener(|view, _, window, _| view.finish(false, window)));
-        let open = ui::primary_button("open", "Open")
+        let open = ui::Button::primary("open", "Open")
             .on_click(cx.listener(|view, _, window, _| view.finish(true, window)));
         div()
             .font_family(crate::theme::font())
