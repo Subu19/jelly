@@ -201,8 +201,6 @@ enum MenuOn {
     Sort,
     Trash,
     /// A file chooser's filters, and one of its app's questions.
-    Filters,
-    Choice(usize),
     /// The toolbar's "…": everything not worth a button of its own.
     More,
     /// The folders on the way here, from the title.

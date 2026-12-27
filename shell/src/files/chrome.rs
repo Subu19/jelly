@@ -18,8 +18,8 @@ use super::{
 use crate::{
     fileops::{State, Task},
     theme::{
-        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SLATE, alarm, color, faint, icon, ink,
-        quiet, smoke, sp, tx,
+        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SLATE, alarm, color, faint, ink, quiet,
+        smoke, sp, tx,
     },
     ui,
 };
@@ -65,10 +65,6 @@ pub enum Act {
     Preview,
     Zoom(bool),
     Keys,
-    /// A file chooser's filter, by its place.
-    Filter(usize),
-    /// An option of a file chooser's question: the question's place, its.
-    Choose(usize, usize),
 }
 
 pub struct Item {
@@ -93,9 +89,6 @@ fn head(words: &'static str) -> Div {
         .text_color(quiet())
         .child(words)
 }
-
-/// A menu's width.
-const MENU_WIDE: f32 = 260.0;
 
 /// A typed line with its caret.
 pub fn line_view(line: &Line) -> Div {
@@ -286,8 +279,8 @@ impl FilesView {
                         div().flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(words)
                     });
                     let eject = away.then(|| {
-                        ui::round_button(("eject", at), g::EJECT, "Eject")
-                            .size(px(theme::SMALL))
+                        ui::Button::icon(("eject", at), g::EJECT, "Eject")
+                            .size(ui::Size::Small)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 cx.stop_propagation();
                                 view.start(task.clone(), None, cx)
@@ -379,7 +372,7 @@ impl FilesView {
         let more = ui::Place::default();
         // Glass buttons, as the ⋯ beside them; one with nowhere to go fades.
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
-            ui::lens_button(id, glyph, name).when(!on, |b| b.opacity(0.4).cursor_default())
+            ui::Button::icon(id, glyph, name).floating().disabled(!on)
         };
         let history = div()
             .flex()
@@ -400,7 +393,7 @@ impl FilesView {
             .items_center()
             .gap(sp(S3))
             .child(history)
-            .child(self.title(window, cx))
+            .child(self.title(cx))
             .child(self.search_box(window, cx))
             .child(
                 ui::tabs(
@@ -413,30 +406,24 @@ impl FilesView {
                     v.set_view(to, cx)
                 })),
             )
-            .child(ui::lens_button("more", g::DOTS, "More").child(more.keep()).on_click(
+            .child(ui::Button::icon("more", g::DOTS, "More").floating().place(&more).on_click({
+                let more = more.clone();
                 cx.listener(move |v, _, window, cx| {
                     v.open_menu(MenuOn::More, Some(more.over(g::DOTS)), window, cx)
-                }),
-            ))
+                })
+            }))
     }
 
     /// Where this is, as the page's title; a click shows the way here to
     /// go up it, and Ctrl+L turns it into a field to type a path into,
     /// with Tab filling in folder names.
-    fn title(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn title(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(Field::Path(line)) = &self.field {
-            let field = div().relative();
-            return ui::float(field, None, ui::Material::Control, window)
-                .flex_1()
-                .min_w_0()
-                .h(px(theme::FIELD_HEIGHT))
-                .flex()
-                .items_center()
-                .px(px(S3 + 2.0))
-                .text_size(tx(BODY))
-                .child(line_view(line))
-                .child(ui::ring(18.0))
-                .into_any_element();
+            let field = ui::Field::text("path", "Path")
+                .value(line.text.clone())
+                .caret(Some(line.cursor))
+                .focused(true);
+            return div().flex_1().min_w_0().child(field).into_any_element();
         }
         let folder = &self.pane().folder;
         let name = match (folder.label(), &folder.search) {
@@ -445,24 +432,32 @@ impl FilesView {
             _ => folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
         };
         let fixed = folder.label().is_none();
-        let title = div().id("title").relative().min_w_0().px(sp(S1));
+        let folder_name = SharedString::from(name.clone());
+        let words = div()
+            .relative()
+            .px(sp(S1))
+            .child(self.title_place.keep())
+            .child(ui::page_title(name).relative().min_w_0().truncate());
         // A click shows the way here: a drop of jelly, as a popover's button.
         let title = match fixed {
             true => {
                 let place = ui::Place::default();
-                let radius = Some(theme::TITLE_RADIUS);
-                ui::jelly(title.cursor_pointer(), ui::Look::Bare, radius)
-                    .child(place.keep())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_menu(MenuOn::Way, Some(place.under()), window, cx)
-                    }))
+                let name = folder_name;
+                ui::Pressable::bare("title", name)
+                    .corner(ui::Corner::Row)
+                    .on_click({
+                        let place = place.clone();
+                        cx.listener(move |view, _, window, cx| {
+                            view.open_menu(MenuOn::Way, Some(place.under()), window, cx)
+                        })
+                    })
+                    .child(words.child(place.keep()))
+                    .into_any_element()
             }
-            false => title,
+            false => words.into_any_element(),
         };
-        let title = title
-            .child(self.title_place.keep())
-            .child(ui::page_title(name).relative().min_w_0().truncate());
-        div().flex_1().min_w_0().flex().child(title).into_any_element()
+        // Shrinks with the toolbar, so a long name is cut short.
+        div().flex_1().min_w_0().flex().child(div().min_w_0().child(title)).into_any_element()
     }
 
     fn search_box(&mut self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -504,40 +499,35 @@ impl FilesView {
             };
             let into = folder.dir.clone();
             let on = at == self.tab;
-            let tab = div()
-                .id(("tab", at))
-                .relative()
-                .flex_1()
-                .min_w_0()
+            // The chosen one rides its pill; the others are drops of jelly.
+            let close = ui::Button::icon(("close-tab", at), g::CLOSE, "Close tab")
+                .size(ui::Size::Small)
+                .on_glass()
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    cx.stop_propagation();
+                    v.close_tab(at, window, cx)
+                }));
+            let face = div()
                 .flex()
                 .items_center()
                 .gap(sp(S2))
+                .min_h(px(theme::SMALL - 4.0))
                 .pl(px(S3 + 2.0))
                 .pr(sp(S1))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .child(close);
+            let tab = div()
+                .id(("tab", at))
+                .flex_1()
+                .min_w_0()
                 .rounded_full()
-                .cursor_pointer()
                 .text_size(tx(LABEL))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(if on { ink() } else { quiet() })
                 .role(gpui::Role::Tab)
-                .aria_selected(on);
-            // The chosen one rides its pill; the others are drops of jelly.
-            let tab = match on {
-                true => ui::lifted(tab, true),
-                false => ui::jelly(tab, ui::Look::Bare, None),
-            };
-            let close = div().id(("close-tab", at)).relative().size(px(24.0)).flex();
-            let close = close.items_center().justify_center().role(gpui::Role::Button);
-            let tab = tab
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(
-                    ui::jelly(close.aria_label("Close tab"), ui::Look::Bare, None)
-                        .child(icon(g::CLOSE, 12.0, quiet()))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            cx.stop_propagation();
-                            v.close_tab(at, window, cx)
-                        })),
-                )
+                .aria_selected(on)
+                // one-off: a tab takes drops and holds its own close button.
+                .child(ui::Pressable::bare(("tab-face", at), name).chosen(on).child(face))
                 .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
                 .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                     let paths = view.drag_paths(dragged);
@@ -549,7 +539,7 @@ impl FilesView {
                 }));
             strip = strip.child(tab);
         }
-        let new = ui::lens_button("new-tab", g::PLUS, "New tab").size(px(theme::TAB_ROUND));
+        let new = ui::Button::icon("new-tab", g::PLUS, "New tab").size(ui::Size::Small).floating();
         div().flex().flex_none().items_center().gap(sp(S1)).h(px(34.0)).child(strip).child(
             new.on_click(
                 cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
@@ -607,13 +597,7 @@ impl FilesView {
             let (id, paused) = (job.id, job.state == State::Paused);
             let glyph = if paused { g::PLAY } else { g::PAUSE };
             let small = |id: &'static str, glyph, name: &'static str| {
-                let small = div().id(id).relative().size(px(24.0)).flex().items_center();
-                let small = small.justify_center().cursor_pointer().role(gpui::Role::Button);
-                ui::jelly(small.aria_label(name), ui::Look::Bare, None).child(icon(
-                    glyph,
-                    12.0,
-                    ink(),
-                ))
+                ui::Button::icon(id, glyph, name).size(ui::Size::Small).on_glass()
             };
             let name = if paused { "Go on" } else { "Pause" };
             right = right.child(
@@ -689,18 +673,16 @@ impl FilesView {
         if items.is_empty() {
             return self.close_menu(cx);
         }
-        let picks = items
-            .iter()
-            .map(|it| ui::Pick { on: it.on, ..ui::pick(it.words.clone(), it.keys) })
-            .collect();
-        let acts: Vec<Act> = items.into_iter().map(|it| it.act).collect();
         let files = cx.entity().downgrade();
-        let chose = move |at: &usize, window: &mut Window, cx: &mut App| {
-            if let Some(act) = acts.get(*at).cloned() {
-                let _ = files.update(cx, |view, cx| view.run(act, window, cx));
-            }
-        };
-        let pop = ui::popover(hang.clone(), MENU_WIDE, picks, chose, window, cx);
+        let lines = items.into_iter().map(|it| {
+            let (files, act) = (files.clone(), it.act);
+            ui::MenuItem::new(it.words, move |window, cx| {
+                let _ = files.update(cx, |view, cx| view.run(act.clone(), window, cx));
+            })
+            .key(it.keys)
+            .disabled(!it.on)
+        });
+        let pop = ui::Menu::new(lines).open(hang.clone(), window, cx);
         self.menu = Some(Menu { hang, on, pop });
         cx.notify();
     }
@@ -718,7 +700,6 @@ impl FilesView {
             None => Item { on: false, ..item(words.to_string(), keys, act) },
         };
         match on {
-            MenuOn::Filters | MenuOn::Choice(_) => self.pick_menu_items(on),
             MenuOn::Files if trash => vec![
                 item("Put back", "", Act::Restore),
                 item("Delete for good", "Del", Act::Forget),
@@ -916,8 +897,6 @@ impl FilesView {
             Act::Preview => self.toggle_preview(cx),
             Act::Zoom(bigger) => self.zoom(bigger, cx),
             Act::Keys => self.overlay = Some(Overlay::Keys),
-            Act::Filter(at) => self.set_pick_filter(at, cx),
-            Act::Choose(at, option) => self.set_choice(at, Some(option), cx),
         }
         cx.notify();
     }
