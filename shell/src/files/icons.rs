@@ -170,8 +170,8 @@ pub fn folder_colour(name: &str) -> Hsla {
 
 /// The window's glyphs: Phosphor, as the rest of the shell's icons.
 pub mod glyph {
-    use crate::theme::icons::phosphor;
     pub use crate::theme::icons::{BACK, CLOSE, FILE, FIND, FOLDER, GRID, HOME, PAUSE, PLAY, PLUS};
+    use jelly_ui::phosphor;
     phosphor! {
         DESKTOP = r#"<path d="M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24h72v16H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16H136V200h72a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40ZM48,56H208a8,8,0,0,1,8,8v80H40V64A8,8,0,0,1,48,56ZM208,184H48a8,8,0,0,1-8-8V160H216v16A8,8,0,0,1,208,184Z"/>"#; // desktop
         DOCUMENTS = r#"<path d="M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,51.31,188.69,80H160ZM200,216H56V40h88V88a8,8,0,0,0,8,8h48V216Zm-32-80a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,136Zm0,32a8,8,0,0,1-8,8H96a8,8,0,0,1,0-16h64A8,8,0,0,1,168,168Z"/>"#; // file-text

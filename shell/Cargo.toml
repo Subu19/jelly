@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace]
+members = ["jelly-ui"]
 
 # Tests run unoptimised otherwise, and the glass shader's CPU side and the
 # screenshot readback are slow that way; dependencies are built once.
@@ -39,6 +40,7 @@ gpui_platform = { version = "=0.3.0", features = ["wayland"] }
 hkdf = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 jelly-core = { path = "../crates/jelly-core" }
+jelly-ui = { path = "jelly-ui" }
 libc = "0.2"
 log = "0.4"
 md-5 = "0.11"

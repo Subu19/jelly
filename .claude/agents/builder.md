@@ -8,7 +8,7 @@ You build one slice of Jelly. CLAUDE.md is loaded and is the law; `docs/engineer
 
 Work in this order:
 
-1. **Look before writing.** With CodeGraph, find how the nearest existing feature does the same thing: its part in `ui.rs`, its tokens, its `wanted()`, its thread, its test. Build yours the same way. If nothing fits, the new thing goes in "New things" below.
+1. **Look before writing.** With CodeGraph, find how the nearest existing feature does the same thing: its part in `shell/jelly-ui/src/ui/`, its tokens, its `wanted()`, its thread, its test. Build yours the same way. If nothing fits, the new thing goes in "New things" below.
 2. **Answer the states.** For each state in `docs/engineering.md` (closed, covered, unseen, switched off, reduce motion, two monitors, service missing, old compositor), know what your slice does. Anything that runs in the background gets a pure `wanted()` with a unit test, and stops entirely when it is false.
 3. **Build the whole slice**: empty, loading and error looks, keyboard, both tones.
 4. **Check**: `dev/check` on the build machine. A compositor change also runs the one session test that covers it.

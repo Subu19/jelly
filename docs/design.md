@@ -1,6 +1,6 @@
 # Jelly design rules
 
-Every surface in Jelly follows these. Mockups live in `docs/design/mockups/` (open the `.html` in a browser, or look at the `.png`). Tokens live in `shell/src/theme.rs` and `crates/jelly-core/src/theme.rs`; this page says how to use them.
+Every surface in Jelly follows these. Mockups live in `docs/design/mockups/` (open the `.html` in a browser, or look at the `.png`). Tokens live in `shell/jelly-ui/src/theme.rs` and `crates/jelly-core/src/theme.rs`; this page says how to use them.
 
 ## The idea
 
@@ -130,11 +130,11 @@ One meaning per colour:
 - **Sidebar icon tiles** carry each page's colour, and that's the only place colour is used for identity.
 - Never: gradients on UI, glow, neon, coloured text on coloured fills, emoji as icons, a border plus a fill on the same chip.
 
-Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `rgb(0x` and `BoxShadow::new` in any other file of the shell.
+Every colour and shadow is made in jelly-ui's `theme.rs` or `ui/`; `dev/check` refuses `rgb(0x` and `BoxShadow::new` in any other file of the shell.
 
 ## 8. Icons
 
-- One set, [Phosphor Icons](https://phosphoricons.com) (MIT, licence in `shell/PHOSPHOR-LICENSE`), in `theme::icons`: each a filled path on a 256 square, so `icon()` tints it. Regular weight in rows, the bar, the island and toolbars; Fill for media controls and for the glyph of a chosen item where the part can show one. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
+- One set, [Phosphor Icons](https://phosphoricons.com) (MIT, licence in `shell/jelly-ui/PHOSPHOR-LICENSE`), in `theme::icons`: each a filled path on a 256 square, so `icon()` tints it. Regular weight in rows, the bar, the island and toolbars; Fill for media controls and for the glyph of a chosen item where the part can show one. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
 - An icon-only button always has a name for screen readers, and the name is its tooltip (see Tooltips).
 
 ## 9. Dialogs and alerts
@@ -166,7 +166,7 @@ Every colour and shadow is made in `theme.rs` or `ui.rs`; `dev/check` refuses `r
 
 **Heights.** Every part that is pressed or typed into has one of three: small 28 px (`theme::SMALL`: a notice's words), default 40 px (`theme::CONTROL`: buttons, choices, tabs, search fields, capsules) and large 44 px (`theme::CONTROL_LARGE`: a field the keys type into now, a window's tab bar). A variant is a size from this list, never a number of its own.
 
-The parts every screen is built from live in `shell/src/ui.rs`; `JELLY_TEST_GALLERY` shows them all in either tone (pictures: `pictures_of_the_parts` in the session tests). A screen draws no part of its own: it uses one of these, or adds one here. Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.
+The parts every screen is built from live in `shell/jelly-ui/src/ui/`; `JELLY_TEST_GALLERY` shows them all in either tone (pictures: `pictures_of_the_parts` in the session tests). A screen draws no part of its own: it uses one of these, or adds one here. Each follows the tone, takes the accent from `theme::accent()`, is lit under the pointer and pressed under a click, shows the keys' place when told (`.focused(true)` or `ui::ring`), and names itself for screen readers. Controls report back through `cx.listener`-shaped callbacks.
 
 | Part | Use for |
 |---|---|

@@ -40,25 +40,26 @@ unexplained() {
     '
 }
 
-# docs/glass-system.md: a colour or a shadow is made in theme.rs or ui.rs,
+# docs/glass-system.md: a colour or a shadow is made in jelly-ui's theme or ui,
 # never typed into a screen. Reads the same diff; prints offenders.
 typed_looks() {
     awk '
         /^\+\+\+ / { file = substr($0, 7); next }
         /^\+/ && $0 !~ /^\+[ \t]*\/\// && $0 ~ /rgba?\(0x|BoxShadow::new/ \
-            && file ~ /^shell\/src\/.*\.rs$/ && file !~ /^shell\/src\/(ui|theme)\.rs$/ {
+            && file ~ /^shell\/(jelly-ui\/)?src\/.*\.rs$/ \
+            && file !~ /^shell\/jelly-ui\/src\/(ui\/.*|theme\.rs)$/ {
             print file ": " substr($0, 2)
         }
     '
 }
 
-# Law 4: a pressed look comes from the parts in ui.rs (`ui::jelly`), never
+# Law 4: a pressed look comes from the parts in jelly-ui (`ui::jelly`), never
 # from a raw `.active(` on a screen. Reads the same diff; prints offenders.
 raw_presses() {
     awk '
         /^\+\+\+ / { file = substr($0, 7); next }
         /^\+/ && $0 !~ /^\+[ \t]*\/\// && $0 ~ /\.active\(/ \
-            && file ~ /^shell\/src\/.*\.rs$/ && file != "shell/src/ui.rs" {
+            && file ~ /^shell\/(jelly-ui\/)?src\/.*\.rs$/ && file !~ /^shell\/jelly-ui\/src\/ui\// {
             print file ": " substr($0, 2)
         }
     '
@@ -78,15 +79,15 @@ selftest)
 crates/jelly/src/b.rs:     TimeoutAction::ToDuration(LOOSE)
 crates/jelly/src/b.rs:     let got = take.recv_timeout(SOON);"
     [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
-    out=$(printf '%s\n' '+++ b/shell/src/ui.rs' '+    rgb(0x1b1e24)' \
-        '+++ b/shell/src/theme.rs' '+    BoxShadow::new(x, y, c)' \
+    out=$(printf '%s\n' '+++ b/shell/jelly-ui/src/ui/glass.rs' '+    rgb(0x1b1e24)' \
+        '+++ b/shell/jelly-ui/src/theme.rs' '+    BoxShadow::new(x, y, c)' \
         '+++ b/shell/src/files/a.rs' '+    // rgb(0x000000) in words' \
         '+    .bg(gpui::rgb(0x202329))' '-    rgb(0xffffff)' \
         '+    BoxShadow::new(x, y, c)' '+    rgb(COLOURS[0])' | typed_looks)
     want="shell/src/files/a.rs:     .bg(gpui::rgb(0x202329))
 shell/src/files/a.rs:     BoxShadow::new(x, y, c)"
     [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
-    out=$(printf '%s\n' '+++ b/shell/src/ui.rs' '+    .active(|s| s.bg(pressed()))' \
+    out=$(printf '%s\n' '+++ b/shell/jelly-ui/src/ui/press.rs' '+    .active(|s| s.bg(pressed()))' \
         '+++ b/shell/src/bar.rs' '+    // .active( in words' '+        .active(|b| b.bg(pressed()))' \
         '-        .active(|b| b.opacity(0.4))' | raw_presses)
     want="shell/src/bar.rs:         .active(|b| b.bg(pressed()))"
@@ -97,7 +98,8 @@ shell/src/files/a.rs:     BoxShadow::new(x, y, c)"
 sweep)
     # Every file as if all of it were new: what the diff check never saw.
     # Not spikes, benches or test modules: they never run in a session.
-    git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' 'shell/src/*.rs' 'shell/src/**/*.rs' |
+    git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs' 'shell/src/*.rs' 'shell/src/**/*.rs' \
+        'shell/jelly-ui/src/*.rs' 'shell/jelly-ui/src/**/*.rs' |
         grep -v '/bin/' | while read -r f; do
             echo "+++ b/$f"
             echo "@@"
@@ -114,10 +116,10 @@ session)
     ;;
 full)
     run cargo fmt --all --check
-    in_shell cargo fmt --check
+    in_shell cargo fmt --all --check
     run cargo clippy --locked --workspace --all-targets -- -D warnings
     run cargo test --locked --workspace
-    in_shell cargo test --locked
+    in_shell cargo test --locked --workspace
     exit 0
     ;;
 "") ;;
@@ -137,14 +139,14 @@ fi
 
 bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | typed_looks)
 if [ -n "$bad" ]; then
-    echo "A colour or shadow typed outside theme.rs and ui.rs (docs/design.md):" >&2
+    echo "A colour or shadow typed outside jelly-ui's theme and ui (docs/design.md):" >&2
     echo "$bad" >&2
     exit 1
 fi
 
 bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | raw_presses)
 if [ -n "$bad" ]; then
-    echo "A pressed look made outside ui.rs: use ui::jelly (CLAUDE.md, law 4):" >&2
+    echo "A pressed look made outside jelly-ui: use ui::jelly (CLAUDE.md, law 4):" >&2
     echo "$bad" >&2
     exit 1
 fi
@@ -155,7 +157,7 @@ for script in install.sh dev/check dist/needs dist/jelly-update dist/install-fil
     ! has "^$script\$" || run sh -n "$script"
 done
 if has '^crates/|^Cargo\.'; then run cargo fmt --all --check; fi
-if has '^shell/'; then in_shell cargo fmt --check; fi
+if has '^shell/'; then in_shell cargo fmt --all --check; fi
 
 # The core has no graphics: its tests are quick and are the real check.
 # Both programs are built on it, so both must still compile.
@@ -171,14 +173,16 @@ fi
 if has '^crates/jelly/'; then
     echo "The compositor changed: also run the session test that covers it, dev/check session <name>."
 fi
-if has '^shell/'; then
+# The parts have their own tests; the shell is built on them.
+if has '^shell/jelly-ui/'; then in_shell cargo test --locked -p jelly-ui; fi
+if has '^shell/(src/|build\.rs|Cargo\.)'; then
     # Only the tests of the modules that changed: shell/src/audio.rs is audio::
     mods=$(echo "$changed" | sed -n 's|^shell/src/\([a-z_]*\).*|\1::|p' | sort -u | tr '\n' ' ')
     # main.rs is the crate's root: its tests have no module name. Run all.
     case " $mods" in *" main:: "*) mods= ;; esac
     # shellcheck disable=SC2086
     in_shell cargo test --locked -- $mods
-elif [ -n "$core" ]; then
+elif [ -n "$core" ] || has '^shell/'; then
     in_shell cargo check --locked --all-targets
 fi
 echo "dev/check: passed"

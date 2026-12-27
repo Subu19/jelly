@@ -11,7 +11,8 @@ You are probably an agent. These rules are the same for every agent and every hu
 | `crates/jelly-core` | layout, springs, settings, IPC types, theme tokens. No graphics | every rule has a unit test; new logic goes here first |
 | `crates/jelly-glass` | the lens shader and its quality ladder (`Rung`) | |
 | `crates/jelly` | the compositor. Carries out what core decides | session tests in `tests/session.rs` |
-| `shell/` | the GPUI shell, a Cargo workspace of its own | parts in `ui.rs`, tokens in `theme.rs` |
+| `shell/` | the GPUI shell, a Cargo workspace of its own | |
+| `shell/jelly-ui/` | the toolkit the shell and Jelly's apps are drawn with | parts in `src/ui/`, tokens in `src/theme.rs`; plan in [docs/jelly-ui.md](docs/jelly-ui.md) |
 | `shell/src/<app>/` | Jelly's apps (Reel; Files next): real apps in their own process, `jelly-<app>` | follow [docs/apps.md](docs/apps.md) |
 | `dist/`, `install.sh` | what gets installed, and the updater | `main` is what `jelly-update` installs on real laptops |
 
@@ -24,7 +25,7 @@ Break one only with the owner's word, and say so in the pull request.
 1. **Work only when seen.** Every thread, process, timer, stream and redraw has a reason a user could see right now. It stops entirely when hidden, covered by a fullscreen window, locked, or the screens are off. How: [docs/engineering.md](docs/engineering.md).
 2. **Never block the two hot threads**: the compositor's main loop and the shell's UI thread. Processes, D-Bus, files and pictures go to a thread.
 3. **Events, not polling.** A sleep loop or repeating timer carries a `// cost:` comment: why no event exists, how often it wakes, when it stops. `dev/check` refuses one without.
-4. **Reuse before you write.** Parts come from `shell/src/ui.rs`, colours and sizes from `theme.rs`, motion from `Spring` (`jelly-core`), glass from the four materials in `pane::style`. A new part, token, IPC message, thread, config key or dependency is listed under "New things" in the pull request, with why what exists did not fit.
+4. **Reuse before you write.** Parts come from `shell/jelly-ui/src/ui/`, colours and sizes from its `theme.rs`, motion from `Spring` (`jelly-core`), glass from the four materials in `pane::style`. A new part, token, IPC message, thread, config key or dependency is listed under "New things" in the pull request, with why what exists did not fit.
 5. **Looks follow [docs/design.md](docs/design.md).** Do not decide a look per screen.
 6. **Old and new work together.** A new IPC field gets `#[serde(default)]`: the shell reloads without the compositor.
 7. **Fail soft.** A missing service leaves its control out. No `unwrap` on anything the outside world decides. A compositor crash costs the user their session.
