@@ -15,6 +15,8 @@ pub enum Ask {
     Cancel { id: String },
     Look,
     Send { to: String, paths: Vec<String>, text: String },
+    SendLater { to: String, paths: Vec<String>, text: String },
+    Renew,
     Set { settings: String },
 }
 
@@ -65,6 +67,21 @@ impl Bus {
     /// the transfer's id.
     async fn send(&self, to: String, paths: Vec<String>, text: String) -> fdo::Result<String> {
         self.ask(Ask::Send { to, paths, text }).await
+    }
+
+    /// The same, once that device is near again. Only for a trusted one.
+    async fn send_later(
+        &self,
+        to: String,
+        paths: Vec<String>,
+        text: String,
+    ) -> fdo::Result<String> {
+        self.ask(Ask::SendLater { to, paths, text }).await
+    }
+
+    /// Starts anew on the networks there are now, as when a hotspot was made.
+    async fn renew(&self) -> fdo::Result<()> {
+        self.ask(Ask::Renew).await.map(drop)
     }
 
     /// The whole of `settings` as it is in the state, changed.

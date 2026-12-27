@@ -98,6 +98,7 @@ impl PanelView {
             used: &|app| model.used(app),
             windows: &model.state.windows,
             copies: &model.copies,
+            offers: &model.near.offers,
             held: if model.shared.is_empty() { &model.held.0 } else { &[] },
             system: &model.system,
             now: std::time::SystemTime::now(),
@@ -130,6 +131,11 @@ impl PanelView {
     }
 
     fn change(&mut self, typed: String, cx: &mut Context<Self>) {
+        // Looked up once, as `send` is typed.
+        let sends = |typed: &str| typed.to_lowercase().starts_with("send ");
+        if self.panel == Panel::Launcher && sends(&typed) && !sends(&self.typed) {
+            self.model.update(cx, |model, cx| model.near_offers(cx));
+        }
         self.typed = typed;
         (self.chosen, self.top, self.armed) = (0, 0, None);
         self.search(cx);
@@ -223,6 +229,13 @@ impl PanelView {
                 self.model.update(cx, |model, cx| model.hear(crate::link::News::Timer(time), cx));
                 return window.remove_window();
             }
+            Do::Nearby(paths) => {
+                match paths.is_empty() {
+                    true => crate::nearby::open(cx),
+                    false => crate::nearby::send_to(paths, cx),
+                }
+                return window.remove_window();
+            }
             _ => {}
         }
         self.model.update(cx, |model, _| {
@@ -244,7 +257,7 @@ impl PanelView {
                 Do::LogOut => requests.act(Action::Quit),
                 Do::Settings => requests.act(Action::Settings),
                 Do::Files => requests.act(Action::Files),
-                Do::Change(_) | Do::Timer(_) => {}
+                Do::Change(_) | Do::Timer(_) | Do::Nearby(_) => {}
             }
         });
         window.remove_window();

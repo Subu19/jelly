@@ -23,7 +23,7 @@ use crate::{
     doing,
     fileops::{Engine, JobId, JobInfo, State},
     files::DragView,
-    held,
+    held, nearby,
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
@@ -443,6 +443,11 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
         .child(words)
         .on_click(move |_, _, cx| click(cx))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx));
+    // Drop's question can be dragged onto a folder in Files: that says yes.
+    let card = match nearby::dragged(notice) {
+        Some(path) => goes_out(card, vec![(path, false)], model),
+        None => card,
+    };
     div().child(card)
 }
 
@@ -562,6 +567,21 @@ fn work_row(job: &JobInfo, more: usize, engine: &Engine) -> AnyElement {
     activity("work", ring, title, Some(said.join(" ")), buttons)
 }
 
+/// What goes to or comes from a device near, and the way to stop it.
+fn near_row(moving: &nearby::Transfer, more: usize, entity: &Entity<Model>) -> AnyElement {
+    let far = moving.part().map(|part| format!("{:.0}%", part * 100.0));
+    let others = (more > 0).then(|| format!("+{more}"));
+    let said: Vec<String> = [Some(moving.way()), far, others].into_iter().flatten().collect();
+    let (id, entity) = (moving.id.clone(), entity.clone());
+    let cancel = ui::Button::icon("near-end", icons::CLOSE, "Cancel").size(ui::Size::Small);
+    let cancel = cancel.on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        entity.update(cx, |model, cx| model.near_does(nearby::Go::Cancel(id.clone()), cx));
+    });
+    let ring = ui::Progress::ring(moving.part()).glyph();
+    activity("near", ring, short(&moving.what, 28), Some(said.join(" · ")), [cancel])
+}
+
 /// Who listens, and the way to stop them hearing anything.
 fn mic_row(model: &Model, entity: &Entity<Model>) -> AnyElement {
     use jelly_core::desktop::Adjust;
@@ -624,6 +644,9 @@ fn opened(
     }
     if let Some((job, more)) = model.works.shown() {
         card = card.child(work_row(job, more, &model.engine));
+    }
+    if let Some((moving, more)) = model.near.moving() {
+        card = card.child(near_row(moving, more, entity));
     }
     if !model.listening.is_empty() {
         card = card.child(mic_row(model, entity));
@@ -825,9 +848,9 @@ impl PillView {
     /// Files are dragged somewhere: the island is a place to let them go.
     /// Once they are over it, it says what it can do with them.
     fn drop_place(&self, what: Carried, accent: gpui::Hsla, cx: &Context<Self>) -> Div {
-        type Does = fn(Vec<PathBuf>, &mut gpui::App);
+        type Does = std::rc::Rc<dyn Fn(Vec<PathBuf>, &mut gpui::App)>;
         let picture = matches!(self.carries.as_slice(), [one] if held::picture(one));
-        let place = |id: &'static str, glyph, words: &'static str, does: Does| {
+        let place = |id: SharedString, glyph, words: SharedString, does: Does| {
             // one-off: a place to drop on, which no button is.
             let place = div().id(id).flex_1().h(px(44.0)).rounded(px(CARD_RADIUS)).bg(well());
             let place = place
@@ -849,11 +872,11 @@ impl PillView {
                     does(paths.paths().to_vec(), cx);
                 }))
         };
-        let hold: Does = held::hold;
-        let copy: Does = |paths, cx| held::copy(paths, cx);
-        let wall: Does = |mut paths, _| {
+        let hold: Does = std::rc::Rc::new(held::hold);
+        let copy: Does = std::rc::Rc::new(held::copy);
+        let wall: Does = std::rc::Rc::new(|mut paths: Vec<PathBuf>, _: &mut gpui::App| {
             paths.pop().map(held::wallpaper);
-        };
+        });
         let first = match what {
             Carried::Window => "Float, or a tile again",
             _ if self.carries.is_empty() => "Hold it here",
@@ -861,13 +884,30 @@ impl PillView {
         };
         let glyph = if what == Carried::Window { icons::WINDOW } else { icons::TRAY };
         let places = [
-            Some(place("drop-hold", glyph, first, hold)),
-            picture.then(|| place("drop-wall", icons::PICTURE, "Wallpaper", wall)),
-            (!self.carries.is_empty()).then(|| place("drop-copy", icons::COPY, "Copy", copy)),
+            Some(place("drop-hold".into(), glyph, first.into(), hold)),
+            picture.then(|| place("drop-wall".into(), icons::PICTURE, "Wallpaper".into(), wall)),
+            (!self.carries.is_empty())
+                .then(|| place("drop-copy".into(), icons::COPY, "Copy".into(), copy)),
         ];
         let row = div().w(px(DROP_WIDTH)).flex().gap(px(S2)).p(px(S3));
         let row = row.children(places.into_iter().flatten());
-        div().child(part("drop", "", row))
+        // The devices near, to send to at once: the trusted ones first.
+        let near = &self.model.read(cx).near;
+        let devices = if what == Carried::Files { near.devices() } else { Vec::new() };
+        let devices: Vec<_> = (devices.iter().take(3))
+            .map(|device| {
+                let to = device.fingerprint.clone();
+                let send: Does = std::rc::Rc::new(move |paths, cx| {
+                    nearby::send(to.clone(), paths, cx);
+                });
+                let id = format!("drop-{}", device.fingerprint);
+                place(id.into(), device.glyph(), short(&device.name, 16), send)
+            })
+            .collect();
+        let near = (!devices.is_empty()).then(|| {
+            div().w(px(DROP_WIDTH)).flex().gap(px(S2)).px(px(S3)).pb(px(S3)).children(devices)
+        });
+        div().child(part("drop", "", row)).children(near.map(|near| part("drop.near", "", near)))
     }
 
     /// The pill at rest: the clock, and one thing on either side of it. As
@@ -904,7 +944,10 @@ impl PillView {
                 }
                 End::Left => number(left.clone()).into_any_element(),
                 End::Work => {
-                    let done = model.works.shown().and_then(|(job, _)| doing::part(job));
+                    let done = match model.works.shown() {
+                        Some((job, _)) => doing::part(job),
+                        None => model.near.moving().and_then(|(moving, _)| moving.part()),
+                    };
                     ui::Progress::ring(done).glyph().into_any_element()
                 }
                 End::Keyboard => icon(icons::KEYBOARD, ICON_SMALL, remote()).into_any_element(),
@@ -965,12 +1008,13 @@ impl PillView {
         let goes = |on: bool, rank, lead: Option<End>, trail: Option<End>| {
             on.then(|| Activity { rank, lead: lead.map(part_of), trail: trail.map(part_of) })
         };
+        let works = model.works.shown().is_some() || model.near.moving().is_some();
         let still = if cover { End::Art } else { End::Meter };
         let list = [
             goes(!model.shared.is_empty(), Rank::Share, Some(End::Recording), Some(End::Elapsed)),
             goes(model.inputs_on, Rank::Keys, Some(End::Keyboard), None),
             goes(model.timer.is_some(), Rank::Timer, Some(End::Timer), Some(End::Left)),
-            goes(model.works.shown().is_some(), Rank::Work, Some(End::Work), None),
+            goes(works, Rank::Work, Some(End::Work), None),
             goes(playing, Rank::Music, Some(still), Some(End::Meter)),
             goes(critical, Rank::Critical, None, Some(End::Critical)),
             goes(held > 0, Rank::Held, Some(End::Held), None),
@@ -1052,6 +1096,7 @@ impl Render for PillView {
             || model.inputs_on
             || model.timer.is_some()
             || model.works.shown().is_some()
+            || model.near.moving().is_some()
             || !model.listening.is_empty()
             || !shelf(model).is_empty();
         let takes = model

@@ -1,6 +1,10 @@
 //! What the panel lists, and how typed text finds it.
 
-use std::{path::PathBuf, sync::Arc, time::SystemTime};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
 
 use jelly_core::ipc::{Panel, WindowName};
 
@@ -27,6 +31,8 @@ pub enum Do {
     Settings,
     /// Opens the files sheet.
     Files,
+    /// The devices near, with these to send or without.
+    Nearby(Vec<PathBuf>),
     /// Runs a command that changes the system; the panel stays open.
     Change(String),
 }
@@ -66,6 +72,8 @@ pub struct Sources<'a> {
     pub copies: &'a [(Copy, SystemTime)],
     /// What the island's shelf holds.
     pub held: &'a [crate::held::Thing],
+    /// Files that `send` offers, the newest first.
+    pub offers: &'a [PathBuf],
     pub system: &'a System,
     /// To say how long ago something was copied.
     pub now: SystemTime,
@@ -129,6 +137,7 @@ fn power(system: &System) -> Vec<Item> {
                 picture: own("settings", icons::SETTINGS),
                 ..item(icons::SETTINGS, "Settings", "Look, Wi-Fi, sound, display", Do::Settings)
             },
+            item(icons::SEND, "Nearby", "Send and receive", Do::Nearby(Vec::new())),
             item(icons::LOCK, "Lock", "", Do::Lock),
             item(icons::SLEEP, "Sleep", "Suspend", run("systemctl suspend")),
             item(icons::LEAVE, "Log out", "Quit Jelly", Do::LogOut),
@@ -252,6 +261,22 @@ pub fn items(panel: Panel, typed: &str, from: &Sources) -> Vec<Item> {
     }
 }
 
+/// `send report`: the files of the usual folders that fit, the newest first.
+fn sends(query: &str, offers: &[PathBuf]) -> Vec<Item> {
+    let items = offers.iter().map(|path| {
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
+        let item = Item {
+            picture: Picture::Icon(icons::SEND),
+            title: name,
+            about: format!("Send · from {}", folder.to_string_lossy()),
+            does: Do::Nearby(vec![path.clone()]),
+        };
+        (item, String::new(), 0)
+    });
+    best(query, items)
+}
+
 fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
     let run = |command: &str| Item {
         picture: Picture::Icon(icons::RUN),
@@ -262,6 +287,9 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
     if let Some(command) = typed.strip_prefix('>') {
         let command = command.trim();
         return if command.is_empty() { Vec::new() } else { vec![run(command)] };
+    }
+    if let Some(file) = query.strip_prefix("send ") {
+        return sends(file.trim(), from.offers);
     }
     // Match quality first; then an open window before starting the app; then use.
     let mut found: Vec<((u32, bool, u32), Item)> = Vec::new();
@@ -355,6 +383,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn send_finds_a_file_and_asks_to_whom() {
+        let offers = ["/h/Downloads/report.pdf", "/h/Downloads/photo.jpg"].map(PathBuf::from);
+        let found = sends("rep", &offers);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].does, Do::Nearby(vec![offers[0].clone()]));
+        assert_eq!(sends("", &offers).len(), 2);
+    }
+
+    #[test]
     fn leaving_asks_first_and_the_rest_does_not() {
         let system = System::default();
         let asks: Vec<_> = power(&system).into_iter().filter(|i| asks_first(&i.does)).collect();
@@ -407,6 +444,7 @@ mod tests {
             windows: &windows,
             copies: &copies,
             held: &[],
+            offers: &[],
             system: &System::default(),
             now,
         };
@@ -493,6 +531,7 @@ mod tests {
             windows: &windows,
             copies: &[],
             held: &[],
+            offers: &[],
             system: &System::default(),
             now: SystemTime::UNIX_EPOCH,
         };
@@ -558,6 +597,7 @@ mod tests {
             windows: &windows,
             copies: &[],
             held: &[],
+            offers: &[],
             system: &System::default(),
             now: SystemTime::UNIX_EPOCH,
         };
@@ -584,6 +624,7 @@ mod tests {
             windows: &windows,
             copies: &[],
             held: &[],
+            offers: &[],
             system: &System::default(),
             now: SystemTime::UNIX_EPOCH,
         };

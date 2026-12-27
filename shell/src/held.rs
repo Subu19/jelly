@@ -161,6 +161,10 @@ pub fn copy(paths: Vec<PathBuf>, cx: &mut App) {
 
 impl Model {
     pub fn hold(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        // A question of Drop's let go where it came from.
+        if crate::nearby::marked(paths).is_some() {
+            return;
+        }
         self.held.add(paths);
         self.held_changed(cx);
     }
@@ -171,7 +175,7 @@ impl Model {
         self.held_changed(cx);
     }
 
-    fn held_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn held_changed(&mut self, cx: &mut Context<Self>) {
         static WRITTEN: Mutex<u64> = Mutex::new(0);
         self.held_turn += 1;
         let (turn, held) = (self.held_turn, self.held.clone());

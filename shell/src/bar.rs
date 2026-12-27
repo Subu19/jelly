@@ -18,6 +18,7 @@ use crate::{
     Model,
     device::Battery,
     link::Requests,
+    nearby,
     notices::Icon,
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON_SMALL, LABEL, PANEL_INSET, PILL_HEIGHT, S1, S2, S3, SMALL,
@@ -165,8 +166,8 @@ impl Render for WorkspacesView {
 }
 
 /// The panels that hang from the status icons.
-const STATUS_PANELS: [Panel; 5] =
-    [Panel::Wifi, Panel::Bluetooth, Panel::Sound, Panel::Power, Panel::Notices];
+const STATUS_PANELS: [Panel; 6] =
+    [Panel::Wifi, Panel::Bluetooth, Panel::Nearby, Panel::Sound, Panel::Power, Panel::Notices];
 
 pub struct StatusView {
     model: Entity<Model>,
@@ -315,12 +316,25 @@ impl Render for StatusView {
         let bluetooth =
             button("bluetooth", icons::BLUETOOTH, None).on_click(act(Action::Bluetooth));
         let notices = button("notices", bell, None).on_click(act(Action::Notices));
+        // Only where Drop runs: off, it is in Settings.
+        let near = model.near.on().then(|| {
+            let over = self.model.clone();
+            let nearby = button("nearby", icons::SEND, None).on_click(|_, _, cx| nearby::open(cx));
+            item("nearby", nearby).on_hover(move |hovered: &bool, _, cx| {
+                let shown = Model::shown_panel(&over, cx);
+                let other = |p: Panel| STATUS_PANELS.contains(&p) && p != Panel::Nearby;
+                if *hovered && shown.is_some_and(other) {
+                    nearby::open(cx);
+                }
+            })
+        });
         let row = row
             .children(mark)
             .child(item("wifi", wifi).on_hover(hover(Panel::Wifi, Action::Wifi)))
             .child(
                 item("bluetooth", bluetooth).on_hover(hover(Panel::Bluetooth, Action::Bluetooth)),
             )
+            .children(near)
             .child(sound)
             .children(battery)
             .child(item("notices", notices).on_hover(hover(Panel::Notices, Action::Notices)));

@@ -487,6 +487,22 @@ impl FilesView {
         window.remove_window();
     }
 
+    /// The next thing a device near sends is the answer, or not any more.
+    fn toggle_from_near(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.from_near.take().is_some() {
+            return;
+        }
+        let Some((filter, multiple)) = self.asked().map(|ask| (ask.only(), ask.multiple)) else {
+            return;
+        };
+        let taken = crate::nearby::take(filter, multiple, cx);
+        self.from_near = Some(cx.spawn_in(window, async move |view, cx| {
+            let Ok(paths) = taken.await else { return };
+            let _ = view.update_in(cx, |view, window, cx| view.finish(paths, window, cx));
+        }));
+    }
+
     pub(super) fn pick_cancel(&mut self, window: &mut Window) {
         if let Some(answer) = self.answer.take() {
             let _ = answer.send(None);
@@ -550,6 +566,7 @@ impl FilesView {
             bar = bar.child(div().flex_1().min_w_0().max_w(px(380.0)).child(field));
         } else {
             let words = match (ask.files.len(), self.pane().sel.len()) {
+                _ if self.from_near.is_some() => "Send it from the other device now".into(),
                 (0, 0 | 1) => String::new(),
                 (0, n) => format!("{n} chosen"),
                 (1, _) => "Saves 1 file in this folder".into(),
@@ -594,6 +611,13 @@ impl FilesView {
                 .child(crate::ui::PopUp::new(id, labels, now).on_change(move |o, _, cx| {
                     let _ = files.update(cx, |view, cx| view.set_choice(at, Some(*o), cx));
                 }));
+        }
+        // A photo on a phone answers as well as one here.
+        let near = cx.try_global::<crate::nearby::Known>().is_some_and(|near| near.on);
+        if near && !ask.saving() && !ask.folders {
+            let words = if self.from_near.is_some() { "Stop waiting" } else { "From a device" };
+            let wait = cx.listener(|view, _, window, cx| view.toggle_from_near(window, cx));
+            bar = bar.child(crate::ui::Button::new("pick-near", words).on_click(wait));
         }
         bar = bar.child(
             crate::ui::Button::new("pick-cancel", "Cancel")

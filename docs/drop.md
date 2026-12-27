@@ -1,6 +1,6 @@
 # Drop: send things to what is near
 
-**Status: approved by the owner on 2026-12-27. Steps 0 and 1 and the sending half of step 3 are done. Next is step 2.** Tick a step in the table below in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. All steps are built. Open: three weaknesses in the engine, see [What the review found](#what-the-review-found), and a try with a real phone from step 5 on.** Tick a step in the table below in the pull request that finishes it.
 
 Send a photo from your phone, and the island asks. Drag a file to the island, and your phone is there to drop it on. There is no app to open: your devices are simply there, wherever Jelly handles a file. Drop is Jelly's own, and it speaks LocalSend's language: phones and other computers keep the LocalSend app they have.
 
@@ -109,14 +109,14 @@ Drop has no look of its own: `jelly-ui`'s parts, the icon library, the theme's c
 |---|---|---|---|
 | 0 ✓ | **Prove it with a real phone.** A throwaway program on the engine | the owner's phone, LocalSend closed on the laptop | see below |
 | 1 ✓ | **`jelly-dropd` receives**: the engine behind one file, the D-Bus name, the rules for names, room and limits | 0 | tests with the engine's own sender on the same machine: good, declined, cut off, a hostile name, too big |
-| 2 | **It asks**: a notice with Accept and Decline, progress, trust; Settings › Drop | 1 | a photo comes from a phone with Jelly's own notices, no new surface |
-| 3 | **It sends**: *Send to…* in Files, with the devices nearby | 1 | one, many, a folder, cancelled half way |
-| 4 | **On by default**: the unit, the firewall, install, update, remove | 2 | a fresh install receives; idle cost measured |
-| 5 | **The Nearby panel**, and *Nearby* in Files' sidebar | 3; `jelly-ui`'s parts if they are there by then | devices come and go while it is open, and nothing searches once it is closed |
-| 6 | **The island**: asks, ring, devices under a drag, the shelf | [island.md](island.md) steps 5 and 6 | the notice of step 2 is no longer needed for it |
-| 7 | **From a device** in Open dialogs | 2 | a photo from the phone goes into a web form in Firefox; cancelled, and too late, are handled |
-| 8 | **Send when it is near**, a folder for each device, *Undo* | 3, 6 | a file sent while the phone is away arrives when LocalSend opens there |
-| 9 | **Connect directly**: the hotspot and its QR code | 3 | two devices with no Wi-Fi around |
+| 2 ✓ | **It asks**: a notice with Accept and Decline, progress, trust; Settings › Drop | 1 | a photo comes from a phone with Jelly's own notices, no new surface |
+| 3 ✓ | **It sends**: *Send to…* in Files, with the devices nearby | 1 | one, many, a folder, cancelled half way |
+| 4 ✓ | **On by default**: the unit, the firewall, install, update, remove | 2 | a fresh install receives; idle cost measured |
+| 5 ✓ | **The Nearby panel**, and *Nearby* in Files' sidebar | 3; `jelly-ui`'s parts if they are there by then | devices come and go while it is open, and nothing searches once it is closed |
+| 6 ✓ | **The island**: asks, ring, devices under a drag, the shelf | [island.md](island.md) steps 5 and 6 | the notice of step 2 is no longer needed for it |
+| 7 ✓ | **From a device** in Open dialogs | 2 | a photo from the phone goes into a web form in Firefox; cancelled, and too late, are handled |
+| 8 ✓ | **Send when it is near**, a folder for each device, *Undo* | 3, 6 | a file sent while the phone is away arrives when LocalSend opens there |
+| 9 ✓ | **Connect directly**: the hotspot and its QR code | 3 | two devices with no Wi-Fi around |
 
 Step 7 needs no island and is the best idea here, so it may go before 5 and 6. The launcher's `send` comes with step 3, dragging the question onto a folder with step 6.
 
@@ -147,6 +147,28 @@ A throwaway on a branch that is **not merged**. The answers go into this page.
 
 If the phone does not find it, look at the firewall first, then whether the Wi-Fi lets devices see each other. If the engine cannot be used as it is, stop and ask the owner. Then the choice is between writing the protocol ourselves, which is small and documented, and driving LocalSend's own command-line program.
 
+### Built differently from the plan
+
+- **From a device**: what comes also stays in the usual folder. The app gets that file, not a copy that nobody could find again.
+- *Send when it is near* is forgotten when the session ends, and works for trusted devices only: another could take a name and wait.
+- **Locked**: the lock screen shows nothing. The question waits a minute, then it is declined.
+- *Decline* offers *Not again today* only from the second question on.
+- The hotspot turns itself off two minutes after the last transfer, or ten if nothing was sent.
+
+**Not tried**: steps 5 to 9 with a real phone, the hotspot and its code on a real card, *From a device* in Firefox, two monitors. The tests use two real `jelly-dropd` on one computer.
+
+### What the review found
+
+A security review, on 2026-12-27, of all that strangers can reach. What was in our own code is fixed: only a device that proved its certificate is shown or sent to, nagging is counted by certificate, by address and in all, a borrowed name is said, IPv6 from outside the network is refused, and a Wi-Fi nothing is known of counts as open.
+
+**Three are in the engine, and open.** Anyone on the same network could use them to fill memory or keep Drop from answering; none gives them a file or writes one:
+
+1. Announcements are kept without a limit, and each is answered at once by a request of its own.
+2. What a device says it wants to send may be 64 MB long, and is read before anyone is asked.
+3. A connection that says nothing is never closed.
+
+They need a small change to `drop/engine`, which is a copy we do not edit, so that is the owner's to decide. On 2026-12-27 the owner chose to turn Drop on without it for now. **Still to do.**
+
 ## Cost ledger
 
 | What runs | What the user sees for it | Starts | Stops | Idle |
@@ -154,7 +176,8 @@ If the phone does not find it, look at the firewall first, then whether the Wi-F
 | `jelly-dropd` | the phone finds this computer | log in, unless Off | log out, or Off | asleep on its sockets: under 1 wake a second, 30 MB |
 | Looking for devices | the devices in a list | a list of them shows | it closes | none |
 | A transfer | the ring | accepted | done or cancelled | none |
-| Progress | the ring moving | a transfer runs and is seen | covered, locked, screens off: then only the end is told | none |
+| Progress | the ring moving | a transfer runs | it ends. Covered or locked, nothing is drawn, but the shell still hears of it twice a second | none |
+| The hotspot | the QR code | *Connect directly* | 2 minutes after the last transfer, 10 without one; also after the shell restarted | none |
 
 ## States
 

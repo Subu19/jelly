@@ -16,9 +16,10 @@ use super::{
 };
 use crate::{
     fileops::{State, Task},
+    nearby,
     theme::{
-        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SLATE, alarm, color, ink, quiet, smoke,
-        sp, tx,
+        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SKY, SLATE, alarm, color, ink, quiet,
+        smoke, sp, tx,
     },
     ui,
 };
@@ -35,6 +36,8 @@ pub enum Act {
     Copy,
     /// Onto the island's shelf.
     Hold,
+    /// To a phone or a computer near.
+    Send,
     Paste,
     Rename,
     Trash,
@@ -214,9 +217,31 @@ impl FilesView {
                     view.start(Task::Trash(paths), None, cx);
                 }))
                 .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                    // Drop's question thrown away: no.
+                    if let Some(id) = nearby::marked(paths.paths()) {
+                        return nearby::decline(id, cx);
+                    }
                     view.start(Task::Trash(paths.paths().to_vec()), None, cx);
                 })),
         );
+        // Devices take things as folders do; there is nothing to look through.
+        let near = cx.try_global::<nearby::Known>().cloned().unwrap_or_default();
+        if near.on && !near.devices.is_empty() && self.asked().is_none() {
+            bar = bar.heading("Nearby");
+            for (at, device) in near.devices.into_iter().enumerate() {
+                let (to, too) = (device.fingerprint.clone(), device.fingerprint.clone());
+                let glyph = device.glyph();
+                let row = ui::SidebarItem::new(("near", at), glyph, color(SKY), device.name)
+                    .on_click(|_, _, cx| nearby::open(cx))
+                    .on_drop(cx.listener(move |view, dragged: &Dragged, _, cx| {
+                        nearby::send(to.clone(), view.drag_paths(dragged), cx);
+                    }))
+                    .on_drop(move |paths: &ExternalPaths, _, cx| {
+                        nearby::send(too.clone(), paths.paths().to_vec(), cx);
+                    });
+                bar = bar.item(row);
+            }
+        }
         bar = bar.heading("Devices");
         let on = here == Path::new("/") && !listed;
         bar =
@@ -683,6 +708,7 @@ impl FilesView {
                 items.push(item("Cut", "Ctrl+X", Act::Cut));
                 items.push(item("Copy", "Ctrl+C", Act::Copy));
                 items.push(item("Hold in the island", "", Act::Hold));
+                items.push(item("Send to…", "", Act::Send));
                 if entry.dir {
                     items.push(paste);
                 }
@@ -827,6 +853,7 @@ impl FilesView {
             Act::Cut => self.clip(true, cx),
             Act::Copy => self.clip(false, cx),
             Act::Hold => crate::held::hold(self.pane().chosen_paths(), cx),
+            Act::Send => nearby::send_to(self.pane().chosen_paths(), cx),
             Act::Paste => self.paste(cx),
             Act::Rename => self.start_rename(cx),
             Act::Trash => self.trash(false, cx),

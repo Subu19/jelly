@@ -268,6 +268,8 @@ pub struct FilesView {
     mode: Mode,
     /// A file chooser's answer, until it is given.
     answer: Option<pick::Answer>,
+    /// A file chooser waits for something from a device near.
+    from_near: Option<gpui::Task<()>>,
     /// A file chooser's name to save under.
     name: pick::Name,
     engine: Engine,
@@ -333,6 +335,7 @@ pub struct FilesView {
     /// Hearing the watch and the engine; dropped with the window, which
     /// lets the watch's thread end.
     _listening: Vec<gpui::Task<()>>,
+    _near: gpui::Subscription,
     focus: FocusHandle,
 }
 
@@ -396,6 +399,7 @@ impl FilesView {
             apps: Arc::default(),
             mode: Mode::Browse,
             answer: None,
+            from_near: None,
             name: pick::Name::default(),
             engine,
             drives: Vec::new(),
@@ -434,9 +438,12 @@ impl FilesView {
             archiver: false,
             after: None,
             _listening: listening,
+            // The devices of the sidebar come and go.
+            _near: cx.observe_global::<crate::nearby::Known>(|_, cx| cx.notify()),
             focus,
             dirs: dirs.clone(),
         };
+        crate::nearby::look(cx);
         view.load_everything(cx);
         view.new_tab(dirs.home.clone(), window, cx);
         // A job that asked while no window was open has waited for one:
@@ -1363,6 +1370,9 @@ impl FilesView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(id) = crate::nearby::marked(&paths) {
+            return crate::nearby::accept_into(id, into, cx);
+        }
         let held = window.modifiers();
         let paths: Vec<PathBuf> =
             paths.into_iter().filter(|p| *p != into && p.parent() != Some(&into)).collect();

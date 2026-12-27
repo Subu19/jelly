@@ -2802,15 +2802,15 @@ fn pictures_of_the_shell() {
         }
         shoot(&mut s, "settings-0");
         // Every page of Settings.
-        for page in 1..13 {
+        for page in 1..14 {
             s.press("down");
             shoot(&mut s, &format!("settings-{page}"));
-            if page == 5 {
+            if page == 6 {
                 // Displays with the resolutions open, the scaled ones too.
                 for key in ["tab", "down", "return"] {
                     s.press(key);
                 }
-                shoot(&mut s, "settings-5-sizes");
+                shoot(&mut s, "settings-6-sizes");
                 s.press("escape");
             }
         }
@@ -2914,6 +2914,257 @@ fn pictures_of_the_shell() {
         assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
         drop(s);
         if let Some(mut bus) = bus {
+            let _ = bus.kill();
+            let _ = bus.wait();
+        }
+    }
+}
+
+/// A D-Bus of a test's own, with no services to start on it, and its address.
+fn own_bus(dir: &std::path::Path) -> (std::process::Child, String) {
+    let conf = dir.join("bus.conf");
+    std::fs::write(&conf, BUS).unwrap();
+    let mut bus = Command::new("dbus-daemon")
+        .arg(format!("--config-file={}", conf.display()))
+        .args(["--nofork", "--print-address=1"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut address = String::new();
+    BufReader::new(bus.stdout.take().unwrap()).read_line(&mut address).unwrap();
+    (bus, address.trim().into())
+}
+
+/// The shell with the real `jelly-dropd`, and a second one as the phone: a
+/// file comes, the island asks, a click accepts it, and `send` in the
+/// launcher sends one back. Needs both programs built:
+/// `JELLY_TEST_SHELL=… JELLY_TEST_DROPD=… cargo test --test session drop_comes_and_goes -- --ignored`
+#[test]
+#[ignore]
+fn drop_comes_and_goes_through_the_shell() {
+    let (Some(shell), Some(dropd)) =
+        (std::env::var_os("JELLY_TEST_SHELL"), std::env::var_os("JELLY_TEST_DROPD"))
+    else {
+        return eprintln!("skipped: JELLY_TEST_SHELL or JELLY_TEST_DROPD is not set");
+    };
+    let mine = std::env::temp_dir().join(format!("jelly-dropped-{}", std::process::id()));
+    std::fs::create_dir_all(&mine).unwrap();
+    let (mut bus, address) = own_bus(&mine);
+    let (mut other_bus, far) = own_bus(&mine);
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", address.as_str()),
+        ("XDG_CACHE_HOME", mine.to_str().unwrap()),
+        ("XDG_STATE_HOME", mine.to_str().unwrap()),
+        ("JELLY_TEST_WORLD", "1"),
+        ("JELLY_TEST_DROP", "live"),
+    ];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    let (here, phone) = (s.dir.clone(), mine.join("phone"));
+    let start = |home: &std::path::Path, name: &str, address: &str, port: &str| {
+        std::fs::create_dir_all(home.join("Downloads")).unwrap();
+        std::fs::create_dir_all(home.join(".config/jelly")).unwrap();
+        let settings = format!("{{\"name\":\"{name}\"}}");
+        std::fs::write(home.join(".config/jelly/drop.json"), settings).unwrap();
+        Command::new(&dropd)
+            .env("HOME", home)
+            .env("DBUS_SESSION_BUS_ADDRESS", address)
+            .env("JELLY_DROP_PORT", port)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .spawn()
+            .unwrap()
+    };
+    let mut drops =
+        [start(&here, "Laptop", &address, "53431"), start(&phone, "Phone", &far, "53432")];
+    let call = |address: &str, args: &[&str]| {
+        let said = Command::new("busctl")
+            .arg(format!("--address={address}"))
+            .args(["--json=short", "call", "org.jelly.Drop", "/org/jelly/Drop", "org.jelly.Drop"])
+            .args(args)
+            .output()
+            .unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap_or_default();
+        let told = said["data"][0].as_str().unwrap_or_default().to_string();
+        serde_json::from_str::<serde_json::Value>(&told).unwrap_or(told.into())
+    };
+    let until = |what: &str, test: &mut dyn FnMut() -> bool| {
+        let started = Instant::now();
+        while !test() {
+            assert!(started.elapsed() < Duration::from_secs(15), "never: {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let mut to = String::new();
+    until("the phone finds the laptop", &mut || {
+        call(&far, &["Look"]);
+        let devices = call(&far, &["State"])["devices"].clone();
+        let laptop = devices.as_array().into_iter().flatten().find(|d| d["name"] == "Laptop");
+        to = laptop.map(|d| d["fingerprint"].as_str().unwrap().to_string()).unwrap_or_default();
+        !to.is_empty()
+    });
+    let photo = phone.join("photo.txt");
+    std::fs::write(&photo, "from the phone").unwrap();
+    call(&far, &["Send", "sass", &to, "1", photo.to_str().unwrap(), ""]);
+    until("a question", &mut || call(&address, &["State"])["question"].is_object());
+    std::thread::sleep(Duration::from_millis(1500));
+    let out = std::path::PathBuf::from("/tmp/jelly-drop");
+    std::fs::create_dir_all(&out).unwrap();
+    let shoot = |s: &mut Session, name: &str| {
+        s.screenshot();
+        std::fs::copy(s.dir.join("shot.png"), out.join(format!("live-{name}.png"))).unwrap();
+    };
+    shoot(&mut s, "asks");
+    // Accept, where the notice has it.
+    s.pointer(690, 80);
+    std::thread::sleep(Duration::from_millis(300));
+    s.pointer(692, 88);
+    std::thread::sleep(Duration::from_millis(600));
+    s.button(0x110, true);
+    s.button(0x110, false);
+    let came = here.join("Downloads/photo.txt");
+    until("the file came", &mut || came.exists());
+    assert_eq!(std::fs::read_to_string(&came).unwrap(), "from the phone");
+    std::thread::sleep(Duration::from_millis(1200));
+    shoot(&mut s, "came");
+    s.pointer(300, 700);
+
+    // And back: the launcher finds it, the panel offers the phone.
+    std::fs::write(here.join("Downloads/report.txt"), "from the laptop").unwrap();
+    s.act("launcher");
+    std::thread::sleep(Duration::from_millis(800));
+    for key in ["s", "e", "n", "d", "space", "r", "e", "p", "o"] {
+        s.press(key);
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    s.press("return");
+    std::thread::sleep(Duration::from_millis(1500));
+    shoot(&mut s, "to-whom");
+    // Past the switch, to the first device.
+    s.press("down");
+    s.press("return");
+    until("the phone is asked", &mut || call(&far, &["State"])["question"].is_object());
+    let id = call(&far, &["State"])["question"]["id"].as_str().unwrap().to_string();
+    call(&far, &["Accept", "ssb", &id, "", "false"]);
+    until("the phone has it", &mut || phone.join("Downloads/report.txt").exists());
+    std::thread::sleep(Duration::from_millis(1000));
+    shoot(&mut s, "went");
+    assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+    drop(s);
+    for child in drops.iter_mut().chain([&mut bus, &mut other_bus]) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// Pictures of Drop for a person to look at, not a check: the question in the
+/// island, a transfer, the Nearby panel with and without something to send,
+/// Settings, Files and an Open dialog, on made-up devices. Saved to `/tmp/jelly-drop/`:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_drop -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_drop() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-drop");
+    std::fs::create_dir_all(&out).unwrap();
+    let mine = std::env::temp_dir().join(format!("jelly-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&mine).unwrap();
+    let settings = r#""receiving":true,"settings":{"receive":"everyone","name":"Jelly","folder":"",
+        "trusted":[{"fingerprint":"A","name":"iPhone","folder":""},{"fingerprint":"T","name":"Tablet"}]},
+        "devices":[{"fingerprint":"A","name":"iPhone","model":"iPhone","kind":"mobile","trusted":true},
+        {"fingerprint":"B","name":"Hot Banana","model":"MacBook","kind":"desktop"}]"#;
+    let question = r#""question":{"id":"q1","from":"Hot Banana","can_trust":true,"count":3,
+        "bytes":12400000,"names":["beach.jpg","harbour.jpg","notes.pdf"],"room":true}"#;
+    let moving = r#""transfers":[{"id":"t1","with":"iPhone","what":"holiday.mov","sending":false,
+        "bytes":310000000,"total":490000000}],"waiting":[{"id":"w1","to":"T","with":"Tablet",
+        "what":"report.pdf"}],"recent":[{"id":"r1","with":"iPhone","what":"beach.jpg",
+        "paths":["/tmp/beach.jpg"]},{"id":"r2","with":"Hot Banana","what":"Text",
+        "text":"https://example.org/a/long/link"}]"#;
+    for (tone, shade) in [("dark", 40u32), ("light", 200)] {
+        let wall = mine.join(format!("{tone}.png"));
+        let paint = |x: u32, y: u32| {
+            image::Rgb([(shade + x / 40) as u8, (shade + y / 30) as u8, (shade + 50) as u8])
+        };
+        image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+        for (what, said) in [("asks", question), ("moves", moving)] {
+            let told = mine.join("told.json");
+            std::fs::write(&told, format!("{{{settings},{said}}}")).unwrap();
+            let (mut bus, address) = own_bus(&mine);
+            let mine = mine.to_str().unwrap();
+            let env = [
+                ("JELLY_SHELL", shell.to_str().unwrap()),
+                ("DBUS_SESSION_BUS_ADDRESS", address.trim()),
+                ("XDG_CACHE_HOME", mine),
+                ("XDG_DATA_HOME", mine),
+                ("XDG_STATE_HOME", mine),
+                ("JELLY_TEST_WORLD", "1"),
+                ("JELLY_TEST_DROP", told.to_str().unwrap()),
+            ];
+            let wall = wall.display();
+            let config = format!("look = 'liquid'\ntone = '{tone}'\nwallpaper = '{wall}'");
+            let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+            let shoot = |s: &mut Session, name: &str| {
+                std::thread::sleep(Duration::from_millis(900));
+                s.screenshot();
+                let to = out.join(format!("{tone}-{what}-{name}.png"));
+                std::fs::copy(s.dir.join("shot.png"), to).unwrap();
+            };
+            std::fs::create_dir_all(s.dir.join("Downloads")).unwrap();
+            std::fs::write(s.dir.join("Downloads/report.pdf"), "a report").unwrap();
+            std::thread::sleep(Duration::from_millis(2500));
+            shoot(&mut s, "island");
+            if what == "moves" {
+                s.pointer(800, 30);
+                std::thread::sleep(Duration::from_millis(100));
+                s.pointer(801, 18);
+                shoot(&mut s, "island-open");
+                s.pointer(300, 700);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            // The launcher's way in, then its `send`.
+            for (typed, name) in [("nearby", "panel"), ("send report", "send")] {
+                s.act("launcher");
+                std::thread::sleep(Duration::from_millis(700));
+                for letter in typed.chars() {
+                    let key = if letter == ' ' { "space".into() } else { letter.to_string() };
+                    s.press(&key);
+                }
+                shoot(&mut s, &format!("{name}-found"));
+                s.press("return");
+                shoot(&mut s, name);
+                s.press("escape");
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            if what == "moves" {
+                s.act("settings");
+                std::thread::sleep(Duration::from_millis(1200));
+                for _ in 0..4 {
+                    s.press("down");
+                }
+                shoot(&mut s, "settings");
+                s.act("close");
+                s.act("files");
+                std::thread::sleep(Duration::from_millis(1500));
+                shoot(&mut s, "files");
+                s.act("close");
+                let mut asking = Command::new("busctl")
+                    .arg(format!("--address={}", address.trim()))
+                    .args(["--timeout=20", "call", "org.freedesktop.impl.portal.desktop.jelly"])
+                    .args(["/org/freedesktop/portal/desktop"])
+                    .args(["org.freedesktop.impl.portal.FileChooser", "OpenFile", "osssa{sv}"])
+                    .args(["/r/1", "org.example.Mail", "", "Attach a file", "0"])
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(1500));
+                shoot(&mut s, "open");
+                let _ = asking.kill();
+                let _ = asking.wait();
+            }
+            assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+            drop(s);
             let _ = bus.kill();
             let _ = bus.wait();
         }

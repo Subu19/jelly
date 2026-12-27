@@ -85,6 +85,8 @@ pub enum News {
     Inputs(bool),
     /// The compositor began or ended an input capture.
     Captured(Option<jelly_core::ipc::Captured>),
+    /// What Drop says of itself; `None` when it has ended.
+    Near(Option<crate::nearby::State>),
     /// The apps in the tray, as they are now.
     Tray(Vec<crate::tray::Item>),
 }

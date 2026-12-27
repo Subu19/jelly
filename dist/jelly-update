@@ -94,7 +94,7 @@ if [ "${1:-}" = back ]; then
         fail "there is no version from before to go back to"
     step installing
     date >"$log"
-    as_root 'for program in jelly jelly-shell jelly-reel jelly-update; do
+    as_root 'for program in jelly jelly-shell jelly-reel jelly-dropd jelly-update; do
     to=/usr/local/bin/$program
     [ -e "$to.old" ] || continue
     cp -pP "$to.old" "$to.new"
@@ -124,6 +124,7 @@ branch=$(git symbolic-ref -q --short HEAD) || branch=
 [ "$branch" = main ] || fail "Jelly's folder is on ${branch:-no branch}, not main: switch it to main"
 # Cargo rewrites its lock files while building; that is never the user's work.
 git checkout -q -- Cargo.lock shell/Cargo.lock 2>>"$log" || true
+git checkout -q -- drop/Cargo.lock 2>>"$log" || true
 git merge -q --ff-only origin/main >>"$log" 2>&1 || {
     [ -z "$(git status --porcelain --untracked-files=no)" ] ||
         fail "Jelly's folder has changes not committed: commit or stash them"
@@ -198,6 +199,14 @@ tell() {
     done
     return $told
 }
+# Drop takes its new version at once, unless something is on its way: then at
+# the next log in.
+systemctl --user daemon-reload >>"$log" 2>&1 9>&- || true
+if replaced jelly-dropd; then
+    busctl --user call org.jelly.Drop /org/jelly/Drop org.jelly.Drop State 2>>"$log" 9>&- |
+        grep -qF 'transfers\":[]' &&
+        systemctl --user try-restart jelly-dropd.service >>"$log" 2>&1 9>&- || true
+fi
 # A new compositor may speak to its shell differently: both start together.
 if replaced jelly; then
     step done && say "Jelly is updated" "restart Jelly to finish: on the island, or Settings, About"
