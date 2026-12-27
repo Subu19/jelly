@@ -358,15 +358,18 @@ impl Jelly {
             }
             if own {
                 // The clipboard has it even when the file failed.
-                let _ = tell.send(Saved::Keep(Arc::new(file), unsaved));
+                let _ = tell.send(Saved::Keep(Arc::new(file), path, unsaved));
             } else if freeze && unsaved.is_none() {
                 let _ = tell.send(Saved::Frozen(path));
             }
         });
         let added = self.handle.insert_source(done, move |event, _, jelly| match event {
-            Event::Msg(Saved::Keep(file, unsaved)) => {
+            Event::Msg(Saved::Keep(file, path, unsaved)) => {
                 let kinds = vec!["image/png".into()];
                 set_data_device_selection(&jelly.dh, &jelly.seat, kinds, file);
+                if unsaved.is_none() {
+                    jelly.tell(&Told::PictureAt(path));
+                }
                 jelly.tell(&match unsaved {
                     None => Told::PictureSaved,
                     Some(why) => Told::PictureFailed(format!("copied, but not saved: {why}")),
@@ -579,7 +582,7 @@ enum Aim {
 
 enum Saved {
     /// With why it is not in the pictures, if it is not.
-    Keep(Arc<Vec<u8>>, Option<String>),
+    Keep(Arc<Vec<u8>>, PathBuf, Option<String>),
     Frozen(PathBuf),
     Failed(String),
 }

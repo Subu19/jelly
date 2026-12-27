@@ -20,6 +20,7 @@ pub mod spring;
 pub mod stack;
 pub mod stage;
 pub mod theme;
+pub mod timer;
 pub mod typing;
 
 /// pam_faillock's "(10 minutes left to unlock)", said plainly, for the lock

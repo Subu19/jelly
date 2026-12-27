@@ -1,6 +1,6 @@
 //! The pill at rest, and the drop below it.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton,
@@ -9,11 +9,14 @@ use gpui::{
 use jelly_core::{
     activity::{Activity, Part, Rank, Room, arrange},
     desktop::Action,
+    timer::Timer,
 };
 
 use crate::{
     Model,
     device::Flash,
+    doing,
+    fileops::{Engine, JobId, JobInfo, State},
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
@@ -33,6 +36,12 @@ pub struct PillView {
     hovered: bool,
     /// The pointer left: the controls fade before the pill shrinks.
     leaving: bool,
+    /// Where the track is and how long, in seconds, while the card is open;
+    /// and where the user is dragging it.
+    place: Option<(f32, f32)>,
+    seeking: Option<f32>,
+    /// `place` is being followed.
+    follows: bool,
     /// It lies over a fullscreen window, only while it has something to say.
     over: bool,
     _seen: Subscription,
@@ -55,7 +64,78 @@ impl PillView {
         let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
         let (hovered, leaving, over) = (false, false, false);
         let (_seen, _heard, _ticks) = (seen, heard, ticks);
-        PillView { model, monitor, hovered, leaving, over, _seen, _heard, _ticks }
+        let (place, seeking, follows) = (None, None, false);
+        PillView {
+            model,
+            monitor,
+            hovered,
+            leaving,
+            place,
+            seeking,
+            follows,
+            over,
+            _seen,
+            _heard,
+            _ticks,
+        }
+    }
+
+    /// Asks the player where it is, now and each second while the card is open.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.follows, true) {
+            return;
+        }
+        cx.spawn(async move |view, cx| {
+            loop {
+                let track = view.update(cx, |view, cx| {
+                    let model = view.model.read(cx);
+                    let open = view.hovered && !model.state.unseen;
+                    let track = model.track.as_ref().filter(|_| open);
+                    view.follows = track.is_some();
+                    track.map(|track| track.player.clone())
+                });
+                let Ok(Some(player)) = track else { return };
+                let ask =
+                    cx.background_executor().spawn(async move { crate::media::place(&player) });
+                let place = ask.await;
+                let told = view.update(cx, |view, cx| {
+                    if view.seeking.is_none() && view.place != place {
+                        view.place = place;
+                        cx.notify();
+                    }
+                });
+                if told.is_err() {
+                    return;
+                }
+                // cost: players do not tell of time passing; one question a
+                // second, only while the pointer holds the card open.
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Dragged to this share of the track. The player hears of the last place
+    /// only, once the hand has been still for a moment.
+    fn seek(&mut self, to: f32, cx: &mut Context<Self>) {
+        let Some((at, long)) = &mut self.place else { return };
+        *at = to * *long;
+        let to = *at;
+        self.seeking = Some(to);
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            // cost: one wake for each move of the hand.
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let player = view.update(cx, |view, cx| {
+                let last = view.seeking == Some(to);
+                let track = view.model.read(cx).track.as_ref().filter(|_| last);
+                track.map(|track| track.player.clone())
+            });
+            let Ok(Some(player)) = player else { return };
+            cx.background_executor().spawn(async move { crate::media::seek(&player, to) }).await;
+            let _ = view.update(cx, |view, _| view.seeking = view.seeking.filter(|at| *at != to));
+        })
+        .detach();
     }
 
     /// The same island, come down over a fullscreen window.
@@ -121,6 +201,11 @@ enum End {
     /// The screen is seen: a red dot, and for how long.
     Recording,
     Elapsed,
+    /// A ring that fills, and the time left.
+    Timer,
+    Left,
+    /// A ring that fills as files are copied.
+    Work,
     /// Another computer has the keys.
     Keyboard,
     Art,
@@ -187,6 +272,11 @@ fn cover_of(track: &crate::media::Track) -> String {
 pub fn elapsed(time: Duration) -> String {
     let seconds = time.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// What is left of it: ten minutes begin as 10:00, and 0:00 is the end.
+fn remaining(timer: &Timer) -> String {
+    elapsed(timer.left(SystemTime::now()) + Duration::from_millis(999))
 }
 
 pub fn dot(size: f32, tone: gpui::Hsla) -> Div {
@@ -368,13 +458,13 @@ fn fanned(stack: &[&Notice], model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     div().flex().flex_col().children(cards).children(rest)
 }
 
-/// One activity, opened: what it is, and the button that ends it.
+/// One activity, opened: what it is, more about it, and its buttons.
 fn activity(
     id: &'static str,
     lead: impl IntoElement,
-    what: &'static str,
-    since: Option<String>,
-    stop: impl Fn() + 'static,
+    what: impl Into<SharedString>,
+    more: Option<String>,
+    buttons: impl IntoIterator<Item = ui::Button>,
 ) -> AnyElement {
     let words = div()
         .flex_1()
@@ -382,19 +472,96 @@ fn activity(
         .flex()
         .items_baseline()
         .gap(px(S2))
-        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(what))
-        .children(since.map(|since| number(since).text_color(quiet())));
+        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(what.into()))
+        .children(more.map(|more| number(more).flex_none().text_color(quiet())));
     let row = div()
         .flex()
         .items_center()
         .gap(px(S3))
         .child(div().size(px(ICON)).flex_none().flex().items_center().justify_center().child(lead))
         .child(words)
-        .child(ui::Button::stop(id, "Stop").on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            stop();
-        }));
+        .child(div().flex().flex_none().gap(px(S1)).children(buttons));
     part(id, "", row)
+}
+
+fn stop_button(id: &'static str, stop: impl Fn() + 'static) -> ui::Button {
+    ui::Button::stop(id, "Stop").on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        stop();
+    })
+}
+
+/// The timer: what is left of it, a pause, a minute more, and its end.
+fn timer_row(timer: Timer, entity: &Entity<Model>) -> AnyElement {
+    let now = SystemTime::now();
+    let change = |button: ui::Button, change: Option<fn(&mut Timer)>| {
+        let model = entity.clone();
+        button.size(ui::Size::Small).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            model.update(cx, |model, cx| model.change_timer(change, cx));
+        })
+    };
+    let (glyph, name) = match timer.paused() {
+        true => (icons::PLAY, "Go on"),
+        false => (icons::PAUSE, "Pause"),
+    };
+    let turn: fn(&mut Timer) = |timer| timer.pause(!timer.paused(), SystemTime::now());
+    let add: fn(&mut Timer) = |timer| timer.add(Duration::from_secs(60), SystemTime::now());
+    let buttons = [
+        change(ui::Button::icon("timer-pause", glyph, name), Some(turn)),
+        change(ui::Button::new("timer-more", "+1 minute"), Some(add)),
+        change(ui::Button::icon("timer-end", icons::CLOSE, "End the timer"), None),
+    ];
+    let ring = ui::Progress::ring(Some(timer.done(now))).glyph();
+    let left = Some(remaining(&timer));
+    activity("timer", ring, if timer.paused() { "Paused" } else { "Timer" }, left, buttons)
+}
+
+/// Files being copied, moved or deleted: which, how far, a pause and a stop.
+fn work_row(job: &JobInfo, more: usize, engine: &Engine) -> AnyElement {
+    let (id, paused) = (job.id, job.state == State::Paused);
+    let far = doing::part(job).map(|part| format!("{:.0}%", part * 100.0));
+    let others = (more > 0).then(|| format!("+{more}"));
+    let said: Vec<String> = far.into_iter().chain(others).collect();
+    let (glyph, name) = if paused { (icons::PLAY, "Go on") } else { (icons::PAUSE, "Pause") };
+    let does = |button: ui::Button, act: fn(&Engine, JobId, bool)| {
+        let engine = engine.clone();
+        button.size(ui::Size::Small).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            act(&engine, id, !paused);
+        })
+    };
+    let buttons = [
+        does(ui::Button::icon("work-pause", glyph, name), |e, id, on| e.pause(id, on)),
+        does(ui::Button::icon("work-end", icons::CLOSE, "Cancel"), |e, id, _| e.cancel(id)),
+    ];
+    let ring = ui::Progress::ring(doing::part(job)).glyph();
+    let title = match &job.state {
+        State::Asking(_) => "Files has a question".to_string(),
+        _ => job.task.title(),
+    };
+    activity("work", ring, title, Some(said.join(" ")), buttons)
+}
+
+/// Who listens, and the way to stop them hearing anything.
+fn mic_row(model: &Model, entity: &Entity<Model>) -> AnyElement {
+    use jelly_core::desktop::Adjust;
+    let off = model.system.mic.is_some_and(|(_, muted)| muted);
+    let who = match model.listening.as_slice() {
+        [one] => format!("{} listens", short(one, 24)),
+        [one, rest @ ..] => format!("{} and {} more listen", short(one, 20), rest.len()),
+        [] => String::new(),
+    };
+    let glyph = if off { icons::MIC_OFF } else { icons::MIC };
+    let entity = entity.clone();
+    let mute = ui::Button::new("mic-mute", if off { "Unmute" } else { "Mute" })
+        .size(ui::Size::Small)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            entity.update(cx, |model, _| model.adjust(Adjust::MicMute));
+        });
+    let lead = icon(glyph, ICON, crate::theme::microphone());
+    activity("mic", lead, who, off.then(|| "muted".to_string()), [mute])
 }
 
 /// The pill opened under the pointer: every activity, one row each, and
@@ -404,6 +571,7 @@ fn opened(
     entity: &Entity<Model>,
     levels: crate::audio::Levels,
     accent: gpui::Hsla,
+    scrub: Option<Div>,
 ) -> Div {
     use jelly_core::desktop::Adjust;
     let mut card = div().w(px(DROP_WIDTH)).flex().flex_col().gap(px(S3)).px(px(S5)).py(px(S4));
@@ -416,7 +584,7 @@ fn opened(
             dot(8.0, recording()),
             "Sharing your screen",
             since,
-            stop,
+            [stop_button("share-end", stop)],
         ));
     }
     if model.inputs_on {
@@ -428,8 +596,17 @@ fn opened(
             keys,
             "Another computer controls this one",
             None,
-            stop,
+            [stop_button("inputs-end", stop)],
         ));
+    }
+    if let Some(timer) = model.timer {
+        card = card.child(timer_row(timer, entity));
+    }
+    if let Some((job, more)) = model.works.shown() {
+        card = card.child(work_row(job, more, &model.engine));
+    }
+    if !model.listening.is_empty() {
+        card = card.child(mic_row(model, entity));
     }
     // An app's sound has no buttons: what it is, and that it plays.
     if let Some((name, picture)) = app_sound(model, &levels) {
@@ -504,7 +681,8 @@ fn opened(
         .child(button("play", toggle, "Play or pause", Adjust::PlayPause, 28.0))
         .child(button("next", icons::NEXT, "Next", Adjust::NextTrack, 22.0));
     let buttons = div().flex().justify_center().child(part("buttons", "", buttons));
-    card.child(about).child(buttons)
+    let scrub = scrub.map(|scrub| part("scrub", "", scrub));
+    card.child(about).children(scrub).child(buttons)
 }
 
 fn short(text: &str, most: usize) -> SharedString {
@@ -527,6 +705,7 @@ impl PillView {
     ) -> Div {
         let track = model.track.as_ref().filter(|track| track.playing);
         let app = app_sound(model, &levels);
+        let left = model.timer.map(|timer| remaining(&timer)).unwrap_or_default();
         let charge = model.battery.map(crate::bar::level).unwrap_or_default();
         let low = model.battery.is_some_and(|b| b.level <= 0.15 && !b.charging);
         let playing = track.is_some() || app.is_some();
@@ -541,6 +720,15 @@ impl PillView {
                 End::Elapsed => {
                     let since = model.shared_since.map(|since| since.elapsed()).unwrap_or_default();
                     number(elapsed(since)).text_color(recording()).into_any_element()
+                }
+                End::Timer => {
+                    let done = model.timer.map(|timer| timer.done(SystemTime::now()));
+                    ui::Progress::ring(done).glyph().into_any_element()
+                }
+                End::Left => number(left.clone()).into_any_element(),
+                End::Work => {
+                    let done = model.works.shown().and_then(|(job, _)| doing::part(job));
+                    ui::Progress::ring(done).glyph().into_any_element()
                 }
                 End::Keyboard => icon(icons::KEYBOARD, ICON_SMALL, remote()).into_any_element(),
                 End::Art => {
@@ -577,7 +765,8 @@ impl PillView {
                 let since = model.shared_since.map(|since| since.elapsed()).unwrap_or_default();
                 number_width(elapsed(since), window)
             }
-            End::Keyboard => ICON_SMALL,
+            End::Keyboard | End::Timer | End::Work => ICON_SMALL,
+            End::Left => number_width(left.clone(), window),
             End::Art => COVER,
             End::Meter => Beat::Glyph.width(),
             End::Critical => DOT,
@@ -585,7 +774,7 @@ impl PillView {
             End::Battery => ICON_SMALL + S1 + number_width(charge.clone(), window),
         };
         // Like a phone: a dot while something listens. It is the clock's own.
-        let mic = model.listening.then(|| dot(DOT, crate::theme::microphone()));
+        let mic = (!model.listening.is_empty()).then(|| dot(DOT, crate::theme::microphone()));
         let part_of = |end: End| Part { what: end, wide: wide(end) };
         let goes = |on: bool, rank, lead: Option<End>, trail: Option<End>| {
             on.then(|| Activity { rank, lead: lead.map(part_of), trail: trail.map(part_of) })
@@ -594,6 +783,8 @@ impl PillView {
         let list = [
             goes(!model.shared.is_empty(), Rank::Share, Some(End::Recording), Some(End::Elapsed)),
             goes(model.inputs_on, Rank::Keys, Some(End::Keyboard), None),
+            goes(model.timer.is_some(), Rank::Timer, Some(End::Timer), Some(End::Left)),
+            goes(model.works.shown().is_some(), Rank::Work, Some(End::Work), None),
             goes(playing, Rank::Music, Some(still), Some(End::Meter)),
             goes(critical, Rank::Critical, None, Some(End::Critical)),
             goes(model.state.deck > 0, Rank::Deck, None, Some(End::Deck)),
@@ -661,7 +852,10 @@ impl Render for PillView {
         let going = model.track.is_some()
             || app_sound(model, &levels).is_some()
             || !model.shared.is_empty()
-            || model.inputs_on;
+            || model.inputs_on
+            || model.timer.is_some()
+            || model.works.shown().is_some()
+            || !model.listening.is_empty();
         let (content, key) = if let Some(now) = model.flash.as_ref().filter(|_| monitor.focused) {
             (flash(now), Some("flash".to_string()))
         } else if let Some(top) = stack.first().filter(|_| monitor.focused) {
@@ -681,7 +875,18 @@ impl Render for PillView {
             // Never narrower than it was when the pointer came: shrinking
             // from under the pointer on its edge would end the hover.
             let now = window.viewport_size().width;
-            let card = opened(model, &self.model, levels, accent).min_w(now);
+            let scrub = self.place.map(|(at, long)| {
+                let time = |secs: f32| {
+                    let time = elapsed(Duration::from_secs_f32(secs.max(0.0)));
+                    number(time).flex_none().text_size(px(CAPTION)).text_color(quiet())
+                };
+                let bar = ui::slider("scrub", at / long)
+                    .name("Place in the track")
+                    .on_change(cx.listener(|view, to: &f32, _, cx| view.seek(*to, cx)));
+                let row = div().flex().items_center().gap(px(S2));
+                row.child(time(at)).child(bar).child(time(long))
+            });
+            let card = opened(model, &self.model, levels, accent, scrub).min_w(now);
             (card, Some(if self.leaving { "closing" } else { "open" }.to_string()))
         } else {
             // Its parts come in one by one, each under its own name.
@@ -716,6 +921,7 @@ impl Render for PillView {
             .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {
                 if !view.hovered || view.leaving {
                     (view.hovered, view.leaving) = (true, false);
+                    view.follow(cx);
                     // The stack stays while the pointer is on it.
                     view.model.update(cx, |model, _| model.peek_held = true);
                     cx.notify();

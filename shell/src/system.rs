@@ -226,16 +226,19 @@ pub fn set_windows(windows: &[WindowName]) {
 
 /// The apps playing now. Blocks: off the UI thread only.
 pub fn playing() -> Vec<Stream> {
-    let Some(json) = output("pactl", &["-f", "json", "list", "sink-inputs"]) else {
-        return Vec::new();
-    };
+    let json = output("pactl", &["-f", "json", "list", "sink-inputs"]);
+    json.map(|json| named(&json)).unwrap_or_default()
+}
+
+/// Whose these streams are. Blocks: off the UI thread only.
+pub fn named(json: &str) -> Vec<Stream> {
     let clients = || output("pactl", &["-f", "json", "list", "clients"]).unwrap_or_default();
     let cmdline = |pid: u32| {
         let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
         Some(String::from_utf8_lossy(&line).replace('\0', " ").to_lowercase())
     };
     let windows = WINDOWS.lock().map(|windows| windows.clone()).unwrap_or_default();
-    streams(&json, &clients, &windows, &cmdline)
+    streams(json, &clients, &windows, &cmdline)
 }
 
 /// The app that plays loudest by its own volume, unmuted.

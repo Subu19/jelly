@@ -218,6 +218,10 @@ impl PanelView {
             Do::Change(command) => {
                 return self.model.update(cx, |model, _| model.change(command));
             }
+            Do::Timer(time) => {
+                self.model.update(cx, |model, cx| model.hear(crate::link::News::Timer(time), cx));
+                return window.remove_window();
+            }
             _ => {}
         }
         self.model.update(cx, |model, _| {
@@ -239,7 +243,7 @@ impl PanelView {
                 Do::LogOut => requests.act(Action::Quit),
                 Do::Settings => requests.act(Action::Settings),
                 Do::Files => requests.act(Action::Files),
-                Do::Change(_) => {}
+                Do::Change(_) | Do::Timer(_) => {}
             }
         });
         window.remove_window();

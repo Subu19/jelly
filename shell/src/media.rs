@@ -127,6 +127,35 @@ fn listen(tell: &Teller) -> zbus::Result<()> {
     }
 }
 
+/// Where in the track it is and how long that is, in seconds, when the
+/// player says so and lets it be moved. Blocks, so not for the main thread.
+pub fn place(player: &str) -> Option<(f32, f32)> {
+    let bus = Connection::session().ok()?;
+    bool::try_from(property(&bus, player, "CanSeek")?).ok().filter(|can| *can)?;
+    let details: HashMap<String, OwnedValue> =
+        property(&bus, player, "Metadata")?.try_into().ok()?;
+    // Some players say it unsigned.
+    let long = details.get("mpris:length")?;
+    let long = (long.downcast_ref::<i64>().ok())
+        .or_else(|| long.downcast_ref::<u64>().ok().and_then(|long| long.try_into().ok()))?;
+    let at = i64::try_from(property(&bus, player, "Position")?).ok()?;
+    (long > 0).then(|| (at.clamp(0, long) as f32 / 1e6, long as f32 / 1e6))
+}
+
+/// Goes to this second of the track. Blocks, so not for the main thread.
+pub fn seek(player: &str, to: f32) {
+    // By how far, not to where: that needs no track number, which not every
+    // player gives the same way.
+    let gone = Connection::session().ok().and_then(|bus| {
+        let now = i64::try_from(property(&bus, player, "Position")?).ok()?;
+        let by = (f64::from(to) * 1e6) as i64 - now;
+        bus.call_method(Some(player), PATH, Some(PLAYER), "Seek", &by).ok()
+    });
+    if gone.is_none() {
+        log::warn!("the player did not move to {to:.0} s");
+    }
+}
+
 /// Blocks, so not for the main thread.
 pub fn control(what: Adjust, track: &Track) {
     let method = match what {

@@ -2951,6 +2951,10 @@ fn pictures_of_the_island() {
         "flash",
         "notice",
         "stack",
+        "timer",
+        "copy,media,art",
+        "shot",
+        "timer,copy,mic,media,art",
         "media,art,sharing,inputs,mic",
     ];
     // Only these, `mic media,art`: so that several runs can share the work.

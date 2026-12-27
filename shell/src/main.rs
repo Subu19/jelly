@@ -13,6 +13,7 @@ mod controls;
 mod copies;
 mod device;
 mod displays;
+mod doing;
 #[cfg(test)]
 mod fakebus;
 mod fileops;
@@ -117,8 +118,13 @@ pub struct Model {
     /// Do not disturb: new notices wait in the list unless critical.
     /// Kept across restarts: see `set_quiet`.
     pub quiet: bool,
-    /// Some app records from the microphone.
-    pub listening: bool,
+    /// The apps that record from a microphone, by name.
+    pub listening: Vec<String>,
+    /// The island's timer, and the file jobs under way.
+    pub timer: Option<jelly_core::timer::Timer>,
+    pub works: doing::Works,
+    /// The last screenshot.
+    pictured: Option<std::path::PathBuf>,
     /// The app that plays sound now, by name: shown when no music plays.
     pub sounding: Option<(String, Option<String>)>,
     /// What apps see of the screen now, and the handle that stops it.
@@ -162,8 +168,10 @@ pub struct Model {
     panel_opens: bool,
     /// What plays, in bands: only the pill and the middle watch it.
     pub audio: Entity<audio::Heard>,
-    /// Ticks each second of a share, for the views that show its time.
+    /// Ticks each second of a share or a timer, and as files are copied, for
+    /// the views that show it.
     pub share_clock: Entity<ShareClock>,
+    ticking: bool,
     listener: audio::Listener,
     drop_opens: bool,
     /// A second activity beside the grown pill: what plays.
@@ -318,7 +326,7 @@ impl Model {
             News::Battery(battery) if Some(*battery) == self.battery => return,
             News::Tray(items) if *items == self.tray => return,
             News::System(system) if *system == self.system => return,
-            News::Listening(on) if *on == self.listening => return,
+            News::Listening(apps) if *apps == self.listening => return,
             News::Inputs(on) if *on == self.inputs_on => return,
             _ => {}
         }
@@ -384,6 +392,10 @@ impl Model {
                 if let Some(shot) = &self.shot {
                     shot.update(cx, |shot, cx| shot.taken(failed.is_none(), cx));
                 }
+                let saved = self.pictured.as_deref().filter(|_| failed.is_none() && !self.quiet);
+                if let Some(notice) = saved.map(Model::picture_notice) {
+                    return self.hear(News::Notice(notice), cx);
+                }
                 let text = failed.unwrap_or_else(|| "saved and copied".into());
                 let flash = Flash { icon: crate::theme::icons::PICTURE, level: None, text };
                 return self.hear(News::Flash(flash), cx);
@@ -443,7 +455,13 @@ impl Model {
                 copies::remember(&mut self.copies, copy, SystemTime::now());
             }
             News::Apps(apps) => self.apps = apps,
-            News::Listening(on) => self.listening = on,
+            News::Listening(apps) => self.listening = apps,
+            News::Work(info) => return self.hear_work(*info, cx),
+            News::Timer(time) => return self.start_timer(time, cx),
+            News::PictureAt(path) => {
+                self.pictured = Some(path);
+                return;
+            }
             News::Sounding(app) => {
                 self.sounding = app;
                 self.listen();
@@ -451,7 +469,7 @@ impl Model {
             News::Choose(choosing) => return self.choose_share(choosing, cx),
             News::Sharing(shown) => {
                 match (self.shared.is_empty(), shown.is_empty()) {
-                    (true, false) => self.time_share(cx),
+                    (true, false) => self.shared_since = Some(Instant::now()),
                     (_, true) => self.shared_since = None,
                     _ => {}
                 }
@@ -538,6 +556,7 @@ impl Model {
         }
         self.keep_bubble(cx);
         self.keep_drop(cx);
+        self.tick(cx);
         cx.notify();
     }
 
@@ -613,34 +632,6 @@ impl Model {
             };
             open(surface, cx, view, |_, _| {});
         });
-    }
-
-    /// Starts the timer of a share, and ticks its clock each second until
-    /// the share ends or another begins: only the views showing the time
-    /// hear it, and only while one can be seen.
-    fn time_share(&mut self, cx: &mut Context<Self>) {
-        let since = Instant::now();
-        self.shared_since = Some(since);
-        cx.spawn(async move |model, cx| {
-            loop {
-                // cost: no event for a second passing; one wake a second while
-                // a share lasts, redrawing only what can be seen.
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let on = model.update(cx, |model, cx| {
-                    let on = model.shared_since == Some(since);
-                    let seen = !model.state.unseen
-                        && model.state.monitors.iter().any(|monitor| !monitor.covered);
-                    if on && seen {
-                        model.share_clock.update(cx, |_, cx| cx.notify());
-                    }
-                    on
-                });
-                if !on.unwrap_or(false) {
-                    return;
-                }
-            }
-        })
-        .detach();
     }
 
     /// Music beside the pill while the pill shows a notice: two activities
@@ -1423,6 +1414,10 @@ impl Model {
             _ => {
                 let flash = device::adjust(what);
                 flash.map(|flash| tell.unbounded_send(News::Flash(flash)));
+                if what == Adjust::MicMute {
+                    // The island's button says which way it goes.
+                    system::refresh(tell);
+                }
             }
         });
     }
@@ -1484,6 +1479,9 @@ impl Model {
         if id == update::NOTICE && action.as_deref() == Some(update::RESTART) {
             self.requests.act(Action::Restart);
         }
+        if let Some(action) = action.as_deref().filter(|_| id == doing::SHOT) {
+            self.picture_does(action, cx);
+        }
         let told = match action {
             Some(key) => self.shelf.act(id, &key),
             None => self.shelf.close(id, closed),
@@ -1494,8 +1492,8 @@ impl Model {
     /// Answers the apps, and fits the pill and the drop to what is left.
     pub fn tell_apps(&mut self, told: impl IntoIterator<Item = Told>, cx: &mut Context<Self>) {
         for told in told {
-            // 0 and the update's are the shell's own.
-            let own = [0, update::NOTICE].contains(&told.id);
+            // 0 and these are the shell's own.
+            let own = [0, update::NOTICE, doing::TIMER, doing::SHOT].contains(&told.id);
             if let Some(bus) = self.bus.clone().filter(|_| !own) {
                 std::thread::spawn(move || notices::report(&bus, &told));
             }
@@ -1664,6 +1662,15 @@ fn fake_island(what: &str, tell: link::Teller) {
         let shown = vec![jelly_core::ipc::CastTarget::Monitor("test".into())];
         let _ = tell.unbounded_send(News::Sharing(shown));
     }
+    if says("timer") {
+        let _ = tell.unbounded_send(News::Timer(Duration::from_secs(600)));
+    }
+    if says("shot") {
+        let shot = std::env::var_os("JELLY_TEST_ART").map(PathBuf::from).unwrap_or_default();
+        let _ = tell.unbounded_send(News::PictureAt(shot));
+        let _ = tell.unbounded_send(News::Picture(None));
+    }
+    let copies = says("copy");
     let _ = tell.unbounded_send(News::Inputs(says("inputs")));
     let (flash, notice, mut mic) = (says("flash"), says("notice"), says("mic"));
     // A test's film: what happens next is written there, a scene at a time.
@@ -1687,7 +1694,8 @@ fn fake_island(what: &str, tell: link::Teller) {
                     }
                     ("mic", on) => {
                         mic = on == "on";
-                        let _ = tell.unbounded_send(News::Listening(mic));
+                        let apps = mic.then(|| "Firefox".to_string());
+                        let _ = tell.unbounded_send(News::Listening(apps.into_iter().collect()));
                     }
                     ("music", title) => {
                         loud = !title.is_empty();
@@ -1712,6 +1720,28 @@ fn fake_island(what: &str, tell: link::Teller) {
                 }
                 scene = next;
             }
+            if copies && step < 90 && step % 30 == 0 {
+                let (total_bytes, done_bytes) = (4_000_000_000, 1_500_000_000);
+                let task =
+                    fileops::Task::Copy { sources: vec!["Holiday".into()], into: "Backup".into() };
+                let state = fileops::State::Running;
+                let job = fileops::JobInfo {
+                    id: u64::MAX,
+                    task,
+                    state,
+                    total_items: 200,
+                    total_bytes,
+                    counted: true,
+                    done_items: 75,
+                    done_bytes,
+                    current: None,
+                    speed: 0,
+                    eta: None,
+                    failures: Vec::new(),
+                    made: Vec::new(),
+                };
+                let _ = tell.unbounded_send(News::Work(Box::new(job)));
+            }
             if flash && step % 30 == 0 {
                 let icon = theme::icons::SPEAKER;
                 let flash = device::Flash { icon, level: Some(0.6), text: "60%".into() };
@@ -1723,7 +1753,7 @@ fn fake_island(what: &str, tell: link::Teller) {
             }
             // Again and again: the real microphone watch says it is off.
             if mic && film.is_none() {
-                let _ = tell.unbounded_send(News::Listening(true));
+                let _ = tell.unbounded_send(News::Listening(vec!["Firefox".into()]));
             }
             if notice && step == 45 {
                 let notice = notices::Notice {
@@ -1871,6 +1901,7 @@ fn main() {
         let model: Entity<Model> = cx.new(|cx| Model {
             audio: cx.new(|_| audio::Heard::default()),
             share_clock: cx.new(|_| ShareClock),
+            ticking: false,
             listener: audio::Listener::default(),
             state: State::default(),
             clock: SharedString::default(),
@@ -1891,7 +1922,10 @@ fn main() {
             radio,
             system: system::System::default(),
             quiet,
-            listening: false,
+            listening: Vec::new(),
+            timer: None,
+            works: doing::Works::default(),
+            pictured: None,
             sounding: None,
             shared: Vec::new(),
             shared_since: None,
@@ -1947,6 +1981,14 @@ fn main() {
             };
             gallery::open(send, cx);
         }
+        let mut jobs = model.read(cx).engine.subscribe();
+        let heard = model.clone();
+        cx.spawn(async move |cx| {
+            while let Some(info) = jobs.next().await {
+                heard.update(cx, |model, cx| model.hear_work(info, cx));
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Some(news) = news.next().await {
                 model.update(cx, |model, cx| model.hear(news, cx));

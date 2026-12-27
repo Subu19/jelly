@@ -69,12 +69,22 @@ pub fn watch(tell: Teller) {
 /// again only when the sound server says a recording came or went.
 pub fn watch_microphone(tell: Teller) {
     std::thread::spawn(move || {
-        let ask = || output("pactl -f json list source-outputs").is_some_and(|t| listening(&t));
-        let heard = std::cell::Cell::new(false);
-        let fresh = || {
-            heard.set(ask());
-            tell.unbounded_send(News::Listening(heard.get())).is_ok()
+        let ask = || {
+            let json = output("pactl -f json list source-outputs").unwrap_or_default();
+            let own = listening(&json);
+            let apps = if own == "[]" { Vec::new() } else { crate::system::named(&own) };
+            apps.into_iter().map(|app| app.name).collect::<Vec<_>>()
         };
+        let heard = std::cell::RefCell::new(Vec::new());
+        // The island's Mute says whether it is off already.
+        let tells = |now: Vec<String>| {
+            if !now.is_empty() {
+                crate::system::refresh(tell.clone());
+            }
+            heard.replace(now.clone());
+            tell.unbounded_send(News::Listening(now)).is_ok()
+        };
+        let fresh = || tells(ask());
         sound_events(fresh, |line| {
             // A microphone that comes, or another one in use, gets its
             // boost back (`system::mic_again`).
@@ -85,7 +95,7 @@ pub fn watch_microphone(tell: Teller) {
                 return true;
             }
             let now = ask();
-            now == heard.replace(now) || tell.unbounded_send(News::Listening(now)).is_ok()
+            now == *heard.borrow() || tells(now)
         });
     });
 }
@@ -129,14 +139,16 @@ pub fn sound_events(mut fresh: impl FnMut() -> bool, mut heard: impl FnMut(&str)
     }
 }
 
-/// Whether an app records from a microphone: not our own beat listener,
-/// nor anything that only listens to what plays.
-fn listening(json: &str) -> bool {
-    let Ok(serde_json::Value::Array(all)) = serde_json::from_str(json) else { return false };
-    all.iter().any(|stream| {
+/// The streams of `pactl` that record from a microphone: not our own beat
+/// listener, nor anything that only listens to what plays.
+fn listening(json: &str) -> String {
+    let all = serde_json::from_str(json).unwrap_or_default();
+    let serde_json::Value::Array(mut all) = all else { return "[]".into() };
+    all.retain(|stream| {
         let props = &stream["properties"];
         props["application.name"] != "jelly" && props["stream.capture.sink"] != "true"
-    })
+    });
+    serde_json::Value::Array(all).to_string()
 }
 
 fn output(command: &str) -> Option<String> {
@@ -292,9 +304,9 @@ mod tests {
         let ours = r#"{"properties":{"application.name":"jelly","stream.capture.sink":"true"}}"#;
         let call = r#"{"properties":{"application.name":"Firefox"}}"#;
         let cava = r#"{"properties":{"application.name":"cava","stream.capture.sink":"true"}}"#;
-        assert!(!listening(&format!("[{ours}]")));
-        assert!(!listening(&format!("[{cava}]")));
-        assert!(listening(&format!("[{ours},{call}]")));
-        assert!(!listening("[]") && !listening("garbage"));
+        assert_eq!(listening(&format!("[{ours}]")), "[]");
+        assert_eq!(listening(&format!("[{cava}]")), "[]");
+        assert_ne!(listening(&format!("[{ours},{call}]")), "[]");
+        assert_eq!([listening("[]"), listening("garbage")], ["[]", "[]"]);
     }
 }

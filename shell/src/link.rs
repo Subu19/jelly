@@ -21,8 +21,8 @@ use crate::{
 };
 
 pub enum News {
-    /// Some app records from the microphone.
-    Listening(bool),
+    /// The apps that record from a microphone now, by name.
+    Listening(Vec<String>),
     /// The app that plays sound now, by name, besides music or without it.
     /// The app heard loudest, and its window's app id when one was found.
     Sounding(Option<(String, Option<String>)>),
@@ -56,6 +56,12 @@ pub enum News {
     Audio(crate::audio::Levels),
     /// The screen is frozen in this picture for the screenshot tool.
     Frozen(std::path::PathBuf),
+    /// Where the screenshot told of next is.
+    PictureAt(std::path::PathBuf),
+    /// A file job moved on.
+    Work(Box<crate::fileops::JobInfo>),
+    /// The user wants a timer.
+    Timer(std::time::Duration),
     /// A screenshot was taken, or why it was not, or not all of it.
     Picture(Option<String>),
     /// Every monitor, off ones too, as the compositor answered.
@@ -119,6 +125,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                 Ok(Ok(Event::Open(panel))) => News::Open(panel),
                 Ok(Ok(Event::Files)) => News::Files,
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
+                Ok(Ok(Event::PictureAt(path))) => News::PictureAt(path),
                 Ok(Ok(Event::PictureSaved)) => News::Picture(None),
                 Ok(Ok(Event::PictureFailed(why))) => News::Picture(Some(why)),
                 Ok(Ok(Event::CapsLock(on))) => News::Flash(Flash {

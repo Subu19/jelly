@@ -19,6 +19,8 @@ pub enum Do {
     Launch(AppEntry),
     Run(String),
     Copy(Copy),
+    /// Starts the island's timer.
+    Timer(std::time::Duration),
     Lock,
     LogOut,
     /// Opens the settings sheet.
@@ -316,6 +318,15 @@ fn launcher(typed: &str, query: &str, from: &Sources) -> Vec<Item> {
             title: result.clone(),
             about: "Copy the answer".into(),
             does: Do::Copy(Copy::Text(result)),
+        };
+        items.insert(0, item);
+    }
+    if let Some(time) = jelly_core::timer::typed(typed) {
+        let item = Item {
+            picture: Picture::Icon(icons::TIMER),
+            title: format!("Timer for {}", jelly_core::timer::said(time)),
+            about: "Start".into(),
+            does: Do::Timer(time),
         };
         items.insert(0, item);
     }
