@@ -2951,9 +2951,15 @@ dependencies = [
 name = "jelly-ui"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui",
  "jelly-core",
  "log",
+ "raw-window-handle",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-scanner",
+ "zbus 5.19.0",
 ]
 
 [[package]]

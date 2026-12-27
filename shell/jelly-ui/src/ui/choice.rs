@@ -153,10 +153,12 @@ impl Choice {
         let place = Place::default();
         let shown = words.get(chosen).cloned().unwrap_or_default();
         // Just chosen from: its menu's glass is told where it lies now.
+        // Over `jelly_glass_v1` its place is always a region, to pour from.
         let homing = lenses_here(window)
-            && CHOSEN.with_borrow(|all| {
-                all.get(&self.id).is_some_and(|at| at.elapsed().as_secs_f32() < 1.0)
-            });
+            && (door::is_open()
+                || CHOSEN.with_borrow(|all| {
+                    all.get(&self.id).is_some_and(|at| at.elapsed().as_secs_f32() < 1.0)
+                }));
         capsule(self.id.clone())
             .h(px(theme::CONTROL))
             .when(homing, |el| el.child(home_spot()))

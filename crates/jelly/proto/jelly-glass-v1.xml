@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="jelly_glass_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT OR Apache-2.0
+  </copyright>
+  <description summary="glass on the controls of an app">
+    An app says what a place in its surface is; the compositor decides how
+    glass there looks. Everything here is double-buffered: it takes effect
+    with the next wl_surface.commit, together with the picture.
+
+    The version only grows. A request is never removed or changed within v1.
+  </description>
+
+  <interface name="jelly_glass_manager_v1" version="1">
+    <request name="destroy" type="destructor">
+      <description summary="glass made with it stays"/>
+    </request>
+
+    <request name="get_glass">
+      <description summary="glass for a surface">
+        On a popup the glass object alone is enough: the compositor lays its
+        glass behind the popup and grows it out of the positioner's anchor.
+      </description>
+      <arg name="id" type="new_id" interface="jelly_glass_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <event name="drawn">
+      <description summary="whether the look draws glass at all">
+        Sent when the manager is bound and when it changes. While it is 0 the
+        app draws its own flat shapes; its regions are kept.
+      </description>
+      <arg name="glass" type="uint" summary="1 or 0"/>
+    </event>
+  </interface>
+
+  <interface name="jelly_glass_v1" version="1">
+    <request name="destroy" type="destructor">
+      <description summary="takes all the surface's glass away"/>
+    </request>
+
+    <request name="create_region">
+      <description summary="one piece of glass">
+        The later lies on the earlier. A surface has at most 64; more are
+        ignored.
+      </description>
+      <arg name="id" type="new_id" interface="jelly_glass_region_v1"/>
+    </request>
+
+    <request name="pour_from">
+      <description summary="the popup comes out of a region of its parent">
+        Its glass flows out of the region and goes back into where that is
+        then. A popup that covers the region along its top or bottom edge
+        pours beside it: the region stays, joined to the menu, and region_at
+        says where to draw again what it carries.
+      </description>
+      <arg name="region" type="object" interface="jelly_glass_region_v1"/>
+    </request>
+
+    <event name="region_at">
+      <description summary="where the region it pours from lies on the popup">
+        In the popup's coordinates. Sent once the popup shows, and again when
+        that changes: the compositor may have turned it up or slid it.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </event>
+  </interface>
+
+  <interface name="jelly_glass_region_v1" version="1">
+    <enum name="error">
+      <entry name="invalid_size" value="0" summary="a size that is not positive"/>
+    </enum>
+
+    <enum name="material">
+      <entry name="control" value="0" summary="clear, over what the app drew"/>
+      <entry name="panel" value="1" summary="frosted, behind what the app drew"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="set_place">
+      <description summary="where, in the surface's coordinates">
+        A region without a place is not drawn. Cut to the surface.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="set_radius">
+      <description summary="of the corners; negative, or never set, is a capsule"/>
+      <arg name="radius" type="fixed"/>
+    </request>
+
+    <request name="set_material">
+      <arg name="material" type="uint" enum="material"/>
+    </request>
+
+    <request name="set_shown">
+      <description summary="how much of it shows, 0 to 1; 1 at first"/>
+      <arg name="shown" type="fixed"/>
+    </request>
+
+    <request name="set_press">
+      <description summary="how far it is pressed, 0 to 1; 0 at first"/>
+      <arg name="press" type="fixed"/>
+    </request>
+
+    <request name="set_turn">
+      <description summary="how far it is turned, in radians, as a dial is"/>
+      <arg name="angle" type="fixed"/>
+    </request>
+
+    <request name="set_pull">
+      <description summary="how far a hand that holds it has drawn it out"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+  </interface>
+</protocol>

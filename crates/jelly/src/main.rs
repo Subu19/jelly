@@ -20,6 +20,7 @@ mod paint;
 mod pane;
 mod password;
 mod popover;
+mod regions;
 mod render;
 mod restart;
 mod scene;

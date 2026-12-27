@@ -72,6 +72,14 @@ pub(super) fn floats_drawn() -> bool {
     FLOATS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Where a menu or dialog asks for glass behind its own popup, coming out of
+/// `from`, a control's glass in the window it hangs from.
+pub(super) fn poured_from(from: Option<door::Region>) -> impl IntoElement {
+    canvas(|_, _, _| {}, move |_, _, window, cx| door::pour(window, from.as_ref(), cx))
+        .absolute()
+        .size_0()
+}
+
 /// The message that lays `lenses` on the window of app `app`.
 pub fn lens_request(app: &str, lenses: &[Lens]) -> jelly_core::ipc::Request {
     let home = lenses.iter().find(|l| l[6] == HOME).map(|&[x, y, w, h, ..]| [x, y, w, h]);
@@ -200,17 +208,26 @@ pub(super) fn lenses_to_send(id: u64) -> (Option<Vec<Lens>>, bool) {
 }
 
 /// Use for: once, last in a window's root, where the window's controls can
-/// turn to real glass: hands `send` their lenses whenever they change,
-/// each a [`Lens`], and an empty list once none show.
+/// turn to real glass: lays it over Wayland with the picture. Where an older
+/// Jelly has no `jelly_glass_v1`, hands `send` their lenses whenever they
+/// change, each a [`Lens`], and an empty list once none show.
 pub fn lenses(send: impl Fn(Vec<Lens>) + 'static) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |_, _, window, _| {
+        move |_, _, window, cx| {
             // Painted after every part has said where it is.
             let id = window.window_handle().window_id().as_u64();
+            let door = door::knock(window, cx);
+            if door == Knock::Waiting {
+                // For the one frame or two until the compositor has answered.
+                LIVE.with_borrow_mut(|live| live.retain(|(of, _)| *of != id));
+                return window.request_animation_frame();
+            }
             let (now, first) = lenses_to_send(id);
-            if let Some(now) = now.filter(|_| lenses_drawn()) {
-                send(now);
+            match now {
+                Some(now) if door == Knock::Open => door::lay(window, &now, cx),
+                Some(now) if lenses_drawn() => send(now),
+                _ => {}
             }
             // Its controls drew without lenses, not knowing of this yet.
             if first {

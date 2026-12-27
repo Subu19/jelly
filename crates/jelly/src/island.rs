@@ -1367,6 +1367,7 @@ impl Jelly {
             accent: self.config.accent,
             tone: self.config.tone,
             terminal: self.terminal(),
+            look: Some(self.config.look),
             lenses: self.config.look == jelly_core::config::Look::Liquid,
             popovers: self.config.look == jelly_core::config::Look::Liquid,
             pours: self.config.look == jelly_core::config::Look::Liquid,

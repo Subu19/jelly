@@ -46,8 +46,9 @@ pub fn open(send: impl Fn(Vec<Lens>) + 'static, cx: &mut App) {
         window_background: WindowBackgroundAppearance::Blurred,
         ..WindowOptions::default()
     };
-    let parts = |window: &mut Window, cx: &mut App| {
-        ui::set_app(window, APP_ID);
+    // Not told apart from any other app's window (`ui::set_app`): its glass and
+    // menus take the public way.
+    let parts = |_: &mut Window, cx: &mut App| {
         let send: Send = Rc::new(send);
         cx.new(|_| Parts {
             send,

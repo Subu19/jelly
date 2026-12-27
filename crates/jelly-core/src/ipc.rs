@@ -365,6 +365,9 @@ pub struct State {
     #[serde(default)]
     pub tone: crate::config::Tone,
     pub terminal: String,
+    /// Missing from an older compositor.
+    #[serde(default)]
+    pub look: Option<crate::config::Look>,
     /// The compositor draws [`Request::Lenses`] and lens knobs: the look
     /// bends light. Missing from an older compositor, which means no.
     #[serde(default)]

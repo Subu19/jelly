@@ -61,6 +61,23 @@ use wayland_protocols_misc::{
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
+#[allow(non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
+pub mod glass {
+    use wayland_client;
+    use wayland_client::protocol::*;
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("proto/jelly-glass-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("proto/jelly-glass-v1.xml");
+}
+use glass::{
+    jelly_glass_manager_v1::{self, JellyGlassManagerV1},
+    jelly_glass_region_v1::JellyGlassRegionV1,
+    jelly_glass_v1::{self, JellyGlassV1},
+};
+
 pub const SUPER: u32 = 125;
 pub const SHIFT: u32 = 42;
 pub const CTRL: u32 = 29;
@@ -397,6 +414,10 @@ pub struct TestWindow {
 
 /// State of the app, filled by events.
 pub struct Data {
+    /// What `jelly_glass_manager_v1` said last.
+    pub glass_drawn: Option<u32>,
+    /// Where on its menu the glass that pours out of lies.
+    pub region_at: Option<[f64; 2]>,
     compositor: wl_compositor::WlCompositor,
     shm: wl_shm::WlShm,
     dir: PathBuf,
@@ -462,6 +483,8 @@ impl App {
         let manager: wl_data_device_manager::WlDataDeviceManager =
             globals.bind(&qh, 1..=3, ()).unwrap();
         let data = Data {
+            glass_drawn: None,
+            region_at: None,
             compositor: globals.bind(&qh, 1..=5, ()).unwrap(),
             shm: globals.bind(&qh, 1..=1, ()).unwrap(),
             dir: session.dir.clone(),
@@ -706,6 +729,19 @@ impl App {
         window.layer.as_ref().unwrap().set_exclusive_zone(zone);
         window.surface.commit();
         self.run();
+    }
+
+    /// The glass of a window or menu, for its regions.
+    pub fn glass(&mut self, index: usize) -> JellyGlassV1 {
+        let manager: JellyGlassManagerV1 = self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        manager.get_glass(&self.data.windows[index].surface, &self.qh, ())
+    }
+
+    /// A piece of glass on it at `[x, y, w, h]`, from the next commit on.
+    pub fn region(&mut self, glass: &JellyGlassV1, at: [f64; 4]) -> JellyGlassRegionV1 {
+        let region = glass.create_region(&self.qh, ());
+        region.set_place(at[0], at[1], at[2], at[3]);
+        region
     }
 
     pub fn has_keyboard(&self, index: usize) -> bool {
@@ -1301,6 +1337,36 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Data {
 
 delegate_noop!(Data: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
 delegate_noop!(Data: xdg_positioner::XdgPositioner);
+impl Dispatch<JellyGlassV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &JellyGlassV1,
+        event: jelly_glass_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let jelly_glass_v1::Event::RegionAt { x, y } = event;
+        data.region_at = Some([x, y]);
+    }
+}
+
+delegate_noop!(Data: JellyGlassRegionV1);
+
+impl Dispatch<JellyGlassManagerV1, ()> for Data {
+    fn event(
+        data: &mut Self,
+        _: &JellyGlassManagerV1,
+        event: jelly_glass_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let jelly_glass_manager_v1::Event::Drawn { glass } = event;
+        data.glass_drawn = Some(glass);
+    }
+}
+
 delegate_noop!(Data: ignore xdg_popup::XdgPopup);
 delegate_noop!(Data: wayland_protocols_plasma::blur::client::org_kde_kwin_blur_manager::OrgKdeKwinBlurManager);
 delegate_noop!(Data: wayland_protocols_plasma::blur::client::org_kde_kwin_blur::OrgKdeKwinBlur);

@@ -130,12 +130,31 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
         }
         hang => hang,
     };
+    // Out of glass laid over `jelly_glass_v1`: the compositor turns or slides
+    // the menu as its screen asks, and says where that glass is on it.
+    let source = match &hang {
+        Hang::Over(bounds, _) => door::home(window, *bounds),
+        _ => None,
+    };
+    if source.is_some() {
+        // It counts with the window's next picture.
+        let of = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = of.update(cx, |_, window, _| window.refresh());
+        });
+    }
     use PopupGravity::{BottomLeft as Leftward, BottomRight as Rightward};
     let lines = lines_tall(items.len());
     // Near a screen's edge it flips, then slides, then shortens and scrolls.
     let any = Fit::FLIP_X | Fit::FLIP_Y | Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_Y;
     let (anchor_rect, anchor, gravity, gap, fit, tall, mouth) = match hang {
         Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0, any, lines, None),
+        Hang::Over(bounds, face) if source.is_some() => {
+            let fit = Fit::FLIP_Y | Fit::SLIDE_X | Fit::RESIZE_Y;
+            let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
+            let mouth = Some((bounds.size, face, false));
+            (bounds, PopupAnchor::TopRight, Leftward, 0.0, fit, tall, mouth)
+        }
         // Its popup covers the button, so it only ever shortens; it goes
         // up when the window's screen has no room under it.
         Hang::Over(bounds, face) => {
@@ -187,7 +206,18 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            Popover { items, back: Vec::new(), hover: None, keyed: false, parent, focus, mouth }
+            Popover {
+                items,
+                back: Vec::new(),
+                hover: None,
+                keyed: false,
+                parent,
+                focus,
+                mouth,
+                source,
+                at: None,
+                listen: LISTEN,
+            }
         })
     });
     SHOWN.with_borrow_mut(|shown| *shown = Some(open.clone()));
@@ -282,6 +312,12 @@ pub struct Popover {
     /// glyph, drawn at the top right.
     /// Whether the menu went up, the button then at the bottom.
     mouth: Option<(gpui::Size<Pixels>, Face, bool)>,
+    /// The glass it pours out of, and where on the popup that lies.
+    source: Option<door::Region>,
+    at: Option<[f32; 2]>,
+    /// Frames still drawn for the compositor to say so: as the menu opens,
+    /// or changes its size. It pours meanwhile.
+    listen: u8,
 }
 
 impl Popover {
@@ -339,7 +375,8 @@ impl Popover {
     }
 
     /// As tall as this level's lines: the compositor places it again.
-    fn fit(&self, window: &mut Window) {
+    fn fit(&mut self, window: &mut Window) {
+        self.listen = LISTEN;
         let button = self
             .mouth
             .as_ref()
@@ -348,6 +385,9 @@ impl Popover {
         window.resize(gpui::size(wide, px(lines_tall(self.items.len()) + button)));
     }
 }
+
+/// How many frames a menu waits to hear where its button is on it.
+const LISTEN: u8 = 12;
 
 /// The next line that can be chosen from `from`, down or up, round the
 /// ends; the first (or last) when none is lit yet.
@@ -364,7 +404,17 @@ pub(super) fn step(on: &[bool], from: Option<usize>, down: bool) -> Option<usize
 }
 
 impl Render for Popover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.source.is_some() {
+            self.at = door::mouth(window).or(self.at);
+            if let (Some([_, y]), Some((_, _, up))) = (self.at, &mut self.mouth) {
+                *up = y > 1.0;
+            }
+            if self.listen > 0 {
+                self.listen -= 1;
+                window.request_animation_frame();
+            }
+        }
         let mut surface = popover_surface()
             .id("popover")
             .role(Role::Menu)
@@ -409,7 +459,10 @@ impl Render for Popover {
                 .w_full()
                 .h(size.height + px(jelly_core::theme::POPOVER_GAP))
                 .flex()
-                .justify_end()
+                .map(|el| match self.at {
+                    Some([x, _]) => el.pl(px(x)),
+                    None => el.justify_end(),
+                })
                 .when(up, |el| el.items_end())
                 .on_click(|_, window, _| window.remove_window())
                 .child(
@@ -422,9 +475,10 @@ impl Render for Popover {
                         .child(face),
                 )
         });
+        let whole = div().size_full().flex().flex_col().child(poured_from(self.source.clone()));
         match up {
-            true => div().size_full().flex().flex_col().child(surface).children(top),
-            false => div().size_full().flex().flex_col().children(top).child(surface),
+            true => whole.child(surface).children(top),
+            false => whole.children(top).child(surface),
         }
     }
 }

@@ -36,7 +36,7 @@ Layer 1 does not know about layer 2. If GPUI is ever replaced, layer 1 stays.
 An app says **what** a place is. Jelly decides **how** it looks. There is no blur, tint or refraction in the protocol, so the look can change without any app changing.
 
 - **`jelly_glass_manager_v1`**: `get_glass(surface)`. Event `drawn(yes/no)`: whether the look draws glass at all. With no, the app draws its flat shape (Solid, Minimal).
-- **`jelly_glass_v1`**, one per surface: `create_region()`, and `pour_from(region)` on a popup: it grows out of that region of its parent and goes back into it.
+- **`jelly_glass_v1`**, one per surface: `create_region()`, and `pour_from(region)` on a popup: it grows out of that region of its parent and goes back into it. The popup covers the region, and the event `region_at(x, y)` says where it lies on the popup, whichever way the compositor turned or slid that, so the app can draw the button's face there again. A popup with a glass object and no region has glass that grows out of its anchor.
 - **`jelly_glass_region_v1`**, one per piece of glass. Everything on it takes effect with the surface's next `commit`, so glass and picture always change in the same frame.
 
 | Request | Meaning | Replaces in `Request::Lenses` |
@@ -63,7 +63,7 @@ Rules in the compositor:
 Jelly's shell answers `org.freedesktop.impl.portal.Settings`:
 
 - `org.freedesktop.appearance`: `color-scheme`, `accent-color`, `contrast`. Every modern toolkit reads these, so GTK, Qt and browser apps follow Jelly too.
-- `org.jelly.appearance`: `look` (`s`: `liquid`, `solid`, `minimal`), `font` (`s`, empty is Jelly's own), `text-size` (`s`: `smaller`, `default`, `larger`), `spacing` (`s`: `compact`, `comfortable`), `motion` (`d`, above 1 quicker), `reduced-motion` (`b`). `jelly-ui` reads these.
+- `org.jelly.appearance`: `look` (`s`: `liquid`, `solid`, `minimal`), `font` (`s`, empty is Jelly's own), `text-size` (`s`: `smaller`, `default`, `larger`), `spacing` (`s`: `compact`, `comfortable`), `motion` (`d`, above 1 quicker), `reduced-motion` (`b`), `card-clear` (`d`, 0 solid to 1 clear). `jelly-ui` reads these.
 
 `jelly-portals.conf` keeps `gtk` behind `jelly` for this one interface, so what GTK apps read from it today still answers. Proved in step 0: where both have a key, the first named wins.
 
@@ -173,6 +173,8 @@ Step 4 is the test of the whole idea. If Reel needs a private door, the public o
 | An app in its own binary | it is open | closed | GPUI is linked into each: size on disk and memory of Reel measured in step 4 |
 
 GPU time was already over the 3 ms budget on the owner's laptop when last read (p95 4.1 to 6.3 ms). More apps with glass make that matter more: its cause is found before step 3 lands.
+
+What was found: the work is not heavier than planned, the GPU is slower while it does it. In [proof-results.md](proof-results.md) the same frame takes two to four times as long at 165 Hz as flat out (a launcher at full glass: p95 4.30 ms against 1.13 ms), because the Intel GPU lowers its clock between frames. The live session reads p50 3.7 to 4.2 ms and p95 6.5 ms, which fits. So the 3 ms budget cannot be met at that pace by the numbers `jelly msg perf` gives; whether to measure against the clock or to change the budget is the owner's to say.
 
 ## States
 

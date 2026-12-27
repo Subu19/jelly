@@ -1463,6 +1463,80 @@ fn the_shells_own_menus_have_glass_behind_them() {
     assert_eq!(s.screenshot().at(middle.0, middle.1), before.at(middle.0, middle.1), "gone");
 }
 
+/// The public door: an app nobody knows places glass, which shows with its
+/// next commit and not before, and a menu flows out of it and back into
+/// where it lies by then.
+#[test]
+fn any_app_can_have_glass_and_a_menu_that_pours_out_of_it() {
+    let config = "look = 'liquid'";
+    let Some(mut s) = Session::start_with(config, &["--manual-time"], &[]) else { return };
+    let mut app = App::connect(&s);
+    let win = app.window(&mut s, "stranger");
+    let settle = |s: &mut Session, app: &mut App| {
+        idle(&mut [app], Duration::from_millis(60));
+        s.step(2000);
+        idle(&mut [app], Duration::from_millis(60));
+    };
+    settle(&mut s, &mut app);
+    let [x, y, w, _] = s.window("stranger").rect.unwrap();
+    // The rim of the glass is what a flat red window cannot have.
+    let rim = |s: &mut Session, left: i32| {
+        let shot = s.screenshot();
+        (0..60).any(|at| {
+            let there = shot.at(x + left - 10 + at, y + 120);
+            there.iter().zip(RED).any(|(a, b)| a.abs_diff(b) > 12)
+        })
+    };
+    let glass = app.glass(win);
+    let button = app.region(&glass, [100.0, 100.0, 40.0, 40.0]);
+    // Off the edge: cut, and never drawn beside the window.
+    let outside = app.region(&glass, [f64::from(w) + 5.0, 100.0, 60.0, 60.0]);
+    settle(&mut s, &mut app);
+    assert_eq!(app.data.glass_drawn, Some(1), "told that the look has glass");
+    let before = s.screenshot();
+    assert!(!rim(&mut s, 100), "nothing before the commit");
+    app.redraw(win);
+    settle(&mut s, &mut app);
+    assert!(rim(&mut s, 100), "glass with the commit");
+    let there = (x + w + 35, y + 130);
+    assert_eq!(s.screenshot().at(there.0, there.1), before.at(there.0, there.1), "only on it");
+    outside.destroy();
+
+    // A menu beside it, poured from it.
+    let menu = app.popup(win, (160, 226, 1, 1), (200, 160));
+    app.glass(menu).pour_from(&button);
+    // Its first picture waits for its place.
+    idle(&mut [&mut app], Duration::from_millis(60));
+    app.redraw(menu);
+    idle(&mut [&mut app], Duration::from_millis(60));
+    let [mx, my, mw, mh] = [x + 60, y + 146, 200, 160];
+    let differs = |s: &mut Session, dx: i32, dy: i32| {
+        let now = s.screenshot().at(mx + dx, my + dy);
+        now.iter().zip(before.at(mx + dx, my + dy)).any(|(a, b)| a.abs_diff(b) > 4)
+    };
+    s.step(16);
+    assert!(!differs(&mut s, 12, mh - 12), "it starts in its button");
+    s.step(2000);
+    assert!(differs(&mut s, 30, mh - 20), "glass behind the menu");
+    assert!(differs(&mut s, mw - 20, mh - 20), "all of it");
+    idle(&mut [&mut app], Duration::from_millis(30));
+    assert_eq!(app.data.region_at, Some([40.0, -46.0]), "told where the button is on it");
+    // The button moves while the menu is up, and the menu goes.
+    button.set_place(300.0, 100.0, 40.0, 40.0);
+    app.redraw(win);
+    app.close(menu);
+    settle(&mut s, &mut app);
+    assert!(!differs(&mut s, 30, mh - 20), "gone");
+    assert!(rim(&mut s, 300) && !rim(&mut s, 100), "the glass is where the button is");
+
+    std::fs::write(s.dir.join("config.toml"), "look = 'solid'").unwrap();
+    let log = s.dir.join("log");
+    wait(&mut [&mut app], || std::fs::read_to_string(&log).unwrap().contains("config reloaded"));
+    settle(&mut s, &mut app);
+    assert_eq!(app.data.glass_drawn, Some(0), "told that it has none now");
+    assert!(!rim(&mut s, 300), "and none is drawn");
+}
+
 #[test]
 fn a_dead_app_fades_out_too() {
     let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {
@@ -1534,6 +1608,8 @@ fn all_looks_rest_when_nothing_happens() {
         s.act("deck-move");
         s.act("deck");
         s.rest(&mut [&mut app]);
+        // After slow frames one more is drawn, with the best glass.
+        wait(&mut [&mut app], || look != "liquid" || s.outputs()[0].full_glass);
         idle(&mut [&mut app], Duration::from_millis(100));
         let before = (s.perf().frames, s.wakeups());
         idle(&mut [&mut app], Duration::from_secs(1));
@@ -2944,9 +3020,13 @@ fn closed_parts_look_as_they_did() {
             let mut shoot = |s: &mut Session, what: &str, area: Option<[u32; 2]>| {
                 let name = format!("{look}-{tone}-{what}.png");
                 std::thread::sleep(Duration::from_millis(900));
-                // After slow frames the glass is coarser at its rims, at rest
-                // too until something moves.
-                let coarse = look == "liquid" && !s.outputs()[0].full_glass;
+                // The best glass is back once nothing has moved for a while.
+                let waited = Instant::now();
+                while look == "liquid" && !s.outputs()[0].full_glass {
+                    assert!(waited.elapsed() < Duration::from_secs(20), "the glass stays coarse");
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                std::thread::sleep(Duration::from_millis(100));
                 s.screenshot();
                 let whole = image::open(s.dir.join("shot.png")).unwrap().to_rgb8();
                 // Only the window: the bar has a clock.
@@ -2955,13 +3035,12 @@ fn closed_parts_look_as_they_did() {
                 let now = image::imageops::crop_imm(&whole, x, y, w, h).to_image();
                 now.save(out.join(&name)).unwrap();
                 if save {
-                    assert!(!coarse, "coarse glass is not worth saving: once more");
                     return now.save(saved.join(&name)).unwrap();
                 }
                 match image::open(saved.join(&name)) {
                     Ok(before) => {
                         let (pixels, first) = unlike(&now, &before.to_rgb8());
-                        if pixels > if coarse { 1000 } else { 40 } {
+                        if pixels > 40 {
                             wrong.push(format!("{name}: {pixels} pixels, the first at {first:?}"));
                         }
                     }

@@ -493,6 +493,12 @@ pub fn accent() -> Hsla {
     color([r, g, b])
 }
 
+/// The accent as it was given.
+pub(crate) fn accent_rgb() -> [u8; 3] {
+    let [_, r, g, b] = ACCENT.load(Ordering::Relaxed).to_be_bytes();
+    [r, g, b]
+}
+
 /// `dark` or `light`, by the tone now.
 fn by_tone(dark: Hsla, light: Hsla) -> Hsla {
     match tone() {
