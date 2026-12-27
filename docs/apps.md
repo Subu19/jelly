@@ -1,4 +1,65 @@
-# Jelly's apps
+# Apps for Jelly
+
+An app made with `jelly-ui` looks, moves and behaves like one of Jelly's own,
+because it is made the same way: Reel, Jelly's player, uses nothing you cannot.
+On another desktop the same app runs with flat parts.
+
+## A window in five minutes
+
+You need Rust 1.100 or later. Copy `shell/jelly-ui/examples/hello/`, or start
+from nothing:
+
+```toml
+[dependencies]
+jelly-ui = { git = "https://github.com/Subu19/jelly" }
+```
+
+```rust
+use jelly_ui::prelude::*;
+
+struct Notes;
+
+impl Render for Notes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().p(sp(S4)).child(
+            List::new([Row::new("first", "Buy bread").explain("Today")]),
+        )
+    }
+}
+
+fn main() {
+    App::new("org.example.Notes").window("Notes", |_, _| Notes).run();
+}
+```
+
+`App` brings the window with glass behind it, the user's tone, accent, font and
+text size as they change, one copy at a time, and the end with the window.
+
+- **Files**: `.on_open(|notes, paths, window, cx| ...)` gets the files the app
+  is started with, and those a second start hands over.
+- **Parts**: `jelly-gallery` (`cargo run -p jelly-ui --bin jelly-gallery`) shows
+  every one. Click a part's name to copy its code.
+- **Check it**: `jelly-gallery --check target/debug/notes` starts it out of sight
+  and says what it misses.
+- **In the launcher**: install a `.desktop` file and an icon named after the
+  app's id. `examples/hello/` has both.
+- **`jelly-ui` is `0.x`**: a part that goes is marked deprecated for one minor
+  version first.
+
+## The rules in one page
+
+1. Colours, sizes and spaces come from `theme`, never a number typed in.
+2. Something pressed is a part, or `Pressable` where no part fits.
+3. Nothing runs while the window cannot be seen
+   (`window.observe_window_visibility`).
+4. Files, D-Bus and processes go to a thread, never the one that draws.
+5. Every state has a face: empty, loading, error, full.
+6. Everything the pointer does, the keys do.
+
+What follows is for apps that ship with Jelly. The section on how an app talks
+to the desktop is for everyone.
+
+# Jelly's own apps
 
 Jelly ships apps of its own: Reel (films and music) now, Files next. Each one is a
 **real app**. It has its own program, its own name, a desktop entry, and file
@@ -110,14 +171,16 @@ things".
 - The pull request carries the cost ledger, with `jelly msg perf` before and
   after.
 
-## Checklist for a new app
+## Checklist for a new app of Jelly's
 
-1. `shell/src/<app>/` with `app.rs` (`run`), `bus.rs` (one at a time), and
-   pure rules with unit tests.
-2. `main.rs`: one line that sends `jelly-<app>` to `<app>::app::run`.
-3. `dist/icons/hicolor/*/apps/jelly-<app>.png` in the eight sizes, a line in `shell/src/own.rs`, `dist/jelly-<app>.desktop`, its types in `dist/jelly-mimeapps.list`, and
-   the link and entry in `install.sh` (install and remove) and
-   `dist/jelly-update`.
-4. A build dependency it adds is checked at the top of `jelly-update`, with
+1. `shell/<app>/`, a crate on `jelly-ui` alone, in `members` and
+   `default-members` of `shell/Cargo.toml`. Pure rules have unit tests.
+2. It answers `--version`.
+3. `dist/icons/hicolor/*/apps/jelly-<app>.png` in the eight sizes, a line in
+   `shell/src/own.rs`, `dist/jelly-<app>.desktop`, and its types in
+   `dist/jelly-mimeapps.list`.
+4. The program and the entry in `install.sh` (install and remove) and
+   `dist/install-files`, and the program in `jelly-update back`.
+5. A build dependency it adds is checked at the top of `jelly-update`, with
    the command that installs it, and listed in the README.
-5. A test that its own window decides whether it is seen.
+6. `dev/check` knows its folder.
