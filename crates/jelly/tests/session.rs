@@ -1608,6 +1608,8 @@ fn all_looks_rest_when_nothing_happens() {
         s.act("deck-move");
         s.act("deck");
         s.rest(&mut [&mut app]);
+        // After slow frames one more is drawn, with the best glass.
+        wait(&mut [&mut app], || look != "liquid" || s.outputs()[0].full_glass);
         idle(&mut [&mut app], Duration::from_millis(100));
         let before = (s.perf().frames, s.wakeups());
         idle(&mut [&mut app], Duration::from_secs(1));
