@@ -1,6 +1,6 @@
 # Drop: send things to what is near
 
-**Status: approved by the owner on 2026-12-27. Step 1 and the sending half of step 3 are built; the test with the owner's phone ([step 0](#start-here-step-0)) is still open.** Tick a step in the table below in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. Steps 0 and 1 and the sending half of step 3 are done. Next is step 2.** Tick a step in the table below in the pull request that finishes it.
 
 Send a photo from your phone, and the island asks. Drag a file to the island, and your phone is there to drop it on. There is no app to open: your devices are simply there, wherever Jelly handles a file. Drop is Jelly's own, and it speaks LocalSend's language: phones and other computers keep the LocalSend app they have.
 
@@ -35,7 +35,7 @@ Drop is **the one thing in Jelly that runs unseen on purpose**: a phone cannot f
 
 - It starts with the session (`jelly-dropd.service`, wanted by `jelly-session.target`) and ends with it. Not in other desktops, not before you log in.
 - **It sleeps on its sockets.** It answers when another device looks. It never searches by itself: it looks for devices only while something shows them (the Nearby panel, *Send to…*, Files' sidebar, a drag over the island), and stops when that closes.
-- No timers while idle. The budget is under **1 wake a second** and **30 MB**, and it keeps it: measured idle on the owner's laptop at **0 wakes a second in 15 s, and 14 MB**. Still to be measured with phones around.
+- No timers while idle. The budget is under **1 wake a second** and **30 MB**, and it keeps it: measured idle on the owner's laptop at **0 wakes a second in 15 s, and 14 MB**. With an iPhone and a Mac near: 1 wake in 15 s, 12 MB.
 - It restarts if it crashes, at most a few times, and is held to a memory limit. A laptop that sleeps cannot receive.
 
 **Settings › Drop**, four rows:
@@ -107,7 +107,7 @@ Drop has no look of its own: `jelly-ui`'s parts, the icon library, the theme's c
 
 | | Step | Needs | Done when |
 |---|---|---|---|
-| 0 | **Prove it with a real phone.** A throwaway program on the engine | the owner's phone, LocalSend closed on the laptop | see below |
+| 0 ✓ | **Prove it with a real phone.** A throwaway program on the engine | the owner's phone, LocalSend closed on the laptop | see below |
 | 1 ✓ | **`jelly-dropd` receives**: the engine behind one file, the D-Bus name, the rules for names, room and limits | 0 | tests with the engine's own sender on the same machine: good, declined, cut off, a hostile name, too big |
 | 2 | **It asks**: a notice with Accept and Decline, progress, trust; Settings › Drop | 1 | a photo comes from a phone with Jelly's own notices, no new surface |
 | 3 | **It sends**: *Send to…* in Files, with the devices nearby | 1 | one, many, a folder, cancelled half way |
@@ -122,9 +122,19 @@ Step 7 needs no island and is the best idea here, so it may go before 5 and 6. T
 
 Steps 0 to 4 do not touch the island or the parts, so they can go on beside the other two plans. They share `main.rs`, `pages.rs` and Files' menu with others: one owner at a time.
 
+### What the phone showed, 2026-12-27
+
+An iPhone with LocalSend, `jelly-dropd` on the owner's laptop:
+
+- A photo each way, 24 photos at once, a text and a 490 MB video arrived. A 3.5 GB video stopped half way on the phone left nothing behind.
+- **It can receive only while LocalSend is open there.** Just closed, it still took a photo; seconds later it could not be reached. So *Send when it is near* means: when LocalSend is next opened on it.
+- The video took five minutes. A plain copy over the same Wi-Fi was slower still, so it is the network, most likely.
+
+**Not tried**: whether the laptop hears LocalSend being opened again (step 8 needs it, try it first there), a whole file over 2 GB, no answer until the phone gives up, declining, the Wi-Fi going away half way, an Android phone.
+
 ### Start here: step 0
 
-*The throwaway became the real program: what is left of this step is points 2 to 5, with `jelly-dropd` itself.*
+*Done, with the real program instead of a throwaway. Kept for the next phone.*
 
 A throwaway on a branch that is **not merged**. The answers go into this page.
 
