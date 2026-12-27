@@ -1,7 +1,7 @@
 //! Carries out on real windows what the desktop decides.
 
 use jelly_core::{
-    desktop::{NewWindow, OutputId, Placement, Role},
+    desktop::{NewWindow, OutputId, Placement, Role, suspended},
     dwindle::WindowId,
 };
 use smithay::{
@@ -13,7 +13,7 @@ use smithay::{
     input::pointer::MotionEvent,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::State,
-        wayland_server::protocol::wl_surface::WlSurface,
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER, Size, Transform},
     wayland::{
@@ -45,11 +45,22 @@ pub struct Under {
     pub layer: Option<LayerSurface>,
 }
 
-/// Tells an app its size and state.
-fn instruct(toplevel: &ToplevelSurface, place: Option<&Placement>, own_size: bool, active: bool) {
+/// The first version of `xdg_toplevel` that has `suspended`.
+const SUSPENDED_SINCE: u32 = 6;
+
+/// Tells an app its size and state. `unseen`: locked, or the screens are off.
+fn instruct(
+    toplevel: &ToplevelSurface,
+    place: Option<&Placement>,
+    own_size: bool,
+    active: bool,
+    unseen: bool,
+) {
     let role = place.map(|p| p.role);
     let tiled = matches!(role, Some(Role::Tile | Role::DeckCard));
     let in_full = place.is_some_and(|p| p.drawn_in_full());
+    // Older apps are not sent it, and get no configure for it either.
+    let hidden = toplevel.xdg_toplevel().version() >= SUSPENDED_SINCE && suspended(place, unseen);
     toplevel.with_pending_state(|state| {
         let mut set = |name, on| {
             if on {
@@ -60,7 +71,7 @@ fn instruct(toplevel: &ToplevelSurface, place: Option<&Placement>, own_size: boo
         };
         set(State::Activated, active);
         // Hidden apps can stop drawing.
-        set(State::Suspended, !in_full);
+        set(State::Suspended, hidden);
         if let Some(place) = place.filter(|_| in_full) {
             set(State::Fullscreen, role == Some(Role::Fullscreen));
             for side in [State::TiledLeft, State::TiledRight, State::TiledTop, State::TiledBottom] {
@@ -158,7 +169,9 @@ impl Jelly {
         }
         let places = plan.placements();
         let place = places.iter().find(|p| p.window == id);
-        instruct(toplevel, place, plan.picks_own_size(id), true);
+        // Not yet suspended for the lock: an app may wait with its first
+        // picture, and then it would never be shown.
+        instruct(toplevel, place, plan.picks_own_size(id), true, false);
     }
 
     fn show_window(&mut self, window: Window) {
@@ -230,12 +243,13 @@ impl Jelly {
         self.watch_wall();
         let focused = self.desktop.focused();
         let seen = self.seen_places();
+        let unseen = self.unseen();
         for win in &mut self.windows {
             let active = focused == Some(win.id);
             win.urgent &= !active;
             let toplevel = win.window.toplevel().expect("only Wayland windows are added");
             let place = seen.iter().find(|p| p.window == win.id);
-            instruct(toplevel, place, self.desktop.picks_own_size(win.id), active);
+            instruct(toplevel, place, self.desktop.picks_own_size(win.id), active, unseen);
             toplevel.send_pending_configure();
         }
         for screen in &self.screens {

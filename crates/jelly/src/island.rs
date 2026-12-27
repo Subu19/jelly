@@ -1372,7 +1372,7 @@ impl Jelly {
             pours: self.config.look == jelly_core::config::Look::Liquid,
             floats: self.config.look == jelly_core::config::Look::Liquid,
             still: self.config.visualizer == jelly_core::config::Visualizer::Off,
-            unseen: self.dark || self.lock.is_some(),
+            unseen: self.unseen(),
             ui: self.config.ui.clone(),
         };
         if self.told.as_ref() != Some(&state) {

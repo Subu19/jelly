@@ -3367,6 +3367,73 @@ fn locked_means_locked() {
 }
 
 #[test]
+fn suspended_while_locked_or_dark() {
+    let dir = std::env::temp_dir().join(format!("jelly-suspend-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let checker = dir.join("check");
+    std::fs::write(&checker, "#!/bin/sh\n[ \"$(cat)\" = a ]\n").unwrap();
+    std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("JELLY_TEST_CHECKER", checker.to_str().unwrap())];
+    // In minutes: 0.9 and 1.8 seconds.
+    let config = "[idle]\nscreen_off_after = 0.015\nlock_after = 0.03";
+    let Some(mut s) = Session::start_with(config, &[], &env) else { return };
+    let mut app = App::open(&mut s, "seen");
+    app.data.windows[0].animate = true;
+    app.redraw(0);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(!app.data.windows[0].suspended);
+    let before = app.data.windows[0].configures;
+
+    // Dark first: told once.
+    wait(&mut [&mut app], || !s.outputs()[0].on);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(app.data.windows[0].suspended);
+    assert_eq!(app.data.windows[0].configures, before + 1);
+
+    // The lock changes the keys (`activated`), never `suspended`; nor do the
+    // screens coming back on while it is locked.
+    wait(&mut [&mut app], || s.perf().locked);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    let locked = app.data.windows[0].configures;
+    s.press("escape");
+    idle(&mut [&mut app], Duration::from_millis(50));
+    assert!(s.outputs()[0].on && s.perf().locked);
+    assert!(app.data.windows[0].suspended);
+    assert_eq!(app.data.windows[0].configures, locked, "nothing changed");
+
+    let frames = app.data.windows[0].frames;
+    s.press("a");
+    s.press("return");
+    wait(&mut [&mut app], || !s.perf().locked);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(!app.data.windows[0].suspended);
+    assert_eq!(app.data.windows[0].configures, locked + 1, "one configure to resume");
+    assert!(app.data.windows[0].frames > frames, "and it draws again");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_window_opened_while_locked_is_suspended() {
+    let dir = std::env::temp_dir().join(format!("jelly-late-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let checker = dir.join("check");
+    std::fs::write(&checker, "#!/bin/sh\n[ \"$(cat)\" = a ]\n").unwrap();
+    std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = [("JELLY_TEST_CHECKER", checker.to_str().unwrap())];
+    let Some(mut s) = Session::start_with("", &["--locked"], &env) else { return };
+    let mut app = App::open(&mut s, "late");
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(app.data.windows[0].suspended);
+    s.press("a");
+    s.press("return");
+    wait(&mut [&mut app], || !s.perf().locked);
+    idle(&mut [&mut app], Duration::from_millis(100));
+    assert!(!app.data.windows[0].suspended);
+    assert!(s.window("late").frames > 0, "it is drawn");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn nobody_there() {
     // In minutes: 0.9 and 1.8 seconds.
     let mut s = session!("[idle]\nscreen_off_after = 0.015\nlock_after = 0.03");
