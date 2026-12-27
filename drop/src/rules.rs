@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    net::IpAddr,
+    net::{IpAddr, Ipv6Addr},
     time::{Duration, Instant},
 };
 
@@ -29,10 +29,10 @@ pub enum Verdict {
     Refuse,
 }
 
-pub fn judge(receive: Receive, trusted: bool, muted: bool, from: IpAddr) -> Verdict {
+pub fn judge(receive: Receive, trusted: bool, muted: bool, near: bool) -> Verdict {
     match receive {
         Receive::Off => Verdict::Refuse,
-        _ if !near(from) => Verdict::Refuse,
+        _ if !near => Verdict::Refuse,
         _ if trusted => Verdict::Take,
         Receive::Trusted => Verdict::Refuse,
         Receive::Everyone if muted => Verdict::Refuse,
@@ -40,12 +40,25 @@ pub fn judge(receive: Receive, trusted: bool, muted: bool, from: IpAddr) -> Verd
     }
 }
 
-/// Not from the internet. An IPv6 address does not tell: the firewall does.
-fn near(ip: IpAddr) -> bool {
+/// Not from the internet. An IPv6 address of the same network begins like one
+/// of this computer's `own`.
+pub fn near(ip: IpAddr, own: &[Ipv6Addr]) -> bool {
+    let begins = |ip: &Ipv6Addr| ip.to_bits() >> 64;
     match ip.to_canonical() {
         IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
-        IpAddr::V6(_) => true,
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unicast_link_local()
+                || ip.is_unique_local()
+                || own.iter().any(|own| begins(own) == begins(&ip))
+        }
     }
+}
+
+/// The addresses in `/proc/net/if_inet6`.
+pub fn own_v6(text: &str) -> Vec<Ipv6Addr> {
+    let address = |line: &str| u128::from_str_radix(line.split_whitespace().next()?, 16).ok();
+    text.lines().filter_map(address).map(Ipv6Addr::from_bits).collect()
 }
 
 /// Whether anyone may join a Wi-Fi, from what NetworkManager says of it: its
@@ -63,7 +76,7 @@ pub fn open(flags: u32, security: u32) -> bool {
 /// those that turn the writing around (`gpj.exe` shown as `exe.jpg`).
 fn lies(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{61c}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
 /// Words from another device, safe to show on one line.
@@ -74,6 +87,19 @@ pub fn shown(text: &str, most: usize) -> String {
         Some((end, _)) => format!("{}…", &clean[..end]),
         None => clean.to_string(),
     }
+}
+
+/// A file's name: cut in the middle, as its ending says what it is.
+pub fn shown_name(name: &str, most: usize) -> String {
+    let clean = shown(name, usize::MAX);
+    let count = clean.chars().count();
+    if count <= most {
+        return clean;
+    }
+    let end = most / 3;
+    let start: String = clean.chars().take(most - end).collect();
+    let end: String = clean.chars().skip(count - end).collect();
+    format!("{start}…{end}")
 }
 
 /// Room is left for ` (12)` and `.part` below the 255 bytes a name may have.
@@ -128,6 +154,10 @@ pub fn numbered(name: &str, n: usize) -> String {
 }
 
 const NAGS: usize = 3;
+/// So many from anyone, and only trusted devices are heard for a while: a new
+/// name, certificate and address cost a stranger nothing.
+const NAGS_IN_ALL: usize = 6;
+const ANYONE: &str = "";
 const NAG_WINDOW: Duration = Duration::from_secs(10 * 60);
 pub const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -140,28 +170,32 @@ pub struct Nags {
 
 impl Nags {
     /// The user said no, or did not answer.
-    pub fn refused(&mut self, who: &str, now: Instant) {
+    pub fn refused(&mut self, who: &[String], now: Instant) {
         self.refused.retain(|_, at| at.iter().any(|&at| now - at < NAG_WINDOW));
-        let times = self.refused.entry(who.into()).or_default();
-        times.retain(|&at| now - at < NAG_WINDOW);
-        times.push(now);
-        if times.len() >= NAGS {
-            self.mute(who, now + NAG_WINDOW);
+        for who in who.iter().map(String::as_str).chain([ANYONE]) {
+            let times = self.refused.entry(who.into()).or_default();
+            times.retain(|&at| now - at < NAG_WINDOW);
+            times.push(now);
+            if times.len() >= if who == ANYONE { NAGS_IN_ALL } else { NAGS } {
+                self.muted.insert(who.into(), now + NAG_WINDOW);
+            }
         }
     }
 
-    pub fn mute(&mut self, who: &str, until: Instant) {
-        self.muted.insert(who.into(), until);
+    pub fn mute(&mut self, who: &[String], until: Instant) {
+        self.muted.extend(who.iter().map(|who| (who.clone(), until)));
     }
 
-    pub fn forget(&mut self, who: &str) {
-        self.refused.remove(who);
-        self.muted.remove(who);
+    pub fn forget(&mut self, who: &[String]) {
+        for who in who.iter().map(String::as_str).chain([ANYONE]) {
+            self.refused.remove(who);
+            self.muted.remove(who);
+        }
     }
 
-    pub fn muted(&mut self, who: &str, now: Instant) -> bool {
+    pub fn muted(&mut self, who: &[String], now: Instant) -> bool {
         self.muted.retain(|_, until| *until > now);
-        self.muted.contains_key(who)
+        self.muted.contains_key(ANYONE) || who.iter().any(|who| self.muted.contains_key(who))
     }
 }
 
@@ -169,22 +203,28 @@ impl Nags {
 mod tests {
     use super::*;
 
-    const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 9));
-
     #[test]
     fn only_a_trusted_device_comes_in_unasked() {
         use Verdict::*;
-        assert_eq!(judge(Receive::Everyone, false, false, HOME), Ask);
-        assert_eq!(judge(Receive::Everyone, true, false, HOME), Take);
-        assert_eq!(judge(Receive::Everyone, false, true, HOME), Refuse);
-        assert_eq!(judge(Receive::Trusted, false, false, HOME), Refuse);
-        assert_eq!(judge(Receive::Trusted, true, false, HOME), Take);
-        assert_eq!(judge(Receive::Off, true, false, HOME), Refuse);
-        assert_eq!(judge(Receive::Everyone, true, false, "8.8.8.8".parse().unwrap()), Refuse);
-        assert_eq!(
-            judge(Receive::Everyone, true, false, "::ffff:8.8.8.8".parse().unwrap()),
-            Refuse
-        );
+        assert_eq!(judge(Receive::Everyone, false, false, true), Ask);
+        assert_eq!(judge(Receive::Everyone, true, false, true), Take);
+        assert_eq!(judge(Receive::Everyone, false, true, true), Refuse);
+        assert_eq!(judge(Receive::Trusted, false, false, true), Refuse);
+        assert_eq!(judge(Receive::Trusted, true, false, true), Take);
+        assert_eq!(judge(Receive::Off, true, false, true), Refuse);
+        assert_eq!(judge(Receive::Everyone, true, false, false), Refuse);
+    }
+
+    #[test]
+    fn the_internet_is_not_near() {
+        let list = "20010db8000100020000000000000009 02 40 00 80 wlan0\n\
+                    fe800000000000000000000000000001 02 40 20 80 wlan0\n";
+        let own = own_v6(list);
+        assert_eq!(own.len(), 2);
+        let near = |ip: &str| near(ip.parse().unwrap(), &own);
+        assert!(near("192.168.1.9") && near("fe80::9") && near("fd00::1") && near("127.0.0.1"));
+        assert!(near("2001:db8:1:2::77"), "the same network");
+        assert!(!near("2001:db8:1:3::77") && !near("8.8.8.8") && !near("::ffff:8.8.8.8"));
     }
 
     #[test]
@@ -228,17 +268,28 @@ mod tests {
     #[test]
     fn who_asks_too_often_is_muted_for_a_while() {
         let (mut nags, now) = (Nags::default(), Instant::now());
-        nags.refused("a", now);
-        nags.refused("a", now);
-        assert!(!nags.muted("a", now));
-        nags.refused("a", now);
-        assert!(nags.muted("a", now) && !nags.muted("b", now));
-        assert!(!nags.muted("a", now + NAG_WINDOW));
+        let who = |name: &str| [name.to_string()];
+        nags.refused(&who("a"), now);
+        nags.refused(&who("a"), now);
+        assert!(!nags.muted(&who("a"), now));
+        nags.refused(&who("a"), now);
+        assert!(nags.muted(&who("a"), now) && !nags.muted(&who("b"), now));
+        assert!(!nags.muted(&who("a"), now + NAG_WINDOW));
+        // Each under a new name.
+        ["c", "d", "e"].iter().for_each(|name| nags.refused(&who(name), now));
+        assert!(nags.muted(&who("f"), now), "enough from anyone");
+        nags.forget(&who("f"));
+        assert!(!nags.muted(&who("f"), now), "the user let one in");
     }
 
     #[test]
     fn what_is_shown_is_one_short_line() {
         assert_eq!(shown("My\nPhone\u{202e}", 40), "My Phone");
         assert_eq!(shown("abcdef", 3), "abc…");
+        assert_eq!(shown("a\u{2028}b\u{61c}c", 9), "a b c");
+        assert_eq!(
+            shown_name(&format!("holiday.jpg{}.desktop", " ".repeat(99)), 24),
+            "holiday.jpg     ….desktop"
+        );
     }
 }

@@ -47,6 +47,8 @@ use tokio_util::sync::CancellationToken;
 const TEXT_BYTES: u64 = 64 << 10;
 /// Said when a device is not there to send to.
 pub const AWAY: &str = "It cannot be reached";
+/// More than this is nobody's home but someone's flood.
+const DEVICES: usize = 50;
 const GRACE: Duration = Duration::from_secs(1);
 
 /// What the other side is told about this computer.
@@ -352,16 +354,11 @@ impl Net {
     }
 
     pub fn devices(&self) -> Vec<Near> {
-        self.radar
-            .devices()
-            .into_iter()
-            .filter(|near| near.get_best_channel().is_some())
-            .map(Near)
-            .collect()
+        self.radar.devices().into_iter().map(Near).filter(Near::proven).take(DEVICES).collect()
     }
 
     pub fn device(&self, fingerprint: &str) -> Option<Near> {
-        self.radar.device_by_fingerprint(fingerprint).map(Near)
+        self.radar.device_by_fingerprint(fingerprint).map(Near).filter(Near::proven)
     }
 
     /// Takes no more of what this sender sends, and tells it.
@@ -451,6 +448,16 @@ fn text(files: &HashMap<String, FileDto>) -> Option<String> {
 pub struct Near(StatefulDevice);
 
 impl Near {
+    /// It showed the certificate its name is tied to. Others are not shown
+    /// and nothing is sent to them: anyone may claim a fingerprint over plain
+    /// HTTP, that of a trusted phone too.
+    fn proven(&self) -> bool {
+        let channel = self.0.get_best_channel();
+        let https = channel
+            .is_some_and(|DeviceChannel::Http(channel)| channel.protocol == ProtocolType::Https);
+        self.0.verified && https && self.fingerprint().len() <= 128
+    }
+
     pub fn name(&self) -> &str {
         &self.0.device.alias
     }

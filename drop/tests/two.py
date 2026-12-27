@@ -6,7 +6,7 @@
 Each has its own D-Bus, home and port, so a Drop or LocalSend that runs is
 left alone. With LocalSend's own program named, that sends too.
 """
-import json, os, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, http.client
+import json, os, re, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, http.client, http.server
 
 PROGRAM = os.path.abspath(sys.argv[1])
 CLI = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -189,6 +189,14 @@ try:
     assert os.listdir(b.home + "/Downloads/..").count(".ssh") == 0
     step("hostile names stay in the folder, more than announced is refused")
 
+    if CLI:
+        env = a.env | {"LOCALSEND_PORT": "53413", "LOCALSEND_ALIAS": "Clara"}
+        clara = subprocess.Popen([CLI, "send", "--to", "Berta", f"{src}/a.txt"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        b.call("Accept", "ssb", b.question()["id"], "", "false")
+        assert clara.wait(20) == 0, clara.stdout.read()
+        b.until(lambda s: s["recent"][0]["with"] == "Clara", "from LocalSend's own program")
+        step("LocalSend's own program sends to it")
+
     ask, got = x.offer([("film.mkv", 1 << 60)])
     q = b.question()
     assert not q["room"]
@@ -205,14 +213,6 @@ try:
     ask.join()
     assert got["status"] == 403, got
     step("a stranger cannot claim to be a trusted device")
-
-    if CLI:
-        env = a.env | {"LOCALSEND_PORT": "53413", "LOCALSEND_ALIAS": "Clara"}
-        clara = subprocess.Popen([CLI, "send", "--to", "Berta", f"{src}/a.txt"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        b.call("Accept", "ssb", b.question()["id"], "", "false")
-        assert clara.wait(20) == 0, clara.stdout.read()
-        b.until(lambda s: s["recent"][0]["with"] == "Clara", "from LocalSend's own program")
-        step("LocalSend's own program sends to it")
 
     # One that comes later: the third device starts only once it is awaited.
     c = Drop("Dora", 53414)
@@ -234,6 +234,39 @@ try:
     assert not a.state()["waiting"]
     c.stop()
     step("what waited goes once the device is back, one after the other")
+
+    # Someone else says over plain HTTP that they are the trusted Dora.
+    class Liar(http.server.BaseHTTPRequestHandler):
+        hits = []
+        def answer(self):
+            Liar.hits.append(self.path)
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            body = json.dumps({"alias": "Dora", "version": "2.1", "fingerprint": self.server.claim, "deviceType": "mobile"}).encode()
+            self.send_response(200), self.send_header("content-length", str(len(body))), self.end_headers(), self.wfile.write(body)
+        do_GET = do_POST = answer
+        log_message = lambda *_: None
+    a.call("SendLater", "sass", dora, 1, f"{src}/a.txt", "")
+    for claim in (dora, dora.lower()):
+        liar = http.server.ThreadingHTTPServer(("", 0), Liar)
+        liar.claim = claim
+        threading.Thread(target=liar.serve_forever, daemon=True).start()
+        said = json.dumps({"alias": "Dora", "version": "2.1", "deviceType": "mobile", "fingerprint": claim,
+                           "port": liar.server_port, "protocol": "http", "download": False, "announce": True, "announcement": True}).encode()
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 1)
+        udp.sendto(said, ("224.0.0.167", 53317))
+        Stranger.post(x, "register", json.dumps({"alias": "Dora", "version": "2.1", "fingerprint": claim, "port": liar.server_port, "protocol": "http"}))
+        x.drop = a
+        Stranger.post(x, "register", json.dumps({"alias": "Dora", "version": "2.1", "fingerprint": claim, "port": liar.server_port, "protocol": "http"}))
+        x.drop = b
+        time.sleep(2)
+        liar.shutdown()
+        assert Liar.hits, "the liar was never asked: this tests nothing"
+        assert not [hit for hit in Liar.hits if "upload" in hit], Liar.hits
+        assert len(a.state()["waiting"]) == 1 and not a.state()["transfers"], a.state()
+    a.call("Cancel", "s", a.state()["waiting"][0]["id"])
+    assert not a.state()["waiting"]
+    step(f"one who only claims to be a trusted device is sent nothing ({len(Liar.hits)} knocks answered)")
 
     status = lambda: {k: int(v) for k, v in re.findall(r"^(\w*ctxt\w*|VmRSS):\s+(\d+)", "".join(open(f"/proc/{b.run.pid}/task/{t}/status").read() for t in [b.run.pid]), re.M)}
     time.sleep(12)  # the file threads of the transfers end first

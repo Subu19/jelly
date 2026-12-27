@@ -25,7 +25,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use bus::{Ask, Bus, Reply};
 use engine::{Answer, Heard, Inlet, Me, Net, Offer, Parcel, Sender, Step};
-use rules::{Nags, Receive, Verdict, judge, path_of, shown};
+use rules::{Nags, Receive, Verdict, judge, path_of, shown, shown_name};
 
 /// No answer for this long is a no.
 const ANSWER_IN: Duration = Duration::from_secs(60);
@@ -35,6 +35,8 @@ const TELL_EVERY: Duration = Duration::from_millis(500);
 const LINGER: Duration = Duration::from_secs(120);
 const RECENT: usize = 20;
 const NAMES_SHOWN: usize = 20;
+/// Nobody sends more at once by hand.
+const FILES_MOST: usize = 10_000;
 
 const NOT_NEAR: &str = "That device is not near";
 
@@ -166,6 +168,8 @@ struct Question {
     text: Option<String>,
     answer: Answer,
     asked: Instant,
+    /// The first of the names, safe to show.
+    names: Vec<String>,
 }
 
 struct Coming {
@@ -235,6 +239,8 @@ struct QuestionTold {
     from: String,
     /// Only a device that proves who it is can be trusted.
     can_trust: bool,
+    /// It has the name of a device that is trusted, and is not it.
+    name_taken: bool,
     text: bool,
     count: usize,
     bytes: u64,
@@ -492,11 +498,20 @@ impl Drop {
         match heard {
             Heard::Device(fingerprint) => self.send_waiting(&fingerprint).await,
             Heard::Question { id, from, files, text, answer } => {
-                let who = key(&from);
+                if files.len() > FILES_MOST {
+                    return answer.decline();
+                }
+                let who = keys(&from);
                 let trusted = self.settings.trusted(from.fingerprint.as_deref()).is_some();
                 let muted = self.nags.muted(&who, Instant::now());
-                let question = Question { id, from, files, text, answer, asked: Instant::now() };
-                match judge(self.receive(), trusted, muted, question.from.ip) {
+                let near = rules::near(from.ip, &own_v6());
+                let mut names: Vec<_> =
+                    files.values().map(|file| shown_name(&file.name, 60)).collect();
+                names.sort();
+                names.truncate(NAMES_SHOWN);
+                let asked = Instant::now();
+                let question = Question { id, from, files, text, answer, asked, names };
+                match judge(self.receive(), trusted, muted, near) {
                     Verdict::Refuse => question.answer.decline(),
                     Verdict::Take => {
                         let folder = self.folder_for(&question.from);
@@ -508,7 +523,10 @@ impl Drop {
                 }
             }
             Heard::Withdrawn { id } => {
-                self.question.take_if(|question| question.id == id);
+                // It asked, all the same: hanging up is no way to go on asking.
+                if let Some(question) = self.question.take_if(|question| question.id == id) {
+                    self.nags.refused(&keys(&question.from), Instant::now());
+                }
             }
             Heard::File { session, file, inlet } => self.file(session, file, inlet).await,
             Heard::Ended { session, cancelled } => {
@@ -588,7 +606,7 @@ impl Drop {
     }
 
     fn decline(&mut self, question: Question) {
-        self.nags.refused(&key(&question.from), Instant::now());
+        self.nags.refused(&keys(&question.from), Instant::now());
         question.answer.decline();
     }
 
@@ -689,7 +707,7 @@ impl Drop {
                 let own = question.from.fingerprint.clone();
                 let folder =
                     if folder.is_empty() { self.folder_for(&question.from) } else { folder.into() };
-                let (name, who) = (shown(&question.from.name, 60), key(&question.from));
+                let (name, who) = (shown(&question.from.name, 60), keys(&question.from));
                 self.take(question, folder).await?;
                 self.nags.forget(&who);
                 if let Some(fingerprint) =
@@ -708,7 +726,7 @@ impl Drop {
                 let question =
                     self.question.take_if(|question| question.id == id).ok_or("That has passed")?;
                 if today {
-                    self.nags.mute(&key(&question.from), Instant::now() + rules::A_DAY);
+                    self.nags.mute(&keys(&question.from), Instant::now() + rules::A_DAY);
                 }
                 self.decline(question);
                 done
@@ -895,18 +913,18 @@ impl Drop {
         });
         let question = self.question.as_ref().map(|question| {
             let bytes = total(&question.files);
-            let mut names: Vec<_> =
-                question.files.values().map(|file| shown(&file.name, 80)).collect();
-            names.sort();
-            names.truncate(NAMES_SHOWN);
+            let name = shown(&question.from.name, 60);
+            let same = |one: &&Trusted| one.name.trim().eq_ignore_ascii_case(name.trim());
+            let trusted = self.settings.trusted(question.from.fingerprint.as_deref()).is_some();
             QuestionTold {
                 id: question.id.clone(),
-                from: shown(&question.from.name, 60),
+                name_taken: !trusted && self.settings.trusted.iter().any(|one| same(&one)),
+                from: name,
                 can_trust: question.from.fingerprint.is_some(),
                 text: question.text.is_some(),
                 count: question.files.len(),
                 bytes,
-                names,
+                names: question.names.clone(),
                 room: question.text.is_some()
                     || files::has_room(&self.folder_for(&question.from), bytes),
             }
@@ -980,8 +998,14 @@ impl Pace {
     }
 }
 
-fn key(from: &Sender) -> String {
-    from.fingerprint.clone().unwrap_or_else(|| from.ip.to_string())
+/// What one sender is known by: its certificate, which costs nothing to make
+/// anew, and its address.
+fn keys(from: &Sender) -> Vec<String> {
+    from.fingerprint.clone().into_iter().chain([from.ip.to_string()]).collect()
+}
+
+fn own_v6() -> Vec<std::net::Ipv6Addr> {
+    rules::own_v6(&std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default())
 }
 
 fn total(files: &HashMap<String, Offer>) -> u64 {
@@ -1087,13 +1111,20 @@ async fn open_wifi(bus: &zbus::Connection) -> zbus::Result<bool> {
         if active.get_property::<String>("Type").await? != "802-11-wireless" {
             continue;
         }
-        let point = at(active.get_property("SpecificObject").await?, ".AccessPoint").await?;
-        let (flags, wpa, rsn): (u32, u32, u32) = (
-            point.get_property("Flags").await?,
-            point.get_property("WpaFlags").await?,
-            point.get_property("RsnFlags").await?,
-        );
-        if rules::open(flags, wpa | rsn) {
+        let point: OwnedObjectPath = active.get_property("SpecificObject").await?;
+        // This computer's own hotspot joined no one's.
+        if point.as_str() == "/" {
+            continue;
+        }
+        let open = async {
+            let point = at(point, ".AccessPoint").await?;
+            let flags: u32 = point.get_property("Flags").await?;
+            let wpa: u32 = point.get_property("WpaFlags").await?;
+            let rsn: u32 = point.get_property("RsnFlags").await?;
+            zbus::Result::Ok(rules::open(flags, wpa | rsn))
+        };
+        // Not told: careful.
+        if open.await.unwrap_or(true) {
             return Ok(true);
         }
     }
@@ -1143,6 +1174,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     let shown = bus.object_server().interface::<_, Bus>(bus::PATH).await?;
 
+    // Before anyone can ask. Without NetworkManager nothing is known, and it asks.
+    let network = async { open_wifi(&zbus::Connection::system().await?).await };
+    let network = tokio::time::timeout(Duration::from_secs(3), network).await;
+    drop.open_wifi = matches!(network, Ok(Ok(true)));
     if drop.settings.receive != Receive::Off {
         let _ = drop.start().await;
     }
