@@ -197,6 +197,21 @@ pub enum Beat {
     Art,
 }
 
+impl Beat {
+    fn tall(self) -> f32 {
+        match self {
+            Beat::Glyph => 16.0,
+            Beat::Drop => 18.0,
+            Beat::Art => 20.0,
+        }
+    }
+
+    /// Across, the eight bars of [`Meter::music`] standing so.
+    pub fn width(self) -> f32 {
+        8.0 * (self.tall() / 6.0) + 7.0 * (self.tall() / 9.0)
+    }
+}
+
 impl Meter {
     /// Each band 0 to 1.
     pub fn level(levels: &[f32]) -> Meter {
@@ -222,9 +237,7 @@ impl Meter {
 impl RenderOnce for Meter {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let tall = match self.stands {
-            Some(Beat::Glyph) => 16.0,
-            Some(Beat::Drop) => 18.0,
-            Some(Beat::Art) => 20.0,
+            Some(beat) => beat.tall(),
             None => self.size.tall(),
         };
         match self.bars {
