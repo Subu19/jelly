@@ -2469,6 +2469,86 @@ fn the_real_shell_opens_files_as_a_window() {
     let _ = std::fs::remove_dir_all(xdg);
 }
 
+/// A click on a menu's button opens it, and a second one closes it and
+/// leaves it closed, however long the press; so does a press elsewhere.
+/// Needs a built `jelly-shell` in `JELLY_TEST_SHELL`; skipped without one.
+#[test]
+fn a_second_click_on_a_menus_button_closes_it() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    for look in ["minimal", "liquid"] {
+        let xdg = std::env::temp_dir().join(format!("jelly-menu-xdg-{}", std::process::id()));
+        std::fs::create_dir_all(&xdg).unwrap();
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+            ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+            ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+            ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+        ];
+        let config = format!("look = '{look}'\nterminal = 'true'");
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        let files = |s: &mut Session| s.windows().into_iter().find(|w| w.app_id == "jelly-files");
+        let started = Instant::now();
+        while files(&mut s).is_none() {
+            assert!(started.elapsed() < Duration::from_secs(30), "no Files window\n{}", s.log());
+            s.act("files");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        let [left, top, w, h] = files(&mut s).unwrap().rect.unwrap();
+        // The title, whose menu hangs under it, and More at the right end,
+        // whose menu pours out of it where the look is Liquid.
+        let empty = (left + w / 2, top + h - 60);
+        for (name, at) in [("title", (left + 450, top + 45)), ("more", (left + w - 52, top + 45))] {
+            let click = |s: &mut Session, (x, y): (i32, i32), held: u64| {
+                s.pointer(x - 1, y);
+                s.pointer(x, y);
+                std::thread::sleep(Duration::from_millis(60));
+                s.button(0x110, true);
+                std::thread::sleep(Duration::from_millis(held));
+                s.button(0x110, false);
+                // Long enough for a menu to close and wrongly come back.
+                std::thread::sleep(Duration::from_millis(900));
+            };
+            // Whether a menu shows: much of what lies under the button changed.
+            let bare = {
+                s.pointer(at.0, at.1);
+                std::thread::sleep(Duration::from_millis(900));
+                s.screenshot()
+            };
+            let mut open = |s: &mut Session, what: &str| {
+                let now = s.screenshot();
+                if let Some(out) = std::env::var_os("JELLY_UI_OUT") {
+                    let to = std::path::Path::new(&out).join(format!("{look}-{name}-{what}.png"));
+                    std::fs::copy(s.dir.join("shot.png"), to).unwrap();
+                }
+                // Inside the menu wherever it hangs, and clear of the tooltip.
+                let (dx, dy) = if name == "more" { (-16, 100) } else { (20, 30) };
+                let spots =
+                    (0..60).flat_map(|y| (0..36).map(move |x| (at.0 + dx + x, at.1 + dy + y)));
+                spots.filter(|&(x, y)| now.at(x, y) != bare.at(x, y)).count() > 600
+            };
+            let said = |what: &str| format!("{look}, {name}: {what}");
+            click(&mut s, at, 40);
+            assert!(open(&mut s, "1-open"), "{}", said("a click opens it"));
+            click(&mut s, at, 40);
+            assert!(!open(&mut s, "2-shut"), "{}", said("a second click closes it"));
+            click(&mut s, at, 40);
+            assert!(open(&mut s, "3-open"), "{}", said("a third opens it"));
+            click(&mut s, at, 600);
+            assert!(!open(&mut s, "4-shut"), "{}", said("a slow press closes it too"));
+            click(&mut s, at, 40);
+            assert!(open(&mut s, "5-open"), "{}", said("and it opens after that"));
+            click(&mut s, empty, 40);
+            assert!(!open(&mut s, "6-shut"), "{}", said("a press elsewhere closes it"));
+        }
+        drop(s);
+        let _ = std::fs::remove_dir_all(xdg);
+    }
+}
+
 const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
