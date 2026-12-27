@@ -1463,6 +1463,76 @@ fn the_shells_own_menus_have_glass_behind_them() {
     assert_eq!(s.screenshot().at(middle.0, middle.1), before.at(middle.0, middle.1), "gone");
 }
 
+/// The public door: an app nobody knows places glass, which shows with its
+/// next commit and not before, and a menu flows out of it and back into
+/// where it lies by then.
+#[test]
+fn any_app_can_have_glass_and_a_menu_that_pours_out_of_it() {
+    let config = "look = 'liquid'";
+    let Some(mut s) = Session::start_with(config, &["--manual-time"], &[]) else { return };
+    let mut app = App::connect(&s);
+    let win = app.window(&mut s, "stranger");
+    let settle = |s: &mut Session, app: &mut App| {
+        idle(&mut [app], Duration::from_millis(60));
+        s.step(2000);
+        idle(&mut [app], Duration::from_millis(60));
+    };
+    settle(&mut s, &mut app);
+    let [x, y, w, _] = s.window("stranger").rect.unwrap();
+    // The rim of the glass is what a flat red window cannot have.
+    let rim = |s: &mut Session, left: i32| {
+        let shot = s.screenshot();
+        (0..60).any(|at| {
+            let there = shot.at(x + left - 10 + at, y + 120);
+            there.iter().zip(RED).any(|(a, b)| a.abs_diff(b) > 12)
+        })
+    };
+    let glass = app.glass(win);
+    let button = app.region(&glass, [100.0, 100.0, 40.0, 40.0]);
+    // Off the edge: cut, and never drawn beside the window.
+    let outside = app.region(&glass, [f64::from(w) + 5.0, 100.0, 60.0, 60.0]);
+    settle(&mut s, &mut app);
+    assert_eq!(app.data.glass_drawn, Some(1), "told that the look has glass");
+    let before = s.screenshot();
+    assert!(!rim(&mut s, 100), "nothing before the commit");
+    app.redraw(win);
+    settle(&mut s, &mut app);
+    assert!(rim(&mut s, 100), "glass with the commit");
+    let there = (x + w + 35, y + 130);
+    assert_eq!(s.screenshot().at(there.0, there.1), before.at(there.0, there.1), "only on it");
+    outside.destroy();
+
+    // A menu beside it, poured from it.
+    let menu = app.popup(win, (160, 226, 1, 1), (200, 160));
+    app.glass(menu).pour_from(&button);
+    app.redraw(menu);
+    idle(&mut [&mut app], Duration::from_millis(60));
+    let [mx, my, mw, mh] = [x + 60, y + 146, 200, 160];
+    let differs = |s: &mut Session, dx: i32, dy: i32| {
+        let now = s.screenshot().at(mx + dx, my + dy);
+        now.iter().zip(before.at(mx + dx, my + dy)).any(|(a, b)| a.abs_diff(b) > 4)
+    };
+    s.step(16);
+    assert!(!differs(&mut s, 12, mh - 12), "it starts in its button");
+    s.step(2000);
+    assert!(differs(&mut s, 30, mh - 20), "glass behind the menu");
+    assert!(differs(&mut s, mw - 20, mh - 20), "all of it");
+    // The button moves while the menu is up, and the menu goes.
+    button.set_place(300.0, 100.0, 40.0, 40.0);
+    app.redraw(win);
+    app.close(menu);
+    settle(&mut s, &mut app);
+    assert!(!differs(&mut s, 30, mh - 20), "gone");
+    assert!(rim(&mut s, 300) && !rim(&mut s, 100), "the glass is where the button is");
+
+    std::fs::write(s.dir.join("config.toml"), "look = 'solid'").unwrap();
+    let log = s.dir.join("log");
+    wait(&mut [&mut app], || std::fs::read_to_string(&log).unwrap().contains("config reloaded"));
+    settle(&mut s, &mut app);
+    assert_eq!(app.data.glass_drawn, Some(0), "told that it has none now");
+    assert!(!rim(&mut s, 300), "and none is drawn");
+}
+
 #[test]
 fn a_dead_app_fades_out_too() {
     let Some(mut s) = Session::start_with("look = 'solid'", &["--manual-time"], &[]) else {

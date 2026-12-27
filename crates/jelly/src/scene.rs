@@ -527,7 +527,13 @@ impl Jelly {
                     true => None,
                     false => self.lenses.get(&crate::ipc::names(&win.window).0),
                 };
-                let direct = alone(s, radius, by, size, p.size, geometry) && lenses.is_none();
+                let placed = match frosted {
+                    true => crate::regions::lenses(win.surface()),
+                    false => Vec::new(),
+                };
+                let direct = alone(s, radius, by, size, p.size, geometry)
+                    && lenses.is_none()
+                    && placed.is_empty();
                 p.alone |= direct && s.at_rest && alpha >= 1.0;
                 // Live lenses on the shell's controls, in front of what it
                 // drew: they bend the track and what shows through it.
@@ -538,7 +544,7 @@ impl Jelly {
                     let (sx, sy) = (by.x as f32, by.y as f32);
                     // The later lies on the earlier: a chosen pill's on its
                     // capsule's. The scene is front to back.
-                    for lens in lenses.into_iter().flatten().rev() {
+                    for lens in lenses.into_iter().flatten().chain(&placed).rev() {
                         let [x, y, w, h] = lens.rect;
                         let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
                         let rect = Rect {

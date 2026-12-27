@@ -216,7 +216,8 @@ impl Screen {
     }
 }
 
-/// One piece of glass on a control of a shell window.
+/// One piece of glass on a control of a window.
+#[derive(Clone)]
 pub struct Lens {
     pub id: Id,
     /// From the window's corner, in layout pixels.
@@ -233,6 +234,22 @@ pub struct Lens {
     pub tilt: f32,
     /// How far a hand holding it has drawn it, in layout pixels.
     pub pull: [f32; 2],
+}
+
+impl Lens {
+    /// Clear, whole and at rest, with no place yet.
+    pub fn new(id: Id) -> Lens {
+        Lens {
+            id,
+            rect: [0.0; 4],
+            shown: 1.0,
+            radius: None,
+            panel: false,
+            glow: 0.0,
+            tilt: 0.0,
+            pull: [0.0; 2],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -312,6 +329,8 @@ pub struct Jelly {
     /// Glass on the controls of the shell's windows, by app id. Kept by name:
     /// the shell says where it is before its window shows.
     pub lenses: HashMap<String, Vec<Lens>>,
+    /// Who is told whether the look draws glass.
+    pub glass_managers: Vec<crate::regions::JellyGlassManagerV1>,
     pub opening: Option<Opening>,
     pub shell_starts: Vec<Instant>,
     /// Connections that want to hear about changes.
@@ -554,6 +573,7 @@ impl Jelly {
         CursorShapeManagerState::new::<Jelly>(&dh);
         FixesState::new::<Jelly>(&dh);
         crate::blur::init(&dh);
+        Jelly::init_regions(&dh);
         FractionalScaleManagerState::new::<Jelly>(&dh);
         IdleInhibitManagerState::new::<Jelly>(&dh);
         InputMethodManagerState::new::<Jelly, _>(&dh, trusted);
@@ -599,6 +619,7 @@ impl Jelly {
             popovers: Vec::new(),
             islands: HashMap::new(),
             lenses: HashMap::new(),
+            glass_managers: Vec::new(),
             opening: None,
             shell_starts: Vec::new(),
             listeners: Vec::new(),
@@ -1039,6 +1060,9 @@ impl Jelly {
         }
         self.desktop.set_gap(self.config.gap);
         self.stage.set_style(stage_style(&self.config));
+        if old.look != self.config.look {
+            self.tell_glass_drawn();
+        }
         self.wall.set_path(self.config.wallpaper.clone(), self.config.wallpaper_plays);
         self.arrange_screens();
         self.theme_apps();

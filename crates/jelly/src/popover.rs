@@ -1,5 +1,5 @@
 //! Glass behind the menus and popovers of the shell's own windows (Files,
-//! Settings): Panel glass that grows out of what opened it, the way those
+//! Settings) and of the apps that ask for it (`regions.rs`): Panel glass that grows out of what opened it, the way those
 //! windows grow out of the island, with what is on it coming once the glass
 //! holds it. Other apps' popups are drawn as they are.
 
@@ -7,6 +7,7 @@ use jelly_core::{
     blob::GlassShape,
     config::Look,
     desktop::OutputId,
+    dwindle::WindowId,
     geom::Rect,
     theme::{POPOVER_GAP, POPOVER_RADIUS},
 };
@@ -23,6 +24,7 @@ use crate::{
     island::FUSE,
     paint::{Shaders, Still},
     pane::{Material, Pane, Skin, glass, on_output, style},
+    regions::{Source, poured as poured_from},
     state::{Jelly, area},
 };
 
@@ -41,6 +43,8 @@ pub struct Popover {
     /// the shell says its button lies now.
     app: String,
     origin: [f32; 2],
+    /// The region of its parent it was poured from, where the app said so.
+    source: Option<(WindowId, Source)>,
     /// Where its content was last drawn and what that was, to fade on its
     /// glass as it goes back.
     pub last: Option<(Point<i32, Physical>, Vec<Still>)>,
@@ -64,6 +68,13 @@ fn places(
         h: size.h.max(1) as f32,
     };
     (rect(top, size), rect(top - loc + anchor.0, anchor.1))
+}
+
+/// `region` of a window whose surface has its content at `corner`, with that
+/// corner at `at` on the desktop.
+fn on_desktop(region: Rect, at: Point<i32, Logical>, corner: Point<i32, Logical>) -> Rect {
+    let off = (at - corner).to_f64();
+    Rect { x: region.x + off.x as f32, y: region.y + off.y as f32, ..region }
 }
 
 /// A drop as round as what it opened from can be; a button or a capsule
@@ -119,6 +130,17 @@ impl Popover {
             && y <= a.y + a.h
     }
 
+    /// What it came out of lies at `home` now.
+    fn move_home(&mut self, home: Rect, jelly: f32) {
+        self.anchor = home;
+        if let Some(mouth) = &mut self.mouth {
+            mouth.set(Some(home), anchor_radius(home), jelly);
+        }
+        if self.gone {
+            self.pane.swallow(home, anchor_radius(home));
+        }
+    }
+
     /// Its glass. A poured menu is one piece with its button, joined by a
     /// neck as the bar's blobs are with their panels: clear on the button,
     /// frosting into Panel glass as the menu grows, and clear again as the
@@ -171,12 +193,16 @@ impl Jelly {
         let (jelly, still) = (self.config.wobble(), self.config.ui.reduce_motion);
         let mut seen = Vec::new();
         for place in self.placements.iter().filter(|p| p.drawn_in_full()) {
-            let Some(win) = self.win(place.window).filter(|win| win.ours) else { continue };
+            // By field: the popovers change below.
+            let Some(win) = self.windows.iter().find(|win| win.id == place.window) else {
+                continue;
+            };
             let at = area(place.rect).loc;
             let app = crate::ipc::names(&win.window).0;
             for (popup, offset) in PopupManager::popups_for_surface(win.surface()) {
                 let PopupKind::Xdg(xdg) = &popup else { continue };
-                if !has_picture(xdg.wl_surface()) {
+                let (asked, source) = poured_from(xdg.wl_surface());
+                if !(win.ours || asked) || !has_picture(xdg.wl_surface()) {
                     continue;
                 }
                 let state = xdg.with_committed_state(|state| {
@@ -188,7 +214,15 @@ impl Jelly {
                 let anchor = (anchor.loc, anchor.size);
                 let (whole, from) = places(at + offset, size, geometry.loc, anchor);
                 let origin = [from.x - anchor.0.x as f32, from.y - anchor.0.y as f32];
-                let menu = poured(from, whole);
+                // Said to pour, it lies beside its region; else it covers it.
+                let corner = win.window.geometry().loc;
+                let region = source.as_ref().and_then(|source| source.place(win.surface()));
+                let from = region.map_or(from, |region| on_desktop(region, at, corner));
+                let menu = match region {
+                    Some(_) => Some(whole),
+                    None => poured(from, whole),
+                };
+                let source = source.map(|source| (place.window, source));
                 let to = menu.unwrap_or(whole);
                 seen.push(xdg.wl_surface().clone());
                 let known = self.popovers.iter_mut().find(|p| p.surface == *xdg.wl_surface());
@@ -198,6 +232,7 @@ impl Jelly {
                         known.gone = false;
                         known.anchor = from;
                         known.origin = origin;
+                        known.source = source;
                         known.pane.set(Some(to), POPOVER_RADIUS, jelly);
                         if let Some(mouth) = &mut known.mouth {
                             mouth.set(Some(from), anchor_radius(from), jelly);
@@ -230,6 +265,7 @@ impl Jelly {
                             anchor: from,
                             app: app.clone(),
                             origin,
+                            source,
                             last,
                             gone,
                         });
@@ -246,6 +282,28 @@ impl Jelly {
             p.pane.swallow(p.anchor, anchor_radius(p.anchor));
             !still
         });
+        self.follow_regions();
+    }
+
+    /// Glass poured from a region follows it, and goes back into it where it
+    /// lies then.
+    fn follow_regions(&mut self) {
+        let jelly = self.config.wobble();
+        let mut popovers = std::mem::take(&mut self.popovers);
+        for p in &mut popovers {
+            let Some((window, source)) = &p.source else { continue };
+            let Some(win) = self.win(*window) else { continue };
+            let Some(place) = self.placements.iter().find(|p| p.window == *window) else {
+                continue;
+            };
+            let (at, corner) = (area(place.rect).loc, win.window.geometry().loc);
+            let Some(region) = source.place(win.surface()) else { continue };
+            let home = on_desktop(region, at, corner);
+            if home != p.anchor {
+                p.move_home(home, jelly);
+            }
+        }
+        self.popovers = popovers;
     }
 
     /// The button a popover of `app`'s window came out of lies at `home`
@@ -256,13 +314,7 @@ impl Jelly {
         for p in self.popovers.iter_mut().filter(|p| p.app == app && p.mouth.is_some()) {
             let home =
                 Rect { x: p.origin[0] + x, y: p.origin[1] + y, w: w.max(1.0), h: h.max(1.0) };
-            p.anchor = home;
-            if let Some(mouth) = &mut p.mouth {
-                mouth.set(Some(home), anchor_radius(home), jelly);
-            }
-            if p.gone {
-                p.pane.swallow(home, anchor_radius(home));
-            }
+            p.move_home(home, jelly);
         }
         self.queue_redraw();
     }
