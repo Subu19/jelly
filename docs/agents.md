@@ -60,7 +60,7 @@ Not in a brief: the rules, the map, how to build, your own guess at the cause. A
 ## Which model does what
 
 - Lead: the strongest model there is. It designs, cuts slices, reviews and lands.
-- Builder and reviewer: Opus class. The reviewer never reviews code it wrote.
+- Builder and reviewer: Sonnet 5.6, set in `.claude/agents/`. The reviewer never reviews code it wrote.
 - Mechanical sweeps (rename, move, format): Sonnet class.
 - Nothing smaller writes code for Jelly.
 

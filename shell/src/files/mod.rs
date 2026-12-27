@@ -313,6 +313,8 @@ pub struct FilesView {
     /// made: one at a time, being slow and heavy.
     media_queue: Vec<PathBuf>,
     media_running: bool,
+    /// Thumbnails wait for a Files window to be seen.
+    thumbs_wait: bool,
     peek: Option<(PathBuf, Peek)>,
     look_zoom: f32,
     watch: Option<Watch>,
@@ -422,6 +424,7 @@ impl FilesView {
             thumbs_running: 0,
             media_queue: Vec::new(),
             media_running: false,
+            thumbs_wait: false,
             peek: None,
             look_zoom: 1.0,
             watch,
@@ -834,13 +837,9 @@ impl FilesView {
         let wait = Duration::from_millis(if window.is_window_active() { 300 } else { 2000 });
         cx.spawn(async move |view, cx| {
             // cost: once per burst of changes to a folder shown: 300 ms in
-            // the window in use, 2 s in another; each 2 s while unseen.
+            // the window in use, 2 s in another; none while unseen.
             cx.background_executor().timer(wait).await;
-            while !shown() {
-                // cost: each 2 s while no Files window is seen, only with a
-                // change waiting.
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-            }
+            let _ = when_shown().await;
             let _ = view.update(cx, |view, cx| {
                 let stale = std::mem::take(&mut view.stale);
                 for dir in stale {
@@ -1991,7 +1990,21 @@ impl FilesView {
         None
     }
 
+    /// None is begun while no Files window can be seen: the rest wait.
     fn pump_thumbs(&mut self, cx: &mut Context<Self>) {
+        if !shown() {
+            if !std::mem::replace(&mut self.thumbs_wait, true) {
+                cx.spawn(async move |view, cx| {
+                    let _ = when_shown().await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.thumbs_wait = false;
+                        view.pump_thumbs(cx);
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
         while let Some((path, media)) = self.next_thumb() {
             if media {
                 self.media_running = true;
@@ -2000,8 +2013,12 @@ impl FilesView {
             }
             let (cache, large) = (self.dirs.cache.clone(), self.prefs.icon > 128.0);
             let source = path.clone();
-            let work =
-                cx.background_executor().spawn(async move { thumbs::get(&cache, &source, large) });
+            let work = cx.background_executor().spawn(async move {
+                match media {
+                    true => thumbs::get_soon(cache, source, large),
+                    false => thumbs::get(&cache, &source, large),
+                }
+            });
             cx.spawn(async move |view, cx| {
                 let thumb = work.await;
                 let _ = view.update(cx, |view, cx| {
@@ -2132,13 +2149,49 @@ mod engine_tests {
     }
 }
 
-static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+thread_local! {
+    static SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// Who waits for a Files window to be seen.
+    static WAITING: std::cell::RefCell<Vec<futures::channel::oneshot::Sender<()>>> =
+        Default::default();
+}
 
-/// Whether a Files window can be seen now, as the compositor says.
+/// Whether a Files window or a file chooser can be seen now, as the
+/// compositor says. Told on the UI thread, where it is read.
 pub fn set_shown(shown: bool) {
-    SHOWN.store(shown, std::sync::atomic::Ordering::Relaxed);
+    SHOWN.set(shown);
+    if shown {
+        for waiting in WAITING.take() {
+            let _ = waiting.send(());
+        }
+    }
 }
 
 fn shown() -> bool {
-    SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+    SHOWN.get()
+}
+
+/// Ends once a Files window can be seen: at once if one is.
+fn when_shown() -> futures::channel::oneshot::Receiver<()> {
+    let (tell, told) = futures::channel::oneshot::channel();
+    match shown() {
+        true => drop(tell.send(())),
+        false => WAITING.with_borrow_mut(|waiting| waiting.push(tell)),
+    }
+    told
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+
+    #[test]
+    fn what_waits_goes_on_once_files_is_seen() {
+        assert_eq!(when_shown().try_recv(), Ok(Some(())), "seen: no wait");
+        set_shown(false);
+        let mut wait = when_shown();
+        assert_eq!(wait.try_recv(), Ok(None));
+        set_shown(true);
+        assert_eq!(wait.try_recv(), Ok(Some(())));
+    }
 }

@@ -138,7 +138,6 @@ pub fn make(source: &Path, thumb: &Path, uri: &str, mtime: u64, large: bool) -> 
     }
     let name = source.file_name().unwrap_or_default().to_string_lossy();
     let picture = match media(&name) {
-        // shortcut: a film on a hung network mount holds its thread until the mount answers; the 5 s limit is only checked between reads.
         Some(Media::Video) => film_picture(source, Instant::now() + LIMIT, side(large))?,
         Some(Media::Music) => cover(source)?,
         None if meta.len() > MOST => return Err("too big to thumbnail".into()),
@@ -206,6 +205,24 @@ pub fn get(cache: &Path, source: &Path, large: bool) -> Option<PathBuf> {
             None
         }
     }
+}
+
+/// `get` for a film or song, given up when its disk does not answer.
+pub fn get_soon(cache: PathBuf, source: PathBuf, large: bool) -> Option<PathBuf> {
+    // A little past the film's own limit, which remembers that it failed.
+    within(LIMIT + Duration::from_secs(2), move || get(&cache, &source, large)).flatten()
+}
+
+/// What `work` gives, unless it takes longer than `limit`.
+// shortcut: one stuck on a hung network mount keeps its thread until the mount answers, cap them if they pile up.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(work()));
+    // cost: no repeat: one wait per film or song, over when it is made.
+    told.recv_timeout(limit).ok()
 }
 
 /// The backends Reel has (hardware first, then native, then the `ffmpeg`
@@ -324,6 +341,13 @@ mod tests {
         let left = std::fs::read_dir(cache.join("thumbnails/normal")).unwrap().count();
         assert_eq!(left, 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn work_that_hangs_is_given_up() {
+        assert_eq!(within(Duration::from_secs(5), || 7), Some(7));
+        let (_open, never) = std::sync::mpsc::channel::<()>();
+        assert_eq!(within(Duration::from_millis(20), move || never.recv().is_ok()), None);
     }
 
     #[test]

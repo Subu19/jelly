@@ -327,7 +327,7 @@ impl Model {
                 }
                 crate::system::set_windows(&state.windows);
                 self.state = state;
-                files::set_shown(self.seen(files::APP_ID));
+                files::set_shown(self.seen(files::APP_ID) || self.seen(files::pick::APP_ID));
                 self.listen();
                 self.keep_video();
                 self.keep_pills(cx);
@@ -1238,6 +1238,7 @@ impl Model {
                 ..WindowOptions::default()
             },
             move |window, cx| {
+                ui::set_app(window, files::APP_ID);
                 cx.new(|cx| files::FilesView::new(requests, keeper, engine, accent, window, cx))
             },
         );
@@ -1291,6 +1292,7 @@ impl Model {
                 ..WindowOptions::default()
             },
             move |window, cx| {
+                ui::set_app(window, files::pick::APP_ID);
                 cx.new(|cx| {
                     let mut view =
                         files::FilesView::new(requests, keeper, engine, accent, window, cx);
@@ -1345,6 +1347,7 @@ impl Model {
                 ..WindowOptions::default()
             },
             move |window, cx| {
+                ui::set_app(window, controls::APP_ID);
                 cx.new(|cx| ControlView::new(model, Panel::Settings, page.unwrap_or(0), window, cx))
             },
         );

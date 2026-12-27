@@ -2624,7 +2624,7 @@ pub fn popover(
             let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
             let high = f32::from(window.viewport_size().height);
             let span = [f32::from(bounds.top()), f32::from(bounds.bottom())];
-            let up = room().is_some_and(|[above, below]| {
+            let up = room(window).is_some_and(|[above, below]| {
                 jelly_core::geom::menu_goes_up(above, below, high, span, tall)
             });
             let mouth = Some((bounds.size, face, up));
@@ -2970,21 +2970,41 @@ thread_local! {
 
 static POPOVER_GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The room the compositor says this process's window has above and below
-/// it on its screen; none until told, which means menus open down.
-static ROOM: std::sync::Mutex<Option<[f32; 2]>> = std::sync::Mutex::new(None);
-
-/// Told with every state: reads the room of this process's own window.
-pub fn set_room(windows: &[jelly_core::ipc::WindowName]) {
-    let me = std::process::id();
-    let room = windows.iter().find(|w| w.pid == Some(me) && w.room.is_some()).and_then(|w| w.room);
-    if let Ok(mut kept) = ROOM.lock() {
-        *kept = room;
-    }
+thread_local! {
+    /// The room the compositor says each window of this process has above
+    /// and below it on its screen, by app id; none until told, which means
+    /// menus open down.
+    static ROOMS: std::cell::RefCell<std::collections::HashMap<String, [f32; 2]>> =
+        Default::default();
+    /// The app id each window was opened with: gpui does not give it back.
+    static APPS: std::cell::RefCell<std::collections::HashMap<u64, &'static str>> =
+        Default::default();
 }
 
-fn room() -> Option<[f32; 2]> {
-    ROOM.lock().ok().and_then(|room| *room)
+/// Says which app a window is, as it opens: its menus ask for its own room.
+pub fn set_app(window: &Window, app: &'static str) {
+    let id = window.window_handle().window_id().as_u64();
+    APPS.with_borrow_mut(|apps| apps.insert(id, app));
+}
+
+/// Told with every state: reads the room of this process's own windows.
+pub fn set_room(windows: &[jelly_core::ipc::WindowName]) {
+    ROOMS.set(rooms(windows, std::process::id()));
+}
+
+// shortcut: two file choosers at once share one room, tell them apart when that shows.
+fn rooms(
+    windows: &[jelly_core::ipc::WindowName],
+    me: u32,
+) -> std::collections::HashMap<String, [f32; 2]> {
+    let mine = windows.iter().filter(|w| w.pid == Some(me));
+    mine.filter_map(|w| Some((w.app_id.clone(), w.room?))).collect()
+}
+
+fn room(window: &Window) -> Option<[f32; 2]> {
+    let id = window.window_handle().window_id().as_u64();
+    let app = APPS.with_borrow(|apps| apps.get(&id).copied())?;
+    ROOMS.with_borrow(|rooms| rooms.get(app).copied())
 }
 
 static POPOVER_POURS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3542,6 +3562,28 @@ mod tests {
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(100.0), px(0.0)), gpui::size(px(222.0), px(222.0)))
+    }
+
+    #[test]
+    fn each_window_of_ours_has_its_own_room() {
+        let window = |app: &str, pid, room| jelly_core::ipc::WindowName {
+            id: 0,
+            app_id: app.into(),
+            title: String::new(),
+            pid: Some(pid),
+            shown: None,
+            room,
+        };
+        let all = [
+            window("jelly-settings", 7, Some([0.0, 500.0])),
+            window("jelly-files", 7, Some([400.0, 10.0])),
+            window("jelly-reel", 8, Some([1.0, 1.0])),
+            window("other", 7, None),
+        ];
+        let rooms = rooms(&all, 7);
+        assert_eq!(rooms.len(), 2);
+        assert_eq!(rooms["jelly-settings"], [0.0, 500.0]);
+        assert_eq!(rooms["jelly-files"], [400.0, 10.0]);
     }
 
     #[test]

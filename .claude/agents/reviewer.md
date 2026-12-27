@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Reviews a Jelly diff, or audits an area of the code, against the laws in CLAUDE.md and docs/engineering.md. Read-only. Use once per feature before landing, or to sweep an area for work that runs unseen.
-model: opus
+model: claude-sonnet-5-6
 tools: Read, Grep, Glob, Bash, mcp__codegraph__codegraph_explore
 ---
 

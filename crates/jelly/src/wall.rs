@@ -9,11 +9,12 @@
 use std::{
     collections::HashMap,
     io::Read,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -67,23 +68,57 @@ enum Msg {
     Baked(PathBuf, Option<PathBuf>),
 }
 
-/// A running bake: killed once this is dropped.
+/// A bake's ffmpeg, while it runs, and what is wanted of it.
 #[derive(Default)]
 struct Bake {
-    stop: AtomicBool,
-    pid: AtomicI32,
+    stop: bool,
+    held: bool,
+    pid: Option<i32>,
 }
 
-struct Baking(Arc<Bake>);
+impl Bake {
+    fn signal(&self, signal: i32) {
+        if let Some(pid) = self.pid {
+            // SAFETY: a signal to the bake's own ffmpeg, which is still waited on.
+            unsafe { libc::kill(pid, signal) };
+        }
+    }
+
+    /// Its ffmpeg has started: it may be unwanted, or to wait, already.
+    fn started(&mut self, pid: i32) {
+        self.pid = Some(pid);
+        if self.stop {
+            self.signal(libc::SIGKILL);
+        } else if self.held {
+            self.signal(libc::SIGSTOP);
+        }
+    }
+}
+
+/// A running bake: killed once this is dropped.
+struct Baking(Arc<Mutex<Bake>>);
+
+fn locked(bake: &Mutex<Bake>) -> std::sync::MutexGuard<'_, Bake> {
+    bake.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Baking {
+    /// Stands still while the wallpaper cannot be seen, and goes on from
+    /// there: begun anew each time, it might never be done.
+    fn hold(&self, held: bool) {
+        let mut bake = locked(&self.0);
+        if std::mem::replace(&mut bake.held, held) != held {
+            bake.signal(if held { libc::SIGSTOP } else { libc::SIGCONT });
+        }
+    }
+}
 
 impl Drop for Baking {
     fn drop(&mut self) {
-        self.0.stop.store(true, Ordering::Relaxed);
-        let pid = self.0.pid.load(Ordering::Relaxed);
-        if pid > 0 {
-            // SAFETY: a signal to the bake's own ffmpeg, which is still waited on.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-        }
+        let mut bake = locked(&self.0);
+        bake.stop = true;
+        // Also ends one that stands still.
+        bake.signal(libc::SIGKILL);
     }
 }
 
@@ -124,6 +159,8 @@ pub struct Wall {
     /// Whether it can be seen anywhere, and the monitors it lies bare on.
     seen: bool,
     bare: Vec<OutputId>,
+    /// The monitors it can be seen on: a video's pictures are drawn there.
+    shows: Vec<OutputId>,
     /// The loop's seamless copy being made, and the one that is made.
     baking: Option<Baking>,
     baked: Option<PathBuf>,
@@ -137,12 +174,14 @@ impl Wall {
         if changed {
             let version = self.version + 1;
             let (seen, bare) = (self.seen, std::mem::take(&mut self.bare));
+            let shows = std::mem::take(&mut self.shows);
             let no_bake = std::mem::take(&mut self.no_bake);
             // Plays are never numbered the same, so an old one's last
             // pictures are never taken for the new one's.
             let live = Live { plays: self.live.plays, ..Live::default() };
             let sender = self.sender.take();
-            *self = Wall { path, sender, version, seen, bare, live, no_bake, ..Wall::default() };
+            *self =
+                Wall { path, sender, version, seen, bare, shows, live, no_bake, ..Wall::default() };
             // A new one shows itself, as it does when the session starts.
             self.play();
         }
@@ -163,25 +202,30 @@ impl Wall {
         }
     }
 
-    /// Makes the seamless copy of a looping video, once, in the background.
+    /// Makes the seamless copy of a looping video, once, in the background,
+    /// begun only while the wallpaper is seen.
     fn bake(&mut self) {
+        if !self.seen || self.baking.is_some() || self.baked.is_some() {
+            return;
+        }
         let (Some(path), Some(poster), Some(sender)) =
             (self.video().cloned(), self.live.poster.clone(), self.sender.clone())
         else {
             return;
         };
-        if self.baking.is_some() || self.baked.is_some() || self.no_bake.contains(&path) {
+        if self.no_bake.contains(&path) {
             return;
         }
-        let shared = Arc::new(Bake::default());
+        let shared = Arc::new(Mutex::new(Bake::default()));
         let (job, size) = (shared.clone(), (poster.w, poster.h));
         let rate = poster.rate;
         // cost: one thread and one niced ffmpeg, once per wallpaper and size;
         // it ends with the copy made, or killed when the wallpaper changes or
-        // stops looping. Nothing is made when the copy is already there.
+        // stops looping, and stands still while it cannot be seen. Nothing is
+        // made when the copy is already there.
         std::thread::spawn(move || {
             let made = bake(&path, size, rate, &job);
-            if job.stop.load(Ordering::Relaxed) {
+            if locked(&job).stop {
                 return;
             }
             let copy = made.unwrap_or_else(|error| {
@@ -202,6 +246,11 @@ impl Wall {
     /// Either way it stops when it cannot be seen.
     fn see(&mut self, seen: bool, again: bool) {
         self.seen = seen;
+        if let Some(baking) = &self.baking {
+            baking.hold(!seen);
+        } else if self.plays == Some(WallpaperPlays::Loop) {
+            self.bake();
+        }
         if !seen {
             if self.live.player.take().is_some() {
                 // Unseen, so no one sees it jump back to its first picture.
@@ -380,7 +429,7 @@ fn on_path(program: &str) -> bool {
 
 /// Bakes the seamless copy of `path` at `size` (see `loopwall`) into the
 /// cache, and says where it is. `None` when the clip is too short.
-fn bake(path: &Path, size: (i32, i32), rate: f64, job: &Bake) -> Res<Option<PathBuf>> {
+fn bake(path: &Path, size: (i32, i32), rate: f64, job: &Mutex<Bake>) -> Res<Option<PathBuf>> {
     let dir = walls_dir().ok_or("no cache folder")?;
     std::fs::create_dir_all(&dir)?;
     let mtime = std::fs::metadata(path)?
@@ -408,6 +457,14 @@ fn bake(path: &Path, size: (i32, i32), rate: f64, job: &Bake) -> Res<Option<Path
     if on_path("ionice") {
         command.args(["ionice", "-c", "3"]);
     }
+    // SAFETY: only a system call, between fork and exec. One that stands
+    // still would outlive a session that crashed, so it goes with its thread.
+    unsafe {
+        command.pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
     let mut child = command
         .arg("ffmpeg")
         .args(args)
@@ -415,13 +472,14 @@ fn bake(path: &Path, size: (i32, i32), rate: f64, job: &Bake) -> Res<Option<Path
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
-    job.pid.store(child.id() as i32, Ordering::Relaxed);
-    if job.stop.load(Ordering::Relaxed) {
-        let _ = child.kill();
-    }
+    locked(job).started(child.id() as i32);
     let status = child.wait();
-    job.pid.store(0, Ordering::Relaxed);
-    if job.stop.load(Ordering::Relaxed) || !status.is_ok_and(|s| s.success()) {
+    let stopped = {
+        let mut job = locked(job);
+        job.pid = None;
+        job.stop
+    };
+    if stopped || !status.is_ok_and(|s| s.success()) {
         let _ = std::fs::remove_file(&part);
         return Err("it was stopped or ffmpeg failed".into());
     }
@@ -552,11 +610,15 @@ pub fn start(jelly: &mut Jelly) -> Res<()> {
     jelly.wall.sender = Some(sender);
     let added = jelly.handle.insert_source(msgs, |event, _, jelly| {
         if let Event::Msg(msg) = event {
+            let frame = matches!(msg, Msg::Frame(..));
             jelly.wall.take(msg);
-            // Not where a fullscreen window covers it.
-            let covered: Vec<_> =
-                jelly.screens.iter().map(|s| s.id).filter(|id| jelly.hides_panels(*id)).collect();
-            jelly.queue_redraw_where(|id| !covered.contains(&id));
+            // Not where a fullscreen window covers it, and a video's
+            // pictures not behind tiles either: it stands still there.
+            let shows: Vec<_> = (jelly.screens.iter().map(|s| s.id))
+                .filter(|id| !jelly.hides_panels(*id))
+                .filter(|id| !frame || jelly.wall.shows.contains(id))
+                .collect();
+            jelly.queue_redraw_where(|id| shows.contains(&id));
         }
     });
     added.map_err(|error| error.error)?;
@@ -572,8 +634,8 @@ impl Jelly {
             let on: Vec<_> = self.placements.iter().filter(|p| p.output == screen.id).collect();
             jelly_core::desktop::shows_wall(crate::state::rect(screen.area()), &on)
         };
-        let seen =
-            !self.dark && !self.away() && self.lock.is_none() && self.screens.iter().any(shows);
+        let shows: Vec<_> = self.screens.iter().filter(|s| shows(s)).map(|s| s.id).collect();
+        let seen = !self.dark && !self.away() && self.lock.is_none() && !shows.is_empty();
         let bare: Vec<_> = self
             .screens
             .iter()
@@ -584,6 +646,7 @@ impl Jelly {
         let wall = &mut self.wall;
         let again = (seen && !wall.seen) || bare.iter().any(|id| !wall.bare.contains(id));
         wall.bare = bare;
+        wall.shows = shows;
         wall.see(seen, again);
     }
 }
@@ -591,6 +654,31 @@ impl Jelly {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bake_stands_still_unseen_and_ends_when_dropped() {
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let state = |wanted: &[char]| {
+            let stat = format!("/proc/{}/stat", child.id());
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(10)); // cost: a test
+                let stat = std::fs::read_to_string(&stat).unwrap();
+                let is = stat.rsplit(") ").next().and_then(|s| s.chars().next());
+                is.is_some_and(|is| wanted.contains(&is))
+            })
+        };
+        let baking = Baking(Arc::default());
+        // Held before its ffmpeg is there: it stands still from the start.
+        baking.hold(true);
+        locked(&baking.0).started(child.id() as i32);
+        assert!(state(&['T']), "held");
+        baking.hold(false);
+        assert!(state(&['S']), "goes on");
+        baking.hold(true);
+        assert!(state(&['T']), "held again");
+        drop(baking);
+        assert!(!child.wait().unwrap().success(), "ended, though it stood still");
+    }
 
     #[test]
     fn a_play_knows_its_pace_and_slows_into_its_end() {

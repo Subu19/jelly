@@ -85,7 +85,10 @@ pub fn run(args: &[String]) -> i32 {
                 window_background: WindowBackgroundAppearance::Blurred,
                 ..WindowOptions::default()
             },
-            |window, cx| cx.new(|cx| ReelView::new(left, lenses, window, cx)),
+            |window, cx| {
+                ui::set_app(window, APP_ID);
+                cx.new(|cx| ReelView::new(left, lenses, window, cx))
+            },
         );
         cx.spawn(async move |cx| {
             let window = match opened.await {
