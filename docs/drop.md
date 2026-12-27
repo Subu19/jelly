@@ -1,6 +1,6 @@
 # Drop: send things to what is near
 
-**Status: approved by the owner on 2026-12-27. All steps but step 4 are built; step 4, on by default, waits for the engine to be hardened (see [What the review found](#what-the-review-found)). Until then nothing installs or starts Drop.** Tick a step in the table below in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. All steps are built. Open: three weaknesses in the engine, see [What the review found](#what-the-review-found), and a try with a real phone from step 5 on.** Tick a step in the table below in the pull request that finishes it.
 
 Send a photo from your phone, and the island asks. Drag a file to the island, and your phone is there to drop it on. There is no app to open: your devices are simply there, wherever Jelly handles a file. Drop is Jelly's own, and it speaks LocalSend's language: phones and other computers keep the LocalSend app they have.
 
@@ -111,7 +111,7 @@ Drop has no look of its own: `jelly-ui`'s parts, the icon library, the theme's c
 | 1 ✓ | **`jelly-dropd` receives**: the engine behind one file, the D-Bus name, the rules for names, room and limits | 0 | tests with the engine's own sender on the same machine: good, declined, cut off, a hostile name, too big |
 | 2 ✓ | **It asks**: a notice with Accept and Decline, progress, trust; Settings › Drop | 1 | a photo comes from a phone with Jelly's own notices, no new surface |
 | 3 ✓ | **It sends**: *Send to…* in Files, with the devices nearby | 1 | one, many, a folder, cancelled half way |
-| 4 | **On by default**: the unit, the firewall, install, update, remove | 2 | a fresh install receives; idle cost measured |
+| 4 ✓ | **On by default**: the unit, the firewall, install, update, remove | 2 | a fresh install receives; idle cost measured |
 | 5 ✓ | **The Nearby panel**, and *Nearby* in Files' sidebar | 3; `jelly-ui`'s parts if they are there by then | devices come and go while it is open, and nothing searches once it is closed |
 | 6 ✓ | **The island**: asks, ring, devices under a drag, the shelf | [island.md](island.md) steps 5 and 6 | the notice of step 2 is no longer needed for it |
 | 7 ✓ | **From a device** in Open dialogs | 2 | a photo from the phone goes into a web form in Firefox; cancelled, and too late, are handled |
@@ -167,7 +167,7 @@ A security review, on 2026-12-27, of all that strangers can reach. What was in o
 2. What a device says it wants to send may be 64 MB long, and is read before anyone is asked.
 3. A connection that says nothing is never closed.
 
-They need a small change to `drop/engine`, which is a copy we do not edit, so that is the owner's to decide. **Step 4 waits for it.**
+They need a small change to `drop/engine`, which is a copy we do not edit, so that is the owner's to decide. On 2026-12-27 the owner chose to turn Drop on without it for now. **Still to do.**
 
 ## Cost ledger
 
