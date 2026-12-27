@@ -186,6 +186,7 @@ impl Jelly {
             keyboard.unset_grab(self);
         }
         self.drag_icon = None;
+        self.carries(None);
         self.picking = None;
         self.opening = None;
         self.unanswered = None;

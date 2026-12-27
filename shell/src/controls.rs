@@ -2922,7 +2922,7 @@ fn greeting() -> String {
 
 /// The config as it is on disk. Only a file that is not there counts as
 /// empty: one that cannot be read would be written over by the first change.
-fn read(path: Option<&std::path::Path>) -> Result<Doc, String> {
+pub fn read(path: Option<&std::path::Path>) -> Result<Doc, String> {
     let text = match path.map(std::fs::read_to_string) {
         Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("it cannot be read: {error}"))

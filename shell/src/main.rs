@@ -19,6 +19,7 @@ mod fakebus;
 mod fileops;
 mod files;
 mod find;
+mod held;
 mod keyring;
 mod known;
 mod link;
@@ -123,6 +124,12 @@ pub struct Model {
     /// The island's timer, and the file jobs under way.
     pub timer: Option<jelly_core::timer::Timer>,
     pub works: doing::Works,
+    /// The shelf, and which list of it is the newest.
+    pub held: held::Held,
+    held_turn: u64,
+    /// Files are dragged by some app; `taking`: they come from the shelf.
+    pub dragging: bool,
+    pub taking: bool,
     /// The last screenshot.
     pictured: Option<std::path::PathBuf>,
     /// The app that plays sound now, by name: shown when no music plays.
@@ -458,6 +465,10 @@ impl Model {
             News::Listening(apps) => self.listening = apps,
             News::Work(info) => return self.hear_work(*info, cx),
             News::Timer(time) => return self.start_timer(time, cx),
+            News::Dragging(what) => {
+                self.dragging = what == Some(jelly_core::ipc::Carried::Files);
+                self.taking &= self.dragging;
+            }
             News::PictureAt(path) => {
                 self.pictured = Some(path);
                 return;
@@ -1891,6 +1902,7 @@ fn main() {
     // Live from the start, so a panel never waits on a cold start.
     let radio = radio::Radio::system(&tell, testing);
     let quiet = state_path("quiet").is_some_and(|path| path.exists());
+    let shelf = held::load();
     let used = state_path("apps.json").and_then(|path| std::fs::read_to_string(path).ok());
     let used = used.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     // Known before the first look, so an old end is not news again.
@@ -1925,6 +1937,10 @@ fn main() {
             listening: Vec::new(),
             timer: None,
             works: doing::Works::default(),
+            held: shelf,
+            held_turn: 0,
+            dragging: false,
+            taking: false,
             pictured: None,
             sounding: None,
             shared: Vec::new(),
@@ -1981,6 +1997,7 @@ fn main() {
             };
             gallery::open(send, cx);
         }
+        held::open_way(model.downgrade(), cx);
         let mut jobs = model.read(cx).engine.subscribe();
         let heard = model.clone();
         cx.spawn(async move |cx| {

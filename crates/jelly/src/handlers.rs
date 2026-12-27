@@ -2,7 +2,10 @@
 
 use std::{os::fd::OwnedFd, sync::Arc};
 
-use jelly_core::{desktop::OutputId, ipc::monitor_of};
+use jelly_core::{
+    desktop::OutputId,
+    ipc::{Carried, monitor_of},
+};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
@@ -538,6 +541,7 @@ impl WaylandDndGrabHandler for Jelly {
         let pointer = self.pointer.clone();
         let (GrabType::Pointer, Some(start)) = (kind, pointer.grab_start_data()) else { return };
         self.drag_icon = icon;
+        self.carries(source.metadata().map(|about| Carried::of(&about.mime_types)));
         let grab = DnDGrab::new_pointer(&self.dh, start, source, seat);
         pointer.set_grab(self, grab, serial, Focus::Keep);
     }
@@ -552,7 +556,19 @@ impl DndGrabHandler for Jelly {
         _location: Point<f64, Logical>,
     ) {
         self.drag_icon = None;
+        self.carries(None);
         self.queue_redraw();
+    }
+}
+
+impl Jelly {
+    /// A drag began or ended: the island comes up to hold what it carries.
+    pub fn carries(&mut self, what: Option<Carried>) {
+        if std::mem::replace(&mut self.carried, what) != what {
+            self.tell(&jelly_core::ipc::Event::Dragging(what));
+            self.state_changed = true;
+            self.queue_redraw();
+        }
     }
 }
 

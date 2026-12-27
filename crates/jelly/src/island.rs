@@ -1237,15 +1237,17 @@ impl Jelly {
         }
     }
 
-    /// The master sits in the middle of the monitor in use: nothing is
-    /// The master is down in the middle of this monitor.
+    /// The master is down in the middle of this monitor. A drag of files
+    /// calls it up to the bar.
     pub fn bare(&self, id: OutputId) -> bool {
         self.config.centre
+            && self.carried != Some(jelly_core::ipc::Carried::Files)
             && self.lock.is_none()
             && !self.stage.overview()
             && !self.placements.iter().any(|place| place.output == id)
     }
 
+    /// The master sits in the middle of the monitor in use: nothing is
     /// open there and it is turned on.
     pub fn empty_here(&self) -> bool {
         let Some(id) = self.desktop.current_output() else { return false };

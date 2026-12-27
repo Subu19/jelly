@@ -56,6 +56,8 @@ pub enum News {
     Audio(crate::audio::Levels),
     /// The screen is frozen in this picture for the screenshot tool.
     Frozen(std::path::PathBuf),
+    /// A drag began or ended.
+    Dragging(Option<jelly_core::ipc::Carried>),
     /// Where the screenshot told of next is.
     PictureAt(std::path::PathBuf),
     /// A file job moved on.
@@ -125,6 +127,7 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                 Ok(Ok(Event::Open(panel))) => News::Open(panel),
                 Ok(Ok(Event::Files)) => News::Files,
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
+                Ok(Ok(Event::Dragging(what))) => News::Dragging(what),
                 Ok(Ok(Event::PictureAt(path))) => News::PictureAt(path),
                 Ok(Ok(Event::PictureSaved)) => News::Picture(None),
                 Ok(Ok(Event::PictureFailed(why))) => News::Picture(Some(why)),
