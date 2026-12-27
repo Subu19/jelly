@@ -2518,7 +2518,7 @@ fn a_second_click_on_a_menus_button_closes_it() {
                 std::thread::sleep(Duration::from_millis(900));
                 s.screenshot()
             };
-            let mut open = |s: &mut Session, what: &str| {
+            let open = |s: &mut Session, what: &str| {
                 let now = s.screenshot();
                 if let Some(out) = std::env::var_os("JELLY_UI_OUT") {
                     let to = std::path::Path::new(&out).join(format!("{look}-{name}-{what}.png"));
