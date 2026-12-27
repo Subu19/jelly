@@ -34,7 +34,6 @@ mod pill;
 mod polkit;
 mod portal;
 mod radio;
-mod reel;
 mod remote;
 mod settings;
 mod share;
@@ -1681,15 +1680,6 @@ fn main() {
     // For the updater: a new shell that cannot even start is not installed.
     if args.first().is_some_and(|arg| arg == "--version") {
         return println!("jelly-shell {}", env!("CARGO_PKG_VERSION"));
-    }
-    // Reel is an app of its own: `jelly-reel [file]...` (a link to this
-    // program) or `jelly-shell --play [file]...` runs it in its own process.
-    let program = std::env::args_os().next().map(std::path::PathBuf::from);
-    if program.as_deref().and_then(std::path::Path::file_name) == Some("jelly-reel".as_ref()) {
-        std::process::exit(reel::app::run(&args));
-    }
-    if args.first().is_some_and(|arg| arg == "--play") {
-        std::process::exit(reel::app::run(&args[1..]));
     }
     if args.first().is_some_and(|arg| arg == "--open") {
         std::process::exit(files::bus::open(&args[1..]));

@@ -39,8 +39,10 @@ build() {
         (cd shell && cargo build --release)
     fi
     # Not over a program that is running.
-    cp shell/target/release/jelly-shell target/release/jelly-shell.new
-    mv target/release/jelly-shell.new target/release/jelly-shell
+    for program in jelly-shell jelly-reel; do
+        cp "shell/target/release/$program" "target/release/$program.new"
+        mv "target/release/$program.new" "target/release/$program"
+    done
 }
 
 case "${1:-install}" in
@@ -60,13 +62,13 @@ install)
     sudo sh -eu -c '
         # Each next to its place, then renamed over it: a running program
         # is never written into, and one that did not change is left alone.
-        for new in target/release/jelly target/release/jelly-shell target/jelly-update; do
+        for new in target/release/jelly target/release/jelly-shell target/release/jelly-reel target/jelly-update; do
             to=/usr/local/bin/${new##*/}
             cmp -s "$new" "$to" && continue
             # A program that cannot even start is not put in place.
             case $new in
             */jelly) "$new" --help >/dev/null ;;
-            */jelly-shell) "$new" --version >/dev/null ;;
+            */jelly-shell | */jelly-reel) "$new" --version >/dev/null ;;
             *) sh -n "$new" ;;
             esac || { echo "$new does not start"; exit 1; }
             install -Dm755 "$new" "$to.new"
@@ -74,8 +76,6 @@ install)
             [ ! -e "$to" ] || ln -f "$to" "$to.old"
             mv -f "$to.new" "$to"
         done
-        # The apps of Jelly are this one program under their own names.
-        ln -sf jelly-shell /usr/local/bin/jelly-reel
         install -Dm644 dist/jelly.desktop "$1"
         install -Dm644 dist/jelly-locked.desktop "$8"
         # Our rules build on those of Arch. Elsewhere the lock screen uses

@@ -87,7 +87,7 @@ fn main() {
 }
 ```
 
-`App` does what `reel/app.rs` does by hand today: the window with glass behind it, the font, tone and accent as they change, the glass regions, one copy at a time, opening files in the copy that runs, and quitting with the last window. On another desktop it does the same with flat parts.
+`App` does what `shell/reel/src/app.rs` does by hand today: the window with glass behind it, the font, tone and accent as they change, the glass regions, one copy at a time, opening files in the copy that runs, and quitting with the last window. On another desktop it does the same with flat parts.
 
 ### Parts are closed
 
@@ -155,8 +155,8 @@ Each is a pull request or a few, lands on its own and leaves the desktop whole. 
 | 0 ✓ | **Prove it.** A throwaway program: a GPUI window that places one region through a small `jelly_glass_v1` | glass and picture move together in filmed frames; the portal answers beside GTK's. Otherwise stop and rethink layer 1 |
 | 1 ✓ | **Move.** `ui.rs`, `theme.rs` and the gallery into `shell/jelly-ui/`, split by kind | the pictures are the same before and after |
 | 2 ✓ | **Close.** `Button`, `Pressable`, `Menu`, `Row`, `Field`, then the rest. Picture tests. `dev/check` guards new code | every part is in the gallery; the old functions are marked deprecated |
-| 3 | **Open the doors.** The protocol, the portal, `suspended`. `jelly-ui` uses them, and `Request::Lenses` where the compositor is older | an unknown program gets a glass button and a pouring menu |
-| 4 | **Reel leaves the shell.** Its own crate and binary, only `jelly-ui` and the doors | Reel looks and moves the same, with no trust from its program |
+| 3 ✓ | **Open the doors.** The protocol, the portal, `suspended`. `jelly-ui` uses them, and `Request::Lenses` where the compositor is older | an unknown program gets a glass button and a pouring menu |
+| 4 ✓ | **Reel leaves the shell.** Its own crate and binary, only `jelly-ui` and the doors | Reel looks and moves the same, with no trust from its program |
 | 5 | **The rest moves**: the bar, Settings, Files, screenshots, one at a time | no hand-made controls left; the deprecated functions are gone |
 | 6 | **Close the private way.** `Request::Lenses` and `is_jelly_app` go, one release after step 5 | the compositor treats every app alike |
 | 7 | **The app kit** | someone who has never seen Jelly's code makes an app from the guide |

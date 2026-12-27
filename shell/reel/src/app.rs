@@ -1,26 +1,20 @@
-//! Reel as an app of its own: its own process (`jelly-reel`), so a film
-//! that breaks the decoder never takes the bar with it. Like any app it
-//! asks for files through the portal's file chooser (Jelly's Files answers)
-//! and keeps the screens on through `org.freedesktop.ScreenSaver`; from the
-//! compositor it only listens to the state, for its colours and to know
-//! when its window can be seen.
+//! Reel as a program: its window, one copy at a time, and what it asks of
+//! the desktop, all through doors any app has. The portal's file chooser
+//! (Jelly's Files answers) and its settings, for tone, accent and text;
+//! `org.freedesktop.ScreenSaver` to keep the screens on; and the window's own
+//! `suspended` to know when it cannot be seen.
 
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Write},
     path::PathBuf,
     sync::{OnceLock, mpsc},
 };
 
-use futures::{
-    StreamExt,
-    channel::mpsc::{UnboundedSender, unbounded},
-};
+use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{
     App, AppContext, Bounds, Size, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
     WindowKind, WindowOptions, point, px,
 };
-use jelly_core::ipc::{Event, Request, State};
 use zbus::{
     MatchRule,
     blocking::{Connection, MessageIterator},
@@ -29,17 +23,16 @@ use zbus::{
 };
 
 use super::{APP_ID, ReelView, SIZE, bus, engine, mpris::Asked};
-use crate::{fileops::clip::from_uri, link, theme, ui};
+use jelly_ui::{appearance, files::from_uri, theme, ui};
 
 enum Heard {
     Play(Vec<PathBuf>),
     Asked(Asked),
-    State(Box<State>),
 }
 
 pub fn run(args: &[String]) -> i32 {
     env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("error,jelly_shell=warn"),
+        env_logger::Env::default().default_filter_or("error,jelly_reel=warn,jelly_ui=warn"),
     )
     .init();
     // The Sound panel names the stream "Reel". SAFETY: no thread runs yet.
@@ -55,13 +48,11 @@ pub fn run(args: &[String]) -> i32 {
         bus::Taken::Alone => None,
     };
     let _ = play.unbounded_send(args.iter().filter_map(|arg| bus::path(arg)).collect());
-    let (heard, states) = unbounded();
-    listen(heard);
     // A small file, read before the window is there.
     let left = super::Left::load();
-    let lenses = place_lenses();
     gpui_platform::application().run(move |cx: &mut App| {
         theme::choose_font(cx);
+        appearance::follow(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -87,7 +78,7 @@ pub fn run(args: &[String]) -> i32 {
             },
             |window, cx| {
                 ui::set_app(window, APP_ID);
-                cx.new(|cx| ReelView::new(left, lenses, window, cx))
+                cx.new(|cx| ReelView::new(left, window, cx))
             },
         );
         cx.spawn(async move |cx| {
@@ -98,10 +89,8 @@ pub fn run(args: &[String]) -> i32 {
                     return cx.update(|cx| cx.quit());
                 }
             };
-            let mut heard = futures::stream::select(
-                futures::stream::select(plays.map(Heard::Play), asked.map(Heard::Asked)),
-                states.map(|state| Heard::State(Box::new(state))),
-            );
+            let mut heard =
+                futures::stream::select(plays.map(Heard::Play), asked.map(Heard::Asked));
             while let Some(news) = heard.next().await {
                 let gone = window.update(cx, |view, window, cx| match news {
                     Heard::Play(paths) => {
@@ -110,12 +99,6 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     Heard::Asked(Asked::Raise) => window.activate_window(),
                     Heard::Asked(asked) => view.asked(asked, window, cx),
-                    Heard::State(state) => {
-                        if look(&state) {
-                            window.refresh();
-                        }
-                        view.set_shown(shown(&state), window, cx);
-                    }
                 });
                 if gone.is_err() {
                     break;
@@ -125,74 +108,6 @@ pub fn run(args: &[String]) -> i32 {
         .detach();
     });
     0
-}
-
-/// Where Reel's window lenses go to the compositor, which lays glass where
-/// they say, for Jelly's own programs only (it knows them by their program,
-/// not by the app id). Nothing is sent but changes, and nothing while the
-/// window is hidden: it draws no frames then.
-fn place_lenses() -> mpsc::Sender<Request> {
-    let (sender, asked) = mpsc::channel::<Request>();
-    // cost: none: it sleeps on the channel until a lens moves, and ends
-    // with Reel.
-    std::thread::spawn(move || {
-        let Ok(stream) = link::connect() else { return };
-        let Ok(mut reader) = stream.try_clone().map(BufReader::new) else { return };
-        let mut stream = stream;
-        for request in asked {
-            let Ok(line) = serde_json::to_string(&request) else { continue };
-            let mut reply = String::new();
-            if writeln!(stream, "{line}").is_err() || reader.read_line(&mut reply).is_err() {
-                return;
-            }
-        }
-    });
-    sender
-}
-
-/// Jelly's tone, accent and look, as the shell takes them. Reel runs the
-/// shell's program, so the compositor trusts it with glass: its parts are
-/// lenses where the look is Liquid.
-fn look(state: &State) -> bool {
-    ui::set_room(&state.windows);
-    theme::set_tone(state.tone, state.accent)
-        | ui::set_lenses(state.lenses)
-        | ui::set_floats(state.floats)
-        | ui::set_popover_glass(state.popovers)
-        | ui::set_popover_pours(state.pours)
-        | theme::set_ui(&state.ui)
-        | theme::set_unseen(state.unseen)
-}
-
-/// Whether this process's window can be seen. Not listed yet: it is
-/// being shown.
-fn shown(state: &State) -> bool {
-    let me = std::process::id();
-    let mine = state.windows.iter().find(|w| w.app_id == APP_ID && w.pid == Some(me));
-    !state.unseen && mine.is_none_or(|w| w.seen())
-}
-
-/// The compositor's state, as it changes. Without a compositor (another
-/// desktop), Reel keeps its own colours and counts itself seen.
-fn listen(heard: UnboundedSender<State>) {
-    std::thread::spawn(move || {
-        let mut events = match link::connect() {
-            Ok(events) => events,
-            Err(error) => return log::warn!("reel: no compositor to follow: {error}"),
-        };
-        if events.write_all(b"\"Subscribe\"\n").is_err() {
-            return;
-        }
-        // cost: none while nothing changes: it waits in `read` for the
-        // compositor's next state, and ends when Reel or Jelly does.
-        for line in BufReader::new(events).lines().map_while(Result::ok) {
-            if let Ok(Event::State(state)) = serde_json::from_str(&line)
-                && heard.unbounded_send(state).is_err()
-            {
-                break;
-            }
-        }
-    });
 }
 
 /// Keeps the screens on while a film plays where it can be seen, as any
@@ -305,33 +220,4 @@ fn pick_in(kind: Kind) -> Option<Vec<PathBuf>> {
     }
     let uris: Vec<String> = results.get("uris")?.try_clone().ok()?.try_into().ok()?;
     Some(uris.iter().filter_map(|uri| from_uri(uri)).collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use jelly_core::ipc::WindowName;
-
-    #[test]
-    fn its_own_window_decides_whether_it_is_seen() {
-        let me = std::process::id();
-        let window = |pid, shown| WindowName {
-            app_id: APP_ID.into(),
-            pid: Some(pid),
-            shown: Some(shown),
-            room: None,
-            id: 1,
-            title: "Reel".into(),
-        };
-        let mut state = State::default();
-        assert!(shown(&state), "not listed yet: being shown");
-        // Another Reel's hidden window is not this one's.
-        state.windows = vec![window(me + 1, false), window(me, true)];
-        assert!(shown(&state));
-        state.windows = vec![window(me, false)];
-        assert!(!shown(&state));
-        state.windows = vec![window(me, true)];
-        state.unseen = true;
-        assert!(!shown(&state), "locked or the screens are off");
-    }
 }

@@ -12,7 +12,9 @@ use super::{
     layout::{self, LEVEL},
     playlist::Repeat,
 };
-use crate::{
+use std::sync::{Arc, LazyLock};
+
+use jelly_ui::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, HONEY, ICON_SMALL, LABEL, NAME_RADIUS, S1, S2, S3,
         S5, SLATE, TILE_RADIUS, color, icon, icons, ink, quiet, sp, tabular, tx,
@@ -24,8 +26,6 @@ use crate::{
 const COVER: f32 = 220.0;
 /// The Reel icon on the empty stage.
 const EMPTY_ICON: f32 = 128.0;
-/// A menu's width.
-const MENU: f32 = 260.0;
 
 /// The menus Reel opens.
 #[derive(Clone, Copy, PartialEq)]
@@ -80,9 +80,18 @@ struct Held {
     name: SharedString,
 }
 
+/// A line of a menu: its words, its keys or its value, and what it does.
+struct Line {
+    words: SharedString,
+    keys: SharedString,
+    on: bool,
+    chosen: bool,
+    act: Act,
+}
+
 impl Render for Held {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        ui::chip(self.name.clone())
+        ui::Chip::new(self.name.clone())
     }
 }
 
@@ -101,29 +110,31 @@ impl ReelView {
             }
             return;
         }
-        let picks = lines.iter().map(|(pick, _)| pick.clone()).collect();
-        let acts: Vec<Act> = lines.into_iter().map(|(_, act)| act).collect();
         let view = cx.entity().downgrade();
-        let chose = move |at: &usize, window: &mut Window, cx: &mut App| {
-            if let Some(act) = acts.get(*at).cloned() {
-                let _ = view.update(cx, |view, cx| view.act(act, window, cx));
-            }
-        };
-        self.menu = Some(ui::popover(hang.clone(), MENU, picks, chose, window, cx));
+        let items = lines.into_iter().map(|Line { words, keys, on, chosen, act }| {
+            let view = view.clone();
+            let chose = move |window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |view, cx| view.act(act.clone(), window, cx));
+            };
+            ui::MenuItem::new(words, chose).key(keys).ticked(chosen).disabled(!on)
+        });
+        self.menu = Some(ui::Menu::new(items).open(hang.clone(), window, cx));
         self.hang = Some(hang);
         cx.notify();
     }
 
-    fn menu_lines(&self, menu: Menu) -> Vec<(ui::Pick, Act)> {
+    fn menu_lines(&self, menu: Menu) -> Vec<Line> {
         let film = self.film.as_ref();
-        let line = |words: &str, keys: &str, act: Act| {
-            (ui::pick(words.to_string(), keys.to_string()), act)
+        let line = |words: &str, keys: &str, act: Act| Line {
+            words: words.to_string().into(),
+            keys: keys.to_string().into(),
+            on: true,
+            chosen: false,
+            act,
         };
-        let shown = |pick: ui::Pick, on: bool, chosen: bool| ui::Pick { on, chosen, ..pick };
         // Lines that only say something, and a menu's title.
-        let said = |words: &str, value: String| {
-            (ui::Pick { on: false, ..ui::pick(words.to_string(), value) }, Act::Nothing)
-        };
+        let said =
+            |words: &str, value: String| Line { on: false, ..line(words, &value, Act::Nothing) };
         let title = |words: &str| said(words, String::new());
         match menu {
             Menu::More => {
@@ -138,30 +149,22 @@ impl ReelView {
                     Repeat::One => "This one",
                     Repeat::All => "Playlist",
                 };
-                let (snap, snap_act) = line("Save the picture", "S", Act::Snapshot);
-                let (back, back_act) = line("Back one frame", ",", Act::FrameBack);
-                let (on, on_act) = line("On one frame", ".", Act::FrameOn);
+                let other =
+                    if subtitles { "Choose other subtitles…" } else { "Choose subtitles…" };
+                let still = paused && picture;
                 vec![
                     line("Open…", "Ctrl+O", Act::Open),
-                    line("Choose subtitles…", "", Act::Subtitles),
+                    line(other, "", Act::Subtitles),
                     line("Speed…", "[ ]", Act::SpeedMenu),
                     line("Loop…", looping, Act::RepeatMenu),
                     line(mute, mute_keys, Act::Mute),
-                    (shown(back, paused && picture, false), back_act),
-                    (shown(on, paused && picture, false), on_act),
+                    Line { on: still, ..line("Back one frame", ",", Act::FrameBack) },
+                    Line { on: still, ..line("On one frame", ".", Act::FrameOn) },
                     line(side, "L", Act::Side),
-                    (shown(snap, picture, false), snap_act),
+                    Line { on: picture, ..line("Save the picture", "S", Act::Snapshot) },
                     line("Info", "I", Act::Info),
                     line("Keys…", "?", Act::Keys),
                 ]
-                .into_iter()
-                .map(|(pick, act)| match (act == Act::Subtitles, subtitles) {
-                    (true, true) => {
-                        (ui::Pick { words: "Choose other subtitles…".into(), ..pick }, act)
-                    }
-                    _ => (pick, act),
-                })
-                .collect()
             }
             Menu::Speed => std::iter::once(title("Speed"))
                 .chain(engine::SPEEDS.iter().map(|speed| {
@@ -169,8 +172,8 @@ impl ReelView {
                         true => "Normal".to_string(),
                         false => engine::speed_text(*speed),
                     };
-                    let (pick, act) = line(&words, "", Act::Speed(*speed));
-                    (shown(pick, true, (self.speed - speed).abs() < 1e-6), act)
+                    let chosen = (self.speed - speed).abs() < 1e-6;
+                    Line { chosen, ..line(&words, "", Act::Speed(*speed)) }
                 }))
                 .collect(),
             Menu::Repeat => std::iter::once(title("Loop"))
@@ -182,17 +185,17 @@ impl ReelView {
                     ]
                     .into_iter()
                     .map(|(words, repeat)| {
-                        let (pick, act) = line(words, "", Act::Repeat(repeat));
-                        (shown(pick, true, self.repeat == repeat), act)
+                        let chosen = self.repeat == repeat;
+                        Line { chosen, ..line(words, "", Act::Repeat(repeat)) }
                     }),
                 )
                 .collect(),
             Menu::Captions => {
                 let has = film.is_some_and(|film| film.subtitles.is_some());
-                let (pick, act) = line("Show captions", "C", Act::Captions);
+                let show = line("Show captions", "C", Act::Captions);
                 vec![
                     title("Captions"),
-                    (shown(pick, has, has && self.captions), act),
+                    Line { on: has, chosen: has && self.captions, ..show },
                     line("Choose a subtitle file…", "", Act::Subtitles),
                 ]
             }
@@ -230,16 +233,19 @@ impl ReelView {
         };
         let Some(film) = self.film.as_ref() else {
             // The empty stage: Reel's own picture, what to do, and the way to do it.
-            let picture = crate::own::icon("reel")
-                .map(|reel| img(reel).size(px(EMPTY_ICON)).object_fit(ObjectFit::Contain));
-            let open = ui::primary_button("open", "Open…")
+            static PICTURE: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+                let png = include_bytes!("../../../dist/icons/hicolor/128x128/apps/jelly-reel.png");
+                Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec()))
+            });
+            let picture = img(PICTURE.clone()).size(px(EMPTY_ICON)).object_fit(ObjectFit::Contain);
+            let open = ui::Button::primary("open", "Open…")
                 .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx)));
             return div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(sp(S3))
-                .children(picture)
+                .child(picture)
                 .child(
                     div()
                         .text_size(tx(HERO))
@@ -256,7 +262,7 @@ impl ReelView {
                 .into_any_element();
         };
         if let Some(error) = film.failed.clone() {
-            let other = ui::button("other", "Open another")
+            let other = ui::Button::new("other", "Open another")
                 .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx)));
             return words(icons::PICTURE, error).child(other).into_any_element();
         }
@@ -348,18 +354,7 @@ impl ReelView {
     ) -> Option<Stateful<Div>> {
         let film = self.film.as_ref().filter(|film| film.failed.is_none())?;
         let fit = layout::fit(room);
-        let accent = theme::accent();
         let playing = film.wants_to_play();
-        // One that is on, lit as a chosen thing is.
-        let lit = |button: Stateful<Div>, on: bool| {
-            button.when(on, |button| {
-                button.child(div().absolute().size_full().rounded_full().bg(theme::chosen(accent)))
-            })
-        };
-        // One with nowhere to go fades, as Files' back and forward do.
-        let step =
-            |button: Stateful<Div>, on: bool| button.when(!on, |b| b.opacity(0.4).cursor_default());
-
         let time = |words: String, right: bool| {
             let time = div()
                 .flex_none()
@@ -382,15 +377,17 @@ impl ReelView {
 
         let (play_icon, play_name) =
             if playing { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Play") };
-        let play = ui::round_button("play", play_icon, play_name)
+        let play = ui::Button::icon("play", play_icon, play_name)
             .key("Space")
             .on_click(cx.listener(|view, _, window, cx| view.toggle(window, cx)));
-        let previous = step(
-            ui::round_button("previous", icons::PREVIOUS, "Previous").key("P"),
-            self.can_previous(),
-        )
-        .on_click(cx.listener(|view, _, window, cx| view.previous(window, cx)));
-        let next = step(ui::round_button("next", icons::NEXT, "Next").key("N"), self.can_next())
+        // One with nowhere to go fades, as Files' back and forward do.
+        let previous = ui::Button::icon("previous", icons::PREVIOUS, "Previous")
+            .key("P")
+            .disabled(!self.can_previous())
+            .on_click(cx.listener(|view, _, window, cx| view.previous(window, cx)));
+        let next = ui::Button::icon("next", icons::NEXT, "Next")
+            .key("N")
+            .disabled(!self.can_next())
             .on_click(cx.listener(|view, _, window, cx| view.next(true, window, cx)));
 
         let nearest = (0..engine::SPEEDS.len())
@@ -416,24 +413,25 @@ impl ReelView {
         let words = if has { "Captions" } else { "No captions found" };
         let captions_place = self.captions_place.clone();
         let shut = captions_place.clone();
-        let captions = ui::round_button("captions", icons::CAPTIONS, words)
-            .child(self.captions_place.keep())
-            .when(!has, |b| b.opacity(0.4))
+        let captions = ui::Button::icon("captions", icons::CAPTIONS, words)
+            .place(&self.captions_place)
+            .chosen(has && self.captions)
             .on_click(cx.listener(move |view, _, window, cx| match view.has_captions() {
                 true => view.toggle_captions(cx),
                 false => view.open_menu(Menu::Captions, shut.over(icons::CAPTIONS), window, cx),
             }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, _, window, cx| {
-                    view.open_menu(Menu::Captions, captions_place.over(icons::CAPTIONS), window, cx)
-                }),
-            );
-        let captions = lit(if has { captions.key("C") } else { captions }, has && self.captions);
+            .on_right_click(cx.listener(move |view, _, window, cx| {
+                view.open_menu(Menu::Captions, captions_place.over(icons::CAPTIONS), window, cx)
+            }));
+        // Without any it fades, and still offers to choose a file.
+        let captions = match has {
+            true => div().child(captions.key("C")),
+            false => div().opacity(0.4).child(captions),
+        };
 
         let (mute_icon, mute_name) =
             if self.muted { (icons::MUTED, "Unmute") } else { (icons::SPEAKER, "Mute") };
-        let mute = ui::round_button("mute", mute_icon, mute_name)
+        let mute = ui::Button::icon("mute", mute_icon, mute_name)
             .key("M")
             .on_click(cx.listener(|view, _, window, cx| view.toggle_mute(window, cx)));
         let level = ui::slider("volume", self.volume)
@@ -445,21 +443,19 @@ impl ReelView {
 
         let side_on = self.side_wanted();
         let side_name = if side_on { "Hide the playlist" } else { "Show the playlist" };
-        let side = lit(
-            ui::round_button("side", icons::LIST, side_name)
-                .key("L")
-                .on_click(cx.listener(|view, _, window, cx| view.toggle_side(window, cx))),
-            side_on,
-        );
+        let side = ui::Button::icon("side", icons::LIST, side_name)
+            .key("L")
+            .chosen(side_on)
+            .on_click(cx.listener(|view, _, window, cx| view.toggle_side(window, cx)));
         let (full_icon, full_name) = match self.full {
             true => (icons::CONTRACT, "Leave full screen"),
             false => (icons::EXPAND, "Full screen"),
         };
-        let full = ui::round_button("full", full_icon, full_name)
+        let full = ui::Button::icon("full", full_icon, full_name)
             .key("F")
             .on_click(|_, window, _| window.toggle_fullscreen());
         let more_place = self.more.clone();
-        let more = ui::round_button("more", icons::DOTS, "More").child(self.more.keep()).on_click(
+        let more = ui::Button::icon("more", icons::DOTS, "More").place(&self.more).on_click(
             cx.listener(move |view, _, window, cx| {
                 view.open_menu(Menu::More, more_place.over(icons::DOTS), window, cx)
             }),
@@ -530,7 +526,7 @@ impl ReelView {
                         .gap(sp(S3))
                         .h(px(theme::SMALL))
                         .child(div().min_w_0().truncate().child(*words))
-                        .child(ui::chip(*keys))
+                        .child(ui::Chip::new(*keys))
                 });
                 div()
                     .flex()
@@ -594,8 +590,8 @@ impl ReelView {
                     .text_color(quiet())
                     .child(engine::clock(length))
             });
-            let remove = ui::round_button(("drop", index), icons::CLOSE, "Take off the playlist")
-                .size(px(theme::SMALL))
+            let remove = ui::Button::icon(("drop", index), icons::CLOSE, "Take off the playlist")
+                .size(ui::Size::Small)
                 .key("Delete")
                 .on_click(cx.listener(move |view, _, window, cx| {
                     cx.stop_propagation();
@@ -703,7 +699,7 @@ impl Render for ReelView {
             .flex()
             .gap(sp(S1))
             .when(!full, |root| root.p(sp(S1)))
-            .font_family(crate::theme::font())
+            .font_family(jelly_ui::theme::font())
             .text_size(tx(BODY))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -712,11 +708,6 @@ impl Render for ReelView {
             )
             .child(main)
             .children(side.then(|| self.sidebar(window, cx)))
-            .child({
-                let requests = self.requests.clone();
-                ui::lenses(move |lenses| {
-                    let _ = requests.send(ui::lens_request(super::APP_ID, &lenses));
-                })
-            })
+            .child(ui::lenses(|_| {}))
     }
 }

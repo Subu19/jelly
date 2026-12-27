@@ -1463,6 +1463,76 @@ fn the_shells_own_menus_have_glass_behind_them() {
     assert_eq!(s.screenshot().at(middle.0, middle.1), before.at(middle.0, middle.1), "gone");
 }
 
+/// Reel, a program of its own that the compositor does not know: it plays,
+/// opens its menu, and stops drawing once it cannot be seen. Needs a built
+/// `jelly-reel` in `JELLY_TEST_REEL` and `ffmpeg`; skipped without them.
+/// `JELLY_SHOTS` keeps its pictures.
+#[test]
+fn reel_is_an_app_like_any_other() {
+    let Some(reel) = std::env::var_os("JELLY_TEST_REEL") else {
+        return eprintln!("skipped: JELLY_TEST_REEL names no jelly-reel");
+    };
+    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &[]) else { return };
+    let film = s.dir.join("film.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24"])
+        .args(["-t", "60", "-pix_fmt", "yuv420p"])
+        .arg(&film)
+        .status();
+    if !made.is_ok_and(|made| made.success()) {
+        return eprintln!("skipped: no ffmpeg to make a film with");
+    }
+    let mut child = std::process::Command::new(reel)
+        .args(std::env::var("JELLY_TEST_REEL_ARG").ok())
+        .arg(&film)
+        .env("WAYLAND_DISPLAY", &s.display)
+        .env("XDG_RUNTIME_DIR", &s.dir)
+        .env("HOME", &s.dir)
+        .env("PIPEWIRE_ALSA", "{}")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DISPLAY")
+        .spawn()
+        .unwrap();
+    wait(&mut [], || s.windows().iter().any(|w| w.app_id == "jelly-reel"));
+    let window = |s: &mut Session| {
+        s.windows().into_iter().find(|w| w.app_id == "jelly-reel").expect("Reel's window")
+    };
+    assert_eq!(window(&mut s).role, "float");
+    let frames = |s: &mut Session| window(s).frames;
+    wait(&mut [], || frames(&mut s) > 30);
+    // The controls, with the film held still.
+    let [x, y, w, h] = window(&mut s).rect.unwrap();
+    s.pointer(x + w / 2, y + h / 2);
+    s.press("space");
+    std::thread::sleep(Duration::from_millis(1500));
+    s.pointer(x + w / 2 + 5, y + h / 2);
+    std::thread::sleep(Duration::from_millis(500));
+    let before = s.screenshot();
+    // "More", the last of the controls.
+    s.pointer(x + w - 48, y + h - 48);
+    s.button(0x110, true);
+    s.button(0x110, false);
+    std::thread::sleep(Duration::from_millis(900));
+    let menu = s.screenshot();
+    let at = (x + w - 120, y + h - 200);
+    assert_ne!(menu.at(at.0, at.1), before.at(at.0, at.1), "its menu is open");
+    s.press("escape");
+    // Playing on a workspace nobody looks at, it draws nothing.
+    s.press("space");
+    let was = frames(&mut s);
+    wait(&mut [], || frames(&mut s) > was + 10);
+    s.act("workspace 2");
+    std::thread::sleep(Duration::from_millis(1000));
+    let hidden = frames(&mut s);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(frames(&mut s), hidden, "nothing is drawn unseen");
+    s.act("workspace 1");
+    wait(&mut [], || frames(&mut s) > hidden + 10);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 /// The public door: an app nobody knows places glass, which shows with its
 /// next commit and not before, and a menu flows out of it and back into
 /// where it lies by then.

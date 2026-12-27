@@ -2915,6 +2915,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "jelly-reel"
+version = "0.1.0"
+dependencies = [
+ "alhazen-core",
+ "chrono",
+ "env_logger",
+ "futures",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "jelly-ui",
+ "log",
+ "png",
+ "serde_json",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "jelly-shell"
 version = "0.1.0"
 dependencies = [

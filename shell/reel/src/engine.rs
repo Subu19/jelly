@@ -287,7 +287,7 @@ pub fn info(
         lines.push(("Dropped frames", stats.frames_dropped.to_string()));
     }
     if let Some(bytes) = bytes {
-        lines.push(("File size", crate::files::model::size_text(bytes)));
+        lines.push(("File size", jelly_ui::files::size_text(bytes)));
     }
     lines
 }

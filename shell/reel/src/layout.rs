@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use crate::theme::{CONTROL, S1, S2, S4};
+use jelly_ui::theme::{CONTROL, S1, S2, S4};
 
 /// The volume slider's width.
 pub(super) const LEVEL: f32 = 120.0;
