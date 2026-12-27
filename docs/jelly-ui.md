@@ -138,7 +138,7 @@ Heights: Small 28, Regular 40, Large 44. The odd ones there now go to the neares
 - **`examples/hello`**: a whole app in one short file, with its `.desktop` entry and icon. Copy it, rename it, run it.
 - **The gallery** as a program anyone can start, `jelly-gallery`: every part, every state, with the code beside it.
 - **`docs/apps.md`** rewritten for outsiders: a window in five minutes, then files, media, notices, and the rules in one page.
-- **A checker**, `jelly-gallery --check <program>`: starts the app and says what is missing: names on controls, keys, both tones, still drawing while hidden.
+- **A checker** (not made yet), `jelly-gallery --check <program>`: starts the app and says what is missing: names on controls, keys, both tones, still drawing while hidden.
 
 ## How it stays consistent
 

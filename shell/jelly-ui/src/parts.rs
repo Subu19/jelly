@@ -63,9 +63,52 @@ pub fn open(send: impl Fn(Vec<Lens>) + 'static, cx: &mut App) {
     cx.open_window(options, parts).detach_and_log_err(cx);
 }
 
-/// A name, then its states side by side.
+/// `jelly-gallery`: the parts as a program of their own.
+pub fn run() {
+    gpui_platform::application().run(|cx: &mut App| {
+        theme::choose_font(cx);
+        crate::appearance::follow(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        open(|_| {}, cx);
+    });
+}
+
+/// The code of the line called `name`, out of this very file.
+fn code(name: &str) -> &'static str {
+    const SOURCE: &str = include_str!("parts.rs");
+    // The formatter may have broken the line after the bracket.
+    let at = SOURCE.match_indices("line(").map(|(at, _)| at).find(|&at| {
+        SOURCE[at + 5..]
+            .trim_start()
+            .strip_prefix('"')
+            .is_some_and(|rest| rest.strip_prefix(name).is_some_and(|rest| rest.starts_with("\",")))
+    });
+    let Some(at) = at else { return "" };
+    let mut deep = 0;
+    let end = SOURCE[at..].char_indices().find(|(_, c)| {
+        deep += i32::from(*c == '(') - i32::from(*c == ')');
+        *c == ')' && deep == 0
+    });
+    end.map_or("", |(end, _)| &SOURCE[at..=at + end])
+}
+
+/// A name, then its states side by side. A click on the name copies the code.
 fn line(name: &'static str, states: Vec<AnyElement>) -> impl IntoElement {
-    let name = div().w(px(64.0)).flex_none().text_size(tx(CAPTION)).text_color(quiet()).child(name);
+    let name = div()
+        .id(name)
+        .w(px(64.0))
+        .flex_none()
+        .text_size(tx(CAPTION))
+        .text_color(quiet())
+        .child(name)
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(code(name).to_string()))
+        });
     div().flex().flex_wrap().items_center().gap(sp(S3)).child(name).children(states)
 }
 
@@ -345,5 +388,18 @@ impl Render for Parts {
             .child(middle)
             .child(right)
             .child(ui::lenses(move |lenses| send(lenses)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_line_gives_its_own_code() {
+        let choice = code("Choice");
+        assert!(choice.starts_with("line(") && choice.ends_with(')'), "{choice}");
+        assert!(choice.contains("ui::tabs(") && !choice.contains("ui::dial("), "{choice}");
+        assert_eq!(code("Nothing"), "");
     }
 }

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Hello
+Comment=A first app made with jelly-ui
+Exec=hello %F
+Icon=org.example.Hello
+Categories=Utility;
+StartupWMClass=org.example.Hello
