@@ -2,7 +2,7 @@
 
 **Status: proposed. The owner has decided that it is part of Jelly, on by default and always ready. No code until the plan is approved.**
 
-Send a photo from your phone, and the island asks. Drag a file to the island, and your phone is there to drop it on. Drop is Jelly's own, and it speaks LocalSend's language: phones and other computers keep the LocalSend app they have.
+Send a photo from your phone, and the island asks. Drag a file to the island, and your phone is there to drop it on. There is no app to open: your devices are simply there, wherever Jelly handles a file. Drop is Jelly's own, and it speaks LocalSend's language: phones and other computers keep the LocalSend app they have.
 
 ## What we build on
 
@@ -17,7 +17,7 @@ LocalSend's own engine: the Rust library `packages/core` in [its repository](htt
 ## The shape
 
 ```
- phone  ⇄  jelly-dropd  ⇄  D-Bus org.jelly.Drop  ⇄  island, Files, Settings, the Drop window
+ phone  ⇄  jelly-dropd  ⇄  D-Bus org.jelly.Drop  ⇄  island, Files, dialogs, launcher, Settings
            no window, always there
 ```
 
@@ -25,7 +25,7 @@ LocalSend's own engine: the Rust library `packages/core` in [its repository](htt
 |---|---|---|
 | `jelly-dropd` | a small program with no window: the engine, who is trusted, what is under way | it reads what strangers send. It must not be inside the bar, and a new shell must not cut off a transfer |
 | D-Bus `org.jelly.Drop` | devices, send, accept, decline, cancel, progress as signals | how every part of Jelly reaches it. Nothing asks twice: changes are told |
-| `jelly-drop` | the window: devices, what was sent and received | opens when wanted, like any app, on `jelly-ui` |
+| The Nearby panel | devices, what is under way, the last things received; paste a text to send it | a panel like Wi-Fi's, in the shell that is already there. **No window and no app of its own**: a file manager for received files exists, it is Files |
 
 It lives in `drop/`, a Cargo workspace of its own: the engine brings tokio, hyper and rustls, and neither the compositor nor the shell should build or carry those.
 
@@ -34,7 +34,7 @@ It lives in `drop/`, a Cargo workspace of its own: the engine brings tokio, hype
 Drop is **the one thing in Jelly that runs unseen on purpose**: a phone cannot find what is asleep. This is an exception to law 1, by the owner's word. It earns it by costing next to nothing:
 
 - It starts with the session (`jelly-dropd.service`, wanted by `jelly-session.target`) and ends with it. Not in other desktops, not before you log in.
-- **It sleeps on its sockets.** It answers when another device looks. It never searches by itself: it looks for devices only while something shows them (the window, *Send to…*, a drag over the island), and stops when that closes.
+- **It sleeps on its sockets.** It answers when another device looks. It never searches by itself: it looks for devices only while something shows them (the Nearby panel, *Send to…*, Files' sidebar, a drag over the island), and stops when that closes.
 - No timers while idle. The budget is under **1 wake a second** and **30 MB**, measured in step 0. If the engine cannot do that, we fix it there or say so.
 - It restarts if it crashes, at most a few times, and is held to a memory limit. A laptop that sleeps cannot receive.
 
@@ -64,9 +64,24 @@ Do not disturb: it waits in the notices. Locked: the ask waits, and says no more
 - **Drag to the island**: beside *Hold*, the devices nearby. Drop it on one.
 - **Files**: *Send to…* in the menu, for one or many, folders too.
 - **A screenshot**: *Send* beside *Copy*.
-- **The window**: drop files on a device, or paste text.
+- **The Nearby panel**: paste a text or a link and pick a device.
 
 A device is a round tile: its kind, its name, a ring while it sends. The ones you use come first. None found: *Open LocalSend on the other device, on the same Wi-Fi.*
+
+## What only a desktop can do
+
+LocalSend is an app, so everything goes through its window. Jelly owns the dialogs, the clipboard, the launcher and the hotspot, so a device can be part of them. In order of worth:
+
+1. **"From a device" in every Open dialog.** A website wants a photo that is on your phone. Its Open dialog is already Jelly Files, so it has *From a device*: send the photo from the phone, and it **is** the answer. No Downloads, no looking for it. This works in every app that asks through the portal, Firefox and Chromium among them.
+2. **Devices are places.** Files' sidebar has *Nearby*. Drop files on the phone as on a folder. It only takes things: a phone's own files cannot be looked through.
+3. **Send it when it is back.** The phone is not there: *Send when it is near*. It costs nothing, because a phone says hello when LocalSend opens on it, and Drop is listening anyway. The files wait on the shelf, and the island says when they have gone. Only for trusted devices.
+4. **Put it where it belongs.** Drag the question itself from the island onto a folder in Files: that accepts, and saves there. A trusted device can have a folder of its own: *photos from my phone go to Pictures*.
+5. **Copy here, paste there.** A text or link you just copied is offered first in the Nearby panel: one click and it is on the phone. What comes back has *Copy*. Never by itself: a clipboard holds passwords.
+6. **No Wi-Fi? Make one.** On a train, or where the Wi-Fi keeps devices apart, *Connect directly* turns on Jelly's hotspot and shows a QR code that the phone joins with its camera. The hotspot goes off again when the sending is done, if Drop turned it on.
+7. **From the launcher**: `send report.pdf`, then the device.
+8. **Undo.** *Undo* on what just came moves it to the trash.
+
+**What stays with the phone.** Its side is LocalSend's app, which we cannot change. To receive, it most likely has to be open there, above all on an iPhone; step 0 finds out. The protocol cannot go on with a file that broke off: it starts again.
 
 ## Safe by default
 
@@ -97,8 +112,13 @@ Drop has no look of its own: `jelly-ui`'s parts, the icon library, the theme's c
 | 2 | **It asks**: a notice with Accept and Decline, progress, trust; Settings › Drop | 1 | a photo comes from a phone with Jelly's own notices, no new surface |
 | 3 | **It sends**: *Send to…* in Files, with the devices nearby | 1 | one, many, a folder, cancelled half way |
 | 4 | **On by default**: the unit, the firewall, install, update, remove | 2 | a fresh install receives; idle cost measured |
-| 5 | **The window** | `jelly-ui` step 4 | on `jelly-ui` alone |
+| 5 | **The Nearby panel**, and *Nearby* in Files' sidebar | 3; `jelly-ui`'s parts if they are there by then | devices come and go while it is open, and nothing searches once it is closed |
 | 6 | **The island**: asks, ring, devices under a drag, the shelf | [island.md](island.md) steps 5 and 6 | the notice of step 2 is no longer needed for it |
+| 7 | **From a device** in Open dialogs | 2 | a photo from the phone goes into a web form in Firefox; cancelled, and too late, are handled |
+| 8 | **Send when it is near**, a folder for each device, *Undo* | 3, 6 | a file sent while the phone is away arrives when LocalSend opens there |
+| 9 | **Connect directly**: the hotspot and its QR code | 3 | two devices with no Wi-Fi around |
+
+Step 7 needs no island and is the best idea here, so it may go before 5 and 6. The launcher's `send` comes with step 3, dragging the question onto a folder with step 6.
 
 Steps 0 to 4 do not touch the island or the parts, so they can go on beside the other two plans. They share `main.rs`, `pages.rs` and Files' menu with others: one owner at a time.
 
@@ -110,7 +130,8 @@ A throwaway on a branch that is **not merged**. The answers go into this page.
 2. With the owner's phone, both ways: a photo, a text, twenty photos at once, one file over 2 GB. The checksums fit.
 3. Decline one. Cancel one half way, from each side. Turn the Wi-Fi off in the middle.
 4. **How long does the phone wait for an answer?** That decides whether a minute is right.
-5. Idle for a minute with a phone nearby: wakes a second, memory. And how long the engine takes to build, and how big the program is.
+5. Lock the phone, then put LocalSend in the background: can it still receive? Does the laptop hear it when it opens again? *Send when it is near* depends on this.
+6. Idle for a minute with a phone nearby: wakes a second, memory. And how long the engine takes to build, and how big the program is.
 
 If the phone does not find it, look at the firewall first, then whether the Wi-Fi lets devices see each other. If the engine cannot be used as it is, stop and ask the owner. Then the choice is between writing the protocol ourselves, which is small and documented, and driving LocalSend's own command-line program.
 
@@ -130,6 +151,7 @@ If the phone does not find it, look at the firewall first, then whether the Wi-F
 - **The disk is full, the folder is gone**: said before accepting, with *Choose a folder*.
 - **The other side goes away**: what arrived whole stays; the rest is taken off; *Try again*.
 - **The shell restarts**: the transfer goes on, and the ring comes back.
+- **An Open dialog waits for a device**: only what comes while it is open, after you accept it, and of a kind the app takes. The rest goes to Downloads as always. Closed: nothing is given to the app.
 - **Two sending at once**: the second one's question waits for the first.
 
 ## Risks
@@ -140,9 +162,10 @@ If the phone does not find it, look at the firewall first, then whether the Wi-F
 
 ## Not in this
 
-Sending over the internet, a shared clipboard, phone notifications, a remote control, a web page for devices without LocalSend. The engine can do the last one, but only unencrypted.
+Sending over the internet, a clipboard that shares itself, phone notifications, a remote control, a web page for devices without LocalSend. The engine can do the last one, but only unencrypted.
 
 ## Decisions for the owner
 
 1. **May the installer open the port for the local network?** Proposed: yes. Without it, "on by default" does nothing on a computer with a firewall, such as yours.
-2. **A device you trust**: do its files come in without asking (proposed), or with a quick question each time?
+2. **No app and no window**, only the Nearby panel, Files and the island. Proposed: yes.
+3. **A device you trust**: do its files come in without asking (proposed), or with a quick question each time?
