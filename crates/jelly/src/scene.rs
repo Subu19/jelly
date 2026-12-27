@@ -332,9 +332,11 @@ impl Jelly {
             self.add_panes(&mut p, id);
         }
         let hides = self.hides_panels(id) || shooting;
-        // What the pill holds is drawn from its parts while they travel.
+        // What the pill holds is drawn from its parts while they travel. Not
+        // while the glass is the master's in the middle: the pill's place
+        // then only has a notice, in a glass of its own.
         p.pill = self.pill_on(id).and_then(|(surface, place)| {
-            let island = self.islands.get_mut(&id)?;
+            let island = self.islands.get_mut(&id).filter(|island| !island.low())?;
             let mut parts = std::mem::take(&mut island.parts);
             parts.keep(p.renderer);
             Some(Pill { surface, place, glass: island.glass_on(place), parts })

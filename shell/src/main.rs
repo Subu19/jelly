@@ -1542,11 +1542,20 @@ impl Model {
 
     /// Over a fullscreen window the island comes down while it has something
     /// to say, on a surface of its own: the bar's lies under the window.
+    /// Done after what goes on now: a click on it is still inside its window,
+    /// which cannot be closed from there.
     fn keep_drop(&mut self, cx: &mut Context<Self>) {
+        let model = cx.entity();
+        cx.defer(move |cx| model.update(cx, |model, cx| model.fit_drop(cx)));
+    }
+
+    fn fit_drop(&mut self, cx: &mut Context<Self>) {
         let says = !self.peek.is_empty() || self.flash.is_some();
         let on = self.state.monitors.iter().find(|m| m.focused && m.covered && says);
         let Some(monitor) = on.map(|monitor| monitor.name.clone()) else {
             if let Some((_, window)) = self.drop.take() {
+                // Gone from under the pointer, which will not say it left.
+                self.peek_held = false;
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
             return;
@@ -1562,7 +1571,7 @@ impl Model {
             if here && alive.is_ok() {
                 return;
             }
-            self.drop = None;
+            (self.drop, self.peek_held) = (None, false);
         }
         if std::mem::replace(&mut self.drop_opens, true) {
             return;
