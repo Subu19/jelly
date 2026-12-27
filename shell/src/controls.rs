@@ -34,9 +34,9 @@ use crate::{
     settings::{self, Doc},
     system::{self, System},
     theme::{
-        self, BODY, CAPTION, CARD_RADIUS, DISPLAY, HERO, ICON, ICON_LARGE, ICON_SMALL, LABEL,
-        PANEL_INSET, S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, quiet,
-        smoke, sp, tx, well,
+        self, BODY, CAPTION, CARD_RADIUS, HERO, ICON, ICON_LARGE, ICON_SMALL, LABEL, PANEL_INSET,
+        S1, S2, S3, S4, S5, S6, TILE_RADIUS, color, icon, icons, ink, nested, quiet, smoke, sp, tx,
+        well,
     },
     ui, walls,
 };
@@ -1634,7 +1634,7 @@ impl ControlView {
             None => (None, String::new()),
         };
         let titled = |name: String| {
-            let row = ui::row(("line", at), name).focused(focused);
+            let row = ui::Row::new(("line", at), name).focused(focused);
             if explain.is_empty() { row } else { row.explain(explain.clone()) }
         };
         match line {
@@ -1654,11 +1654,14 @@ impl ControlView {
                     None => div().into_any_element(),
                 };
                 let state = value.clone().unwrap_or_default();
-                ui::hero_row(glyph, color(*colour), title.clone(), state, end).into_any_element()
+                ui::Row::hero(glyph, color(*colour), title.clone())
+                    .explain(state)
+                    .end(end)
+                    .into_any_element()
             }
             Line::Row { icon: glyph, title, about, tail, act } => {
                 let end = self.tail(at, tail, title, cx);
-                let mut row = ui::row(("line", at), title.clone()).focused(focused).end(end);
+                let mut row = ui::Row::new(("line", at), title.clone()).focused(focused).end(end);
                 if !about.is_empty() {
                     row = row.explain(about.clone());
                 }
@@ -1698,21 +1701,19 @@ impl ControlView {
                         .flex()
                         .items_center()
                         .gap(sp(S3))
-                        .child(
-                            div()
-                                .id(("mute", at))
+                        .child(match to {
+                            // one-off: a bare glyph as quiet as the row's other pictures.
+                            Slide::Volume | Slide::Mic(_) | Slide::Device(_) => {
+                                ui::Pressable::bare(("mute", at), "Mute")
+                                    .on_click(pressing(at, 0, cx))
+                                    .child(icon(glyph, ICON, quiet()))
+                                    .into_any_element()
+                            }
+                            _ => div()
                                 .flex_none()
-                                .when(
-                                    matches!(to, Slide::Volume | Slide::Mic(_) | Slide::Device(_)),
-                                    |b| {
-                                        b.cursor_pointer()
-                                            .role(Role::Button)
-                                            .aria_label("Mute")
-                                            .on_click(pressing(at, 0, cx))
-                                    },
-                                )
-                                .child(icon(glyph, ICON, quiet())),
-                        )
+                                .child(icon(glyph, ICON, quiet()))
+                                .into_any_element(),
+                        })
                         .child(slider)
                         .into_any_element(),
                 }
@@ -1753,20 +1754,22 @@ impl ControlView {
                 titled(name.unwrap_or_else(|| "Accent colour".into())).end(dots).into_any_element()
             }
             Line::Big { text, about } => match text.strip_suffix('%') {
-                Some(number) => ui::card()
-                    .p(sp(S5))
-                    .gap(sp(S1))
-                    .child(ui::big_value(number.to_string(), "%", DISPLAY))
-                    .child(div().text_size(tx(LABEL)).text_color(quiet()).child(about.clone()))
+                Some(number) => ui::Card::new()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .p(sp(S5))
+                            .gap(sp(S1))
+                            .child(ui::BigValue::new(number.to_string(), "%"))
+                            .child(
+                                div().text_size(tx(LABEL)).text_color(quiet()).child(about.clone()),
+                            ),
+                    )
                     .into_any_element(),
-                None => ui::hero_row(
-                    icons::INFO,
-                    color(theme::SLATE),
-                    text.clone(),
-                    about.clone(),
-                    div(),
-                )
-                .into_any_element(),
+                None => ui::Row::hero(icons::INFO, color(theme::SLATE), text.clone())
+                    .explain(about.clone())
+                    .into_any_element(),
             },
             Line::Note(text) => div()
                 .min_h(px(52.0))
@@ -1857,22 +1860,11 @@ impl ControlView {
                 .child(text.clone())
                 .into_any_element(),
             Tail::Bars(n, lock) => bars(*n, *lock).into_any_element(),
-            Tail::Progress(None) => {
-                ui::progress_ring(None, 18.0, theme::accent()).into_any_element()
-            }
+            Tail::Progress(None) => ui::Progress::ring(None).into_any_element(),
             Tail::Progress(Some(done)) => div()
                 .flex_none()
                 .w(px(96.0))
-                .h(px(4.0))
-                .rounded_full()
-                .bg(theme::well())
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(f32::from(*done) / 100.0))
-                        .rounded_full()
-                        .bg(theme::accent()),
-                )
+                .child(ui::Progress::bar(f32::from(*done) / 100.0))
                 .into_any_element(),
             Tail::Meter | Tail::Heard => {
                 let heard = if *tail == Tail::Heard { &self.heard_out } else { &self.heard };
@@ -1884,30 +1876,28 @@ impl ControlView {
                 while levels.len() < HEARD {
                     levels.insert(0, 0.0);
                 }
-                ui::meter(&levels, theme::live(), 20.0).into_any_element()
+                ui::Meter::level(&levels).size(ui::Size::Small).into_any_element()
             }
             Tail::Switch(on) => {
                 ui::switch(("switch", at), *on).name(title.to_string()).into_any_element()
             }
             Tail::More(inner, more) => {
                 let more = more.clone();
-                let button = div()
-                    .id(("more", at))
-                    .relative()
-                    .size(px(32.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .role(Role::Button)
-                    .aria_label("Details");
-                let button = ui::jelly(button, ui::Look::Bare, None)
-                    .child(icon(icons::MORE, ICON_SMALL, quiet()))
+                // one-off: a quiet glyph with no tooltip, in a row that is pressed too.
+                let button = ui::Pressable::bare(("more", at), "Details")
                     .on_click(cx.listener(move |view, _, window, cx| {
                         // Not the row's own click as well.
                         cx.stop_propagation();
                         view.act(more.clone(), window, cx);
-                    }));
+                    }))
+                    .child(
+                        div()
+                            .size(px(theme::SMALL))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(icons::MORE, ICON_SMALL, quiet())),
+                    );
                 div()
                     .flex()
                     .items_center()
@@ -1934,13 +1924,13 @@ impl ControlView {
             // The main one on the right.
             for (part, (_, words, _)) in buttons.iter().enumerate().rev() {
                 let id = ("button", at * 8 + part);
-                let button =
-                    if part == 0 { ui::primary_button(id, *words) } else { ui::button(id, *words) };
-                row = row.child(
-                    button
-                        .when(focus == Some(part), |b| b.child(ui::ring(20.0)))
-                        .on_click(pressing(at, part, cx)),
-                );
+                let button = if part == 0 {
+                    ui::Button::primary(id, *words)
+                } else {
+                    ui::Button::new(id, *words)
+                };
+                row =
+                    row.child(button.focused(focus == Some(part)).on_click(pressing(at, part, cx)));
             }
             return row.into_any_element();
         }
@@ -1957,8 +1947,8 @@ impl ControlView {
                     .items_center()
                     .gap(px(6.0))
                     .child(
-                        ui::round_button(("button", at * 8 + part), glyph, *words)
-                            .when(focus == Some(part), |b| b.child(ui::ring(20.0)))
+                        ui::Button::icon(("button", at * 8 + part), glyph, *words)
+                            .focused(focus == Some(part))
                             .on_click(pressing(at, part, cx)),
                     )
                     .child(
@@ -2002,52 +1992,55 @@ impl ControlView {
                     tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
                 });
             let picture = picture.clone();
+            // one-off: a wallpaper to choose.
             grid = grid.child(
-                div()
-                    .id(("wall", i))
-                    .w(px(TILE.0))
-                    .h(px(TILE.1))
-                    .p(px(2.0))
-                    .rounded(px(CARD_RADIUS))
-                    .border_2()
-                    .border_color(if here { theme::accent() } else { gpui::transparent_black() })
-                    .cursor_pointer()
-                    .role(Role::RadioButton)
-                    .aria_label(name)
-                    .aria_selected(here)
-                    .hover(|b| b.opacity(0.85))
-                    .child(inner)
+                ui::Pressable::bare(("wall", i), name)
+                    .corner(ui::Corner::Card)
+                    .chosen(here)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.stop_at(at, 0, cx);
                         view.wall(picture.clone(), cx)
-                    })),
+                    }))
+                    .child(
+                        div()
+                            .w(px(TILE.0))
+                            .h(px(TILE.1))
+                            .p(px(2.0))
+                            .rounded(px(CARD_RADIUS))
+                            .border_2()
+                            .border_color(if here {
+                                theme::accent()
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .hover(|b| b.opacity(0.85))
+                            .child(inner),
+                    ),
             );
         }
+        // one-off: the tile that adds a wallpaper, shaped as the others.
         grid = grid.child(
-            ui::jelly(
-                div()
-                    .id(("wall-add", at))
-                    .relative()
-                    .w(px(TILE.0))
-                    .h(px(TILE.1))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(sp(S1))
-                    .cursor_pointer()
-                    .role(Role::Button)
-                    .aria_label("Add picture"),
-                ui::Look::Fill(well()),
-                Some(CARD_RADIUS),
-            )
-            .child(icon(icons::PLUS, ICON, ink()))
-            .child(div().text_size(tx(LABEL)).text_color(ink()).child("Add picture"))
-            .when(focus == Some(1), |b| b.child(ui::ring(CARD_RADIUS)))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.stop_at(at, 1, cx);
-                view.choose_wallpaper(cx)
-            })),
+            ui::Pressable::flush(("wall-add", at), "Add picture")
+                .corner(ui::Corner::Card)
+                .focused(focus == Some(1))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.stop_at(at, 1, cx);
+                    view.choose_wallpaper(cx)
+                }))
+                .child(
+                    div()
+                        .w(px(TILE.0))
+                        .h(px(TILE.1))
+                        .rounded(px(CARD_RADIUS))
+                        .bg(well())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(sp(S1))
+                        .child(icon(icons::PLUS, ICON, ink()))
+                        .child(div().text_size(tx(LABEL)).text_color(ink()).child("Add picture")),
+                ),
         );
         let from = div().px(sp(S4)).pb(sp(S3)).text_size(tx(CAPTION)).text_color(quiet()).child(
             "Pictures and videos in ~/Pictures/Wallpapers show here; Add picture takes any other",
@@ -2137,21 +2130,26 @@ impl ControlView {
         let mut main = None;
         match field {
             Field::Text { secret } => {
-                let shown = match secret && !self.reveal {
-                    true => "•".repeat(self.typed.chars().count()),
-                    false => self.typed.clone(),
+                // A password shows as dots, and says so to a screen reader.
+                let field = match secret && !self.reveal {
+                    true => ui::Field::password("ask-field", "Type here"),
+                    false => ui::Field::text("ask-field", "Type here"),
                 };
-                entry = Some(typed_field(&shown, "Type here"));
+                let field = field
+                    .value(self.typed.clone())
+                    .caret(Some(self.typed.chars().count()))
+                    .focused(true);
+                entry = Some(div().flex_1().min_w_0().child(field));
                 if secret {
                     let words = if self.reveal { "Hide" } else { "Show" };
-                    buttons = buttons.child(ui::button("ask-show", words).on_click(cx.listener(
-                        |view, _, _, cx| {
+                    buttons = buttons.child(ui::Button::new("ask-show", words).on_click(
+                        cx.listener(|view, _, _, cx| {
                             view.reveal = !view.reveal;
                             cx.notify();
-                        },
-                    )));
+                        }),
+                    ));
                 }
-                main = Some(ui::primary_button("ask-ok", "OK").on_click(cx.listener(
+                main = Some(ui::Button::primary("ask-ok", "OK").on_click(cx.listener(
                     |view, _, _, cx| {
                         let typed = std::mem::take(&mut view.typed);
                         view.reply(Answer::Text(typed), cx);
@@ -2160,7 +2158,7 @@ impl ControlView {
                 )));
             }
             Field::YesNo => {
-                main = Some(ui::primary_button("ask-ok", "Yes").on_click(cx.listener(
+                main = Some(ui::Button::primary("ask-ok", "Yes").on_click(cx.listener(
                     |view, _, _, cx| {
                         view.reply(Answer::Yes, cx);
                         cx.notify();
@@ -2171,7 +2169,7 @@ impl ControlView {
         }
         let cancel = if field == Field::YesNo { "No" } else { "Cancel" };
         buttons = buttons
-            .child(ui::button("ask-no", cancel).on_click(cx.listener(|view, _, _, cx| {
+            .child(ui::Button::new("ask-no", cancel).on_click(cx.listener(|view, _, _, cx| {
                 view.reply(Answer::No, cx);
                 cx.notify();
             })))
@@ -2320,60 +2318,61 @@ impl ControlView {
                 .items_center()
                 .justify_center()
                 .child(icon(icons::CHECK, 13.0, theme::on_accent()));
-            row = row.child(
-                ui::card()
-                    .id(("output", at * 16 + i))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(108.0))
-                    .p(sp(S4))
-                    .justify_between()
-                    .cursor_pointer()
-                    .role(Role::RadioButton)
-                    .aria_label(output.name.clone())
-                    .aria_selected(output.chosen)
-                    .when(output.chosen, |t| t.border_2().border_color(accent))
-                    .hover(|t| t.opacity(0.9))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .child(icon(
-                                output.icon,
-                                ICON_LARGE,
-                                if output.chosen { accent } else { ink() },
-                            ))
-                            .when(output.chosen, |d| d.child(mark)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(tx(BODY))
-                                    .text_color(ink())
-                                    .truncate()
-                                    .child(output.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(tx(CAPTION))
-                                    .text_color(quiet())
-                                    .truncate()
-                                    // Kept when empty, so the names line up.
-                                    .child(match output.about.is_empty() {
-                                        true => "\u{a0}".to_string(),
-                                        false => output.about.clone(),
-                                    }),
-                            ),
-                    )
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.stop_at(at, 0, cx);
-                        view.act(act.clone(), window, cx)
-                    })),
-            );
+            let card = div()
+                // one-off: as tall as a picture, a mark and two lines of words.
+                .h(px(108.0))
+                .p(sp(S4))
+                .flex()
+                .flex_col()
+                .justify_between()
+                .rounded(px(CARD_RADIUS))
+                .when(output.chosen, |t| t.border_2().border_color(accent))
+                .hover(|t| t.opacity(0.9))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .justify_between()
+                        .child(icon(
+                            output.icon,
+                            ICON_LARGE,
+                            if output.chosen { accent } else { ink() },
+                        ))
+                        .when(output.chosen, |d| d.child(mark)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(tx(BODY))
+                                .text_color(ink())
+                                .truncate()
+                                .child(output.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(tx(CAPTION))
+                                .text_color(quiet())
+                                .truncate()
+                                // Kept when empty, so the names line up.
+                                .child(match output.about.is_empty() {
+                                    true => "\u{a0}".to_string(),
+                                    false => output.about.clone(),
+                                }),
+                        ),
+                );
+            // one-off: an output to choose, a card of its own.
+            let tile = ui::Pressable::flush(("output", at * 16 + i), output.name.clone())
+                .corner(ui::Corner::Card)
+                .chosen(output.chosen)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.stop_at(at, 0, cx);
+                    view.act(act.clone(), window, cx)
+                }))
+                .child(ui::Card::new().child(card));
+            row = row.child(div().flex_1().min_w_0().child(tile));
         }
         row.when(focused, |r| r.child(ui::ring(CARD_RADIUS))).into_any_element()
     }
@@ -2481,7 +2480,7 @@ impl ControlView {
                               name: &'static str,
                               command: &'static str,
                               cx: &mut Context<Self>| {
-                    ui::round_button(id, glyph, name).on_click(cx.listener(
+                    ui::Button::icon(id, glyph, name).on_click(cx.listener(
                         move |view, _, _, cx| {
                             view.model.update(cx, |model, _| model.change(command.into()));
                         },
@@ -2723,7 +2722,10 @@ impl ControlView {
         // keys, search: the caret says so.
         let searching = !self.query.is_empty() || self.finding;
         let at = (searching || self.side).then(|| self.query.chars().count());
-        let find = ui::search_field_at("find", self.query.clone(), "Search", at, searching)
+        let find = ui::Field::search("find", "Search")
+            .value(self.query.clone())
+            .caret(at)
+            .focused(searching)
             .on_click(cx.listener(|view, _, _, cx| {
                 view.finding = true;
                 cx.notify();
@@ -2790,14 +2792,14 @@ impl Sections {
     /// Closes the card being filled, under its heading.
     fn close(&mut self) {
         let heading = self.heading.take();
-        let list = (!self.rows.is_empty()).then(|| ui::list(std::mem::take(&mut self.rows)));
+        let list = (!self.rows.is_empty()).then(|| ui::List::new(std::mem::take(&mut self.rows)));
         let section = match (heading, list) {
-            (Some(heading), Some(list)) => ui::section(heading).child(list),
-            (Some(heading), None) => ui::section(heading),
-            (None, Some(list)) => list,
+            (Some(heading), Some(list)) => ui::Section::new(heading).child(list).into_any_element(),
+            (Some(heading), None) => ui::Section::new(heading).into_any_element(),
+            (None, Some(list)) => list.into_any_element(),
             (None, None) => return,
         };
-        self.done.push(section.into_any_element());
+        self.done.push(section);
     }
 
     fn heading(&mut self, text: String) {
@@ -2815,7 +2817,7 @@ impl Sections {
             self.close();
         }
         self.done.push(match self.heading.take() {
-            Some(heading) => ui::section(heading).child(el).into_any_element(),
+            Some(heading) => ui::Section::new(heading).child(el).into_any_element(),
             None => el,
         });
     }
@@ -2912,26 +2914,18 @@ fn link(
 }
 
 /// A colour to choose: a dot, ringed in its own colour when chosen.
-fn swatch(
-    id: impl Into<gpui::ElementId>,
-    rgb: [u8; 3],
-    chosen: bool,
-    size: f32,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id.into())
-        .flex_none()
+// one-off: a colour to choose.
+fn swatch(id: impl Into<gpui::ElementId>, rgb: [u8; 3], chosen: bool, size: f32) -> ui::Pressable {
+    let name = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+    let dot = div()
         .size(px(size))
         .p(px(3.0))
         .rounded_full()
         .border_2()
         .border_color(if chosen { color(rgb) } else { gpui::transparent_black() })
-        .cursor_pointer()
-        .role(Role::RadioButton)
-        .aria_selected(chosen)
-        .aria_label(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
         .hover(|s| s.opacity(0.8))
-        .child(div().size_full().rounded_full().bg(color(rgb)))
+        .child(div().size_full().rounded_full().bg(color(rgb)));
+    ui::Pressable::bare(id, name).chosen(chosen).child(dot)
 }
 
 /// What is typed: a capsule with the keys' ring and caret, as it has them.
