@@ -1,9 +1,10 @@
-//! The rules of Reel's controls that need no window: which of them fit
-//! the room there is, and when they go away. Pure, so each is tested.
+//! The rules of Reel's looks that need no window: which controls fit the
+//! room there is and when they go away, how large music's cover is, and how
+//! the films played before lie in rows. Pure, so each is tested.
 
 use std::time::Duration;
 
-use jelly_ui::theme::{CONTROL, S1, S2, S4};
+use jelly_ui::theme::{CONTROL, S1, S2, S3, S4};
 
 /// The volume slider's width.
 pub(super) const LEVEL: f32 = 120.0;
@@ -11,6 +12,45 @@ pub(super) const LEVEL: f32 = 120.0;
 pub(super) const SPEED: f32 = 76.0;
 /// How long the pointer and the keys must rest for the controls to go.
 pub(super) const STILL: Duration = Duration::from_secs(2);
+
+/// How many films played before the empty window offers.
+pub(super) const RECENT: usize = 10;
+/// The narrowest a film played before is drawn, and the most in a row.
+const CARD_LEAST: f32 = 160.0;
+const CARDS_MOST: usize = 5;
+
+/// How the films played before lie in `room`: how many to a row, and how
+/// wide each is, so a row fills the room with [`S3`] between two.
+pub(super) fn cards(room: f32) -> (usize, f32) {
+    let fit = ((room + S3) / (CARD_LEAST + S3)).floor() as usize;
+    let cols = fit.clamp(1, CARDS_MOST);
+    // Less half a pixel, or rounding could push the last one to a new row.
+    (cols, ((room - S3 * (cols - 1) as f32) / cols as f32 - 0.5).max(0.0))
+}
+
+/// Where the keys go among `len` films laid `cols` to a row, from `at`
+/// (none yet: the first is where they start).
+pub(super) fn step(at: Option<usize>, key: &str, cols: usize, len: usize) -> Option<usize> {
+    let Some(at) = at else {
+        return matches!(key, "left" | "right" | "up" | "down").then_some(0).filter(|_| len > 0);
+    };
+    let to = match key {
+        "left" => at.checked_sub(1),
+        "right" => Some(at + 1),
+        "up" => at.checked_sub(cols.max(1)),
+        "down" => Some(at + cols.max(1)),
+        "home" => Some(0),
+        "end" => len.checked_sub(1),
+        _ => None,
+    };
+    Some(to.filter(|to| *to < len).unwrap_or(at))
+}
+
+/// How large music's cover is in a stage `wide` × `tall`: as large as
+/// looks right, smaller in a small window, never a stamp.
+pub(super) fn cover(wide: f32, tall: f32) -> f32 {
+    (wide.min(tall) * 0.4).clamp(140.0, 320.0)
+}
 
 /// Which controls the bar has room for. Previous, play, next, full screen
 /// and More always show; the rest collapse into More, the least important
@@ -106,6 +146,40 @@ mod tests {
         assert!(!small.volume && !small.playlist);
         // 640 wide without it: everything fits but nothing is cramped.
         assert!(fit(640.0 - 8.0 - 2.0 * 12.0 - 2.0 * 8.0).volume);
+    }
+
+    #[test]
+    fn films_played_before_fill_their_rows_at_any_width() {
+        for room in [100.0, 352.0, 752.0, 1552.0, 4000.0] {
+            let (cols, wide) = cards(room);
+            assert!((1..=CARDS_MOST).contains(&cols));
+            let row = cols as f32 * wide + (cols - 1) as f32 * S3;
+            assert!(row <= room && row >= room - cols as f32, "{room}: a row is {row}");
+            assert!(cols == 1 || wide >= CARD_LEAST, "{room}: {wide} is too narrow");
+        }
+        assert_eq!(cards(352.0).0, 2, "a narrow tile still has two to a row");
+        assert_eq!(cards(1552.0).0, CARDS_MOST);
+    }
+
+    #[test]
+    fn the_keys_move_among_the_films_and_stay_inside() {
+        assert_eq!(step(None, "right", 3, 7), Some(0), "the first arrow lands on the first");
+        assert_eq!(step(None, "enter", 3, 7), None);
+        assert_eq!(step(None, "down", 3, 0), None, "nothing to land on");
+        assert_eq!(step(Some(0), "right", 3, 7), Some(1));
+        assert_eq!(step(Some(0), "left", 3, 7), Some(0), "the first stays");
+        assert_eq!(step(Some(1), "down", 3, 7), Some(4));
+        assert_eq!(step(Some(5), "down", 3, 7), Some(5), "no row under: it stays");
+        assert_eq!(step(Some(4), "up", 3, 7), Some(1));
+        assert_eq!(step(Some(2), "end", 3, 7), Some(6));
+        assert_eq!(step(Some(6), "right", 3, 7), Some(6));
+    }
+
+    #[test]
+    fn the_cover_grows_with_the_window_within_bounds() {
+        assert_eq!(cover(404.0, 300.0), 140.0, "a small tile: never a stamp");
+        assert_eq!(cover(1600.0, 900.0), 320.0);
+        assert!(cover(800.0, 600.0) > cover(533.0, 600.0));
     }
 
     #[test]

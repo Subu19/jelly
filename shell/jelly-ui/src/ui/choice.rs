@@ -138,7 +138,7 @@ pub(super) const HOME: f32 = 2.0;
 impl Choice {
     /// More than fit side by side: a capsule with the chosen one's words,
     /// whose click hangs a popover of them all under it.
-    fn pop_up(self, window: &mut Window) -> AnyElement {
+    fn pop_up(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let words: Vec<SharedString> = self
             .items
             .into_iter()
@@ -159,7 +159,11 @@ impl Choice {
                 || CHOSEN.with_borrow(|all| {
                     all.get(&self.id).is_some_and(|at| at.elapsed().as_secs_f32() < 1.0)
                 }));
-        capsule(self.id.clone())
+        let el = match self.change {
+            Some(_) => keys::stop(capsule(self.id.clone()), &self.id, 20.0, window, cx),
+            None => capsule(self.id.clone()),
+        };
+        el
             // An app's words can be any length: they are cut before they
             // push what stands beside them out of the window.
             .flex_shrink(1.0)
@@ -192,11 +196,7 @@ impl Choice {
                         CHOSEN.with_borrow_mut(|all| all.insert(held.clone(), Instant::now()));
                         change(at, w, cx)
                     };
-                    // Out of its own glass where it is one; else under it.
-                    let hang = match lenses_here(window) {
-                        true => Hang::Over(place.bounds(), Face::Words(shown.clone())),
-                        false => place.under(),
-                    };
+                    let hang = place.under();
                     popover(hang, width, picks, chose, window, cx);
                 })
             })
@@ -210,7 +210,7 @@ impl RenderOnce for Choice {
         // Too many to sit side by side: a pop-up of them.
         let words = matches!(self.items.first(), Some(Item::Words(_)));
         if words && (self.popped || self.items.len() > 3) {
-            return self.pop_up(window);
+            return self.pop_up(window, cx);
         }
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);
@@ -332,6 +332,9 @@ impl RenderOnce for Choice {
                     .on_click(move |_, window, cx| change(&at_item, window, cx)),
                 _ => segment,
             };
+            let key = super::part(&out_id, "segment");
+            let key = ElementId::NamedChild(Arc::new(key), at_item.to_string().into());
+            let segment = keys::stop(segment, &key, height / 2.0, window, cx);
             let segment = segment.child(
                 div().relative().size_full().flex().items_center().justify_center().child(content),
             );

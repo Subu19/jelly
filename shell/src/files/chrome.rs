@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use super::{
-    Band, Dragged, Field, FilesView, GUTTER, HEAD, INSET, Menu, MenuOn, Overlay, PREVIEW, PinDrag,
-    View, Which,
+    Band, Dragged, Field, FilesView, HEAD, INSET, Menu, MenuOn, Overlay, PREVIEW, PinDrag, View,
+    Which,
     icons::{folder_colour, glyph as g},
     model::{Kind, Line, Sort, Source, free_name, quote, segments, size_text},
 };
@@ -18,8 +18,8 @@ use crate::{
     fileops::{State, Task},
     nearby,
     theme::{
-        self, BODY, CAPTION, HONEY, LABEL, S1, S2, S3, S4, SKY, SLATE, alarm, color, ink, quiet,
-        smoke, sp, tx,
+        self, BODY, CAPTION, HONEY, LABEL, MINT, S1, S2, S3, S4, SKY, SLATE, alarm, color, ink,
+        quiet, smoke, sp, tx,
     },
     ui,
 };
@@ -55,6 +55,13 @@ pub enum Act {
     View(View),
     Compress,
     Extract,
+    /// A copy beside it, numbered.
+    Duplicate,
+    /// The picture or film on the desktop.
+    Wallpaper,
+    /// From a list (recent, found) to the folder it is in.
+    ShowInFolder,
+    Storage,
     Back,
     Undo,
     Redo,
@@ -76,10 +83,11 @@ pub struct Item {
     pub keys: &'static str,
     pub act: Act,
     pub on: bool,
+    pub ticked: bool,
 }
 
 fn item(words: impl Into<SharedString>, keys: &'static str, act: Act) -> Item {
-    Item { words: words.into(), keys, act, on: true }
+    Item { words: words.into(), keys, act, on: true, ticked: false }
 }
 
 /// A typed line with its caret.
@@ -89,12 +97,12 @@ pub fn line_view(line: &Line) -> Div {
 
 impl FilesView {
     pub(super) fn root(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panes = self.tabs[self.tab].panes.len();
+        let fit = self.room;
         let mut content = div().flex_1().min_h_0().flex().gap(sp(S3));
-        for at in 0..panes {
+        for at in self.panes_shown(fit) {
             content = content.child(self.pane_view(at, cx));
         }
-        if self.prefs.preview && self.prefs.view != View::Columns {
+        if self.preview_shown(fit) && !self.storage_shown() {
             let preview = ui::Card::new().fill().child(self.preview_pane(PREVIEW, cx));
             content = content
                 .child(div().w(px(PREVIEW)).flex_none().h_full().flex().flex_col().child(preview));
@@ -109,9 +117,9 @@ impl FilesView {
             .flex()
             .flex_col()
             .gap(sp(S3))
-            .px(px(GUTTER))
+            .px(px(super::gutter(window)))
             .pt(sp(S3))
-            .child(self.toolbar(window, cx))
+            .child(self.toolbar(cx))
             .children((self.tabs.len() > 1).then(|| self.tab_strip(window, cx)))
             .child(content)
             .child(self.status(window, cx))
@@ -161,7 +169,7 @@ impl FilesView {
             // Frost over the glass, so names read on any wallpaper, and
             // without glass (the plain look) on any window behind.
             .bg(smoke())
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(main)
             .children(overlay)
             .child(self.lenses())
@@ -175,12 +183,13 @@ impl FilesView {
 
     // The sidebar.
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let here = self.pane().folder.dir.clone();
         // In a list, no folder in the sidebar is where one is.
-        let listed = self.pane().folder.listed();
-        let recent = matches!(self.pane().folder.source, Source::Recent(_));
-        let in_trash = self.pane().folder.trash();
+        let listed = self.pane().folder.listed() || self.storage_shown();
+        let away = self.storage_shown();
+        let recent = matches!(self.pane().folder.source, Source::Recent(_)) && !away;
+        let in_trash = self.pane().folder.trash() && !away;
         // Dropping folders on Favourites pins them there.
         let pin = cx.listener(|view, dragged: &Dragged, _, cx| {
             for path in view.drag_paths(dragged) {
@@ -243,16 +252,57 @@ impl FilesView {
             }
         }
         bar = bar.heading("Devices");
-        let on = here == Path::new("/") && !listed;
+        // How full home's disk is: a card at the foot, a plain item in a
+        // rail. A click shows what fills it.
+        let storage = self.storage_shown();
+        if self.asked().is_none() {
+            let open = cx.listener(|view: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                view.open_storage(window, cx)
+            });
+            match self.home_use.filter(|_| !ui::narrow(window)) {
+                Some((total, free)) => {
+                    let part = super::storage::used(total, free);
+                    let fill = if part > 0.9 { ui::Fill::Alarm } else { ui::Fill::Accent };
+                    let of = format!(
+                        "{} of {} used",
+                        crate::fileops::human_size(total.saturating_sub(free)),
+                        crate::fileops::human_size(total)
+                    );
+                    let line = |words: String| {
+                        div().text_size(tx(CAPTION)).text_color(quiet()).child(words)
+                    };
+                    bar = bar.foot(
+                        ui::Pressable::flush("storage", "Storage")
+                            .corner(ui::Corner::Card)
+                            .chosen(storage)
+                            .on_click(open)
+                            .child(
+                                ui::Card::new()
+                                    .inset()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .child("Storage")
+                                            .child(line(format!("{:.0}%", part * 100.0))),
+                                    )
+                                    .child(ui::Progress::bar(part).fill(fill))
+                                    .child(line(of)),
+                            ),
+                    );
+                }
+                None => {
+                    let item = ui::SidebarItem::new("storage", g::STORAGE, color(MINT), "Storage");
+                    bar = bar.item(item.chosen(storage).on_click(open));
+                }
+            }
+        }
+        let on = here == Path::new("/") && !listed && !storage;
         bar =
             bar.item(self.place("root", g::DRIVE, "File system".into(), "/".into(), on, false, cx));
         let drives = self.drives.iter().filter(|d| !d.system).cloned().enumerate();
         for (at, drive) in drives.collect::<Vec<_>>() {
-            let name: SharedString = match (drive.label.is_empty(), drive.size) {
-                (false, _) => drive.label.clone().into(),
-                (true, 0) => drive.device.display().to_string().into(),
-                (true, size) => format!("{} drive", size_text(size)).into(),
-            };
+            let name: SharedString = super::storage::drive_name(&drive).into();
             let id = drive.id.clone();
             match drive.mount.clone() {
                 Some(mount) => {
@@ -344,9 +394,15 @@ impl FilesView {
     // The toolbar: back and forward, where this is, the search, the view
     // and everything else under "…".
 
-    fn toolbar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let fit = self.room;
+        let storage = self.storage_shown();
         let pane = self.pane();
-        let (back, forward) = (pane.history.can_back(), pane.history.can_forward());
+        let (back, forward) = (pane.history.can_back() || storage, pane.history.can_forward());
+        let folder = &pane.folder;
+        let finding = matches!(self.field, Some(Field::Search(_)))
+            || folder.search.is_some()
+            || !folder.filter.is_empty();
         let view = match self.prefs.view {
             View::Grid => 0,
             View::List => 1,
@@ -369,16 +425,32 @@ impl FilesView {
                 step("forward", g::FORWARD, forward, "Forward")
                     .on_click(cx.listener(|v, _, window, cx| v.forward(window, cx))),
             );
-        div()
-            .h(px(44.0))
+        let mut bar = div()
+            .h(px(theme::CONTROL_LARGE))
             .flex_none()
             .flex()
             .items_center()
             .gap(sp(S3))
-            .child(history)
-            .child(self.title(cx))
-            .child(self.search_box(window, cx))
-            .child(
+            .child(history);
+        // Narrow, a search being typed or shown takes the title's place.
+        if !fit.search && finding && !storage {
+            bar = bar.child(div().flex_1().min_w_0().child(self.search_box(cx)));
+        } else {
+            bar = bar.child(self.title(cx));
+            if !storage {
+                bar = match fit.search {
+                    true => bar.child(div().w(px(240.0)).flex_none().child(self.search_box(cx))),
+                    false => bar.child(
+                        ui::Button::icon("find", g::FIND, "Search")
+                            .floating()
+                            .key("Ctrl+F")
+                            .on_click(cx.listener(|v, _, _, cx| v.start_search(cx))),
+                    ),
+                };
+            }
+        }
+        if fit.views && !storage {
+            bar = bar.child(
                 ui::tabs(
                     "view",
                     [(g::GRID, "Icons"), (g::LIST, "List"), (g::COLUMNS, "Columns")],
@@ -388,13 +460,14 @@ impl FilesView {
                     let to = [View::Grid, View::List, View::Columns][*at];
                     v.set_view(to, cx)
                 })),
-            )
-            .child(ui::Button::icon("more", g::DOTS, "More").floating().place(&more).on_click({
-                let more = more.clone();
-                cx.listener(move |v, _, window, cx| {
-                    v.open_menu(MenuOn::More, Some(more.over(g::DOTS)), window, cx)
-                })
-            }))
+            );
+        }
+        bar.child(ui::Button::icon("more", g::DOTS, "More").floating().place(&more).on_click({
+            let more = more.clone();
+            cx.listener(move |v, _, window, cx| {
+                v.open_menu(MenuOn::More, Some(more.under()), window, cx)
+            })
+        }))
     }
 
     /// Where this is, as the page's title; a click shows the way here to
@@ -409,12 +482,14 @@ impl FilesView {
             return div().flex_1().min_w_0().child(field).into_any_element();
         }
         let folder = &self.pane().folder;
+        let storage = self.storage_shown();
         let name = match (folder.label(), &folder.search) {
+            _ if storage => "Storage".to_string(),
             (_, Some(query)) => format!("“{query}”"),
             (Some(label), _) => label.to_string(),
             _ => folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
         };
-        let fixed = folder.label().is_none();
+        let fixed = folder.label().is_none() && !storage;
         let folder_name = SharedString::from(name.clone());
         let words = div()
             .relative()
@@ -443,7 +518,7 @@ impl FilesView {
         div().flex_1().min_w_0().flex().child(div().min_w_0().child(title)).into_any_element()
     }
 
-    fn search_box(&mut self, _window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn search_box(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = &self.pane().folder;
         let (at, now) = match &self.field {
             Some(Field::Search(line)) => (Some(line.cursor), line.text.clone()),
@@ -468,7 +543,7 @@ impl FilesView {
             }
             None => field,
         };
-        div().w(px(240.0)).flex_none().child(field)
+        field
     }
 
     fn tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -563,6 +638,11 @@ impl FilesView {
         if !self.ahead.0.is_empty() && self.ahead.1.elapsed() < super::model::AHEAD {
             left += &format!(" · “{}”", self.ahead.0);
         }
+        // The storage page says what it measures itself.
+        if self.storage_shown() {
+            left.clear();
+        }
+        let room = self.room.views;
         let mut right = div().flex_1().flex().justify_end().items_center().gap(sp(S2)).min_w_0();
         if let Some(job) = self.jobs.first() {
             let (done, total) = match job.total_bytes {
@@ -603,7 +683,7 @@ impl FilesView {
                         .min_w_0()
                         .text_color(ink())
                         .child(div().min_w_0().truncate().child(words))
-                        .child(div().w(px(110.0)).flex_none().child(bar))
+                        .child(div().w(px(if room { 110.0 } else { 48.0 })).flex_none().child(bar))
                         .child(small("pause-job", glyph, name).on_click(
                             cx.listener(move |view, _, _, _| view.engine.pause(id, !paused)),
                         ))
@@ -632,7 +712,7 @@ impl FilesView {
             .pb(sp(S1))
             .text_size(tx(CAPTION))
             .text_color(quiet())
-            .child(div().flex_none().child(left))
+            .child(div().min_w_0().truncate().child(left))
             .child(right)
     }
 
@@ -661,6 +741,7 @@ impl FilesView {
                 let _ = files.update(cx, |view, cx| view.run(act.clone(), window, cx));
             })
             .key(it.keys)
+            .ticked(it.ticked)
             .disabled(!it.on)
         });
         let pop = ui::Menu::new(lines).open(hang.clone(), window, cx);
@@ -671,7 +752,7 @@ impl FilesView {
     fn menu_items(&self, on: &MenuOn) -> Vec<Item> {
         let pane = self.pane();
         let folder = &pane.folder;
-        let fixed = folder.search.is_none() && !folder.listed();
+        let fixed = folder.search.is_none() && !folder.listed() && !self.storage_shown();
         let path = folder.path();
         let hidden = if self.prefs.hidden { "Hide hidden files" } else { "Show hidden files" };
         let paste = Item { on: self.can_paste() && fixed, ..item("Paste", "Ctrl+V", Act::Paste) };
@@ -697,18 +778,27 @@ impl FilesView {
             MenuOn::Files => {
                 let Some(entry) = folder.entry() else { return Vec::new() };
                 let path = path.unwrap_or_default();
+                let one = pane.sel.len() <= 1;
                 let mut items = vec![item("Open", "Enter", Act::Open)];
                 if entry.dir {
                     items.push(item("Open in new tab", "", Act::NewTab(path.clone())));
-                    items.push(item("Pin to sidebar", "", Act::Pin(path)));
+                    items.push(item("Pin to sidebar", "", Act::Pin(path.clone())));
                 } else {
                     items.push(item("Open with…", "", Act::OpenWith));
                     items.push(item("Quick Look", "Space", Act::Look));
                 }
+                if !fixed {
+                    items.push(item("Show in folder", "", Act::ShowInFolder));
+                }
+                let wall = crate::held::picture(&path) || jelly_core::config::is_video(&path);
+                if !entry.dir && one && wall && self.mode == super::Mode::Browse {
+                    items.push(item("Set as wallpaper", "", Act::Wallpaper));
+                }
                 items.push(item("Cut", "Ctrl+X", Act::Cut));
                 items.push(item("Copy", "Ctrl+C", Act::Copy));
+                items.push(Item { on: fixed, ..item("Duplicate", "Ctrl+D", Act::Duplicate) });
                 items.push(item("Hold in the island", "", Act::Hold));
-                items.push(item("Send to…", "", Act::Send));
+                items.push(item("Send to a device…", "", Act::Send));
                 if entry.dir {
                     items.push(paste);
                 }
@@ -764,21 +854,43 @@ impl FilesView {
                 let split = self.tabs[self.tab].panes.len() == 2;
                 let preview = if self.prefs.preview { "Hide preview" } else { "Show preview" };
                 let grid = self.prefs.view == View::Grid;
-                vec![
+                let room = self.room;
+                // Narrow, the views wait here instead of beside it.
+                let mut items: Vec<Item> = match room.views {
+                    true => Vec::new(),
+                    false => [("Icons", "Ctrl+1", View::Grid), ("List", "Ctrl+2", View::List)]
+                        .into_iter()
+                        .chain([("Columns", "Ctrl+3", View::Columns)])
+                        .map(|(words, keys, view)| Item {
+                            ticked: self.prefs.view == view,
+                            ..item(words, keys, Act::View(view))
+                        })
+                        .collect(),
+                };
+                items.extend([
                     Item { on: fixed, ..item("New folder", "Ctrl+Shift+N", Act::NewFolder) },
                     Item { on: fixed, ..item("New file", "", Act::NewFile) },
                     item("New tab", "Ctrl+T", Act::NewTab(folder.dir.clone())),
-                    item(if split { "Close the split" } else { "Split in two" }, "F3", Act::Split),
+                    Item {
+                        on: split || room.split,
+                        ..item(
+                            if split { "Close the split" } else { "Split in two" },
+                            "F3",
+                            Act::Split,
+                        )
+                    },
                     item("Sort by…", "", Act::SortMenu),
                     item(hidden, "Ctrl+H", Act::Hidden),
-                    item(preview, "Ctrl+I", Act::Preview),
+                    Item { on: room.preview, ..item(preview, "Ctrl+I", Act::Preview) },
                     Item { on: grid, ..item("Bigger icons", "Ctrl +", Act::Zoom(true)) },
                     Item { on: grid, ..item("Smaller icons", "Ctrl −", Act::Zoom(false)) },
                     undo(self.engine.undo_label(), "Undo", "Ctrl+Z", Act::Undo),
                     undo(self.engine.redo_label(), "Redo", "Ctrl+Shift+Z", Act::Redo),
                     item("Open terminal here", "F4", Act::Terminal),
+                    Item { on: self.asked().is_none(), ..item("Storage", "", Act::Storage) },
                     item("Keys", "?", Act::Keys),
-                ]
+                ]);
+                items
             }
             MenuOn::Way => {
                 let mut way = segments(&folder.dir, &self.dirs.home);
@@ -876,6 +988,27 @@ impl FilesView {
             Act::View(view) => self.set_view(view, cx),
             Act::Compress => self.compress(),
             Act::Extract => self.extract(),
+            Act::Duplicate => self.duplicate(cx),
+            Act::Wallpaper => {
+                if let Some(path) = self.pane().chosen_paths().into_iter().next() {
+                    let work = cx
+                        .background_executor()
+                        .spawn(async move { crate::held::set_wallpaper(&path) });
+                    cx.spawn(async move |view, cx| {
+                        let done = work.await;
+                        let _ = view.update(cx, |view, cx| {
+                            match done {
+                                Ok(()) => view.say("Set as the wallpaper".into(), false),
+                                Err(why) => view.say(format!("The wallpaper stays: {why}"), true),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+            Act::ShowInFolder => self.show_in_folder(window, cx),
+            Act::Storage => self.open_storage(window, cx),
             Act::Go(path) => self.go(path, None, window, cx),
             Act::TypePath => self.start_path(cx),
             Act::Split => self.toggle_split(window, cx),

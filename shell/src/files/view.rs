@@ -14,7 +14,10 @@ use super::{
     DragView, Dragged, Field, FilesView, HEAD, MenuOn, ROW, Resize, View,
     chrome::line_view,
     icons::{file_art, folder_art, folder_colour, glyph as g},
-    model::{Entry, Folder, Kind, Shelf, Shelves, count_text, day_word},
+    model::{
+        Entry, Folder, Kind, Shelf, Shelves, columns_fit, columns_shown, count_text, day_word,
+    },
+    preview::DragCard,
 };
 use crate::{
     theme::{
@@ -63,7 +66,9 @@ impl FilesView {
         let accent = self.accent;
         let dev = pane.dev;
         let note = self.empty_note(folder);
+        let storage = self.storage.as_ref().is_some_and(|s| s.pane == id);
         let body: AnyElement = match note {
+            _ if storage => self.storage_view(cx),
             Some(note) => note,
             None => match self.prefs.view {
                 View::Grid => self.grid_view(at, active, cx),
@@ -72,7 +77,7 @@ impl FilesView {
             },
         };
         let ext = into.clone();
-        div()
+        let pane = div()
             .id(("pane", id as usize))
             .relative()
             .flex_1()
@@ -83,53 +88,54 @@ impl FilesView {
             .rounded(px(CARD_RADIUS))
             .when(split && active, |b| b.border_1().border_color(theme::split_edge(accent)))
             .when(split && !active, |b| b.border_1().border_color(gpui::transparent_black()))
-            .child(body)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                    view.band_from(at, event, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    if std::mem::take(&mut view.pressed_item) {
-                        return;
-                    }
-                    view.focus_pane(at);
-                    view.pane_mut().sel.clear();
-                    view.open_menu(MenuOn::Empty, Some(ui::Hang::At(event.position)), window, cx);
-                }),
-            )
-            .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
-                if event.modifiers.control && view.prefs.view == View::Grid {
-                    let up = match event.delta {
-                        ScrollDelta::Pixels(d) => f32::from(d.y) > 0.0,
-                        ScrollDelta::Lines(d) => d.y > 0.0,
-                    };
-                    view.zoom(up, cx);
-                    cx.stop_propagation();
+            .child(body);
+        // The storage page is not the folder under it: nothing lands there.
+        if storage {
+            // A click focuses its half first, so a row opens in it.
+            return pane
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, _, _, _| view.focus_pane(at)),
+                )
+                .into_any_element();
+        }
+        pane.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                view.band_from(at, event, cx);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                if std::mem::take(&mut view.pressed_item) {
+                    return;
                 }
+                view.focus_pane(at);
+                view.pane_mut().sel.clear();
+                view.open_menu(MenuOn::Empty, Some(ui::Hang::At(event.position)), window, cx);
+            }),
+        )
+        .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
+            if event.modifiers.control && view.prefs.view == View::Grid {
+                let up = match event.delta {
+                    ScrollDelta::Pixels(d) => f32::from(d.y) > 0.0,
+                    ScrollDelta::Lines(d) => d.y > 0.0,
+                };
+                view.zoom(up, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .when(fixed, |b| {
+            b.on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
+                let paths = view.drag_paths(dragged);
+                view.drop_paths(paths, Some(dragged.dev), into.clone(), Some(dev), window, cx);
             }))
-            .when(fixed, |b| {
-                b.on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
-                    let paths = view.drag_paths(dragged);
-                    view.drop_paths(paths, Some(dragged.dev), into.clone(), Some(dev), window, cx);
-                }))
-                .on_drop(cx.listener(
-                    move |view, paths: &ExternalPaths, window, cx| {
-                        view.drop_paths(
-                            paths.paths().to_vec(),
-                            None,
-                            ext.clone(),
-                            Some(dev),
-                            window,
-                            cx,
-                        );
-                    },
-                ))
-            })
-            .into_any_element()
+            .on_drop(cx.listener(move |view, paths: &ExternalPaths, window, cx| {
+                view.drop_paths(paths.paths().to_vec(), None, ext.clone(), Some(dev), window, cx);
+            }))
+        })
+        .into_any_element()
     }
 
     /// Never a blank pane: reading, a problem, empty, or nothing found,
@@ -296,9 +302,23 @@ impl FilesView {
                 view.open_menu(MenuOn::Files, Some(ui::Hang::At(event.position)), window, cx);
             }),
         )
-        .on_drag(dragged, move |dragged, _, _, cx| {
-            let paths = weak.upgrade().map(|v| v.read(cx).drag_paths(dragged)).unwrap_or_default();
-            cx.new(|_| DragView::files(&paths))
+        .on_drag(dragged, move |dragged, held, _, cx| {
+            let view = weak.upgrade();
+            let view = view.as_ref().map(|v| v.read(cx));
+            let paths = view.map(|v| v.drag_paths(dragged)).unwrap_or_default();
+            let drag = DragView::stack(
+                &paths,
+                |path| {
+                    let dir = view.is_some_and(|v| v.is_dir_shown(path));
+                    let thumb = view.and_then(|v| match v.thumbs.get(path) {
+                        Some(super::Thumb::Ready(thumb)) => Some(thumb.clone()),
+                        _ => None,
+                    });
+                    DragCard::of(path, dir, thumb)
+                },
+                held,
+            );
+            cx.new(|_| drag)
         })
         .external_drag_payload::<Dragged>(move |dragged, _, cx| {
             let view = weak2.upgrade()?;
@@ -579,7 +599,8 @@ impl FilesView {
             (1, Sort::Size, "Size"),
             (2, Sort::Date, "Modified"),
         ];
-        for (col, by, words) in names {
+        let shown = self.columns_shown();
+        for (col, by, words) in names.into_iter().filter(|(col, ..)| shown[*col]) {
             let arrow = match (sort == by, rev) {
                 (false, _) => "",
                 (true, false) => " ↓",
@@ -653,6 +674,7 @@ impl FilesView {
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
         let widths = self.prefs.widths;
+        let shown = self.columns_shown();
         let accent = self.accent;
         let many = p.folder.search.is_some() || p.folder.listed();
         let picture = self.entry_art(&dir, &entry, 22.0, cx);
@@ -696,9 +718,11 @@ impl FilesView {
             .text_size(tx(BODY))
             .text_color(ink())
             .child(name)
-            .child(small(widths[3]).child(entry.kind_text.clone()))
-            .child(small(widths[1]).flex().justify_end().pr(px(10.0)).child(size))
-            .child(small(widths[2]).child(entry.date_text.clone()));
+            .when(shown[3], |b| b.child(small(widths[3]).child(entry.kind_text.clone())))
+            .when(shown[1], |b| {
+                b.child(small(widths[1]).flex().justify_end().pr(px(10.0)).child(size))
+            })
+            .when(shown[2], |b| b.child(small(widths[2]).child(entry.date_text.clone())));
         let el = div()
             .id(("row", row))
             .w_full()
@@ -716,7 +740,9 @@ impl FilesView {
         let p = &self.tabs[self.tab].panes[pane];
         let (id, scroll, above_scroll) = (p.id, p.scroll.clone(), p.above_scroll.clone());
         let chosen_dir = p.folder.entry().is_some_and(|e| e.dir);
-        let above = !p.above.dir.as_os_str().is_empty() && p.folder.dir.parent().is_some();
+        let (room_above, room_beside) = columns_fit(self.last_width);
+        let above =
+            room_above && !p.above.dir.as_os_str().is_empty() && p.folder.dir.parent().is_some();
         let column = |el: AnyElement| {
             let card = ui::Card::new().fill().child(el);
             div().flex_1().min_w_0().h_full().flex().flex_col().child(card)
@@ -726,6 +752,9 @@ impl FilesView {
             row = row.child(column(self.column(pane, Part::Above, id, above_scroll, cx)));
         }
         row = row.child(column(self.column(pane, Part::Main, id, scroll, cx)));
+        if !room_beside {
+            return row.into_any_element();
+        }
         let last = if chosen_dir {
             let handle = UniformListScrollHandle::new();
             self.column(pane, Part::Inside, id, handle, cx)
@@ -886,6 +915,12 @@ impl FilesView {
             // one-off: a file's row, which drags and takes drops.
             .child(lit_face(("row", row), &entry, ui::Corner::Row, selected, cursor, face));
         self.item_events(el, pane, row, &entry, &dir, cx).into_any_element()
+    }
+
+    /// The list's columns that fit its width now.
+    fn columns_shown(&self) -> [bool; 4] {
+        // The list's own room inside its card, round its rows.
+        columns_shown(self.last_width - 2.0 * (S1 + S2) - 6.0, self.prefs.widths)
     }
 
     /// What a drag carries: the selection, if the dragged item is in it,

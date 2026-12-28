@@ -61,6 +61,9 @@ impl Slider {
 /// The bead's half width: the track keeps clear of it at both ends.
 pub(super) const BEAD: f32 = 11.0;
 
+/// What one press of an arrow moves a slider the keys are on.
+const KEY_STEP: f32 = 0.05;
+
 /// The bead at rest, and swollen to glass while held.
 pub(super) const BEAD_REST: [f32; 2] = [22.0, 22.0];
 
@@ -85,6 +88,22 @@ impl RenderOnce for Slider {
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(1.0)
             .when_some(self.name, |el, name| el.aria_label(name));
+        let el = match self.change.clone() {
+            Some(change) => {
+                keys::stop(el, &self.id, 14.0, window, cx).on_key_down(move |event, window, cx| {
+                    let step = match event.keystroke.key.as_str() {
+                        "left" => -KEY_STEP,
+                        "right" => KEY_STEP,
+                        _ => return,
+                    };
+                    if ringed(window, cx) && !event.keystroke.modifiers.modified() {
+                        change(&(value + step).clamp(0.0, 1.0), window, cx);
+                        cx.stop_propagation();
+                    }
+                })
+            }
+            None => el,
+        };
         let (el, drag) = draggable(part(&self.id, "drag"), el, across, self.change, window, cx);
         let held = self.held.unwrap_or(drag.held);
         // The track between the bead's two ends, in pixels; before it is

@@ -6832,3 +6832,84 @@ fn poured_dialogs_answer() {
     pause();
     assert!(!doomed[1].exists(), "Enter deleted");
 }
+
+/// Jelly's apps tiled at a whole, a half, a third and a small screen's width,
+/// to `JELLY_WIDTHS_OUT` or /tmp/jelly-widths. Needs `JELLY_TEST_SHELL`; Reel
+/// is taken from beside it.
+#[test]
+#[ignore]
+fn pictures_of_apps_at_widths() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from(
+        std::env::var_os("JELLY_WIDTHS_OUT").unwrap_or("/tmp/jelly-widths".into()),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    let reel = std::path::Path::new(&shell).with_file_name("jelly-reel");
+    for wide in [1600, 800, 533, 420] {
+        for app in ["files", "settings", "reel"] {
+            let mine = std::env::temp_dir().join(format!("jelly-widths-{}", std::process::id()));
+            let home = mine.join("home");
+            for dir in ["Documents", "Downloads", "Music", "Pictures", "Videos", "Projects"] {
+                std::fs::create_dir_all(home.join(dir)).unwrap();
+            }
+            std::fs::write(home.join("a rather long name for a plan of the year.md"), "#").unwrap();
+            let env = [
+                ("JELLY_SHELL", shell.to_str().unwrap()),
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+                ("HOME", home.to_str().unwrap()),
+                ("XDG_CACHE_HOME", mine.to_str().unwrap()),
+                ("XDG_DATA_HOME", mine.to_str().unwrap()),
+                ("XDG_STATE_HOME", mine.to_str().unwrap()),
+                ("JELLY_TEST_WORLD", "1"),
+            ];
+            let spawn = match app {
+                "reel" => format!("\nstartup = ['{}']", reel.display()),
+                _ => String::new(),
+            };
+            let config = format!("look = 'liquid'\nterminal = 'true'{spawn}");
+            let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+            let id = format!("jelly-{app}");
+            let started = Instant::now();
+            while !s.windows().iter().any(|w| w.app_id == id) {
+                assert!(started.elapsed() < Duration::from_secs(30), "no {app}\n{}", s.log());
+                if app != "reel" {
+                    s.act(app);
+                }
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            std::thread::sleep(Duration::from_millis(600));
+            // One that floats, tiled.
+            if s.windows().iter().find(|w| w.app_id == id).unwrap().rect.unwrap()[2] < 1560 {
+                s.act("float");
+            }
+            let mut beside = None;
+            if wide != 1600 {
+                // Another window beside it, and the split moved until it is that narrow.
+                let other = beside.insert(App::open(&mut s, "other"));
+                let width = |s: &mut Session| {
+                    s.windows().iter().find(|w| w.app_id == id).unwrap().rect.unwrap()[2]
+                };
+                s.act("focus left");
+                for _ in 0..40 {
+                    idle(&mut [&mut *other], Duration::from_millis(150));
+                    if width(&mut s) <= wide {
+                        break;
+                    }
+                    s.act("resize left");
+                }
+                idle(&mut [&mut *other], Duration::from_millis(500));
+                eprintln!("{app} {wide}: {}", width(&mut s));
+            }
+            match &mut beside {
+                Some(other) => idle(&mut [other], Duration::from_millis(1500)),
+                None => std::thread::sleep(Duration::from_millis(1500)),
+            }
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{app}-{wide}.png"))).unwrap();
+            drop(s);
+            let _ = std::fs::remove_dir_all(&mine);
+        }
+    }
+}

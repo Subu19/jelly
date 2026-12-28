@@ -221,7 +221,7 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colour = match self.kind {
             Kind::Plain | Kind::Stop => ink(),
             Kind::Primary => theme::on_accent(),
@@ -281,11 +281,7 @@ impl RenderOnce for Button {
                 click(event, window, cx);
             }
             if let (Some(menu), Some(place)) = (&menu, &own) {
-                let hang = match glyph {
-                    Some(glyph) => place.over(glyph),
-                    None => place.under(),
-                };
-                menu(window, cx).open(hang, window, cx);
+                menu(window, cx).open(place.under(), window, cx);
             }
         });
         let el = match self.right {
@@ -294,6 +290,7 @@ impl RenderOnce for Button {
             }),
             None => el,
         };
+        let el = keys::stop(el, &self.id, tall / 2.0, window, cx);
         let el = match self.key {
             Some(key) => el.key(key),
             None => el,
@@ -332,7 +329,7 @@ impl Link {
 }
 
 impl RenderOnce for Link {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let el = div()
             .id(self.id.clone())
             .relative()
@@ -351,7 +348,8 @@ impl RenderOnce for Link {
             .child(icon(icons::MORE, ICON_SMALL, theme::accent_text(theme::accent())))
             .when(self.focused, |el| el.child(ring(theme::SMALL / 2.0)));
         match self.click {
-            Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),
+            Some(click) => keys::stop(el, &self.id, theme::SMALL / 2.0, window, cx)
+                .on_click(move |event, window, cx| click(event, window, cx)),
             None => el,
         }
     }

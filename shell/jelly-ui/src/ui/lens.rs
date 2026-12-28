@@ -17,46 +17,6 @@ thread_local! {
 pub(super) static POPOVER_GLASS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-thread_local! {
-    /// The room the compositor says each window of this process has above
-    /// and below it on its screen, by app id; none until told, which means
-    /// menus open down.
-    pub(super) static ROOMS: std::cell::RefCell<std::collections::HashMap<String, [f32; 2]>> =
-        Default::default();
-    /// The app id each window was opened with: gpui does not give it back.
-    pub(super) static APPS: std::cell::RefCell<std::collections::HashMap<u64, &'static str>> =
-        Default::default();
-}
-
-/// Says which app a window is, as it opens: its menus ask for its own room.
-pub fn set_app(window: &Window, app: &'static str) {
-    let id = window.window_handle().window_id().as_u64();
-    APPS.with_borrow_mut(|apps| apps.insert(id, app));
-}
-
-/// Told with every state: reads the room of this process's own windows.
-pub fn set_room(windows: &[jelly_core::ipc::WindowName]) {
-    ROOMS.set(rooms(windows, std::process::id()));
-}
-
-// shortcut: two file choosers at once share one room, tell them apart when that shows.
-pub(super) fn rooms(
-    windows: &[jelly_core::ipc::WindowName],
-    me: u32,
-) -> std::collections::HashMap<String, [f32; 2]> {
-    let mine = windows.iter().filter(|w| w.pid == Some(me));
-    mine.filter_map(|w| Some((w.app_id.clone(), w.room?))).collect()
-}
-
-pub(super) fn room(window: &Window) -> Option<[f32; 2]> {
-    let id = window.window_handle().window_id().as_u64();
-    let app = APPS.with_borrow(|apps| apps.get(&id).copied())?;
-    ROOMS.with_borrow(|rooms| rooms.get(app).copied())
-}
-
-pub(super) static POPOVER_POURS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// One lens: `[x, y, w, h, shown, radius, material, glow, tilt, pull x, pull y]` from the window's
 /// corner; a negative radius is a capsule.
 pub type Lens = [f32; 11];
@@ -95,11 +55,6 @@ pub fn lens_request(app: &str, lenses: &[Lens]) -> jelly_core::ipc::Request {
         tilt: lenses.iter().map(|l| l[8]).collect(),
         pull: lenses.iter().map(|l| [l[9], l[10]]).collect(),
     }
-}
-
-/// Told by the compositor whether it pours a menu out of its button.
-pub fn set_popover_pours(on: bool) -> bool {
-    POPOVER_POURS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
 }
 
 /// Popups have glass behind them: menus and dialogs pour.

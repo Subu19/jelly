@@ -123,15 +123,18 @@ fn look(path: &Path) -> Look {
 /// Puts this picture on the desktop.
 pub fn wallpaper(path: PathBuf) {
     std::thread::spawn(move || {
-        let config = crate::settings::config_path();
-        let done = crate::controls::read(config.as_deref()).and_then(|mut doc| {
-            doc.set_wallpaper(Some(&path))?;
-            config.map_or(Ok(()), |config| doc.save(&config))
-        });
-        if let Err(error) = done {
+        if let Err(error) = set_wallpaper(&path) {
             log::warn!("the wallpaper stays: {error}");
         }
     });
+}
+
+/// Writes it in the config. Reads and writes the disk: off the UI thread.
+pub fn set_wallpaper(path: &std::path::Path) -> Result<(), String> {
+    let config = crate::settings::config_path();
+    let mut doc = crate::controls::read(config.as_deref()).map_err(|e| e.to_string())?;
+    doc.set_wallpaper(Some(path)).map_err(|e| e.to_string())?;
+    config.map_or(Ok(()), |config| doc.save(&config).map_err(|e| e.to_string()))
 }
 
 /// The way to the shelf for windows that do not know the model.

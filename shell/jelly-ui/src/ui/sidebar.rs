@@ -5,10 +5,28 @@ use super::*;
 /// How wide a [`Sidebar`] is.
 pub const SIDEBAR_WIDTH: f32 = 236.0;
 
+/// How wide it is in a narrow window: its icons alone.
+pub const RAIL_WIDTH: f32 = 58.0;
+
+/// A window narrower than this is narrow: a tile of half a laptop's screen.
+pub const NARROW: f32 = 760.0;
+
+/// Whether `window` is narrow: a [`Sidebar`] is a rail of icons then, and a
+/// screen drops what it can do without.
+pub fn narrow(window: &Window) -> bool {
+    f32::from(window.viewport_size().width) < NARROW
+}
+
+/// How wide a [`Sidebar`] is in `window`.
+pub fn sidebar_width(window: &Window) -> f32 {
+    if narrow(window) { RAIL_WIDTH } else { SIDEBAR_WIDTH }
+}
+
 /// The sidebar's pane: a floating pane of Panel glass, behind what the
 /// window draws. What scrolls goes in a child, so the glass stays put.
 fn pane(window: &Window) -> Div {
-    let pane = div().relative().flex().flex_col().gap(px(2.0)).p(px(10.0)).w(px(SIDEBAR_WIDTH));
+    let pane =
+        div().relative().flex().flex_col().gap(px(2.0)).p(px(10.0)).w(px(sidebar_width(window)));
     if floats_drawn() && lenses_here(window) {
         float(pane, Some(SIDEBAR_RADIUS), Material::Panel, window)
     } else {
@@ -182,16 +200,24 @@ pub struct Sidebar {
     id: ElementId,
     top: Vec<AnyElement>,
     entries: Vec<Entry>,
+    foot: Option<AnyElement>,
 }
 
 impl Sidebar {
     pub fn new(id: impl Into<ElementId>) -> Sidebar {
-        Sidebar { id: id.into(), top: Vec::new(), entries: Vec::new() }
+        Sidebar { id: id.into(), top: Vec::new(), entries: Vec::new(), foot: None }
     }
 
     /// Above the items, where it does not scroll.
     pub fn top(mut self, el: impl IntoElement) -> Self {
         self.top.push(el.into_any_element());
+        self
+    }
+
+    /// Below the items, where it does not scroll. A rail has no room for it:
+    /// a screen offers it as an item there.
+    pub fn foot(mut self, el: impl IntoElement) -> Self {
+        self.foot = Some(el.into_any_element());
         self
     }
 
@@ -223,9 +249,21 @@ impl RenderOnce for Sidebar {
         let chosen = self.entries.iter().any(|e| matches!(e, Entry::Item(item) if item.chosen));
         let marker = chosen.then(|| SidebarMarker { id: part(&self.id, "marker") });
         let mut items = div().relative().flex().flex_col().gap(px(2.0)).children(marker);
-        let bare = self.top.is_empty();
+        let rail = narrow(window);
+        // What is on top needs the width: a screen offers it elsewhere.
+        let top = if rail { Vec::new() } else { self.top };
+        let bare = top.is_empty();
         for (at, entry) in self.entries.into_iter().enumerate() {
             items = items.child(match entry {
+                // In a rail a heading is only room between two groups; it
+                // still takes what is dropped on it.
+                Entry::Heading(_, wire) if rail => {
+                    let gap = div().id(("heading", at)).h(sp(S3)).flex_none();
+                    match wire {
+                        Some(wire) => wire(gap).into_any_element(),
+                        None => gap.into_any_element(),
+                    }
+                }
                 Entry::Heading(words, wire) => {
                     let heading = div()
                         .id(("heading", at))
@@ -242,7 +280,10 @@ impl RenderOnce for Sidebar {
                         None => heading.into_any_element(),
                     }
                 }
-                Entry::Item(item) => item.into_any_element(),
+                Entry::Item(mut item) => {
+                    item.rail = rail;
+                    item.into_any_element()
+                }
             });
         }
         // The keys' ring lies 3 px outside an item, and a scroll box clips
@@ -258,10 +299,13 @@ impl RenderOnce for Sidebar {
             .id(self.id)
             .flex_none()
             .role(Role::TabList)
-            .when(!self.top.is_empty(), |side| {
-                side.child(div().flex().flex_col().gap(sp(S2)).pb(sp(S2)).children(self.top))
+            .when(!top.is_empty(), |side| {
+                side.child(div().flex().flex_col().gap(sp(S2)).pb(sp(S2)).children(top))
             })
             .child(scroll.child(items))
+            .when_some(self.foot.filter(|_| !rail), |side, el| {
+                side.child(div().flex_none().pt(sp(S2)).child(el))
+            })
     }
 }
 
@@ -283,6 +327,8 @@ pub struct SidebarItem {
     click: Option<Handler<ClickEvent>>,
     right: Option<Handler<MouseDownEvent>>,
     wires: Vec<Wire>,
+    /// Its icon alone, its name in a tooltip.
+    rail: bool,
 }
 
 impl SidebarItem {
@@ -304,6 +350,7 @@ impl SidebarItem {
             click: None,
             right: None,
             wires: Vec::new(),
+            rail: false,
         }
     }
 
@@ -360,7 +407,8 @@ impl SidebarItem {
 }
 
 impl RenderOnce for SidebarItem {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id.clone();
         let el = div()
             .id(self.id)
             .relative()
@@ -368,7 +416,7 @@ impl RenderOnce for SidebarItem {
             .items_center()
             .gap(px(10.0))
             .h(px(38.0))
-            .px(px(10.0))
+            .px(px(if self.rail { 6.0 } else { 10.0 }))
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .cursor_pointer()
             .role(Role::Tab)
@@ -380,15 +428,19 @@ impl RenderOnce for SidebarItem {
             true => el.child(mark_here()),
             false => jelly(el, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
         };
-        let el = el.child(icon_tile(self.glyph, self.colour, 26.0)).child(
-            div()
-                .text_size(tx(BODY))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ink())
-                .truncate()
-                .child(self.name),
-        );
-        let el = match self.end.is_empty() {
+        let tile = icon_tile(self.glyph, self.colour, 26.0);
+        let el = match self.rail {
+            true => tipped(el, self.name).child(tile),
+            false => el.child(tile).child(
+                div()
+                    .text_size(tx(BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ink())
+                    .truncate()
+                    .child(self.name),
+            ),
+        };
+        let el = match self.end.is_empty() || self.rail {
             true => el,
             false => el.child(div().flex_1()).children(self.end).pr(px(5.0)),
         };
@@ -396,7 +448,8 @@ impl RenderOnce for SidebarItem {
             .when(self.faded, |el| el.opacity(0.7))
             .when(self.focused, |el| el.child(ring(ROW_HIGHLIGHT_RADIUS)));
         let el = match self.click {
-            Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),
+            Some(click) => keys::stop(el, &id, ROW_HIGHLIGHT_RADIUS, window, cx)
+                .on_click(move |event, window, cx| click(event, window, cx)),
             None => el,
         };
         let el = match self.right {
