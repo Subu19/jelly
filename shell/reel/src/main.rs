@@ -1135,8 +1135,7 @@ impl ReelView {
     }
 
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        let hang =
-            self.hang.clone().unwrap_or_else(|| self.more.over(jelly_ui::theme::icons::DOTS));
+        let hang = self.hang.clone().unwrap_or_else(|| self.more.under());
         match act {
             Act::Open => self.choose(window, cx),
             Act::Subtitles => self.choose_subtitles(window, cx),
@@ -1205,7 +1204,7 @@ impl ReelView {
             "s" => self.snapshot(window, cx),
             "l" => self.toggle_side(window, cx),
             "i" if self.film.is_some() => {
-                let hang = self.more.over(jelly_ui::theme::icons::DOTS);
+                let hang = self.more.under();
                 self.open_menu(look::Menu::Info, hang, window, cx)
             }
             "delete" => {

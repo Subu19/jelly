@@ -118,7 +118,6 @@ impl<V: Render> Ready<V> {
                 ..WindowOptions::default()
             };
             let opened = cx.open_window(options, move |window, cx| {
-                ui::set_app(window, id);
                 let view = cx.new(|cx| view(window, cx));
                 cx.new(|_| Root { shown: view.clone().into(), view })
             });

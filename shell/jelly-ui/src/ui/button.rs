@@ -281,11 +281,7 @@ impl RenderOnce for Button {
                 click(event, window, cx);
             }
             if let (Some(menu), Some(place)) = (&menu, &own) {
-                let hang = match glyph {
-                    Some(glyph) => place.over(glyph),
-                    None => place.under(),
-                };
-                menu(window, cx).open(hang, window, cx);
+                menu(window, cx).open(place.under(), window, cx);
             }
         });
         let el = match self.right {

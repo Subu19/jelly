@@ -54,8 +54,7 @@ pub fn open(send: impl Fn(Vec<Lens>) + 'static, cx: &mut App) {
         window_background: WindowBackgroundAppearance::Blurred,
         ..WindowOptions::default()
     };
-    let gallery = |window: &mut Window, cx: &mut App| {
-        crate::ui::set_app(window, APP_ID);
+    let gallery = |_: &mut Window, cx: &mut App| {
         cx.new(|_| Gallery {
             send: Rc::new(send),
             on: true,

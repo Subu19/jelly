@@ -192,11 +192,7 @@ impl Choice {
                         CHOSEN.with_borrow_mut(|all| all.insert(held.clone(), Instant::now()));
                         change(at, w, cx)
                     };
-                    // Out of its own glass where it is one; else under it.
-                    let hang = match lenses_here(window) {
-                        true => Hang::Over(place.bounds(), Face::Words(shown.clone())),
-                        false => place.under(),
-                    };
+                    let hang = place.under();
                     popover(hang, width, picks, chose, window, cx);
                 })
             })

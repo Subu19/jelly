@@ -5,7 +5,7 @@
 
 use std::{cell::RefCell, collections::HashMap, mem::ManuallyDrop};
 
-use gpui::{App, Bounds, Pixels, SharedString, Window};
+use gpui::{App, SharedString, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
@@ -220,12 +220,7 @@ pub(crate) fn knock(window: &Window, cx: &mut App) -> Knock {
     });
     if let Some(drawn) = drawn {
         // Every one of them is told: no `||` that stops at the first.
-        let changed = [
-            ui::set_lenses(drawn),
-            ui::set_floats(drawn),
-            ui::set_popover_glass(drawn),
-            ui::set_popover_pours(drawn),
-        ];
+        let changed = [ui::set_lenses(drawn), ui::set_floats(drawn), ui::set_popover_glass(drawn)];
         if changed.contains(&true) {
             cx.refresh_windows();
         }
@@ -357,34 +352,6 @@ fn nearest(lenses: &[Lens], was: [f32; 4]) -> Option<[f32; 4]> {
     (off(&near) <= was[2].max(was[3])).then(|| [near[0], near[1], near[2], near[3]])
 }
 
-/// A place for a menu to come out of: the glass `window` has on `button`,
-/// which it follows, or else the button as it lies there. Counts from the window's next picture on.
-pub(crate) fn home(window: &Window, button: Bounds<Pixels>) -> Option<Region> {
-    let id = window.window_handle().window_id().as_u64();
-    DOOR.with_borrow_mut(|door| {
-        let door = door.as_mut()?;
-        let qh = door.queue.handle();
-        let pane = door.windows.get_mut(&id)?;
-        let on = |(_, lens): &&(Region, Lens)| {
-            let [x, y, w, h, ..] = *lens;
-            button.contains(&gpui::point(gpui::px(x + w / 2.0), gpui::px(y + h / 2.0)))
-        };
-        // The later lies on the earlier.
-        let lens = pane.regions.iter().rev().find(on).map(|(_, l)| [l[0], l[1], l[2], l[3]]);
-        let [x, y, w, h] = lens.unwrap_or_else(|| {
-            let (at, size) = (button.origin, button.size);
-            [at.x, at.y, size.width, size.height].map(f32::from)
-        });
-        let region = pane.glass.create_region(&qh, ());
-        region.set_shown(0.0);
-        region.set_place(x.into(), y.into(), w.into(), h.into());
-        if let Some((old, _)) = pane.home.replace((region.clone(), lens)) {
-            old.destroy();
-        }
-        Some(region)
-    })
-}
-
 /// Asks for glass behind the popup `window`, coming out of `from`: in the
 /// commit of its first picture.
 pub(crate) fn pour(window: &Window, from: Option<&Region>, cx: &App) {
@@ -398,18 +365,6 @@ pub(crate) fn pour(window: &Window, from: Option<&Region>, cx: &App) {
             pane.glass.pour_from(from);
         }
     });
-}
-
-/// Where on the popup `window` the glass it pours out of lies, as far as the
-/// compositor has said by now.
-pub(crate) fn mouth(window: &Window) -> Option<[f32; 2]> {
-    let id = window.window_handle().window_id().as_u64();
-    DOOR.with_borrow_mut(|door| {
-        let door = door.as_mut()?;
-        let door: &mut Door = door;
-        door.queue.dispatch_pending(&mut door.heard).ok()?;
-        door.heard.mouths.get(&id).copied()
-    })
 }
 
 #[cfg(test)]
