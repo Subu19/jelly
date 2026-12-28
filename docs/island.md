@@ -108,7 +108,7 @@ The opened island shows **one** thing, never a list of rows. Two things in one c
 
 - **Two fingers up or down, a notch of the wheel, or a dot** turns to the next card. One swipe is one card, however long it is (`swipe.rs` in `jelly-core`). The card slides the way it was turned, and the white dot travels down its column (`parts.rs`).
 - It opens on the most pressing one. The shelf is always last.
-- Every card is as tall, so the glass holds still while you turn. Each has the same shape: a picture, what it is, a number, and round buttons with the most used one the largest.
+- A card is as tall as what it holds, so the island is only as big as the card that shows: the shelf is the tall one. Each has the same shape: a picture, what it is, a number, and round buttons with the most used one the largest.
 - A dot is **red, orange or blue** while someone sees, hears or controls you, whichever card shows.
 
 ### What it holds
