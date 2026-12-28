@@ -1,7 +1,7 @@
 //! Apps' Open and Save dialogs are Jelly Files: the shell answers the
 //! desktop portal's file chooser (`org.freedesktop.impl.portal.FileChooser`)
 //! next to its screenshot, on the same name. Firefox, Chromium, Electron
-//! apps and GTK apps told to use the portal all ask here; see the README.
+//! apps and GTK apps told to use the portal all ask here; see docs/settings.md.
 
 use std::{collections::HashMap, ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
 
