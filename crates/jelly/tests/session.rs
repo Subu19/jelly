@@ -384,6 +384,70 @@ fn picture_of_the_pointer_changing() {
     sheet.save(&out).unwrap();
 }
 
+/// Files' More menu pouring out of its button and back, a frame each 24 ms,
+/// to `JELLY_MENU_OUT` or /tmp/jelly-menu.png. Needs `JELLY_TEST_SHELL`.
+#[test]
+#[ignore]
+fn picture_of_a_menu_pouring() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::env::var("JELLY_MENU_OUT").unwrap_or("/tmp/jelly-menu.png".into());
+    let xdg = std::env::temp_dir().join(format!("jelly-pour-xdg-{}", std::process::id()));
+    std::fs::create_dir_all(&xdg).unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+        ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+        ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+    ];
+    let config = "look = 'liquid'\nterminal = 'true'";
+    let Some(mut s) = Session::start_with(config, &["--manual-time"], &env) else { return };
+    let files = |s: &mut Session| s.windows().into_iter().find(|w| w.app_id == "jelly-files");
+    let wait_real = |s: &mut Session, ms: u64| {
+        for _ in 0..ms / 50 {
+            std::thread::sleep(Duration::from_millis(50));
+            s.step(50);
+        }
+    };
+    let started = Instant::now();
+    while files(&mut s).is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files window\n{}", s.log());
+        s.act("files");
+        wait_real(&mut s, 500);
+    }
+    wait_real(&mut s, 2000);
+    let [left, top, w, _] = files(&mut s).unwrap().rect.unwrap();
+    let (x, y) = (left + w - 52, top + 45);
+    const W: u32 = 300;
+    const H: u32 = 260;
+    const FRAMES: u32 = 10;
+    let mut sheet = image::RgbImage::new(W * FRAMES, H * 2);
+    for row in 0..2 {
+        s.pointer(x - 1, y);
+        s.pointer(x, y);
+        wait_real(&mut s, 200);
+        s.button(0x110, true);
+        std::thread::sleep(Duration::from_millis(50));
+        s.button(0x110, false);
+        for column in 0..FRAMES {
+            // The popup is another process's: give it real time, no steps.
+            std::thread::sleep(Duration::from_millis(if column < 3 { 120 } else { 30 }));
+            let shot = s.screenshot();
+            for (px, py) in (0..W).flat_map(|x| (0..H).map(move |y| (x, y))) {
+                let at = (x - 250 + px as i32, y - 40 + py as i32);
+                sheet.put_pixel(column * W + px, row * H + py, image::Rgb(shot.at(at.0, at.1)));
+            }
+            s.step(24);
+        }
+        wait_real(&mut s, 1000);
+    }
+    sheet.save(&out).unwrap();
+    drop(s);
+    let _ = std::fs::remove_dir_all(xdg);
+}
+
 #[test]
 fn a_dead_app_leaves_nothing_behind() {
     let mut s = session!("");

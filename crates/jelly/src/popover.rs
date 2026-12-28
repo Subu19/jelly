@@ -122,6 +122,34 @@ fn neck(t: f32) -> f32 {
     (FUSE * (t / 0.2).clamp(0.0, 1.0)).max(0.01)
 }
 
+/// The menu's glass leaves its button before it opens out: its edge on the
+/// button's side is past the button by a third of the way and stays at the
+/// menu's place from there, so what joins the two is a neck, never a slab
+/// lying over the button and what is beside it. `from` is the button, `to`
+/// the menu under it (or over it), `t` how far the glass has grown.
+fn leaves(shape: GlassShape, from: Rect, to: Rect, t: f32) -> GlassShape {
+    let ([x, y], [w, h]) = (shape.center, shape.half);
+    let out = (t / LEFT_BY).clamp(0.0, 1.0);
+    let out = out * (2.0 - out);
+    let down = to.y > from.y;
+    // The edge on the button's side and the far one, measured away from it.
+    let way = if down { 1.0 } else { -1.0 };
+    let (near, far) = (y * way - h, y * way + h);
+    let (button, menu) = match down {
+        true => (from.y, to.y),
+        false => (-(from.y + from.h), -(to.y + to.h)),
+    };
+    let near = near.max(button + (menu - button) * out);
+    // Never thinner than the button, to be a drop and not a line.
+    let far = far.max(near + from.h.min(2.0 * h));
+    let half = (far - near) / 2.0;
+    let radius = shape.radius.min(half).min(w);
+    GlassShape { center: [x, (near + half) * way], half: [w, half], radius, ..shape }
+}
+
+/// How far grown the glass has left its button.
+const LEFT_BY: f32 = 0.35;
+
 impl Popover {
     /// Its glass stands in for the live lens of `window` at `lens` (on the desktop),
     /// the button it pours out of, which is not drawn meanwhile.
@@ -169,9 +197,12 @@ impl Popover {
         // Two shapes in one place swell by a quarter of their fuse: the menu
         // reaches for the button only as far as it has left it, so the
         // button is its own size when the menu starts and when it is back.
-        let reach = |shape: GlassShape| GlassShape { fuse: neck(t), ..shape };
+        let reach = |pane: &Pane| GlassShape {
+            fuse: neck(t),
+            ..leaves(pane.shape(), self.anchor, pane.place(), t)
+        };
         let shapes = Some(mouth).filter(|mouth| mouth.shown()).map(Pane::shape).into_iter();
-        let shapes = shapes.chain(menu.map(|pane| reach(pane.shape())));
+        let shapes = shapes.chain(menu.map(reach));
         let shapes: Vec<_> = shapes.map(|shape| on_output(shape, corner, scale)).collect();
         if shapes.is_empty() {
             return None;
@@ -375,6 +406,32 @@ mod tests {
         let (_, point) = places(parent, Size::from((0, 0)), loc, (loc, Size::from((0, 0))));
         assert!(point.w >= 1.0 && point.h >= 1.0);
         assert_eq!(anchor_radius(Rect { w: 400.0, h: 300.0, ..from }), POPOVER_RADIUS);
+    }
+
+    #[test]
+    fn the_menu_leaves_its_button_before_it_opens_out() {
+        let button = Rect { x: 560.0, y: 100.0, w: 40.0, h: 40.0 };
+        let shape = |r: Rect| GlassShape {
+            center: r.center(),
+            half: [r.w / 2.0, r.h / 2.0],
+            radius: 20.0,
+            ..GlassShape::default()
+        };
+        for menu_y in [146.0, -206.0] {
+            let menu = Rect { x: 380.0, y: menu_y, w: 220.0, h: 300.0 };
+            let top = |s: GlassShape| s.center[1] - s.half[1];
+            let bottom = |s: GlassShape| s.center[1] + s.half[1];
+            assert_eq!(leaves(shape(button), button, menu, 0.0), shape(button), "in it");
+            assert_eq!(leaves(shape(menu), button, menu, 1.0), shape(menu), "at its place");
+            // A third grown, evenly between the two: clear of the button.
+            let mid = Rect { x: 500.0, y: (100.0 + menu_y) / 2.0, w: 100.0, h: 140.0 };
+            let out = leaves(shape(mid), button, menu, 0.4);
+            match menu_y > 0.0 {
+                true => assert!(top(out) >= 145.9, "{out:?}"),
+                false => assert!(bottom(out) <= 94.1, "{out:?}"),
+            }
+            assert!(out.half[1] >= 20.0, "still a drop");
+        }
     }
 
     #[test]
