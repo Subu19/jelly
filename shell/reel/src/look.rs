@@ -3,8 +3,9 @@
 //! its menus. All from Jelly's parts.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton,
-    MouseMoveEvent, ObjectFit, SharedString, Stateful, Window, div, img, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, ExternalPaths, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, SharedString, Stateful, Window, div, img,
+    prelude::*, px,
 };
 
 use super::{
@@ -17,13 +18,11 @@ use std::sync::{Arc, LazyLock};
 use jelly_ui::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, HONEY, ICON_SMALL, LABEL, NAME_RADIUS, S1, S2, S3,
-        S5, SLATE, TILE_RADIUS, color, icon, icons, ink, quiet, sp, tabular, tx,
+        S4, S5, SLATE, TILE_RADIUS, color, icon, icons, ink, quiet, sp, tabular, tx,
     },
     ui,
 };
 
-/// Music's cover, on the stage.
-const COVER: f32 = 220.0;
 /// The Reel icon on the empty stage.
 const EMPTY_ICON: f32 = 128.0;
 
@@ -35,6 +34,8 @@ pub(super) enum Menu {
     Repeat,
     Info,
     Captions,
+    /// One of the films played before, on the empty window.
+    Recent(usize),
 }
 
 /// Every key, by what it is for.
@@ -44,6 +45,8 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
         &[
             ("Play or pause", "Space"),
             ("Back or on 5 seconds", "← →"),
+            ("From the start", "Home"),
+            ("To a tenth of the way", "0 – 9"),
             ("Previous or next", "P  N"),
             ("Slower or faster", "[ ]"),
             ("One frame back or on, paused", ", ."),
@@ -199,6 +202,20 @@ impl ReelView {
                     line("Choose a subtitle file…", "", Act::Subtitles),
                 ]
             }
+            Menu::Recent(at) => {
+                let Some(recent) = self.recent.get(at) else { return Vec::new() };
+                let path = recent.played.path.clone();
+                let resumes = recent.played.at.is_some();
+                let play = if resumes { "Resume" } else { "Play" };
+                vec![
+                    line(play, "Enter", Act::Play(path.clone())),
+                    Line {
+                        on: resumes,
+                        ..line("Play from the start", "", Act::FromStart(path.clone()))
+                    },
+                    line("Remove from this list", "Delete", Act::Forget(path)),
+                ]
+            }
             Menu::Info => {
                 let Some(film) = film else { return Vec::new() };
                 let live = film.engine.as_ref().map(|engine| engine.player.stats());
@@ -220,18 +237,24 @@ impl ReelView {
 
     /// The picture, or what shows instead: the error, the file being
     /// opened, music's cover, or how to start.
-    fn stage(&self, radius: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn stage(&self, radius: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let words = |glyph, text: SharedString| {
             div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(sp(S3))
+                .px(sp(S5))
+                .max_w_full()
+                .text_center()
                 .text_color(quiet())
                 .child(icon(glyph, 2.0 * ICON_SMALL, quiet()))
                 .child(text)
         };
         let Some(film) = self.film.as_ref() else {
+            if !self.recent.is_empty() {
+                return self.recent_page(window, cx);
+            }
             // The empty stage: Reel's own picture, what to do, and the way to do it.
             static PICTURE: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
                 let png = include_bytes!("../../../dist/icons/hicolor/128x128/apps/jelly-reel.png");
@@ -245,6 +268,9 @@ impl ReelView {
                 .flex_col()
                 .items_center()
                 .gap(sp(S3))
+                .px(sp(S5))
+                .max_w_full()
+                .text_center()
                 .child(picture)
                 .child(
                     div()
@@ -256,7 +282,7 @@ impl ReelView {
                 .child(
                     div()
                         .text_color(quiet())
-                        .child("Choose videos or music, or open them with Reel from Files"),
+                        .child("Choose videos or music, or drop them on this window"),
                 )
                 .child(div().mt(sp(S1)).child(open))
                 .into_any_element();
@@ -264,23 +290,53 @@ impl ReelView {
         if let Some(error) = film.failed.clone() {
             let other = ui::Button::new("other", "Open another")
                 .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx)));
-            return words(icons::PICTURE, error).child(other).into_any_element();
+            // In a playlist, the rest need not wait on this one.
+            let next = self.can_next().then(|| {
+                ui::Button::primary("next-instead", "Play the next")
+                    .on_click(cx.listener(|view, _, window, cx| view.next(true, window, cx)))
+            });
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(sp(S3))
+                .px(sp(S5))
+                .max_w_full()
+                .text_center()
+                .child(icon(icons::PICTURE, 2.0 * ICON_SMALL, quiet()))
+                .child(
+                    div()
+                        .text_size(tx(HERO))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink())
+                        .child(format!("Reel cannot play {}", film.name)),
+                )
+                .child(div().text_color(quiet()).child(error))
+                .child(div().mt(sp(S1)).flex().gap(sp(S2)).child(other).children(next))
+                .into_any_element();
         }
         if film.heard_only {
+            let size = window.viewport_size();
+            let cover = layout::cover(f32::from(size.width), f32::from(size.height));
             let picture = match film.cover.clone() {
-                Some(cover) => img(cover)
-                    .size(px(COVER))
+                Some(art) => img(art)
+                    .size(px(cover))
                     .object_fit(ObjectFit::Cover)
                     .rounded(px(CARD_RADIUS))
                     .into_any_element(),
                 None => icon(icons::SPEAKER, 4.0 * ICON_SMALL, quiet()).into_any_element(),
             };
             let artist = film.artist.clone().map(|artist| div().text_color(quiet()).child(artist));
+            // Its controls always show: what is over them is lifted clear.
             return div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(sp(S3))
+                .px(sp(S5))
+                .pb(px(pane_height() + f32::from(sp(S3))))
+                .max_w_full()
+                .text_center()
                 .child(picture)
                 .child(
                     div()
@@ -618,6 +674,171 @@ impl ReelView {
         column
     }
 
+    /// The empty window once films were played: the newest first, each by
+    /// the picture it was left on and how much is left, as many to a row
+    /// as there is room for. Click to go on where it was left; right-click
+    /// for the rest; the arrows and Enter do the same.
+    fn recent_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (_, wide) = layout::cards(page_room(window));
+        let inner = theme::nested(CARD_RADIUS, S1);
+        let cards = self.recent.iter().enumerate().map(|(index, recent)| {
+            let played = &recent.played;
+            let picture = match recent.picture.clone() {
+                Some(picture) => {
+                    img(picture).size_full().object_fit(ObjectFit::Cover).into_any_element()
+                }
+                None => {
+                    let (glyph, colour) = match recent.music {
+                        true => (icons::SPEAKER, color(HONEY)),
+                        false => (icons::PICTURE, color(SLATE)),
+                    };
+                    let tile = ui::IconTile::new(glyph, colour).size(ui::Size::Large);
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(theme::well())
+                        .child(tile)
+                        .into_any_element()
+                }
+            };
+            let fraction = played.at.map(|at| engine::fraction(at, played.total));
+            let bar = fraction.filter(|done| *done > 0.0).map(|done| {
+                div()
+                    .absolute()
+                    .left(sp(S2))
+                    .right(sp(S2))
+                    .bottom(sp(S2))
+                    .child(ui::Progress::bar(done).thin().on_glass())
+            });
+            let frame = div()
+                .relative()
+                .w_full()
+                .h(px((wide - 2.0 * f32::from(sp(S1))) * 9.0 / 16.0))
+                .rounded(px(inner))
+                .overflow_hidden()
+                .child(picture)
+                .children(bar);
+            let caption = match (played.at, played.total) {
+                (Some(at), Some(total)) => {
+                    format!("{} left", engine::clock(total.saturating_sub(at)))
+                }
+                (Some(at), None) => format!("Left at {}", engine::clock(at)),
+                (None, Some(total)) => engine::clock(total),
+                (None, None) => String::new(),
+            };
+            let words = div()
+                .flex()
+                .flex_col()
+                .px(sp(S1))
+                .pb(sp(S1))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ink())
+                        .child(recent.name.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(tx(CAPTION))
+                        .font_features(tabular())
+                        .text_color(quiet())
+                        .child(caption),
+                );
+            let path = played.path.clone();
+            ui::Pressable::flush(("recent", index), recent.name.clone())
+                .corner(ui::Corner::Card)
+                .option()
+                .focused(self.pick == Some(index))
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    view.replay(path.clone(), false, window, cx)
+                }))
+                .on_right_click(cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    view.pick = Some(index);
+                    view.open_menu(Menu::Recent(index), ui::Hang::At(event.position), window, cx)
+                }))
+                .child(
+                    div()
+                        .w(px(wide))
+                        .flex()
+                        .flex_col()
+                        .gap(sp(S2))
+                        .p(sp(S1))
+                        .child(frame)
+                        .child(words),
+                )
+        });
+        let open = ui::Button::primary("open", "Open…")
+            .key("Ctrl+O")
+            .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx)));
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(sp(S3))
+            .child(ui::page_title("Recently played").min_w_0().truncate())
+            .child(div().flex_none().child(open));
+        div()
+            .id("recent")
+            .size_full()
+            .overflow_y_scroll()
+            .p(sp(S5))
+            .flex()
+            .flex_col()
+            .gap(sp(S4))
+            .child(head)
+            .child(div().flex().flex_wrap().gap(sp(S3)).children(cards))
+            .child(
+                div()
+                    .pt(sp(S2))
+                    .text_center()
+                    .text_size(tx(LABEL))
+                    .text_color(quiet())
+                    .child("Drop videos or music on this window to play them"),
+            )
+            .into_any_element()
+    }
+
+    /// The playlist under the picture, in a narrow window, where a rail of
+    /// icons would not tell one film from another: each by its title and
+    /// length. Click to play, × to take it off.
+    fn queue(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rows = self.list.items.iter().enumerate().map(|(index, item)| {
+            let chosen = self.list.at == Some(index);
+            let music = engine::music(&item.path);
+            let (glyph, colour) = match (chosen, music) {
+                (true, _) => (icons::PLAY, color(if music { HONEY } else { SLATE })),
+                (false, true) => (icons::SPEAKER, color(HONEY)),
+                (false, false) => (icons::PICTURE, color(SLATE)),
+            };
+            let remove = ui::Button::icon(("drop", index), icons::CLOSE, "Take off the playlist")
+                .size(ui::Size::Small)
+                .key("Delete")
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    cx.stop_propagation();
+                    view.remove(index, window, cx)
+                }));
+            let length = item.length.map(engine::clock).unwrap_or_default();
+            ui::Row::pick(("film", index), ui::IconTile::new(glyph, colour), item.name(), chosen)
+                .explain(length)
+                .end(remove)
+                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    if view.list.at != Some(index) {
+                        view.go(index, window, cx)
+                    }
+                }))
+        });
+        div()
+            .id("queue")
+            .flex_none()
+            .max_h(gpui::relative(0.45))
+            .overflow_y_scroll()
+            .child(ui::List::new(rows))
+    }
+
     /// A word of news over the top of the picture.
     fn news(&self) -> Option<Div> {
         let words = self.news.clone()?;
@@ -627,6 +848,12 @@ impl ReelView {
             ),
         ))
     }
+}
+
+/// How wide the films played before have to lie in: the window less its
+/// padding and the page's.
+pub(super) fn page_room(window: &Window) -> f32 {
+    f32::from(window.viewport_size().width) - 2.0 * f32::from(sp(S1)) - 2.0 * f32::from(sp(S5))
 }
 
 /// How tall the controls are: two rows in their padding.
@@ -653,11 +880,13 @@ impl Render for ReelView {
         // screen's; in a window it sits in the window as a card does.
         let radius = if full { 0.0 } else { CARD_RADIUS };
         let side = self.side_wanted() && !full;
+        // A narrow window has the playlist under the picture, not beside it.
+        let under = side && ui::narrow(window);
         // What the controls have to lie in: the window less its padding, the
         // playlist, the pane's margin and its padding.
         let room = f32::from(window.viewport_size().width)
             - if full { 0.0 } else { 2.0 * f32::from(sp(S1)) }
-            - if side { ui::SIDEBAR_WIDTH + f32::from(sp(S1)) } else { 0.0 }
+            - if side && !under { ui::SIDEBAR_WIDTH + f32::from(sp(S1)) } else { 0.0 }
             - 2.0 * f32::from(sp(S3))
             - 2.0 * f32::from(sp(S2));
         // The keys card lies over the pane, and a lens lies above all it draws.
@@ -672,28 +901,43 @@ impl Render for ReelView {
             .items_center()
             .justify_center()
             // Twice on the picture: the whole screen, or back.
-            .on_click(|event: &ClickEvent, window, _| {
-                if event.click_count() > 1 {
+            .on_click(cx.listener(|view, event: &ClickEvent, window, _| {
+                if event.click_count() > 1 && view.film.is_some() {
                     window.toggle_fullscreen();
                 }
-            })
-            .child(self.stage(radius, cx));
+            }))
+            .child(self.stage(radius, window, cx));
+        // Lit while files are dragged over the window.
+        let accent = theme::accent();
+        let landing = div()
+            .id("landing")
+            .absolute()
+            .size_full()
+            .rounded(px(radius))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint(accent)));
         // The picture is the window's: everything else lies over it.
         let main = div()
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
             .rounded(px(radius))
             .overflow_hidden()
             .child(stage)
+            .child(landing)
             .children(self.captions(lifted))
             .children(self.news())
             .children(controls)
             .children(self.keys(cx));
+        let playlist = match (side, under) {
+            (false, _) => None,
+            (true, true) => Some(self.queue(cx).into_any_element()),
+            (true, false) => Some(self.sidebar(cx).into_any_element()),
+        };
         div()
             .size_full()
             .flex()
+            .when(under, |root| root.flex_col())
             .gap(sp(S1))
             .when(!full, |root| root.p(sp(S1)))
             .font_family(jelly_ui::theme::font())
@@ -703,8 +947,11 @@ impl Render for ReelView {
             .on_mouse_move(
                 cx.listener(|view, _: &MouseMoveEvent, window, cx| view.stirred(window, cx)),
             )
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
+                view.dropped(paths.paths().to_vec(), window, cx)
+            }))
             .child(main)
-            .children(side.then(|| self.sidebar(cx)))
+            .children(playlist)
             .child(ui::lenses(|_| {}))
     }
 }

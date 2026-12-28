@@ -35,6 +35,7 @@ pub use self::resume::Left;
 use self::{
     mpris::{Asked, Now},
     playlist::{Item, Playlist, Repeat},
+    resume::Played,
 };
 use jelly_ui::ui;
 
@@ -96,6 +97,7 @@ struct Film {
     shown: Option<Duration>,
     /// The smallest gap seen between two pictures: one frame.
     gap: Option<Duration>,
+    /// Why it cannot be played, in the engine's words.
     failed: Option<SharedString>,
     /// No picture: music. Guessed from its name until it opens.
     heard_only: bool,
@@ -103,6 +105,8 @@ struct Film {
     cover: Option<Arc<RenderImage>>,
     art: Option<PathBuf>,
     subtitles: Option<Arc<SubtitleTrack>>,
+    /// The picture last kept as the one it was left on, by its time.
+    kept: Option<Option<Duration>>,
     /// For the info popover.
     size: Option<(u32, u32)>,
     stats: Option<PlayerStats>,
@@ -132,6 +136,7 @@ impl Film {
             cover: None,
             art: None,
             subtitles: None,
+            kept: None,
             size: None,
             stats: None,
             bytes: None,
@@ -175,7 +180,20 @@ enum Act {
     Mute,
     FrameBack,
     FrameOn,
+    /// A film played before: where it was left, or from its start.
+    Play(PathBuf),
+    FromStart(PathBuf),
+    Forget(PathBuf),
     Nothing,
+}
+
+/// A film played before, as the empty window offers it.
+struct Recent {
+    played: Played,
+    name: SharedString,
+    music: bool,
+    /// The picture it was left on, or music's cover.
+    picture: Option<Arc<RenderImage>>,
 }
 
 pub struct ReelView {
@@ -198,6 +216,12 @@ pub struct ReelView {
     speed: f64,
     captions: bool,
     left: Left,
+    /// The films played before that are still there, for the empty window.
+    recent: Vec<Recent>,
+    /// The one of them the keys are on, once an arrow was pressed.
+    pick: Option<usize>,
+    /// Looks for `recent` so far: an answer to an earlier one is stale.
+    gathers: u64,
     /// Playlist headers being read.
     probing: bool,
     /// In full screen as last drawn.
@@ -340,7 +364,7 @@ impl ReelView {
             let visible = visibility.is_visible();
             let _ = weak.update(cx, |view, cx| view.set_visible(visible, window, cx));
         });
-        ReelView {
+        let mut view = ReelView {
             film: None,
             list: Playlist::default(),
             repeat: Repeat::Off,
@@ -353,6 +377,9 @@ impl ReelView {
             speed: 1.0,
             captions: true,
             left,
+            recent: Vec::new(),
+            pick: None,
+            gathers: 0,
             probing: false,
             full: false,
             calm: false,
@@ -369,7 +396,9 @@ impl ReelView {
             visible: window.is_visible(),
             focus,
             _visibility: visibility,
-        }
+        };
+        view.gather(window, cx);
+        view
     }
 
     fn seen(&self) -> bool {
@@ -407,7 +436,12 @@ impl ReelView {
         self.leave(cx);
         self.list.at = Some(index);
         self.drop_film(window, cx);
+        self.let_go_of_recent(window, cx);
         let start = self.left.at(&path).unwrap_or_default();
+        if !start.is_zero() {
+            let words = format!("Playing from {} · Home starts over", engine::clock(start));
+            self.say(words.into(), window, cx);
+        }
         self.tracks += 1;
         window.set_window_title(&name);
         self.film = Some(Film::new(path.clone(), name, start));
@@ -447,12 +481,106 @@ impl ReelView {
     /// Notes where the film on screen was left, and saves that off the UI
     /// thread when it changed anything.
     fn leave(&mut self, cx: &mut Context<Self>) {
-        let Some(film) = self.film.as_ref().filter(|film| film.failed.is_none()) else { return };
+        let Some(film) = self.film.as_mut().filter(|film| film.failed.is_none()) else { return };
         let at = if film.ended { film.total.unwrap_or(film.at) } else { film.now() };
+        let keep = keep_left_on(film);
         if self.left.note(&film.path, at, film.total) {
             let left = self.left.clone();
             cx.background_executor().spawn(async move { left.save() }).detach();
         }
+        if let Some((picture, to)) = keep {
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(error) = engine::save_left_on(&picture, &to) {
+                        log::warn!("reel: cannot keep the picture a film was left on: {error}");
+                    }
+                })
+                .detach();
+        }
+    }
+
+    /// Looks, off the UI thread, for the films played before that are
+    /// still there, with their names and the pictures they were left on.
+    /// Only for the empty window: a film playing makes the answer stale.
+    fn gather(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gathers += 1;
+        let ticket = self.gathers;
+        // More than are shown: some may have gone.
+        let played = self.left.recent(3 * layout::RECENT);
+        cx.spawn_in(window, async move |view, cx| {
+            let found = cx.background_executor().spawn(async move { still_there(played) }).await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                let stale = ticket != view.gathers || view.film.is_some();
+                let old = match stale {
+                    true => found,
+                    false => std::mem::replace(&mut view.recent, found),
+                };
+                for picture in old.into_iter().filter_map(|recent| recent.picture) {
+                    cx.drop_image(picture, Some(&mut *window));
+                }
+                view.pick = view.pick.filter(|at| *at < view.recent.len());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The empty window's films go, their pictures leaving the GPU.
+    fn let_go_of_recent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.gathers += 1;
+        self.pick = None;
+        for picture in self.recent.drain(..).filter_map(|recent| recent.picture) {
+            cx.drop_image(picture, Some(&mut *window));
+        }
+    }
+
+    /// Plays a film played before, where it was left or from its start.
+    fn replay(
+        &mut self,
+        path: PathBuf,
+        from_start: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from_start {
+            let total = self.recent.iter().find(|r| r.played.path == path);
+            let total = total.and_then(|recent| recent.played.total);
+            self.left.note(&path, Duration::ZERO, total);
+        }
+        self.open(vec![path], true, window, cx);
+    }
+
+    /// Takes a film off the films played before.
+    fn forget(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.left.forget(path) {
+            let left = self.left.clone();
+            cx.background_executor().spawn(async move { left.save() }).detach();
+            self.gather(window, cx);
+        }
+    }
+
+    /// Files dropped on the window: played when nothing plays, else added
+    /// to the playlist. A folder brings the films and music in it.
+    fn dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |view, cx| {
+            let paths = cx.background_executor().spawn(async move { playable_files(paths) }).await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if paths.is_empty() {
+                    return view.say("Reel plays videos and music".into(), window, cx);
+                }
+                let busy = view.film.as_ref().is_some_and(Film::wants_to_play);
+                let added = paths.len();
+                view.open(paths, false, window, cx);
+                if busy {
+                    let words = match added {
+                        1 => "Added to the playlist".to_string(),
+                        n => format!("Added {n} to the playlist"),
+                    };
+                    view.say(words.into(), window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Ends the film on screen: the empty state shows.
@@ -462,6 +590,7 @@ impl ReelView {
         self.list.at = None;
         self.folder = (None, None);
         window.set_window_title("Reel");
+        self.gather(window, cx);
         self.settle(window, cx);
     }
 
@@ -557,9 +686,7 @@ impl ReelView {
         };
         film.opening = None;
         match opened {
-            Err(error) => {
-                film.failed = Some(format!("Reel cannot play {}: {error}", film.name).into())
-            }
+            Err(error) => film.failed = Some(error.to_string().into()),
             Ok(engine::Opened { player, events }) => {
                 player.set_volume(volume);
                 player.set_speed(speed);
@@ -676,12 +803,12 @@ impl ReelView {
                 self.next(false, window, cx);
             }
             PlayerEvent::Error(error) => {
-                film.failed = Some(format!("Reel cannot play {}: {error}", film.name).into());
+                film.failed = Some(error.to_string().into());
                 self.settle(window, cx);
             }
             PlayerEvent::Warning(text) => log::warn!("reel: {text}"),
             PlayerEvent::StateChanged(PlayerState::Error(error)) => {
-                film.failed = Some(format!("Reel cannot play {}: {error}", film.name).into());
+                film.failed = Some(error.to_string().into());
                 self.settle(window, cx);
             }
             _ => {}
@@ -1158,6 +1285,9 @@ impl ReelView {
             Act::Mute => self.toggle_mute(window, cx),
             Act::FrameBack => self.step(false, window, cx),
             Act::FrameOn => self.step(true, window, cx),
+            Act::Play(path) => self.replay(path, false, window, cx),
+            Act::FromStart(path) => self.replay(path, true, window, cx),
+            Act::Forget(path) => self.forget(&path, window, cx),
             Act::Nothing => {}
         }
     }
@@ -1185,12 +1315,24 @@ impl ReelView {
             self.keys = true;
             return cx.notify();
         }
+        if self.film.is_none() && !self.recent.is_empty() {
+            return self.on_recent_key(keys.key.as_str(), window, cx);
+        }
+        if let Some(tenth) = keys.key.parse::<u8>().ok().filter(|digit| *digit < 10) {
+            return self.seek_fraction(f32::from(tenth) / 10.0, window, cx);
+        }
         match keys.key.as_str() {
             "space" => self.toggle(window, cx),
+            "home" => self.seek(Duration::ZERO, window, cx),
             "left" => self.skip(false, window, cx),
             "right" => self.skip(true, window, cx),
-            "up" => self.set_volume(self.volume + VOLUME_STEP, cx),
-            "down" => self.set_volume(self.volume - VOLUME_STEP, cx),
+            "up" | "down" => {
+                let step = if keys.key == "up" { VOLUME_STEP } else { -VOLUME_STEP };
+                self.set_volume(self.volume + step, cx);
+                // The slider may be in More, in a narrow window.
+                let words = format!("Volume {}%", (self.volume * 100.0).round());
+                self.say(words.into(), window, cx);
+            }
             "m" => self.toggle_mute(window, cx),
             "f" => window.toggle_fullscreen(),
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
@@ -1215,6 +1357,68 @@ impl ReelView {
             _ => {}
         }
     }
+
+    /// The keys on the empty window's films: the arrows move among them,
+    /// Enter plays the one they are on (the newest at first), Delete takes
+    /// it off.
+    fn on_recent_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.pick.unwrap_or(0);
+        let path = self.recent.get(at).map(|recent| recent.played.path.clone());
+        match (key, path) {
+            ("enter", Some(path)) => self.replay(path, false, window, cx),
+            ("delete", Some(path)) if self.pick.is_some() => self.forget(&path, window, cx),
+            _ => {
+                let (cols, _) = layout::cards(look::page_room(window));
+                let moved = layout::step(self.pick, key, cols, self.recent.len());
+                if moved != self.pick {
+                    self.pick = moved;
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
+
+/// The picture a film is left on and where it is kept, when it is not the
+/// one kept last: the frame on screen, or music's cover.
+fn keep_left_on(film: &mut Film) -> Option<(Arc<RenderImage>, PathBuf)> {
+    let picture = film.picture.clone().filter(|_| !film.heard_only).or(film.cover.clone())?;
+    if film.kept == Some(film.shown) {
+        return None;
+    }
+    film.kept = Some(film.shown);
+    Some((picture, resume::picture_file(&film.path)?))
+}
+
+/// Of the films played before, those still there, at most
+/// [`layout::RECENT`], with their titles and the pictures they were left
+/// on. Reads the disk: off the UI thread.
+fn still_there(played: Vec<Played>) -> Vec<Recent> {
+    let there = played.into_iter().filter(|played| played.path.is_file());
+    let recent = there.take(layout::RECENT).map(|mut played| {
+        let probed = engine::probe(&played.path);
+        played.total = played.total.or(probed.length);
+        let item = playlist::Item { title: probed.title, ..Item::new(played.path.clone()) };
+        let picture = resume::picture_file(&played.path).and_then(|at| engine::load_left_on(&at));
+        Recent { name: item.name().into(), music: engine::music(&played.path), picture, played }
+    });
+    recent.collect()
+}
+
+/// The films and music among files dropped, and in folders dropped, in
+/// their order. Reads the disk: off the UI thread.
+fn playable_files(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for path in paths {
+        if path.is_dir() {
+            let names = std::fs::read_dir(&path).into_iter().flatten().flatten();
+            let names = names.map(|entry| entry.file_name().to_string_lossy().into_owned());
+            found.extend(engine::playable_names(names.collect()).iter().map(|n| path.join(n)));
+        } else if engine::playable(&path) {
+            found.push(path);
+        }
+    }
+    found
 }
 
 impl Drop for ReelView {
@@ -1225,6 +1429,9 @@ impl Drop for ReelView {
             // and a thread of its own could be cut off as Reel ends.
             if film.failed.is_none() && self.left.note(&film.path, at, film.total) {
                 self.left.save();
+            }
+            if let Some((picture, to)) = keep_left_on(&mut film).filter(|_| film.failed.is_none()) {
+                let _ = engine::save_left_on(&picture, &to);
             }
             if let Some(art) = film.art.take() {
                 let _ = std::fs::remove_file(art);
