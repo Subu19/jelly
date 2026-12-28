@@ -292,6 +292,12 @@ pub const GROUPS: &[(&str, &[Setting])] = &[
                 get: |c| Current::Number(c.touchpad.speed),
             },
             Setting {
+                path: &["touchpad", "scroll_speed"],
+                label: "Scroll speed",
+                kind: number(0.1, 2.0, 0.1, false, ""),
+                get: |c| Current::Number(c.touchpad.scroll_speed),
+            },
+            Setting {
                 path: &["touchpad", "acceleration"],
                 label: "Touchpad acceleration",
                 kind: Kind::Choice(ACCELERATIONS),

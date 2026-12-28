@@ -331,6 +331,7 @@ repeat_delay = 300
 caps = "caps"           # or "ctrl-esc": Ctrl held, Esc tapped; "ctrl"; "esc"
 
 [touchpad]
+scroll_speed = 1.0    # two fingers: under 1 is slower
 tap = true
 natural_scroll = true
 

@@ -838,7 +838,12 @@ impl Jelly {
         let mut frame = AxisFrame::new(Event::time(event)).source(source);
         for axis in [Axis::Horizontal, Axis::Vertical] {
             let steps = event.amount_v120(axis);
-            let amount = event.amount(axis).unwrap_or_else(|| steps.unwrap_or(0.0) * 15.0 / 120.0);
+            let mut amount =
+                event.amount(axis).unwrap_or_else(|| steps.unwrap_or(0.0) * 15.0 / 120.0);
+            // Two fingers only: a wheel goes by its notches.
+            if source == AxisSource::Finger {
+                amount *= self.scroll_speed();
+            }
             if amount != 0.0 {
                 frame = frame
                     .relative_direction(axis, event.relative_direction(axis))
@@ -890,11 +895,19 @@ impl Jelly {
             DeviceInput::Scroll(dy) => {
                 let frame = AxisFrame::new(time).source(AxisSource::Finger);
                 let pointer = self.pointer.clone();
-                pointer.axis(self, frame.value(Axis::Vertical, dy));
+                let by = if touchpad { self.scroll_speed() } else { 1.0 };
+                pointer.axis(self, frame.value(Axis::Vertical, dy * by));
                 pointer.frame(self);
             }
             DeviceInput::Key { .. } => {}
         }
+    }
+}
+
+impl Jelly {
+    /// What two fingers' scroll is multiplied by, within reason.
+    fn scroll_speed(&self) -> f64 {
+        self.config.touchpad.scroll_speed.clamp(0.1, 3.0)
     }
 }
 

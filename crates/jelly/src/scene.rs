@@ -257,12 +257,11 @@ impl Jelly {
         let moving = self.screens.iter().any(|screen| screen.id == id && screen.shifting);
         match self.config.look {
             Look::Solid | Look::Minimal => Rung::Solid,
-            // At rest over something that keeps drawing (a video, a game),
-            // a slow GPU steps the glass down too.
-            Look::Liquid if !moving && self.perf.is_slow() => Rung::Reduced,
-            Look::Liquid if !moving => Rung::Full,
-            Look::Liquid if self.perf.is_slow() => Rung::SingleSample,
-            Look::Liquid => Rung::Reduced,
+            // Full and Reduced look alike, so the change is not seen. At rest
+            // a slow GPU stays reduced over what keeps drawing (a video).
+            // Never SingleSample: it shows, and saves next to nothing.
+            Look::Liquid if moving || self.perf.is_slow() => Rung::Reduced,
+            Look::Liquid => Rung::Full,
         }
     }
 
@@ -668,7 +667,8 @@ impl Jelly {
                             && s.role != Role::Fullscreen
                             && blur::wants_glass(win.surface()));
                 if wants {
-                    let real = frosted && s.at_rest;
+                    // The same glass moving as at rest: swapping it shows.
+                    let real = frosted;
                     let thick = if card { 0.9 } else { 0.55 };
                     let ids = (&win.backdrop, &win.haze);
                     body_glass(p, skin, ids, shows, s.radius, body, real, thick);
@@ -1052,9 +1052,8 @@ fn alone(
         && inset == Point::default()
 }
 
-/// The glass behind a window's body, or, where it would capture all
-/// behind it every frame (under something moving), plain smoke, which
-/// is near free.
+/// The glass behind a window's body, or, for a card that asked for none,
+/// plain smoke, which is near free.
 #[allow(clippy::too_many_arguments)]
 fn body_glass(
     p: &mut Painter,
@@ -1077,7 +1076,8 @@ fn body_glass(
     let shape = on_output(backdrop_shape(shows, radius), p.corner, p.scale as f32);
     let style = style(skin, Material::Window, p.scale as f32);
     let style = GlassStyle { opacity: alpha, ..style };
-    let glass = glass(p.shaders, backdrop.clone(), vec![shape], 0.0, style, Rung::SingleSample);
+    // The rung the island's glass has as it hands a grown window over.
+    let glass = glass(p.shaders, backdrop.clone(), vec![shape], 0.0, style, Rung::Reduced);
     p.scene.push(glass.into());
 }
 
