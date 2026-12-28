@@ -403,8 +403,13 @@ impl FilesView {
                 step("forward", g::FORWARD, forward, "Forward")
                     .on_click(cx.listener(|v, _, window, cx| v.forward(window, cx))),
             );
-        let mut bar =
-            div().h(px(44.0)).flex_none().flex().items_center().gap(sp(S3)).child(history);
+        let mut bar = div()
+            .h(px(theme::CONTROL_LARGE))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(sp(S3))
+            .child(history);
         // Narrow, a search being typed or shown takes the title's place.
         if !fit.search && finding && !storage {
             bar = bar.child(div().flex_1().min_w_0().child(self.search_box(cx)));
