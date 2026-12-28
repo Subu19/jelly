@@ -1192,9 +1192,11 @@ impl ReelView {
         }
         self.calming = Some(cx.spawn_in(window, async move |view, cx| {
             loop {
-                let looked = view.update(cx, |view, cx| {
+                let looked = view.update_in(cx, |view, window, cx| {
+                    // Also while the keys' ring is on one of them.
+                    let ringed = ui::ringed(window, cx);
                     let menu = view.menu.as_ref().is_some_and(|menu| menu.is_open(cx));
-                    (view.stirred.elapsed(), view.over_bar || view.keys || menu)
+                    (view.stirred.elapsed(), view.over_bar || view.keys || menu || ringed)
                 });
                 let Ok((still, held)) = looked else { return };
                 if layout::goes(still, held) {
@@ -1280,6 +1282,8 @@ impl ReelView {
             Act::Info => self.open_menu(look::Menu::Info, hang, window, cx),
             Act::Keys => {
                 self.keys = true;
+                // The card takes the keys, not what is under it.
+                window.focus(&self.focus, cx);
                 cx.notify();
             }
             Act::Mute => self.toggle_mute(window, cx),
@@ -1301,8 +1305,13 @@ impl ReelView {
         if keys.modifiers.control || keys.modifiers.alt || keys.modifiers.platform {
             return;
         }
+        // Tab has its own ring: the arrows' goes.
+        if keys.key == "tab" && self.pick.take().is_some() {
+            cx.notify();
+        }
         // The keys card takes Esc and its own key; no other key goes on under it.
         if self.keys {
+            window.focus(&self.focus, cx);
             if matches!(keys.key.as_str(), "escape" | "enter")
                 || keys.key_char.as_deref() == Some("?")
             {
@@ -1313,6 +1322,7 @@ impl ReelView {
         }
         if keys.key_char.as_deref() == Some("?") || keys.key == "f1" {
             self.keys = true;
+            window.focus(&self.focus, cx);
             return cx.notify();
         }
         // Out of full screen works whatever the window shows.
@@ -1376,6 +1386,7 @@ impl ReelView {
                 let moved = layout::step(self.pick, key, cols, self.recent.len());
                 if moved != self.pick {
                     self.pick = moved;
+                    window.focus(&self.focus, cx);
                     cx.notify();
                 }
             }

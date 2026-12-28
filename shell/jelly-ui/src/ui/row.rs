@@ -112,8 +112,9 @@ impl Row {
 }
 
 impl RenderOnce for Row {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let explain = self.explain.clone().unwrap_or_default();
+        let id = self.id.clone();
         match self.kind {
             Kind::Setting => {}
             Kind::Hero(colour) => {
@@ -126,7 +127,7 @@ impl RenderOnce for Row {
                     .children(self.end)
                     .when(self.focused, |row| row.child(ring(ROW_HIGHLIGHT_RADIUS)));
                 return match self.click {
-                    Some(click) => row
+                    Some(click) => keys::stop(row, &id, ROW_HIGHLIGHT_RADIUS, window, cx)
                         .on_click(move |event, window, cx| click(event, window, cx))
                         .into_any_element(),
                     None => row.into_any_element(),
@@ -155,9 +156,15 @@ impl RenderOnce for Row {
             .aria_label(self.title);
         // Flush in its card: lit and pressed, never moved.
         let row = match self.click {
-            Some(click) => jelly(row, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS))
-                .cursor_pointer()
-                .on_click(move |event, window, cx| click(event, window, cx)),
+            Some(click) => keys::stop(
+                jelly(row, Look::Flush, Some(ROW_HIGHLIGHT_RADIUS)),
+                &id,
+                ROW_HIGHLIGHT_RADIUS,
+                window,
+                cx,
+            )
+            .cursor_pointer()
+            .on_click(move |event, window, cx| click(event, window, cx)),
             None => row,
         };
         row.children(self.glyph.map(|glyph| icon(glyph, ICON, quiet())))

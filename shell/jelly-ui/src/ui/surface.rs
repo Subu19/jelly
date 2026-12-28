@@ -168,7 +168,7 @@ impl ParentElement for Card {
 }
 
 impl RenderOnce for Card {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let radius = if self.tile.is_some() { TILE_RADIUS } else { CARD_RADIUS };
         let card = card()
             .when(self.inset, |card| card.p(sp(S4)).gap(sp(S3)))
@@ -176,6 +176,7 @@ impl RenderOnce for Card {
             .children(self.content)
             .when(self.focused, |card| card.relative().child(ring(radius)));
         let Some((id, name)) = self.tile else { return card.into_any_element() };
+        let keyed = id.clone();
         let tile = card
             .id(id)
             .relative()
@@ -188,7 +189,7 @@ impl RenderOnce for Card {
             .role(Role::Group)
             .aria_label(name);
         match self.click {
-            Some(click) => tile
+            Some(click) => keys::stop(tile, &keyed, radius, window, cx)
                 .cursor_pointer()
                 .on_click(move |event, window, cx| click(event, window, cx))
                 .into_any_element(),

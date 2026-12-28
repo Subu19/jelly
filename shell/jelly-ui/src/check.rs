@@ -265,4 +265,141 @@ mod tests {
         (0..20).for_each(|_| wait(Duration::from_millis(1)));
         assert!(wakes(std::process::id()) >= before + 20);
     }
+
+    /// Three buttons under a screen that has its own Enter and Space; each
+    /// says when it is pressed, in the file `JELLY_TAB_APP` names.
+    struct Three(PathBuf, gpui::FocusHandle);
+
+    fn say(to: &Path, word: &str) {
+        let mut file = std::fs::File::options().append(true).create(true).open(to).unwrap();
+        writeln!(file, "{word}").unwrap();
+    }
+
+    impl gpui::Render for Three {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use crate::prelude::*;
+            let screen = self.0.clone();
+            let buttons = ["first", "second", "third"].map(|name| {
+                let to = self.0.clone();
+                Button::new(name, name).on_click(move |_, _, _| say(&to, name))
+            });
+            div()
+                .track_focus(&self.1)
+                .size_full()
+                .p(px(40.0))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(20.0))
+                .on_key_down(move |event, _, _| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        say(&screen, "screen");
+                    }
+                })
+                .children(buttons)
+        }
+    }
+
+    /// Needs a built `jelly` in `JELLY`, as `--check` does.
+    #[test]
+    fn tab_goes_round_the_controls_and_enter_presses() {
+        const NAME: &str = "check::tests::tab_goes_round_the_controls_and_enter_presses";
+        if let Some(to) = std::env::var_os("JELLY_TAB_APP") {
+            let to = PathBuf::from(to);
+            crate::app::App::new("org.jelly.TabTest")
+                .window("Tab", |window, cx| {
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    Three(to, focus)
+                })
+                .run();
+            return;
+        }
+        if std::env::var_os("JELLY").is_none() {
+            return eprintln!("skipped: JELLY names no jelly");
+        }
+        const ESC: u32 = 1;
+        const ENTER: u32 = 28;
+        const SHIFT: u32 = 42;
+        const SPACE: u32 = 57;
+        const LEFT_BUTTON: u32 = 0x110;
+        let folder = Folder(std::env::temp_dir().join(format!("jelly-tab-{}", std::process::id())));
+        std::fs::DirBuilder::new().mode(0o700).create(&folder.0).unwrap();
+        let at = folder.0.as_path();
+        // A bus that starts nothing: the desktop's own portal, started on a
+        // bus of its own, takes longer than a test waits.
+        let config = at.join("bus.conf");
+        std::fs::write(
+            &config,
+            "<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen>\
+             <policy context='default'><allow send_destination='*' eavesdrop='true'/>\
+             <allow eavesdrop='true'/><allow own='*'/></policy></busconfig>",
+        )
+        .unwrap();
+        let mut daemon = Running(
+            Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", config.display()))
+                .args(["--nofork", "--print-address"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("dbus-daemon"),
+        );
+        let mut address = String::new();
+        BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
+        let address = address.trim();
+        let (_jelly, mut jelly, display) = start_jelly(at, address).unwrap();
+        let said = at.join("said");
+        let _app = Running(
+            private(Command::new(std::env::current_exe().unwrap()), at, address)
+                .args(["--exact", NAME, "--nocapture"])
+                .env("WAYLAND_DISPLAY", display)
+                .env("JELLY_TAB_APP", &said)
+                .spawn()
+                .unwrap(),
+        );
+        let rect =
+            until("its window", || Ok(jelly.window()?.and_then(|window| window.rect))).unwrap();
+        wait(Duration::from_secs(2));
+
+        fn key(jelly: &mut Jelly, code: u32) {
+            for pressed in [true, false] {
+                jelly.ask(&Request::Key { code, pressed }).unwrap();
+            }
+            wait(Duration::from_millis(200));
+        }
+        fn back(jelly: &mut Jelly) {
+            jelly.ask(&Request::Key { code: SHIFT, pressed: true }).unwrap();
+            key(jelly, TAB);
+            jelly.ask(&Request::Key { code: SHIFT, pressed: false }).unwrap();
+        }
+        // In the order drawn, and round the end.
+        for press in [ENTER, SPACE, ENTER, ENTER] {
+            key(&mut jelly, TAB);
+            key(&mut jelly, press);
+        }
+        // Back round the start.
+        back(&mut jelly);
+        key(&mut jelly, ENTER);
+        // Esc gives Space back to the screen.
+        key(&mut jelly, ESC);
+        key(&mut jelly, SPACE);
+        // So does a click, here on the first button.
+        let (x, y) = (f64::from(rect[0]) + 60.0, f64::from(rect[1]) + 60.0);
+        jelly.ask(&Request::Pointer { x, y }).unwrap();
+        for pressed in [true, false] {
+            jelly.ask(&Request::Button { code: LEFT_BUTTON, pressed }).unwrap();
+            wait(Duration::from_millis(200));
+        }
+        key(&mut jelly, SPACE);
+
+        let said = std::fs::read_to_string(said).unwrap();
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            ["first", "second", "third", "first", "third", "screen", "first", "screen"],
+        );
+    }
 }

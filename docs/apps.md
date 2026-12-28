@@ -37,6 +37,13 @@ text size as they change, one copy at a time, and the end with the window.
 
 - **Files**: `.on_open(|notes, paths, window, cx| ...)` gets the files the app
   is started with, and those a second start hands over.
+- **Keys**: Tab and Shift+Tab move a ring through the controls, round the
+  ends, in the order they are drawn; Enter or Space presses the one that has
+  it, and left and right move a slider. The ring shows only once the keys are
+  used; a click or Esc takes it off. It is `App`'s own: an app writes
+  nothing. A screen that uses Tab for something else handles it below the root
+  and calls `cx.stop_propagation()`. A window made without `App` puts
+  `ui::tab_keys(div(), &focus, window, cx)` at its root.
 - **Parts**: `jelly-gallery` (`cargo run -p jelly-ui --bin jelly-gallery`) shows
   every one. Click a part's name to copy its code.
 - **Check it**: `jelly-gallery --check target/debug/notes` starts it out of sight

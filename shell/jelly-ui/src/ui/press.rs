@@ -394,7 +394,7 @@ impl ParentElement for Pressable {
 }
 
 impl RenderOnce for Pressable {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let radius = self.corner.radius();
         let el = div()
             .id(self.id.clone())
@@ -422,7 +422,9 @@ impl RenderOnce for Pressable {
         }
         let el = match self.click {
             Some(click) => {
-                el.cursor_pointer().on_click(move |event, window, cx| click(event, window, cx))
+                keys::stop(el, &self.id, radius.unwrap_or(theme::CONTROL / 2.0), window, cx)
+                    .cursor_pointer()
+                    .on_click(move |event, window, cx| click(event, window, cx))
             }
             None => el,
         };

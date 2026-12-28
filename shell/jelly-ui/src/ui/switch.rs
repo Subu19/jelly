@@ -87,6 +87,10 @@ impl RenderOnce for Switch {
         let knob = turning(knob, g, 1.0, theme::knob_moving(), theme::knob_shadows(), pull, window);
         let on = self.on;
         let at = ((at - from) / (to - from)).clamp(0.0, 1.0);
+        let el = match self.toggle {
+            Some(_) => keys::stop(el, &self.id, 14.0, window, cx),
+            None => el,
+        };
         el.relative()
             .flex_none()
             .w(px(46.0))

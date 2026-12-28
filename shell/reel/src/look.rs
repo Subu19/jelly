@@ -71,6 +71,7 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
             ("Take off the playlist", "Delete"),
             ("Info", "I"),
             ("This list", "?"),
+            ("Move among the controls", "Tab"),
             ("Close", "Ctrl+W"),
         ],
     ),
@@ -682,6 +683,7 @@ impl ReelView {
         let (_, wide) = layout::cards(page_room(window));
         let inner = theme::nested(CARD_RADIUS, S1);
         let cards = self.recent.iter().enumerate().map(|(index, recent)| {
+            let gone = recent.played.path.clone();
             let played = &recent.played;
             let picture = match recent.picture.clone() {
                 Some(picture) => {
@@ -749,7 +751,7 @@ impl ReelView {
                         .child(caption),
                 );
             let path = played.path.clone();
-            ui::Pressable::flush(("recent", index), recent.name.clone())
+            let card = ui::Pressable::flush(("recent", index), recent.name.clone())
                 .corner(ui::Corner::Card)
                 .option()
                 .focused(self.pick == Some(index))
@@ -769,7 +771,16 @@ impl ReelView {
                         .p(sp(S1))
                         .child(frame)
                         .child(words),
-                )
+                );
+            // Delete on the card the keys' ring is on.
+            div().child(card).on_key_down(cx.listener(
+                move |view, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "delete" {
+                        cx.stop_propagation();
+                        view.forget(&gone, window, cx)
+                    }
+                },
+            ))
         });
         let open = ui::Button::primary("open", "Open…")
             .key("Ctrl+O")
@@ -934,7 +945,7 @@ impl Render for ReelView {
             (true, true) => Some(self.queue(cx).into_any_element()),
             (true, false) => Some(self.sidebar(cx).into_any_element()),
         };
-        div()
+        ui::tab_keys(div(), &self.focus, window, cx)
             .size_full()
             .flex()
             .when(under, |root| root.flex_col())
@@ -942,7 +953,6 @@ impl Render for ReelView {
             .when(!full, |root| root.p(sp(S1)))
             .font_family(jelly_ui::theme::font())
             .text_size(tx(BODY))
-            .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(
                 cx.listener(|view, _: &MouseMoveEvent, window, cx| view.stirred(window, cx)),
