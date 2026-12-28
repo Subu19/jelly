@@ -1718,8 +1718,15 @@ impl ControlView {
             let row = ui::Row::new(("line", at), name).focused(focused);
             if explain.is_empty() { row } else { row.explain(explain.clone()) }
         };
-        // A narrow page: a titled control goes under its title, the card's width.
-        let stack = page_width(window, self.window) < STACK_BELOW;
+        // Where the title would be squeezed, a control goes under it, the card's width.
+        let wide = match line {
+            Line::Slider { .. } if self.window => 340.0,
+            Line::Slider { .. } => 150.0,
+            Line::Choice { options, .. } => choice_width(options),
+            Line::Swatches { colors, .. } => colors.len() as f32 * 32.0,
+            _ => 0.0,
+        };
+        let stack = stacks(page_width(window, self.window), wide);
         let beside = |row: ui::Row, control: AnyElement| match stack {
             true => div()
                 .flex()
@@ -2429,7 +2436,7 @@ impl ControlView {
             looks.push(press.into_any_element());
         }
         // The card's insets and the gaps: three across while each is a picture's width.
-        let per = columns(page_width(window, self.window) - 2.0 * S3, 150.0, S3, 3);
+        let per = columns(page_width(window, self.window) - 2.0 * S3, 120.0, S3, 3);
         let grid = grid(looks, per, sp(S3)).p(sp(S3));
         ui::Card::new().focused(focused).child(grid).into_any_element()
     }
@@ -2803,6 +2810,8 @@ impl ControlView {
             match line {
                 // Its control's words.
                 Line::Label(_) if lines.get(at + 1).is_some_and(control) => {}
+                // A heading straight under another: the first names the group.
+                Line::Label(_) if at > 0 && matches!(lines[at - 1], Line::Label(_)) => {}
                 Line::Label(text) => page.heading(text.clone()),
                 Line::Sep => page.close(),
                 Line::Head { title, value, switch }
@@ -2956,13 +2965,29 @@ const SMALL_TILE: f32 = 135.0;
 /// The narrowest a wide one does: Sound's dial and what plays, Appearance's
 /// picture and colours.
 const WIDE_TILE: f32 = 300.0;
-/// Below this a page's titled controls go under their title, not beside it.
-const STACK_BELOW: f32 = 560.0;
+/// The room a row's title keeps beside its control: a few words.
+const TITLE_ROOM: f32 = 160.0;
 
 /// How many things at least `least` wide fit side by side in `width`, `gap`
 /// apart: one at the least, `most` at the most.
 fn columns(width: f32, least: f32, gap: f32, most: usize) -> usize {
     (((width + gap) / (least + gap)).floor() as usize).clamp(1, most.max(1))
+}
+
+/// Whether a control `wide` across goes under its row's title rather than
+/// beside it, on a page `width` across: past the row's insets and gap, the
+/// title keeps its room.
+fn stacks(width: f32, wide: f32) -> bool {
+    width - 2.0 * S4 - S3 - wide < TITLE_ROOM
+}
+
+/// About how wide a choice of `options` draws: side by side, or past three
+/// a pop-up button.
+fn choice_width(options: &[String]) -> f32 {
+    match options.len() {
+        0..=3 => options.iter().map(|o| o.chars().count() as f32 * 7.5 + 32.0).sum::<f32>() + 8.0,
+        _ => 150.0,
+    }
 }
 
 /// How wide the Settings page is inside its margins, in `window`; a panel is
@@ -3340,12 +3365,28 @@ mod tests {
         assert_eq!(columns(488.0, SMALL_TILE, S4, 4), 3);
         assert_eq!(columns(488.0, SMALL_TILE, S4, 2), 2);
         assert_eq!(columns(488.0, WIDE_TILE, S4, 2), 1);
-        // A third of one, with the rail: still pairs.
-        assert_eq!(columns(286.0, SMALL_TILE, S4, 2), 2);
+        // A third of one, with the rail: one under the other, each whole.
+        assert_eq!(columns(275.0, SMALL_TILE, S4, 2), 1);
         // Never none, however narrow; never more than asked.
         assert_eq!(columns(40.0, SMALL_TILE, S4, 2), 1);
         assert_eq!(columns(f32::INFINITY, 150.0, S3, 3), 3);
         assert_eq!(columns(600.0, 150.0, S3, 0), 1);
+    }
+
+    #[test]
+    fn a_control_goes_under_its_title_only_where_the_title_would_be_squeezed() {
+        let options = |o: &[&str]| o.iter().map(|o| o.to_string()).collect::<Vec<_>>();
+        // A slider: beside on a full screen, under on half of one.
+        assert!(!stacks(1288.0, 340.0));
+        assert!(stacks(476.0, 340.0));
+        // A short choice stays beside even there; a long one goes under
+        // in a third of a screen.
+        assert!(!stacks(476.0, choice_width(&options(&["60 Hz"]))));
+        assert!(stacks(275.0, choice_width(&options(&["Off", "Clear voice", "Studio"]))));
+        // Past three it is a pop-up button, as wide however many.
+        assert_eq!(choice_width(&options(&["a"; 4])), choice_width(&options(&["a"; 9])));
+        // A panel is laid out as it always was.
+        assert!(!stacks(f32::INFINITY, 340.0));
     }
 
     #[test]
