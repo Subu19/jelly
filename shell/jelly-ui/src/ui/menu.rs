@@ -22,7 +22,19 @@ pub(super) fn pick(words: impl Into<SharedString>, keys: impl Into<SharedString>
 #[derive(Clone, Debug)]
 pub enum Hang {
     Under(Bounds<Pixels>),
+    /// Poured out of a [`lens_button`] at a toolbar's right end, showing this
+    /// glyph: the popup covers the button too and draws the glyph again on
+    /// the glass the compositor lays there, as the bar's blobs carry theirs.
+    Over(Bounds<Pixels>, Face),
     At(gpui::Point<Pixels>),
+}
+
+/// What the button a menu pours out of carries, drawn again on its glass: a
+/// round button's glyph, or a pop-up capsule's words.
+#[derive(Clone, Debug)]
+pub enum Face {
+    Glyph(&'static [u8]),
+    Words(SharedString),
 }
 
 /// Where a control was laid out, for a popover to hang under. Made fresh
@@ -49,6 +61,10 @@ impl Place {
 
     pub fn under(&self) -> Hang {
         Hang::Under(self.0.get())
+    }
+
+    pub fn over(&self, glyph: &'static [u8]) -> Hang {
+        Hang::Over(self.0.get(), Face::Glyph(glyph))
     }
 
     pub(super) fn under_width(&self) -> Pixels {
@@ -93,10 +109,13 @@ fn lines_tall(n: usize) -> f32 {
 /// Opens a menu of `items` at `hang`, as [`popover`] says.
 fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut App) -> Open {
     use gpui::popup::{PopupAnchor, PopupConstraintAdjustment as Fit, PopupGravity, PopupOptions};
+    use jelly_core::theme::POPOVER_GAP;
     // Its button is a switch, as on the web: a click while it is open
     // closes it. A press there is not outside it (`dismiss_popovers`).
     let button = match &hang {
-        Hang::Under(bounds) => Some((window.window_handle().window_id(), *bounds)),
+        Hang::Under(bounds) | Hang::Over(bounds, _) => {
+            Some((window.window_handle().window_id(), *bounds))
+        }
         Hang::At(_) => None,
     };
     let open = Open(Rc::new(Opening { button, ..Opening::default() }));
@@ -108,29 +127,52 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
             return open;
         }
     }
+    // Where no glass pours out of the button, the menu hangs under it.
+    let hang = match hang {
+        Hang::Over(bounds, _) if !POPOVER_POURS.load(std::sync::atomic::Ordering::Relaxed) => {
+            Hang::Under(bounds)
+        }
+        hang => hang,
+    };
+    use PopupGravity::{BottomLeft as Leftward, BottomRight as Rightward};
     let lines = lines_tall(items.len());
     // Near a screen's edge it flips, then slides, then shortens and scrolls.
     let any = Fit::FLIP_X | Fit::FLIP_Y | Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_Y;
-    // Under what opened it, never over it: the button stays its own, and the
-    // compositor's glass grows out of its edge.
-    // In the window's right half it lines up with the button's right edge,
-    // so it stays over its own window.
-    let middle = window.viewport_size().width / 2.0;
-    let (anchor_rect, anchor, gravity, gap) = match hang {
-        Hang::Under(bounds) if bounds.center().x > middle => {
-            (bounds, PopupAnchor::BottomRight, PopupGravity::BottomLeft, 6.0)
+    let (anchor_rect, anchor, gravity, gap, fit, tall, mouth) = match hang {
+        Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, Rightward, 6.0, any, lines, None),
+        // Its popup covers the button, so it only ever shortens; it goes
+        // up when the window's screen has no room under it.
+        Hang::Over(bounds, face) => {
+            let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
+            let high = f32::from(window.viewport_size().height);
+            let span = [f32::from(bounds.top()), f32::from(bounds.bottom())];
+            let up = room(window).is_some_and(|[above, below]| {
+                jelly_core::geom::menu_goes_up(above, below, high, span, tall)
+            });
+            let mouth = Some((bounds.size, face, up));
+            match up {
+                true => (
+                    bounds,
+                    PopupAnchor::BottomRight,
+                    PopupGravity::TopLeft,
+                    0.0,
+                    Fit::RESIZE_Y,
+                    tall,
+                    mouth,
+                ),
+                false => (bounds, PopupAnchor::TopRight, Leftward, 0.0, Fit::RESIZE_Y, tall, mouth),
+            }
         }
-        Hang::Under(bounds) => (bounds, PopupAnchor::BottomLeft, PopupGravity::BottomRight, 6.0),
         Hang::At(at) => {
             let point = Bounds::new(at, gpui::size(px(1.0), px(1.0)));
-            (point, PopupAnchor::TopLeft, PopupGravity::BottomRight, 0.0)
+            (point, PopupAnchor::TopLeft, Rightward, 0.0, any, lines, None)
         }
     };
     let parent = window.window_handle();
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
             point(px(0.0), px(0.0)),
-            gpui::size(px(width), px(lines)),
+            gpui::size(px(width), px(tall)),
         ))),
         titlebar: None,
         kind: gpui::WindowKind::AnchoredPopup(PopupOptions {
@@ -138,7 +180,7 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
             anchor_rect,
             anchor,
             gravity,
-            constraint_adjustment: any,
+            constraint_adjustment: fit,
             offset: point(px(0.0), px(gap)),
             grab: true,
         }),
@@ -149,7 +191,7 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
         cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            Popover { items, back: Vec::new(), hover: None, keyed: false, parent, focus }
+            Popover { items, back: Vec::new(), hover: None, keyed: false, parent, focus, mouth }
         })
     });
     SHOWN.with_borrow_mut(|shown| *shown = Some(open.clone()));
@@ -240,6 +282,10 @@ pub struct Popover {
     keyed: bool,
     parent: gpui::AnyWindowHandle,
     focus: gpui::FocusHandle,
+    /// The button it pours out of, which its window covers: its size and
+    /// glyph, drawn at the top right.
+    /// Whether the menu went up, the button then at the bottom.
+    mouth: Option<(gpui::Size<Pixels>, Face, bool)>,
 }
 
 impl Popover {
@@ -298,8 +344,12 @@ impl Popover {
 
     /// As tall as this level's lines: the compositor places it again.
     fn fit(&mut self, window: &mut Window) {
+        let button = self
+            .mouth
+            .as_ref()
+            .map_or(0.0, |(size, ..)| f32::from(size.height) + jelly_core::theme::POPOVER_GAP);
         let wide = window.viewport_size().width;
-        window.resize(gpui::size(wide, px(lines_tall(self.items.len()))));
+        window.resize(gpui::size(wide, px(lines_tall(self.items.len()) + button)));
     }
 }
 
@@ -349,29 +399,58 @@ impl Render for Popover {
             });
             surface = surface.child(line);
         }
-        div().size_full().flex().flex_col().child(surface)
+        // The button again, on its glass; a click on it or beside it closes.
+        // Not the press: the window under it would be handed the release.
+        let up = self.mouth.as_ref().is_some_and(|(_, _, up)| *up);
+        let top = self.mouth.clone().map(|(size, face, _)| {
+            let face = match face {
+                Face::Glyph(glyph) => icon(glyph, ICON, ink()).into_any_element(),
+                Face::Words(words) => capsule_face(words).into_any_element(),
+            };
+            div()
+                .id("mouth")
+                .flex_none()
+                .w_full()
+                .h(size.height + px(jelly_core::theme::POPOVER_GAP))
+                .flex()
+                .justify_end()
+                .when(up, |el| el.items_end())
+                .on_click(|_, window, _| window.remove_window())
+                .child(
+                    div()
+                        .w(size.width)
+                        .h(size.height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(face),
+                )
+        });
+        match up {
+            true => div().size_full().flex().flex_col().child(surface).children(top),
+            false => div().size_full().flex().flex_col().children(top).child(surface),
+        }
     }
 }
 
-/// A popover's surface: the window's smoke over the compositor's Panel
-/// glass, and nearly solid where none lies behind it (Solid, Minimal, or a
-/// compositor too old to draw it), so it reads either way; the Panel's rim
-/// as a sidebar imitates it.
+/// A popover's surface. On the compositor's Panel glass it draws nothing of
+/// its own: the glass is still growing while the lines come, and a second
+/// card with an edge of its own would never fit it. Where no glass lies
+/// behind (Solid, Minimal, or a compositor too old to draw it) it is nearly
+/// solid, with the Panel's rim as a sidebar imitates it.
 pub(super) fn popover_surface() -> Div {
-    let fill = match POPOVER_GLASS.load(std::sync::atomic::Ordering::Relaxed) {
-        true => theme::smoke(),
-        false => theme::float_fill(),
-    };
-    div()
+    let surface = div()
         .flex()
         .flex_col()
         .p(sp(S1))
         .rounded(px(jelly_core::theme::POPOVER_RADIUS))
-        .bg(fill)
-        .shadow(theme::panel_rim())
         .font_family(theme::font())
         .text_size(tx(LABEL))
-        .text_color(ink())
+        .text_color(ink());
+    match popover_glass() {
+        true => surface,
+        false => surface.bg(theme::float_fill()).shadow(theme::panel_rim()),
+    }
 }
 
 /// A popover's line, `lit_now` by the keys; under the pointer it is a flush

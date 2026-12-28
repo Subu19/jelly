@@ -465,7 +465,7 @@ impl FilesView {
         bar.child(ui::Button::icon("more", g::DOTS, "More").floating().place(&more).on_click({
             let more = more.clone();
             cx.listener(move |v, _, window, cx| {
-                v.open_menu(MenuOn::More, Some(more.under()), window, cx)
+                v.open_menu(MenuOn::More, Some(more.over(g::DOTS)), window, cx)
             })
         }))
     }

@@ -118,6 +118,7 @@ impl<V: Render> Ready<V> {
                 ..WindowOptions::default()
             };
             let opened = cx.open_window(options, move |window, cx| {
+                ui::set_app(window, id);
                 let view = cx.new(|cx| view(window, cx));
                 let home = cx.focus_handle();
                 // Unless the view took them as it was made.
