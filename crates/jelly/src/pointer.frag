@@ -175,12 +175,35 @@ float glassy(float which) {
     return (k == 0 || k == 1 || k == 8 || k == 9 || (k >= 12 && k <= 14)) ? 1.0 : 0.0;
 }
 
+// Whether one kind can bend straight into the other: two drops, two paws,
+// or the same.
+bool alike() {
+    vec2 k = floor(u_shape.xy + 0.5);
+    return k.x == k.y || glassy(k.x) * glassy(k.y) > 0.5 || min(k.x, k.y) > 14.5;
+}
+
+// How large each kind is: one is drawn up into the hotspot while the other
+// grows out of it. As in cursor.rs.
+vec2 sizes() {
+    if (alike()) return vec2(1.0);
+    return max(sqrt(vec2(1.0 - u_shape.z, u_shape.z)), 0.05);
+}
+
 float field(vec2 p) {
     // Pressed, a glyph shrinks toward the hotspot; the drop squashes itself.
     vec2 q = p / (1.0 - 0.14 * u_move.z);
-    float a = kind(u_shape.x, mix(q, p, glassy(u_shape.x)), u_place.z, u_move.w);
-    float b = kind(u_shape.y, mix(q, p, glassy(u_shape.y)), u_shape.w, u_move.w);
-    return mix(a, b, u_shape.z);
+    vec2 s = sizes();
+    float m = u_shape.z;
+    float a = s.x * kind(u_shape.x, mix(q, p, glassy(u_shape.x)) / s.x, u_place.z, u_move.w);
+    float b = s.y * kind(u_shape.y, mix(q, p, glassy(u_shape.y)) / s.y, u_shape.w, u_move.w);
+    if (alike()) return mix(a, b, m);
+    // What is nearly gone thins away; between, both are one piece of jelly,
+    // held together by a bead on the hotspot.
+    a += 2.0 * smoothstep(0.6, 1.0, m);
+    b += 2.0 * (1.0 - smoothstep(0.0, 0.4, m));
+    float both = 4.0 * m * (1.0 - m);
+    float bead = length(p) - 3.6 * both + 1.0 - both;
+    return join(join(a, b, 0.01 + 4.0 * both), bead, 0.01 + 3.0 * both);
 }
 
 void main() {
@@ -199,6 +222,8 @@ void main() {
     // The drop is solid at its tip, to aim with, and clears into the belly,
     // where the lens shows; a rim of ink keeps its outline on any picture.
     float clear = mix(glassy(u_shape.x), glassy(u_shape.y), clamp(u_shape.z, 0.0, 1.0));
+    vec2 grown = sizes();
+    p /= glassy(u_shape.x) > 0.5 ? grown.x : grown.y;
     vec2 way = u_move.xy - TIP;
     float far = dot(p - TIP, way) / dot(way, way);
     // A badge, beyond the belly, is solid.

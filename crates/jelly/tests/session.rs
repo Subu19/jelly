@@ -323,6 +323,67 @@ fn picture_of_the_pointer() {
     let _ = std::fs::remove_file(wall);
 }
 
+/// One kind of pointer turning into the next, a row each, a frame of a 120 Hz
+/// screen per column. Five times as big, to `JELLY_MORPH_OUT` or
+/// /tmp/jelly-morph.png.
+#[test]
+#[ignore]
+fn picture_of_the_pointer_changing() {
+    use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+    const WAYS: [(Shape, Shape); 6] = [
+        (Shape::Default, Shape::Pointer),
+        (Shape::Default, Shape::Text),
+        (Shape::Text, Shape::Default),
+        (Shape::Default, Shape::NwseResize),
+        (Shape::Default, Shape::Grab),
+        (Shape::Grab, Shape::Grabbing),
+    ];
+    const R: i32 = 26;
+    const ZOOM: u32 = 5;
+    const FRAMES: u32 = 14;
+    let out = std::env::var("JELLY_MORPH_OUT").unwrap_or("/tmp/jelly-morph.png".into());
+    let side = R as u32 * 2 * ZOOM;
+    let mut sheet = image::RgbImage::new(side * FRAMES, side * WAYS.len() as u32);
+    // Time stands still, so each picture is one frame of the change.
+    let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    app.watch_pointer();
+    let watcher = app.watch_screen_and_pointer();
+    app.window(&mut s, "kinds");
+    let [x, y, w, h] = s.window("kinds").rect.unwrap();
+    let (x, y) = (x + w / 2, y + h / 2);
+    s.pointer(x, y);
+    s.step(2000);
+    wait(&mut [&mut app], || s.window("kinds").focused);
+    app.want_picture(&watcher);
+    idle(&mut [&mut app], Duration::from_millis(200));
+    assert_eq!(app.data.shot, Some(true));
+    let mut shot = app.picture(&watcher);
+    app.want_picture(&watcher);
+    for (row, (from, to)) in WAYS.into_iter().enumerate() {
+        app.point_as(from);
+        s.step(2000);
+        app.point_as(to);
+        for column in 0..FRAMES {
+            // A picture comes once something changed: until then the last holds.
+            idle(&mut [&mut app], Duration::from_millis(25));
+            if app.data.shot == Some(true) {
+                shot = app.picture(&watcher);
+                app.want_picture(&watcher);
+            }
+            for (px, py) in (0..side).flat_map(|x| (0..side).map(move |y| (x, y))) {
+                let at = (x - R + (px / ZOOM) as i32, y - R + (py / ZOOM) as i32);
+                let to = (column * side + px, row as u32 * side + py);
+                sheet.put_pixel(to.0, to.1, image::Rgb(shot.at(at.0, at.1)));
+            }
+            s.step(8);
+        }
+    }
+    sheet.save(&out).unwrap();
+}
+
 #[test]
 fn a_dead_app_leaves_nothing_behind() {
     let mut s = session!("");

@@ -99,7 +99,7 @@ fn fallback() -> CursorImage {
 /// tip never trails: it is on the hotspot every frame.
 const FOLLOW: Tuning = Tuning { response: 0.13, damping: 0.5 };
 /// One kind into the next: quick, read as the new one halfway.
-const MORPH: Tuning = Tuning { response: 0.1, damping: 0.9 };
+const MORPH: Tuning = Tuning { response: 0.15, damping: 0.9 };
 /// The belly filling or draining: quick, with a little jelly.
 const FILL: Tuning = Tuning { response: 0.14, damping: 0.6 };
 const PRESS: Tuning = Tuning { response: 0.1, damping: 0.5 };
@@ -172,15 +172,11 @@ pub fn kind(icon: CursorIcon) -> (Kind, f32) {
     }
 }
 
-/// The belly's size for a kind: none for those drawn around the hotspot,
-/// which are a bare glyph.
-fn belly(kind: Kind) -> f32 {
+/// Whether a kind is the drop, with or without a badge, and not a bare
+/// glyph around the hotspot. As `glassy` in pointer.frag.
+fn is_drop(kind: Kind) -> bool {
     use Kind as K;
-    match kind {
-        K::Hand => FULL,
-        K::Arrow | K::Progress | K::Help | K::Copy | K::Alias | K::Menu => ROUND,
-        _ => 0.0,
-    }
+    matches!(kind, K::Hand | K::Arrow | K::Progress | K::Help | K::Copy | K::Alias | K::Menu)
 }
 
 /// Jelly's pointer: a drop of glass, its tip on the hotspot and its belly
@@ -246,11 +242,16 @@ impl Droplet {
     pub fn step(&mut self, to: [f32; 2], icon: CursorIcon, calm: bool, dt: f32) -> bool {
         let (kind, angle) = kind(icon);
         if kind != self.to {
-            // Past halfway it is the one it went to: it goes on from there.
-            if self.morph.value >= 0.5 {
+            // Back to the one it came from, it turns round where it is. Past
+            // halfway it is the one it went to, and goes on from there, that
+            // one as large as it had got.
+            let back = kind == self.from;
+            if back || self.morph.value >= 0.5 {
                 self.from = self.to;
                 self.from_angle = self.angle.value;
-                self.morph = Spring::new(0.0);
+                let velocity = if back { -self.morph.velocity } else { 0.0 };
+                self.morph = Spring::new((1.0 - self.morph.value).clamp(0.0, 1.0));
+                self.morph.velocity = velocity;
             }
             self.to = kind;
             // A new kind is turned as it should be; the same turns there.
@@ -259,13 +260,14 @@ impl Droplet {
         // Half a turn round, a double arrow is the same: the short way.
         let turn = (angle - self.angle.value + 90.0).rem_euclid(180.0) - 90.0;
         let angle = self.angle.value + turn;
+        let round = if kind == Kind::Hand { FULL } else { ROUND };
         let accent = if matches!(kind, Kind::Hand | Kind::Grabbing) { 1.0 } else { 0.0 };
         let far = (to[0] - self.at[0].value).hypot(to[1] - self.at[1].value) > JUMP;
         let [x, y] = &mut self.at;
         let springs = [
             (x, to[0], FOLLOW, calm || far),
             (y, to[1], FOLLOW, calm || far),
-            (&mut self.round, belly(kind), FILL, calm),
+            (&mut self.round, round, FILL, calm),
             (&mut self.accent, accent, FILL, calm),
             (&mut self.press, if self.pressed { 1.0 } else { 0.0 }, PRESS, calm),
             (&mut self.morph, 1.0, MORPH, calm),
@@ -309,25 +311,34 @@ impl Droplet {
         let length = way[0].hypot(way[1]);
         // The same jelly in it: longer is thinner, shorter is fatter.
         let rest = (BELLY[0] - TIP[0]).hypot(BELLY[1] - TIP[1]);
-        let round = self.round.value.max(0.0) * (rest / length.max(1.0)).sqrt().clamp(0.85, 1.15);
+        let round = self.round.value * (rest / length.max(1.0)).sqrt().clamp(0.85, 1.15);
         // The tip always sticks out of the belly.
         let out = (round + 2.0).max(length) / length.max(1e-3);
         let belly = [0, 1].map(|at| TIP[at] + way[at] * out);
+        let morph = self.morph.value.clamp(0.0, 1.0);
+        // Turning into a glyph the drop is drawn up into its tip, and out of
+        // it coming back: `sizes` in pointer.frag.
+        let grown = match (is_drop(self.from), is_drop(self.to)) {
+            (true, true) => 1.0,
+            (true, false) => (1.0 - morph).sqrt(),
+            (false, true) => morph.sqrt(),
+            (false, false) => 0.0,
+        };
         // Beads from the belly to the tip, each as wide as the drop is there.
         let bead = |t: f32| {
-            let r = ((TIP_ROUND + (round - TIP_ROUND) * t) * unit).max(0.5);
+            let r = ((TIP_ROUND + (round - TIP_ROUND) * t) * unit * grown).max(0.5);
             GlassShape {
-                center: [0, 1].map(|at| hotspot[at] + (TIP[at] + (belly[at] - TIP[at]) * t) * unit),
+                center: [0, 1]
+                    .map(|at| hotspot[at] + (TIP[at] + (belly[at] - TIP[at]) * t) * unit * grown),
                 half: [r; 2],
                 radius: r,
                 ..GlassShape::default()
             }
         };
-        let lens = match round > 1.0 {
+        let lens = match grown > 0.3 {
             true => [1.0, 0.75, 0.55, 0.38].map(bead).to_vec(),
             false => Vec::new(),
         };
-        let morph = self.morph.value.clamp(0.0, 1.0);
         let angle = self.angle.value.to_radians();
         let shape = [self.from as u8 as f32, self.to as u8 as f32, morph, angle];
         // Only a spinner tells the time: anything else stays the same picture.
@@ -337,8 +348,6 @@ impl Droplet {
         };
         let motion = [belly[0], belly[1], press.clamp(0.0, 1.2), seconds];
         let accent = self.accent.value.clamp(0.0, 1.0);
-        // Melting into a glyph, the drop's outline stays whole.
-        let round = round.max(ROUND * 0.6);
         DropShape { lens, accent, shape, motion, round, from_angle: self.from_angle.to_radians() }
     }
 }
@@ -468,6 +477,19 @@ mod tests {
         assert!(morph > 0.0 && morph < 0.5);
         (0..12).for_each(|_| _ = drop.step(AT, CursorIcon::Text, false, FRAME));
         assert!(now(&drop).shape[2] > 0.5, "it reads as text in 0.1 s");
+    }
+
+    #[test]
+    fn turned_back_midway_it_goes_back_from_where_it_is() {
+        let mut drop = Droplet::new();
+        drop.step(AT, CursorIcon::Default, false, FRAME);
+        (0..4).for_each(|_| _ = drop.step(AT, CursorIcon::Text, false, FRAME));
+        let size = |drop: &Droplet| now(drop).lens[0].radius;
+        let before = size(&drop);
+        drop.step(AT, CursorIcon::Default, false, FRAME);
+        assert!((size(&drop) - before).abs() < 1.0, "no jump: {before} to {}", size(&drop));
+        settle(&mut drop, AT, CursorIcon::Default);
+        assert_eq!(now(&drop).lens[0].radius, ROUND * UNIT);
     }
 
     #[test]
