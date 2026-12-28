@@ -1846,10 +1846,34 @@ pub fn about() -> Vec<(String, String)> {
         Some(("Kernel".into(), read("/proc/sys/kernel/osrelease").trim().to_string())),
         cpu.map(|cpu| ("Processor".into(), cpu.to_string())),
         memory.map(|memory| ("Memory".into(), memory)),
+        storage("/").map(|[free, all]| ("Storage".into(), room(free, all))),
     ]
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The bytes free to the user and in all on the disk that holds `path`.
+fn storage(path: &str) -> Option<[u64; 2]> {
+    let path = std::ffi::CString::new(path).ok()?;
+    // SAFETY: statvfs only writes the struct it is given.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    let block = stat.f_frsize as u64;
+    Some([stat.f_bavail as u64 * block, stat.f_blocks as u64 * block])
+}
+
+/// "120 GB free of 512 GB".
+fn room(free: u64, all: u64) -> String {
+    let gb = |bytes: u64| bytes as f64 / 1e9;
+    let size = |bytes: u64| match gb(bytes) {
+        n if n >= 1000.0 => format!("{:.1} TB", n / 1000.0),
+        n if n >= 10.0 => format!("{n:.0} GB"),
+        n => format!("{n:.1} GB"),
+    };
+    format!("{} free of {}", size(free), size(all))
 }
 
 /// A made-up world for pictures of the shell (`JELLY_TEST_WORLD`): a
@@ -1939,6 +1963,14 @@ pub fn sample() -> (Radios, System, Option<Battery>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_reads_as_room_left_and_in_all() {
+        assert_eq!(room(120_400_000_000, 512_000_000_000), "120 GB free of 512 GB");
+        assert_eq!(room(3_300_000_000, 2_000_000_000_000), "3.3 GB free of 2.0 TB");
+        let [free, all] = storage("/").expect("the root has a disk");
+        assert!(free <= all && all > 0);
+    }
     use crate::radio::{Network, Wifi};
 
     #[test]

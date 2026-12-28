@@ -1718,6 +1718,23 @@ impl ControlView {
             let row = ui::Row::new(("line", at), name).focused(focused);
             if explain.is_empty() { row } else { row.explain(explain.clone()) }
         };
+        // A narrow page: a titled control goes under its title, the card's width.
+        let stack = page_width(window, self.window) < STACK_BELOW;
+        let beside = |row: ui::Row, control: AnyElement| match stack {
+            true => div()
+                .flex()
+                .flex_col()
+                .child(row)
+                .child(
+                    div()
+                        .flex()
+                        .px(sp(S4))
+                        .pb(sp(S3))
+                        .child(div().flex_1().min_w_0().flex().child(control)),
+                )
+                .into_any_element(),
+            false => row.end(control).into_any_element(),
+        };
         match line {
             Line::Head { title, value, switch } => {
                 let page = pages::PAGES.iter().find(|(_, page, _)| page == title);
@@ -1773,11 +1790,15 @@ impl ControlView {
                             .flex()
                             .items_center()
                             .gap(sp(S2))
-                            .w(px(if self.window { 340.0 } else { 150.0 }))
+                            .map(|end| match (stack, self.window) {
+                                (true, _) => end.flex_1(),
+                                (false, true) => end.w(px(340.0)),
+                                (false, false) => end.w(px(150.0)),
+                            })
                             .when(!ends[0].is_empty(), |e| e.child(words(ends[0])))
                             .child(slider)
                             .when(!ends[1].is_empty(), |e| e.child(words(ends[1])));
-                        titled(name).end(end).into_any_element()
+                        beside(titled(name), end.into_any_element())
                     }
                     // The icon mutes what has a mute.
                     None => div()
@@ -1814,7 +1835,7 @@ impl ControlView {
                         }
                     }));
                 match name {
-                    Some(name) => titled(name).end(choice).into_any_element(),
+                    Some(name) => beside(titled(name), choice.into_any_element()),
                     None => div()
                         .h(px(52.0))
                         .px(sp(S4))
@@ -1836,7 +1857,8 @@ impl ControlView {
                         }),
                     ));
                 }
-                titled(name.unwrap_or_else(|| "Accent colour".into())).end(dots).into_any_element()
+                let dots = dots.flex_wrap().into_any_element();
+                beside(titled(name.unwrap_or_else(|| "Accent colour".into())), dots)
             }
             Line::Big { text, about } => match text.strip_suffix('%') {
                 Some(number) => ui::Card::new()
@@ -1889,8 +1911,8 @@ impl ControlView {
                     .into_any_element()
             }
             Line::Ask { prompt, field } => self.question(prompt, *field, cx),
-            Line::Looks(chosen) => self.looks(at, *chosen, focused, cx),
-            Line::Outputs(outputs) => self.outputs(at, outputs, focused, cx),
+            Line::Looks(chosen) => self.looks(at, *chosen, focused, window, cx),
+            Line::Outputs(outputs) => self.outputs(at, outputs, focused, window, cx),
             Line::Hello { date, greeting, update, good, act } => {
                 let dot = match good {
                     Some(true) => theme::live(),
@@ -1923,13 +1945,16 @@ impl ControlView {
                         pill.cursor_pointer().on_click(pressing(at, 0, cx)) // one-off: see above.
                     });
                 let pill = ui::Group::new(ui::Corner::Capsule).focused(focused).child(pill);
+                // Narrow, the pill goes under the greeting.
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_end()
                     .justify_between()
                     .gap(sp(S4))
                     .child(
                         div()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
@@ -1949,8 +1974,11 @@ impl ControlView {
         match tail {
             Tail::None => div().into_any_element(),
             Tail::Check => icon(icons::CHECK, ICON, theme::accent()).into_any_element(),
+            // Never so long that the row's title is lost: a processor's name.
             Tail::Text(text) => div()
-                .flex_none()
+                .flex_shrink_0()
+                .max_w(relative(0.6))
+                .truncate()
                 .text_size(tx(LABEL))
                 .text_color(quiet())
                 .child(text.clone())
@@ -2015,8 +2043,15 @@ impl ControlView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if buttons.iter().all(|(_, _, act)| matches!(act, Act::Screen(_))) {
-            let mut row =
-                div().h(px(60.0)).px(sp(S4)).flex().items_center().justify_end().gap(sp(S2));
+            let mut row = div()
+                .min_h(px(60.0))
+                .px(sp(S4))
+                .py(sp(S3))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(sp(S2));
             // The main one on the right.
             for (part, (_, words, _)) in buttons.iter().enumerate().rev() {
                 let id = ("button", at * 8 + part);
@@ -2030,7 +2065,9 @@ impl ControlView {
             }
             return row.into_any_element();
         }
-        let mut row = div().flex().items_start().justify_between().p(sp(S4));
+        // Too many for the width, they go on in a second row.
+        let mut row =
+            div().flex().flex_wrap().items_start().justify_between().gap(sp(S3)).p(sp(S4));
         for (part, (glyph, words, _)) in buttons.iter().enumerate() {
             // Asking: its name becomes the question, in the words of danger.
             let asking = self.armed == Some((at, part));
@@ -2230,7 +2267,7 @@ impl ControlView {
                     .value(self.typed.clone())
                     .caret(Some(self.typed.chars().count()))
                     .focused(true);
-                entry = Some(div().flex_1().min_w_0().child(field));
+                entry = Some(div().flex_1().min_w(px(200.0)).child(field));
                 if secret {
                     let words = if self.reveal { "Hide" } else { "Show" };
                     buttons = buttons.child(ui::Button::new("ask-show", words).on_click(
@@ -2274,7 +2311,9 @@ impl ControlView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(sp(S2))
                     .children(entry)
                     .when(
@@ -2288,7 +2327,14 @@ impl ControlView {
     }
 
     /// The three looks as small pictures of the desktop.
-    fn looks(&self, at: usize, chosen: usize, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn looks(
+        &self,
+        at: usize,
+        chosen: usize,
+        focused: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         const LOOKS: [(&str, &str); 3] = [
             ("Liquid", "Glass that bends the light"),
             ("Solid", "Calm, no see-through"),
@@ -2299,7 +2345,7 @@ impl ControlView {
             _ => None,
         };
         let thumb = now.and_then(|now| self.model.read(cx).thumbs.get(&now).cloned());
-        let mut row = div().flex().gap(sp(S3)).p(sp(S3));
+        let mut looks = Vec::new();
         for (i, (name, about)) in LOOKS.into_iter().enumerate() {
             let here = i == chosen;
             let plain = || div().w(px(46.0)).h(px(11.0)).rounded_full();
@@ -2380,9 +2426,12 @@ impl ControlView {
                     }
                 }))
                 .child(face);
-            row = row.child(div().flex_1().min_w_0().child(press));
+            looks.push(press.into_any_element());
         }
-        ui::Card::new().focused(focused).child(row).into_any_element()
+        // The card's insets and the gaps: three across while each is a picture's width.
+        let per = columns(page_width(window, self.window) - 2.0 * S3, 150.0, S3, 3);
+        let grid = grid(looks, per, sp(S3)).p(sp(S3));
+        ui::Card::new().focused(focused).child(grid).into_any_element()
     }
 
     /// Where sound plays, as tiles; the one in use is marked.
@@ -2391,10 +2440,11 @@ impl ControlView {
         at: usize,
         outputs: &[Output],
         focused: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let accent = theme::accent();
-        let mut row = div().relative().flex().gap(sp(S3));
+        let mut tiles = Vec::new();
         for (i, output) in outputs.iter().enumerate() {
             let act = output.act.clone();
             let mark = div()
@@ -2461,9 +2511,11 @@ impl ControlView {
                     view.act(act.clone(), window, cx)
                 }))
                 .child(ui::Card::new().child(card));
-            row = row.child(div().flex_1().min_w_0().child(tile));
+            tiles.push(tile.into_any_element());
         }
-        ui::Group::new(ui::Corner::Card).focused(focused).child(row).into_any_element()
+        let per = columns(page_width(window, self.window), 150.0, S3, outputs.len());
+        let grid = grid(tiles, per, sp(S3)).relative();
+        ui::Group::new(ui::Corner::Card).focused(focused).child(grid).into_any_element()
     }
 
     /// A tile of the Overview.
@@ -2536,7 +2588,8 @@ impl ControlView {
                         }
                         view.slide(at, &Slide::Volume, *level, cx);
                     }));
-                let mut playing = div().flex_1().min_w_0().flex().flex_col().gap(sp(S3));
+                // Narrow, what plays goes under the dial.
+                let mut playing = div().flex_1().min_w(px(150.0)).flex().flex_col().gap(sp(S3));
                 for (name, loud) in apps {
                     playing = playing.child(
                         div()
@@ -2599,7 +2652,15 @@ impl ControlView {
                     .child(link("Sound", opening(at, page, cx)))
                     .children(tabs)
                     .child(
-                        div().flex_1().flex().items_center().gap(sp(S5)).child(dial).child(playing),
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_center()
+                            .gap(sp(S5))
+                            .child(dial)
+                            .child(playing),
                     )
                     .into_any_element()
             }
@@ -2700,8 +2761,9 @@ impl ControlView {
                             ),
                     )
                     .child(
-                        div().flex().items_center().gap(sp(S4)).child(preview).child(
+                        div().flex().flex_wrap().items_center().gap(sp(S4)).child(preview).child(
                             div()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(sp(S2))
@@ -2730,6 +2792,7 @@ impl ControlView {
         let control = |line: &Line| {
             matches!(line, Line::Slider { .. } | Line::Choice { .. } | Line::Swatches { .. })
         };
+        let width = page_width(window, self.window);
         let mut page = Sections::default();
         let mut tiles = Vec::new();
         for (at, line) in lines.iter().enumerate() {
@@ -2755,7 +2818,7 @@ impl ControlView {
                     let tile = self.glance(at, glance, focus(at).is_some(), cx);
                     tiles.push(self.placed(at, div().size_full().child(tile)));
                     if !matches!(lines.get(at + 1), Some(Line::Glance(_))) {
-                        page.block(bento(std::mem::take(&mut tiles)));
+                        page.block(bento(std::mem::take(&mut tiles), width));
                     }
                 }
                 Line::Head { .. }
@@ -2779,21 +2842,26 @@ impl ControlView {
         page.done
     }
 
-    /// The list of pages, under the search.
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The search, atop the list of pages; a narrow window's rail has no
+    /// room for it, so it heads the page there.
+    fn find(&self, cx: &mut Context<Self>) -> ui::Field {
         // A click on the field, or letters typed while the list has the
         // keys, search: the caret says so.
         let searching = !self.query.is_empty() || self.finding;
         let at = (searching || self.side).then(|| self.query.chars().count());
-        let find = ui::Field::search("find", "Search")
+        ui::Field::search("find", "Search")
             .value(self.query.clone())
             .caret(at)
             .focused(searching)
             .on_click(cx.listener(|view, _, _, cx| {
                 view.finding = true;
                 cx.notify();
-            }));
-        let mut side = ui::Sidebar::new("pages").top(find);
+            }))
+    }
+
+    /// The list of pages, under the search.
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut side = ui::Sidebar::new("pages").top(self.find(cx));
         for (i, (glyph, name, colour)) in pages::PAGES.iter().enumerate() {
             let here = i == self.page && self.query.is_empty();
             side = side.item(
@@ -2883,47 +2951,77 @@ impl Sections {
     }
 }
 
+/// The narrowest a small Overview tile reads whole: its title, caption and switch.
+const SMALL_TILE: f32 = 135.0;
+/// The narrowest a wide one does: Sound's dial and what plays, Appearance's
+/// picture and colours.
+const WIDE_TILE: f32 = 300.0;
+/// Below this a page's titled controls go under their title, not beside it.
+const STACK_BELOW: f32 = 560.0;
+
+/// How many things at least `least` wide fit side by side in `width`, `gap`
+/// apart: one at the least, `most` at the most.
+fn columns(width: f32, least: f32, gap: f32, most: usize) -> usize {
+    (((width + gap) / (least + gap)).floor() as usize).clamp(1, most.max(1))
+}
+
+/// How wide the Settings page is inside its margins, in `window`; a panel is
+/// laid out as it always was.
+fn page_width(window: &Window, own: bool) -> f32 {
+    match own {
+        // The window's inset, the sidebar and its gap, the page's margins.
+        true => {
+            f32::from(window.viewport_size().width)
+                - 20.0
+                - ui::sidebar_width(window)
+                - S2
+                - 2.0 * S6
+        }
+        false => f32::INFINITY,
+    }
+}
+
+/// Things in rows of `per`, each an even share of the width, so edges line
+/// up row to row; a short last row keeps the same shares.
+fn grid(items: Vec<AnyElement>, per: usize, gap: Pixels) -> gpui::Div {
+    let mut items = items.into_iter().peekable();
+    let mut rows = div().flex().flex_col().gap(gap);
+    while items.peek().is_some() {
+        let mut row = div().flex().gap(gap);
+        for _ in 0..per.max(1) {
+            let cell = div().flex_basis(px(0.0)).flex_grow(1.0).min_w_0().flex().flex_col();
+            row = row.child(cell.children(items.next()));
+        }
+        rows = rows.child(row);
+    }
+    rows
+}
+
 /// The Overview's tiles as a bento: Wi-Fi, Bluetooth, the battery and Do
-/// not disturb in pairs beside Sound, then Display and Appearance.
-fn bento(tiles: Vec<AnyElement>) -> AnyElement {
+/// not disturb in pairs beside Sound, then Display and Appearance. Where
+/// that does not fit, the small ones go in rows of what fits, and the wide
+/// ones under them, side by side while there is room.
+fn bento(tiles: Vec<AnyElement>, width: f32) -> AnyElement {
     let gap = sp(S4);
     let Ok([wifi, bluetooth, sound, battery, quiet, display, look]) =
         <[AnyElement; 7]>::try_from(tiles)
     else {
         return div().into_any_element();
     };
-    // Even shares of the width, whatever their insides ask for, so edges line up row to row.
-    let half = |el: gpui::Div| el.flex_basis(px(0.0)).flex_grow(1.0).min_w_0();
-    let pair = |a, b| {
-        div()
-            .flex()
-            .gap(gap)
-            .child(half(div().flex().flex_col()).child(a))
-            .child(half(div().flex().flex_col()).child(b))
+    // Four small tiles across and Sound beside them; else what fits.
+    let wide = columns(width, SMALL_TILE, S4, 4) == 4 && columns(width, WIDE_TILE, S4, 2) == 2;
+    let per = if wide { 2 } else { columns(width, SMALL_TILE, S4, 2) };
+    let small = grid(vec![wifi, bluetooth, battery, quiet], per, gap);
+    let upper = match wide {
+        // Even shares of the width, whatever their insides ask for.
+        true => {
+            let half = || div().flex_basis(px(0.0)).flex_grow(1.0).min_w_0().flex().flex_col();
+            div().flex().gap(gap).child(half().child(small)).child(half().child(sound))
+        }
+        false => div().flex().flex_col().gap(gap).child(small).child(sound),
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap(gap)
-        .child(
-            div()
-                .flex()
-                .gap(gap)
-                .child(
-                    half(div().flex().flex_col().gap(gap))
-                        .child(pair(wifi, bluetooth))
-                        .child(pair(battery, quiet)),
-                )
-                .child(half(div().flex().flex_col()).child(sound)),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(gap)
-                .child(half(div().flex().flex_col()).child(display))
-                .child(half(div().flex().flex_col()).child(look)),
-        )
-        .into_any_element()
+    let lower = grid(vec![display, look], columns(width, WIDE_TILE, S4, 2), gap);
+    div().flex().flex_col().gap(gap).child(upper).child(lower).into_any_element()
 }
 
 /// A heading that is not a page's: a monitor's name, a network's.
@@ -3177,6 +3275,7 @@ impl Render for ControlView {
         let note = self.note.clone().map(|note| {
             div().px(sp(S1)).text_size(tx(LABEL)).text_color(theme::alarm()).child(note)
         });
+        let find = ui::narrow(window).then(|| self.find(cx));
         let page = div()
             .id("page")
             .flex_1()
@@ -3191,6 +3290,7 @@ impl Render for ControlView {
                     .px(sp(S6))
                     .pt(sp(S5))
                     .pb(px(S6 + S4))
+                    .children(find)
                     .children(title.map(ui::page_title))
                     .children(note)
                     .children(body),
@@ -3229,6 +3329,24 @@ impl ControlView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overview_tiles_go_in_as_many_columns_as_fit() {
+        // A full screen: four small tiles beside Sound.
+        assert_eq!(columns(1288.0, SMALL_TILE, S4, 4), 4);
+        assert_eq!(columns(1288.0, WIDE_TILE, S4, 2), 2);
+        // Half a laptop's screen: the small ones in pairs, Display and
+        // Appearance one under the other.
+        assert_eq!(columns(488.0, SMALL_TILE, S4, 4), 3);
+        assert_eq!(columns(488.0, SMALL_TILE, S4, 2), 2);
+        assert_eq!(columns(488.0, WIDE_TILE, S4, 2), 1);
+        // A third of one, with the rail: still pairs.
+        assert_eq!(columns(286.0, SMALL_TILE, S4, 2), 2);
+        // Never none, however narrow; never more than asked.
+        assert_eq!(columns(40.0, SMALL_TILE, S4, 2), 1);
+        assert_eq!(columns(f32::INFINITY, 150.0, S3, 3), 3);
+        assert_eq!(columns(600.0, 150.0, S3, 0), 1);
+    }
 
     #[test]
     fn in_settings_typing_searches_and_tab_goes_between_pages_and_page() {
