@@ -1,5 +1,5 @@
-//! The island opened: one card for each thing that goes on, all as tall. A
-//! swipe or a dot goes from one to the next, the most pressing first and the
+//! The island opened: one card for each thing that goes on, each as tall
+//! as what it holds. A swipe or a dot goes from one to the next, the most pressing first and the
 //! shelf last. See docs/island.md.
 
 use std::{
@@ -30,8 +30,6 @@ use crate::{
     ui::{self, Beat, Meter},
 };
 
-/// Every card is as tall, so that turning to another moves no glass.
-pub const TALL: f32 = 140.0;
 /// The picture that leads a card.
 const LEAD: f32 = 52.0;
 /// A place on the shelf, three and a half to the island, and from one to the
@@ -125,11 +123,9 @@ fn in_well(what: impl IntoElement) -> Div {
     well.flex().items_center().justify_center().child(what)
 }
 
-/// The card's rows, its first at the top and its last at the bottom; one
-/// alone is in the middle.
+/// The card's rows. It is as tall as they are.
 fn rows(rows: Vec<AnyElement>) -> AnyElement {
-    let card = div().size_full().flex().flex_col();
-    let card = if rows.len() > 1 { card.justify_between() } else { card.justify_center() };
+    let card = div().flex().flex_col().gap(px(S3));
     card.children(rows).into_any_element()
 }
 
@@ -504,7 +500,7 @@ fn held_card(model: &Model, entity: &Entity<Model>, scroll: &ScrollHandle) -> An
         .children(clear);
     let empty = (things.len() + 1).max(SLOTS).min(held::MOST).saturating_sub(things.len());
     let empty = (0..empty).map(|_| {
-        let place = slot().border_1().border_dashed().border_color(faint());
+        let place = slot().border_2().border_dashed().border_color(faint());
         let sign = icon(icons::TRAY, ICON_LARGE, faint());
         place.flex().items_center().justify_center().child(sign).into_any_element()
     });
