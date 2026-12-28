@@ -55,11 +55,6 @@ struct Door {
 struct Pane {
     glass: JellyGlassV1,
     regions: Vec<(Region, Lens)>,
-    /// Where the button lies that a menu came out of last: a region that does
-    /// not show, for the menu alone. The others are told apart by their order,
-    /// so one of them is another control's once any comes or goes. With the
-    /// place of the glass it follows, where the button has some of its own.
-    home: Option<(Region, Option<[f32; 4]>)>,
     /// The parts of its picture that the compositor moves.
     parts: Vec<(Region, Part)>,
 }
@@ -79,8 +74,6 @@ struct Heard {
     all: bool,
     /// What it said last about the look, until told on.
     drawn: Option<bool>,
-    /// Where on each popup the glass it pours out of lies.
-    mouths: HashMap<u64, [f32; 2]>,
 }
 
 /// What became of asking for the door.
@@ -137,16 +130,15 @@ impl Dispatch<JellyGlassManagerV1, ()> for Heard {
     }
 }
 impl Dispatch<JellyGlassV1, u64> for Heard {
+    // `region_at` answers a question this shell no longer asks.
     fn event(
-        heard: &mut Self,
+        _: &mut Self,
         _: &JellyGlassV1,
-        event: jelly_glass_v1::Event,
-        window: &u64,
+        _: jelly_glass_v1::Event,
+        _: &u64,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let jelly_glass_v1::Event::RegionAt { x, y } = event;
-        heard.mouths.insert(*window, [x as f32, y as f32]);
     }
 }
 delegate_noop!(Heard: JellyGlassRegionV1);
@@ -173,12 +165,10 @@ impl Door {
         if !self.windows.contains_key(&id) {
             // Closed windows never say so.
             let open: Vec<u64> = cx.windows().iter().map(|w| w.window_id().as_u64()).collect();
-            self.heard.mouths.retain(|of, _| open.contains(of));
             self.windows.retain(|of, pane| {
                 let keep = open.contains(of);
                 if !keep {
                     pane.regions.iter().for_each(|(region, _)| region.destroy());
-                    pane.home.iter().for_each(|(region, _)| region.destroy());
                     pane.parts.iter().for_each(|(region, _)| region.destroy());
                     pane.glass.destroy();
                 }
@@ -192,8 +182,7 @@ impl Door {
             };
             let surface = WlSurface::from_id(&self.conn, surface).ok()?;
             let glass = self.heard.manager.as_ref()?.get_glass(&surface, &self.queue.handle(), id);
-            self.windows
-                .insert(id, Pane { glass, regions: Vec::new(), home: None, parts: Vec::new() });
+            self.windows.insert(id, Pane { glass, regions: Vec::new(), parts: Vec::new() });
         }
         self.windows.get_mut(&id)
     }
@@ -301,15 +290,6 @@ pub(crate) fn lay(window: &Window, lenses: &[Lens], cx: &App) {
             *told = *lens;
             tell(region, lens, known.as_ref());
         }
-        // The button may have moved: a little at a time, so it is the one
-        // nearest to where it was.
-        if let Some((region, Some(was))) = &mut pane.home
-            && let Some(now) = nearest(lenses, *was)
-            && now != *was
-        {
-            *was = now;
-            region.set_place(now[0].into(), now[1].into(), now[2].into(), now[3].into());
-        }
     });
 }
 
@@ -340,18 +320,6 @@ fn tell(region: &Region, lens: &Lens, old: Option<&Lens>) {
     }
 }
 
-/// The place of the control of `lenses` that lay at `was`: the nearest whose
-/// middle is still about there.
-fn nearest(lenses: &[Lens], was: [f32; 4]) -> Option<[f32; 4]> {
-    let off = |lens: &&Lens| {
-        let x = (lens[0] + lens[2] / 2.0) - (was[0] + was[2] / 2.0);
-        let y = (lens[1] + lens[3] / 2.0) - (was[1] + was[3] / 2.0);
-        x.hypot(y)
-    };
-    let near = lenses.iter().min_by(|a, b| off(a).total_cmp(&off(b)))?;
-    (off(&near) <= was[2].max(was[3])).then(|| [near[0], near[1], near[2], near[3]])
-}
-
 /// Asks for glass behind the popup `window`, coming out of `from`: in the
 /// commit of its first picture.
 pub(crate) fn pour(window: &Window, from: Option<&Region>, cx: &App) {
@@ -365,22 +333,4 @@ pub(crate) fn pour(window: &Window, from: Option<&Region>, cx: &App) {
             pane.glass.pour_from(from);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_menus_button_is_found_again_whatever_else_comes_and_goes() {
-        let lens = |x: f32, y: f32| {
-            let mut lens = [0.0; 11];
-            lens[..4].copy_from_slice(&[x, y, 40.0, 40.0]);
-            lens
-        };
-        let was = [100.0, 10.0, 40.0, 40.0];
-        let all = [lens(20.0, 10.0), lens(104.0, 10.0), lens(160.0, 10.0)];
-        assert_eq!(nearest(&all, was), Some([104.0, 10.0, 40.0, 40.0]));
-        assert_eq!(nearest(&all[..1], was), None, "gone: it stays where it was");
-    }
 }

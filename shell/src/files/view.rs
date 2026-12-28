@@ -91,7 +91,13 @@ impl FilesView {
             .child(body);
         // The storage page is not the folder under it: nothing lands there.
         if storage {
-            return pane.into_any_element();
+            // A click focuses its half first, so a row opens in it.
+            return pane
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, _, _, _| view.focus_pane(at)),
+                )
+                .into_any_element();
         }
         pane.on_mouse_down(
             MouseButton::Left,

@@ -66,12 +66,6 @@ impl Drop for Storage {
     }
 }
 
-/// Whether home's folders are counted now: while the page is shown, in a
-/// window that can be seen, with a folder left to count.
-pub fn wanted(shown: bool, seen: bool, left: usize) -> bool {
-    shown && seen && left > 0
-}
-
 /// Each filesystem once: the system's, home's when it is apart, and every
 /// drive mounted, by name. Those that cannot be read are left out.
 fn disks(home: &Path, drives: Vec<(String, PathBuf)>) -> Vec<Disk> {
@@ -93,8 +87,11 @@ fn disks(home: &Path, drives: Vec<(String, PathBuf)>) -> Vec<Disk> {
 /// Home's folders, hidden ones too, to count; links are not followed.
 fn home_folders(home: &Path) -> Vec<PathBuf> {
     let items = std::fs::read_dir(home).into_iter().flatten().flatten();
-    let mut dirs: Vec<PathBuf> =
-        items.filter(|item| item.file_type().is_ok_and(|t| t.is_dir())).map(|i| i.path()).collect();
+    let dev = std::fs::metadata(home).map(|m| m.dev()).ok();
+    let mut dirs: Vec<PathBuf> = items
+        .filter(|item| item.metadata().is_ok_and(|m| m.is_dir() && Some(m.dev()) == dev))
+        .map(|i| i.path())
+        .collect();
     dirs.sort();
     dirs
 }
@@ -175,37 +172,33 @@ impl FilesView {
                 if let Some(list) = list {
                     storage.todo = list;
                 }
-                view.count_next(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Counts the next of home's folders, if it is wanted now; when the
-    /// window cannot be seen, waits until it is.
+    /// Counts the next of home's folders. Only drawing the page asks, so a
+    /// page that is hidden starts nothing; unseen, it asks again when seen.
     fn count_next(&mut self, cx: &mut Context<Self>) {
-        let shown = self.storage_shown();
         let Some(storage) = self.storage.as_mut() else { return };
-        if storage.stop.is_some() || storage.waiting {
+        if storage.stop.is_some() || storage.waiting || storage.todo.is_empty() {
             return;
         }
-        if !wanted(shown, super::shown(), storage.todo.len()) {
-            if shown && !storage.todo.is_empty() {
-                storage.waiting = true;
-                let id = storage.id;
-                let seen = super::when_shown();
-                cx.spawn(async move |view, cx| {
-                    let _ = seen.await;
-                    let _ = view.update(cx, |view, cx| {
-                        if let Some(storage) = view.storage.as_mut().filter(|s| s.id == id) {
-                            storage.waiting = false;
-                            view.count_next(cx);
-                        }
-                    });
-                })
-                .detach();
-            }
+        if !super::shown() {
+            storage.waiting = true;
+            let id = storage.id;
+            let seen = super::when_shown();
+            cx.spawn(async move |view, cx| {
+                let _ = seen.await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(storage) = view.storage.as_mut().filter(|s| s.id == id) {
+                        storage.waiting = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             return;
         }
         let dir = storage.todo.remove(0);
@@ -242,9 +235,6 @@ impl FilesView {
                             storage.folders.sort_by(|a, b| b.1.cmp(&a.1));
                             (storage.stop, storage.counting) = (None, None);
                         }
-                    }
-                    if end.is_some() {
-                        view.count_next(cx);
                     }
                     cx.notify();
                 });
@@ -314,6 +304,7 @@ impl FilesView {
 
     /// The page itself, in the pane.
     pub(super) fn storage_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.count_next(cx);
         let Some(s) = &self.storage else { return div().into_any_element() };
         let bar_w = if self.room.views { 140.0 } else { 56.0 };
         let cursor = s.cursor;
@@ -488,14 +479,6 @@ fn percent(part: f32) -> String {
 mod tests {
     use super::*;
     use crate::files::model::tests::scratch;
-
-    #[test]
-    fn folders_are_counted_only_while_the_page_is_seen() {
-        assert!(wanted(true, true, 3));
-        assert!(!wanted(false, true, 3), "left: the count stops");
-        assert!(!wanted(true, false, 3), "unseen (covered, locked, another workspace)");
-        assert!(!wanted(true, true, 0), "nothing left to count");
-    }
 
     #[test]
     fn disks_are_each_listed_once_and_measured() {

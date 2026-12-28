@@ -1315,6 +1315,12 @@ impl ReelView {
             self.keys = true;
             return cx.notify();
         }
+        // Out of full screen works whatever the window shows.
+        match keys.key.as_str() {
+            "f" => return window.toggle_fullscreen(),
+            "escape" if window.is_fullscreen() => return window.toggle_fullscreen(),
+            _ => {}
+        }
         if self.film.is_none() && !self.recent.is_empty() {
             return self.on_recent_key(keys.key.as_str(), window, cx);
         }
@@ -1334,8 +1340,6 @@ impl ReelView {
                 self.say(words.into(), window, cx);
             }
             "m" => self.toggle_mute(window, cx),
-            "f" => window.toggle_fullscreen(),
-            "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
             "n" => self.next(true, window, cx),
             "p" => self.previous(window, cx),
             "[" => self.set_speed(engine::speed_step(self.speed, false), cx),

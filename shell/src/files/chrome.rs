@@ -991,8 +991,20 @@ impl FilesView {
             Act::Duplicate => self.duplicate(cx),
             Act::Wallpaper => {
                 if let Some(path) = self.pane().chosen_paths().into_iter().next() {
-                    crate::held::wallpaper(path);
-                    self.say("Set as the wallpaper".into(), false);
+                    let work = cx
+                        .background_executor()
+                        .spawn(async move { crate::held::set_wallpaper(&path) });
+                    cx.spawn(async move |view, cx| {
+                        let done = work.await;
+                        let _ = view.update(cx, |view, cx| {
+                            match done {
+                                Ok(()) => view.say("Set as the wallpaper".into(), false),
+                                Err(why) => view.say(format!("The wallpaper stays: {why}"), true),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
                 }
             }
             Act::ShowInFolder => self.show_in_folder(window, cx),

@@ -104,6 +104,8 @@ pub fn mode_text(mode: u32) -> String {
 pub fn count(dir: &Path, stop: &AtomicBool, mut tell: impl FnMut(u64, u64)) -> (u64, u64) {
     let (mut bytes, mut files) = (0u64, 0u64);
     let mut todo = vec![dir.to_path_buf()];
+    // Like `du -x`: a share or a disk mounted inside is not this folder's room.
+    let dev = std::fs::metadata(dir).map(|m| m.dev()).ok();
     while let Some(dir) = todo.pop() {
         if stop.load(Relaxed) {
             break;
@@ -111,7 +113,9 @@ pub fn count(dir: &Path, stop: &AtomicBool, mut tell: impl FnMut(u64, u64)) -> (
         for item in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let Ok(meta) = item.metadata() else { continue };
             if meta.is_dir() {
-                todo.push(item.path());
+                if Some(meta.dev()) == dev {
+                    todo.push(item.path());
+                }
             } else {
                 (bytes, files) = (bytes + meta.len(), files + 1);
                 if files % 2000 == 0 {

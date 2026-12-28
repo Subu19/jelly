@@ -1224,7 +1224,22 @@ impl FilesView {
         }
         // What a job did shows on the storage page: room freed or taken.
         self.read_storage(false, cx);
+        self.read_home_use(cx);
         cx.notify();
+    }
+
+    /// How full home's disk is, read again: a job freed or took room.
+    fn read_home_use(&mut self, cx: &mut Context<Self>) {
+        let home = self.dirs.home.clone();
+        let work = cx.background_executor().spawn(async move { places::usage(&home) });
+        cx.spawn(async move |view, cx| {
+            let home_use = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.home_use = home_use;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// The answer to a clash; `None` stops the job.

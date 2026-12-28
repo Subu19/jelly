@@ -6847,7 +6847,7 @@ fn pictures_of_apps_at_widths() {
     );
     std::fs::create_dir_all(&out).unwrap();
     let reel = std::path::Path::new(&shell).with_file_name("jelly-reel");
-    for (wide, tall) in [(1600, 900), (800, 900), (533, 900), (420, 700)] {
+    for wide in [1600, 800, 533, 420] {
         for app in ["files", "settings", "reel"] {
             let mine = std::env::temp_dir().join(format!("jelly-widths-{}", std::process::id()));
             let home = mine.join("home");
@@ -6894,7 +6894,7 @@ fn pictures_of_apps_at_widths() {
                 s.act("focus left");
                 for _ in 0..40 {
                     idle(&mut [&mut *other], Duration::from_millis(150));
-                    if width(&mut s) <= wide as i32 {
+                    if width(&mut s) <= wide {
                         break;
                     }
                     s.act("resize left");

@@ -902,7 +902,7 @@ impl Render for ReelView {
             .justify_center()
             // Twice on the picture: the whole screen, or back.
             .on_click(cx.listener(|view, event: &ClickEvent, window, _| {
-                if event.click_count() > 1 && view.film.is_some() {
+                if event.click_count() > 1 && (view.film.is_some() || window.is_fullscreen()) {
                     window.toggle_fullscreen();
                 }
             }))
