@@ -911,8 +911,7 @@ impl Render for PillView {
                 }
             }
             let page = pages[at].card(model, &self.model, levels, accent, scrub, &self.held);
-            // one-off: every card is as tall, so that the glass holds still.
-            let page = div().flex_1().min_w_0().h(px(cards::TALL)).flex().flex_col().child(page);
+            let page = div().flex_1().min_w_0().child(page);
             let dots = (pages.len() > 1).then(|| self.dots(&pages, at, cx));
             let card = div().w(px(DROP_WIDTH)).min_w(now).flex().gap(px(S3)).px(px(S5));
             let card = card.py(px(S4)).child(page).children(dots);
