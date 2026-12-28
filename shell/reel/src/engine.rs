@@ -242,13 +242,20 @@ pub fn subtitles_beside<'a>(
     found
 }
 
+/// The playable files among a folder's names, hidden ones left out,
+/// sorted as Files sorts by name.
+pub fn playable_names(mut names: Vec<String>) -> Vec<String> {
+    names.retain(|name| playable(Path::new(name)) && !name.starts_with('.'));
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
 /// The playable files before and after `film` among the names in its
 /// folder, sorted as Files sorts by name: for Next and Previous when one
 /// film plays alone.
-pub fn neighbours(film: &Path, mut names: Vec<String>) -> (Option<PathBuf>, Option<PathBuf>) {
+pub fn neighbours(film: &Path, names: Vec<String>) -> (Option<PathBuf>, Option<PathBuf>) {
     let (Some(dir), Some(own)) = (film.parent(), film.file_name()) else { return (None, None) };
-    names.retain(|name| playable(Path::new(name)) && !name.starts_with('.'));
-    names.sort_by_key(|name| name.to_lowercase());
+    let names = playable_names(names);
     let own = own.to_string_lossy();
     let Some(at) = names.iter().position(|name| *name == own) else { return (None, None) };
     let before = at.checked_sub(1).map(|at| dir.join(&names[at]));
@@ -301,16 +308,43 @@ pub fn snapshot_path(pictures: &Path, film: &Path, stamp: &str) -> PathBuf {
 /// Saves a picture on screen (blue first, as GPUI keeps them) as a PNG.
 /// Writes the disk, so off the UI thread.
 pub fn save_snapshot(picture: &RenderImage, to: &Path) -> Result<(), String> {
-    let bytes = picture.as_bytes(0).ok_or("no picture")?;
-    let size = picture.size(0);
-    let mut rgba = bytes.to_vec();
-    rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
-    let image = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba)
-        .ok_or("a picture of the wrong size")?;
+    let image = rgba(picture)?;
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     image.save(to).map_err(|e| e.to_string())
+}
+
+/// A picture on screen as RGBA: GPUI keeps them blue first.
+fn rgba(picture: &RenderImage) -> Result<image::RgbaImage, String> {
+    let bytes = picture.as_bytes(0).ok_or("no picture")?;
+    let size = picture.size(0);
+    let mut rgba = bytes.to_vec();
+    rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel.swap(0, 2));
+    image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, rgba)
+        .ok_or_else(|| "a picture of the wrong size".to_string())
+}
+
+/// How large the picture a film was left on is kept: a card's, sharp on a
+/// screen of twice the pixels.
+pub const LEFT_ON: (u32, u32) = (640, 360);
+
+/// Keeps the picture a film was left on, small, as a JPEG. Writes the
+/// disk, so off the UI thread.
+pub fn save_left_on(picture: &RenderImage, to: &Path) -> Result<(), String> {
+    let small = image::DynamicImage::ImageRgba8(rgba(picture)?).thumbnail(LEFT_ON.0, LEFT_ON.1);
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    small.to_rgb8().save(to).map_err(|e| e.to_string())
+}
+
+/// The picture a film was left on, ready to show (blue first); none when
+/// it was never kept. Reads the disk, so off the UI thread.
+pub fn load_left_on(from: &Path) -> Option<Arc<RenderImage>> {
+    let mut picture = image::open(from).ok()?.to_rgba8();
+    picture.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
 }
 
 /// `m:ss`, or `h:mm:ss` from an hour up.
