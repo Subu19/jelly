@@ -217,12 +217,13 @@ fn focus_follows_the_pointer() {
     assert_eq!(s.focused(), "two");
 }
 
-/// Jelly's pointer is a lens of glass with a dot on the hotspot; the
-/// system's is the theme's arrow, which never reaches up and left of it.
+/// Jelly's pointer is a drop of glass with its tip on the hotspot; the
+/// system's is the theme's arrow. Neither lies on what is aimed at.
 /// Screen sharing shows either. A still pointer draws nothing.
 #[test]
 fn the_pointer_is_jellys_or_the_systems() {
-    for (pointer, ours) in [("jelly", true), ("system", false)] {
+    let mut looks = Vec::new();
+    for pointer in ["jelly", "system"] {
         let mut s = session!(&format!("pointer = '{pointer}'"));
         let mut call = App::connect(&s);
         let watcher = call.watch_screen_and_pointer();
@@ -241,59 +242,146 @@ fn the_pointer_is_jellys_or_the_systems() {
         idle(&mut [&mut call], Duration::from_millis(300));
         assert_eq!(s.perf().frames, frames, "{pointer}: a still pointer draws nothing");
         let differs = |dx: i32, dy: i32| here.at(x + dx, y + dy) != away.at(x + dx, y + dy);
-        assert_eq!(differs(-7, -3), ours, "{pointer}: up and left of the hotspot");
-        match ours {
-            true => assert!(here.at(x, y).iter().all(|&c| c > 200), "{:?}", here.at(x, y)),
-            false => assert!(differs(3, 10), "{pointer}: the theme's arrow"),
-        }
+        assert!(!differs(-4, -4), "{pointer}: clear up and left of the hotspot");
+        assert!(differs(3, 6), "{pointer}: drawn below and right of it");
+        looks.push((0..24 * 24).map(|n| here.at(x + n % 24, y + n / 24)).collect::<Vec<_>>());
     }
+    assert_ne!(looks[0], looks[1], "Jelly's own is not the theme's");
 }
 
-/// Jelly's pointer on stripes, at rest, on its way and pressed, four times
-/// as big. To `JELLY_POINTER_OUT`, or /tmp/jelly-pointer.png.
+/// Jelly's pointer on stripes, dark tone above light: at rest, on its way,
+/// pressed, and as other kinds. Six times as big, to `JELLY_POINTER_OUT` or
+/// /tmp/jelly-pointer.png.
 #[test]
 #[ignore]
 fn picture_of_the_pointer() {
+    use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+    const KINDS: [Shape; 8] = [
+        Shape::Pointer,
+        Shape::Text,
+        Shape::NwseResize,
+        Shape::Grab,
+        Shape::Progress,
+        Shape::Copy,
+        Shape::Help,
+        Shape::NotAllowed,
+    ];
+    const R: i32 = 28;
+    const ZOOM: u32 = 6;
     let out = std::env::var("JELLY_POINTER_OUT").unwrap_or("/tmp/jelly-pointer.png".into());
     let wall = std::env::temp_dir().join(format!("jelly-stripes-{}.png", std::process::id()));
-    let stripes = image::RgbImage::from_fn(1600, 900, |x, _| match x / 6 % 3 {
+    let stripes = image::RgbImage::from_fn(1600, 900, |x, _| match x / 9 % 3 {
         0 => image::Rgb([240, 240, 240]),
         1 => image::Rgb([30, 30, 40]),
         _ => image::Rgb([230, 120, 60]),
     });
     stripes.save(&wall).unwrap();
-    let mut s = session!(&format!("look = 'liquid'\nwallpaper = '{}'", wall.display()));
-    let mut call = App::connect(&s);
-    let watcher = call.watch_screen_and_pointer();
-    let mut shots = Vec::new();
-    let mut shoot = |call: &mut App, at: (i32, i32)| {
-        call.want_picture(&watcher);
-        idle(&mut [&mut *call], Duration::from_millis(30));
-        shots.push((call.picture(&watcher), at));
-    };
-    s.pointer(400, 400);
-    s.rest(&mut [&mut call]);
-    shoot(&mut call, (400, 400));
-    // On its way the lens trails behind the dot.
-    s.pointer(470, 420);
-    shoot(&mut call, (450, 415));
-    s.rest(&mut [&mut call]);
-    s.button(0x110, true);
-    s.rest(&mut [&mut call]);
-    shoot(&mut call, (470, 420));
-    s.button(0x110, false);
-    const R: i32 = 32;
-    let mut sheet = image::RgbImage::new(R as u32 * 8 * shots.len() as u32, R as u32 * 8);
-    for (n, (shot, (x, y))) in shots.iter().enumerate() {
-        for (px, py, p) in sheet.enumerate_pixels_mut() {
-            let (sx, sy) = (px as i32 / 4 - R * 2 * n as i32, py as i32 / 4);
-            if (0..R * 2).contains(&sx) {
-                *p = image::Rgb(shot.at(x - R + sx, y - R + sy));
+    let side = R as u32 * 2 * ZOOM;
+    let mut sheet = image::RgbImage::new(side * (3 + KINDS.len() as u32), side * 2);
+    for (row, tone) in ["dark", "light"].into_iter().enumerate() {
+        let config = format!("look = 'liquid'\ntone = '{tone}'\nwallpaper = '{}'", wall.display());
+        let mut s = session!(&config);
+        let mut app = App::connect(&s);
+        app.watch_pointer();
+        let watcher = app.watch_screen_and_pointer();
+        let mut column = 0;
+        let mut shoot = |app: &mut App, (x, y): (i32, i32)| {
+            app.want_picture(&watcher);
+            idle(&mut [&mut *app], Duration::from_millis(30));
+            let shot = app.picture(&watcher);
+            for (px, py) in (0..side).flat_map(|x| (0..side).map(move |y| (x, y))) {
+                let at = (x - R + (px / ZOOM) as i32, y - R + (py / ZOOM) as i32);
+                let to = (column * side + px, row as u32 * side + py);
+                sheet.put_pixel(to.0, to.1, image::Rgb(shot.at(at.0, at.1)));
             }
+            column += 1;
+        };
+        s.pointer(400, 400);
+        s.rest(&mut [&mut app]);
+        shoot(&mut app, (400, 400));
+        // On its way the belly swings behind the tip.
+        s.pointer(470, 420);
+        shoot(&mut app, (470, 420));
+        s.rest(&mut [&mut app]);
+        s.button(0x110, true);
+        s.rest(&mut [&mut app]);
+        shoot(&mut app, (470, 420));
+        s.button(0x110, false);
+        // A window says which kind.
+        app.window(&mut s, "kinds");
+        let [x, y, w, h] = s.window("kinds").rect.unwrap();
+        let at = (x + w / 2, y + h / 2);
+        s.pointer(at.0, at.1);
+        wait(&mut [&mut app], || s.window("kinds").focused);
+        for kind in KINDS {
+            app.point_as(kind);
+            idle(&mut [&mut app], Duration::from_millis(500));
+            shoot(&mut app, at);
         }
     }
     sheet.save(&out).unwrap();
     let _ = std::fs::remove_file(wall);
+}
+
+/// One kind of pointer turning into the next, a row each, a frame of a 120 Hz
+/// screen per column. Five times as big, to `JELLY_MORPH_OUT` or
+/// /tmp/jelly-morph.png.
+#[test]
+#[ignore]
+fn picture_of_the_pointer_changing() {
+    use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+    const WAYS: [(Shape, Shape); 6] = [
+        (Shape::Default, Shape::Pointer),
+        (Shape::Default, Shape::Text),
+        (Shape::Text, Shape::Default),
+        (Shape::Default, Shape::NwseResize),
+        (Shape::Default, Shape::Grab),
+        (Shape::Grab, Shape::Grabbing),
+    ];
+    const R: i32 = 26;
+    const ZOOM: u32 = 5;
+    const FRAMES: u32 = 14;
+    let out = std::env::var("JELLY_MORPH_OUT").unwrap_or("/tmp/jelly-morph.png".into());
+    let side = R as u32 * 2 * ZOOM;
+    let mut sheet = image::RgbImage::new(side * FRAMES, side * WAYS.len() as u32);
+    // Time stands still, so each picture is one frame of the change.
+    let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    app.watch_pointer();
+    let watcher = app.watch_screen_and_pointer();
+    app.window(&mut s, "kinds");
+    let [x, y, w, h] = s.window("kinds").rect.unwrap();
+    let (x, y) = (x + w / 2, y + h / 2);
+    s.pointer(x, y);
+    s.step(2000);
+    wait(&mut [&mut app], || s.window("kinds").focused);
+    app.want_picture(&watcher);
+    idle(&mut [&mut app], Duration::from_millis(200));
+    assert_eq!(app.data.shot, Some(true));
+    let mut shot = app.picture(&watcher);
+    app.want_picture(&watcher);
+    for (row, (from, to)) in WAYS.into_iter().enumerate() {
+        app.point_as(from);
+        s.step(2000);
+        app.point_as(to);
+        for column in 0..FRAMES {
+            // A picture comes once something changed: until then the last holds.
+            idle(&mut [&mut app], Duration::from_millis(25));
+            if app.data.shot == Some(true) {
+                shot = app.picture(&watcher);
+                app.want_picture(&watcher);
+            }
+            for (px, py) in (0..side).flat_map(|x| (0..side).map(move |y| (x, y))) {
+                let at = (x - R + (px / ZOOM) as i32, y - R + (py / ZOOM) as i32);
+                let to = (column * side + px, row as u32 * side + py);
+                sheet.put_pixel(to.0, to.1, image::Rgb(shot.at(at.0, at.1)));
+            }
+            s.step(8);
+        }
+    }
+    sheet.save(&out).unwrap();
 }
 
 #[test]
