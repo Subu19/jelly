@@ -169,7 +169,7 @@ impl FilesView {
             // Frost over the glass, so names read on any wallpaper, and
             // without glass (the plain look) on any window behind.
             .bg(smoke())
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(main)
             .children(overlay)
             .child(self.lenses())
@@ -183,7 +183,7 @@ impl FilesView {
 
     // The sidebar.
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let here = self.pane().folder.dir.clone();
         // In a list, no folder in the sidebar is where one is.
         let listed = self.pane().folder.listed() || self.storage_shown();
@@ -252,28 +252,50 @@ impl FilesView {
             }
         }
         bar = bar.heading("Devices");
-        // How full home's disk is, at a glance; a click shows what fills it.
+        // How full home's disk is: a card at the foot, a plain item in a
+        // rail. A click shows what fills it.
         let storage = self.storage_shown();
-        let mut room = ui::SidebarItem::new("storage", g::STORAGE, color(MINT), "Storage")
-            .chosen(storage)
-            .on_click(cx.listener(|view, _, window, cx| view.open_storage(window, cx)));
-        if let Some((total, free)) = self.home_use.filter(|_| self.asked().is_none()) {
-            let part = super::storage::used(total, free);
-            let fill = if part > 0.9 { ui::Fill::Alarm } else { ui::Fill::Accent };
-            room = room.end(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(sp(S2))
-                    .text_size(tx(CAPTION))
-                    .text_color(quiet())
-                    .child(div().w(px(36.0)).child(ui::Progress::bar(part).fill(fill)))
-                    .child(format!("{:.0}%", part * 100.0)),
-            );
-        }
         if self.asked().is_none() {
-            bar = bar.item(room);
+            let open = cx.listener(|view: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                view.open_storage(window, cx)
+            });
+            match self.home_use.filter(|_| !ui::narrow(window)) {
+                Some((total, free)) => {
+                    let part = super::storage::used(total, free);
+                    let fill = if part > 0.9 { ui::Fill::Alarm } else { ui::Fill::Accent };
+                    let of = format!(
+                        "{} of {} used",
+                        crate::fileops::human_size(total.saturating_sub(free)),
+                        crate::fileops::human_size(total)
+                    );
+                    let line = |words: String| {
+                        div().text_size(tx(CAPTION)).text_color(quiet()).child(words)
+                    };
+                    bar = bar.foot(
+                        ui::Pressable::flush("storage", "Storage")
+                            .corner(ui::Corner::Card)
+                            .chosen(storage)
+                            .on_click(open)
+                            .child(
+                                ui::Card::new()
+                                    .inset()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .child("Storage")
+                                            .child(line(format!("{:.0}%", part * 100.0))),
+                                    )
+                                    .child(ui::Progress::bar(part).fill(fill))
+                                    .child(line(of)),
+                            ),
+                    );
+                }
+                None => {
+                    let item = ui::SidebarItem::new("storage", g::STORAGE, color(MINT), "Storage");
+                    bar = bar.item(item.chosen(storage).on_click(open));
+                }
+            }
         }
         let on = here == Path::new("/") && !listed && !storage;
         bar =

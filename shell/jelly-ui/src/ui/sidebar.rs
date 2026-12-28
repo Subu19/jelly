@@ -200,16 +200,24 @@ pub struct Sidebar {
     id: ElementId,
     top: Vec<AnyElement>,
     entries: Vec<Entry>,
+    foot: Option<AnyElement>,
 }
 
 impl Sidebar {
     pub fn new(id: impl Into<ElementId>) -> Sidebar {
-        Sidebar { id: id.into(), top: Vec::new(), entries: Vec::new() }
+        Sidebar { id: id.into(), top: Vec::new(), entries: Vec::new(), foot: None }
     }
 
     /// Above the items, where it does not scroll.
     pub fn top(mut self, el: impl IntoElement) -> Self {
         self.top.push(el.into_any_element());
+        self
+    }
+
+    /// Below the items, where it does not scroll. A rail has no room for it:
+    /// a screen offers it as an item there.
+    pub fn foot(mut self, el: impl IntoElement) -> Self {
+        self.foot = Some(el.into_any_element());
         self
     }
 
@@ -295,6 +303,9 @@ impl RenderOnce for Sidebar {
                 side.child(div().flex().flex_col().gap(sp(S2)).pb(sp(S2)).children(top))
             })
             .child(scroll.child(items))
+            .when_some(self.foot.filter(|_| !rail), |side, el| {
+                side.child(div().flex_none().pt(sp(S2)).child(el))
+            })
     }
 }
 
