@@ -486,7 +486,13 @@ impl Island {
         let words = words.into_iter().chain(self.drops.iter().map(|(_, pane)| pane.opacity()));
         let words = words.fold(0.0, f32::max);
         let lens = style(look, Material::Lens, scale);
-        let style = GlassStyle { opacity, ..lens.mix(style(look, Material::Panel, scale), words) };
+        let mut mixed = lens.mix(style(look, Material::Panel, scale), words);
+        // A window's glass grows as the glass the window will have, so
+        // nothing changes where the island hands it over.
+        if up && !self.panel.shown() {
+            mixed = mixed.mix(style(look, Material::Window, scale), self.frost);
+        }
+        let style = GlassStyle { opacity, ..mixed };
         (!shapes.is_empty())
             .then(|| glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
     }
@@ -587,8 +593,12 @@ impl Island {
         // a step when the panel has gone back in.
         let words = panel.map_or(0.0, Pane::text);
         let words = words.max(self.frost);
-        let mut style =
+        let mut mixed =
             style(look, Material::Lens, scale).mix(style(look, Material::Panel, scale), words);
+        if panel.is_none() {
+            mixed = mixed.mix(style(look, Material::Window, scale), self.frost);
+        }
+        let mut style = mixed;
         // The music lights it from inside in the accent's colour.
         let glow = self.centre.glow() * 0.35;
         let accent = accent.map(|v| f32::from(v) / 255.0);

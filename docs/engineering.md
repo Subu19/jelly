@@ -64,7 +64,7 @@ Every background worker follows this:
 - Everything that grows has a cap: queues, caches, histories, logs.
 
 **Glass and motion**
-- Glass is the costly part. It steps down the ladder (`Rung::Full`, `Reduced`, `SingleSample`, `Solid`) under load rather than missing frames. New glass uses an existing material and takes the rung it is given.
+- Glass is the costly part. It is `Rung::Reduced` while it moves and on a slow GPU, `Full` at rest; the two look alike, so a window never changes as it settles. `SingleSample` shows and saves little: nothing steps down to it. New glass uses an existing material and takes the rung it is given.
 - Real lenses only while touched or moving (`ui::lenses`); the shell's drawn look at rest.
 - Everything that moves runs on a `Spring`, can be interrupted, and reverses from where it is. No timer steps a position.
 

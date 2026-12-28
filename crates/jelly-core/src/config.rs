@@ -125,6 +125,8 @@ pub struct Touchpad {
     /// How fast the pointer goes, from -1 to 1, as libinput takes it.
     pub speed: f64,
     pub acceleration: Acceleration,
+    /// How far two fingers scroll: 1 is as libinput has it.
+    pub scroll_speed: f64,
     /// The touchpad is off for a moment after a key is typed.
     pub disable_while_typing: bool,
     /// Both buttons pressed together are the middle one.
@@ -141,6 +143,7 @@ impl Default for Touchpad {
             natural_scroll: true,
             speed: 0.0,
             acceleration: Acceleration::Adaptive,
+            scroll_speed: 1.0,
             disable_while_typing: true,
             middle_click: false,
             mouse_speed: 0.0,

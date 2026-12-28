@@ -448,6 +448,56 @@ fn picture_of_a_menu_pouring() {
     let _ = std::fs::remove_dir_all(xdg);
 }
 
+/// Files growing out of the island, to `JELLY_OPEN_OUT` or
+/// /tmp/jelly-open.png: sixteen frames, a quarter as big. Needs
+/// `JELLY_TEST_SHELL`.
+#[test]
+#[ignore]
+fn picture_of_files_opening() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::env::var("JELLY_OPEN_OUT").unwrap_or("/tmp/jelly-open.png".into());
+    let xdg = std::env::temp_dir().join(format!("jelly-open-xdg-{}", std::process::id()));
+    std::fs::create_dir_all(&xdg).unwrap();
+    let wall = xdg.join("wall.png");
+    let paint =
+        |x: u32, y: u32| image::Rgb([(x / 7) as u8, (y / 4) as u8, 150 + (x / 40 % 2 * 80) as u8]);
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_CACHE_HOME", xdg.to_str().unwrap()),
+        ("XDG_DATA_HOME", xdg.to_str().unwrap()),
+        ("XDG_STATE_HOME", xdg.to_str().unwrap()),
+    ];
+    let config = format!("look = 'liquid'\nterminal = 'true'\nwallpaper = '{}'", wall.display());
+    let Some(mut s) = Session::start_with(&config, &["--manual-time"], &env) else { return };
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        s.step(100);
+    }
+    let mut sheet = image::RgbImage::new(400 * 4, 225 * 4);
+    s.act("files");
+    let started = Instant::now();
+    while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files window\n{}", s.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for n in 0..16u32 {
+        std::thread::sleep(Duration::from_millis(if n < 3 { 200 } else { 60 }));
+        let shot = s.screenshot();
+        for (px, py) in (0..400).flat_map(|x| (0..225).map(move |y| (x, y))) {
+            let to = (n % 4 * 400 + px, n / 4 * 225 + py);
+            sheet.put_pixel(to.0, to.1, image::Rgb(shot.at(px as i32 * 4, py as i32 * 4)));
+        }
+        s.step(40);
+    }
+    sheet.save(&out).unwrap();
+    drop(s);
+    let _ = std::fs::remove_dir_all(xdg);
+}
+
 #[test]
 fn a_dead_app_leaves_nothing_behind() {
     let mut s = session!("");

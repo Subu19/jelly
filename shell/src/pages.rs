@@ -1081,6 +1081,8 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
                 ("Ignore the touchpad while typing", "Stops your palm from clicking");
             lines.push(switch(doc, typing, typing, about));
             lines.push(switch(doc, "Middle click", "Middle click", "Both buttons together"));
+            let words = "Scroll speed · How far two fingers scroll";
+            lines.extend(slider(doc, "Scroll speed", words, ["Slow", "Fast"]));
             for (speed, acceleration, heading) in [
                 ("Touchpad speed", "Touchpad acceleration", None),
                 ("Mouse speed", "Mouse acceleration", Some("Mouse")),
