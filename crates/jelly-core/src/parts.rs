@@ -2,7 +2,9 @@
 //! island changes: see docs/island.md. A part that stays springs from where
 //! it is to its new place; one that comes grows out of the nearest edge of
 //! the glass; one that goes shrinks toward the middle and fades; one that
-//! shows something else is lifted away as the new one rises under it.
+//! shows something else is lifted away as the new one rises under it. When
+//! the island turns to another of its pages, what comes and what goes slide
+//! the way it turned.
 //!
 //! Every place counts from the middle of the island's top edge, so it means
 //! the same however wide the picture is.
@@ -59,8 +61,17 @@ pub struct Parts {
 const GROW: Tuning = Tuning { response: 0.34, damping: 1.0 };
 const SHRINK: Tuning = Tuning { response: 0.22, damping: 1.0 };
 const SHOW: f32 = 100.0;
+/// The least a part counts as across, where the glass has room for it.
+const DOT: f32 = 32.0;
 /// How large a part is as it comes, and once it is gone.
 const SMALL: f32 = 0.6;
+/// The part that marks which page shows, on a column of dots. Where it moves
+/// further than [`TURN`], another page came: a dot more or less in the column
+/// moves it by half of what lies between two.
+pub const PAGE: &str = "page";
+const TURN: f32 = 10.0;
+/// How far a page slides as it comes or goes, of the island's height.
+const SLIDE: f32 = 0.5;
 /// How far, in its own height, a part is lifted as another takes its place.
 const LIFT: f32 = 0.5;
 
@@ -107,6 +118,12 @@ impl Parts {
             bounds(&mut places.iter().map(|place| place.rect)),
         );
         self.grows = is.0 * is.1 >= was.0 * was.1;
+        let marked = |place: &Place| (place.name == PAGE).then(|| place.rect.center()[1]);
+        let was_at = self.here.iter().find_map(|part| marked(&part.place));
+        let turned = was_at.zip(places.iter().find_map(marked)).map(|(was, is)| is - was);
+        // Down the column: the next page comes up from below.
+        let turned = turned.filter(|by| by.abs() > TURN);
+        let slide = turned.map(|by| by.signum() * is.1 * SLIDE);
         let first = self.here.is_empty() && self.leaving.is_empty();
         let mut old = std::mem::take(&mut self.here);
         let kept = self.kept.wrapping_add(1);
@@ -142,18 +159,30 @@ impl Parts {
                 }
                 (None, Some(back)) => (back.at, back.show),
                 (None, None) if first => (SpringRect::new(to), Spring::new(SHOW)),
-                (None, None) => (SpringRect::new(within(scaled(to, SMALL), glass)), hidden),
+                (None, None) => {
+                    let from = match slide {
+                        Some(_) if place.name.starts_with(PAGE) => scaled(to, SMALL),
+                        Some(slide) => moved(to, 0.0, slide),
+                        None => within(scaled(to, SMALL), glass),
+                    };
+                    (SpringRect::new(from), hidden)
+                }
             };
             let part = Part { place, kept: None, at, to, show, goal: 1.0 };
             self.here.push(part);
         }
         for part in old {
             keeps |= part.kept.is_none();
-            // Toward the middle of what the island is going to hold.
             let now = part.at.rect();
             let small = scaled(now, SMALL);
             let [x, y] = small.center();
-            let to = moved(small, -x * (1.0 - SMALL), (is.1 / 2.0 - y) * (1.0 - SMALL));
+            let to = match slide {
+                // The dots stay in their column.
+                Some(_) if part.place.name.starts_with(PAGE) => small,
+                Some(slide) => moved(now, 0.0, -slide),
+                // Toward the middle of what the island is going to hold.
+                None => moved(small, -x * (1.0 - SMALL), (is.1 / 2.0 - y) * (1.0 - SMALL)),
+            };
             let kept = part.kept.or(Some(kept));
             self.leaving.push(Part { kept, to, goal: 0.0, ..part });
         }
@@ -217,7 +246,10 @@ impl Parts {
             let at = part.at.rect();
             let show = (part.show.value / SHOW).clamp(0.0, 1.0);
             // Fully there, it is only cut to the glass, never dimmed.
-            let room = covered(at, glass);
+            // The edge of the glass passes a dot within a frame: it counts as
+            // larger, so that it does not blink.
+            let ([x, y], w, h) = (at.center(), at.w.max(DOT), at.h.max(DOT));
+            let room = covered(Rect { x: x - w / 2.0, y: y - h / 2.0, w, h }, glass);
             let alpha = if reduced() { show } else { show * (show + (1.0 - show) * room) };
             let Place { name, face, rect } = &part.place;
             Drawn { name, face, kept: part.kept, from: *rect, at, alpha }
@@ -277,6 +309,22 @@ mod tests {
                 glass(400.0, 128.0),
             ),
             (vec![card("notice.7", -200.0, 0.0, 400.0, 90.0)], glass(400.0, 90.0)),
+            (
+                vec![
+                    card("cover", -180.0, 16.0, 52.0, 52.0),
+                    card(PAGE, 174.0, 46.0, 14.0, 14.0),
+                    card("page.1", 174.0, 60.0, 14.0, 14.0),
+                ],
+                glass(400.0, 128.0),
+            ),
+            (
+                vec![
+                    card("held", -180.0, 16.0, 340.0, 90.0),
+                    card("page.0", 174.0, 46.0, 14.0, 14.0),
+                    card(PAGE, 174.0, 60.0, 14.0, 14.0),
+                ],
+                glass(400.0, 128.0),
+            ),
         ]
     }
 
@@ -374,6 +422,26 @@ mod tests {
         parts.set(clock(0.0, "14:46"), glass);
         assert_eq!(parts.set(clock(0.5, "14:46"), glass), None);
         assert!(parts.rests());
+    }
+
+    #[test]
+    fn a_page_slides_the_way_it_was_turned() {
+        let all = states();
+        let [first, second] = [&all[7], &all[8]];
+        let mut parts = Parts::default();
+        for (from, to, way) in [(first, second, 1.0), (second, first, -1.0)] {
+            parts.set(from.0.clone(), from.1);
+            parts.settle();
+            parts.set(to.0.clone(), to.1);
+            let y = |parts: &Parts, name: &str| {
+                let mut drawn = parts.drawn(first.1);
+                drawn.find(|d| d.name == name).map(|d| d.at.y).unwrap()
+            };
+            let (comes, goes) = if way > 0.0 { ("held", "cover") } else { ("cover", "held") };
+            assert_eq!((y(&parts, comes) - 16.0).signum(), way, "{comes} comes from there");
+            parts.step(0.05);
+            assert_eq!((y(&parts, goes) - 16.0).signum(), -way, "{goes} makes way for it");
+        }
     }
 
     #[test]

@@ -1049,7 +1049,7 @@ impl FilesView {
 }
 
 /// A time left, roughly: "40 s", "3 min", "2 h 5 min".
-fn eta_text(secs: u64) -> String {
+pub fn eta_text(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs} s"),
         60..3600 => format!("{} min", secs.div_ceil(60)),

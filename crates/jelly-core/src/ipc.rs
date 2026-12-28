@@ -58,6 +58,9 @@ pub enum Request {
     },
     /// What plays now, bass to treble, 0 to 1: the master dances to it.
     Beat([f32; 4]),
+    /// From the shell: something ended or went into the island in use, whose
+    /// glass wobbles once.
+    Nudge,
     /// From the shell: who holds the screens on (D-Bus apps, the portal, a
     /// video in full screen). Sent again now and then; an old list is dropped
     /// so a dead shell cannot keep the screens on for ever.
@@ -346,6 +349,12 @@ pub enum Event {
     /// An app's drag began, and what sort of thing it carries: no more is
     /// told until it comes over something of the shell's. `None`: it ended.
     Dragging(Option<Carried>),
+    /// The place in the island a dragged picture or text is over, by the name
+    /// of its part; files are told of by the drag itself.
+    Over(Option<String>),
+    /// The place in the island the next `Caught` was let go on. That one is
+    /// told of once it was read, when another drag may be under way.
+    CaughtOn(String),
     /// A picture or text let go over the island: now this file. `None`: its
     /// app did not give it.
     Caught(Option<PathBuf>),
@@ -424,6 +433,10 @@ pub struct State {
     /// shell floats nothing new.
     #[serde(default)]
     pub floats: bool,
+    /// The compositor tells which place in the island a picture or text of an
+    /// app is let go on. Missing from an older one: it is only held.
+    #[serde(default)]
+    pub places: bool,
     /// The visualizer is off: the master in the middle does not move to sound.
     #[serde(default)]
     pub still: bool,

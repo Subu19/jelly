@@ -11,9 +11,11 @@ use jelly_core::timer::{Timer, said};
 
 use crate::{
     Model,
-    fileops::{JobInfo, Task},
+    device::Flash,
+    fileops::{JobId, JobInfo, State, Task},
     link::News,
     notices::{Icon, Notice, Urgency},
+    theme::icons,
     update,
 };
 
@@ -41,6 +43,10 @@ impl Works {
     pub fn shown(&self) -> Option<(&JobInfo, usize)> {
         let (_, job) = self.all.iter().find(|(since, _)| since.elapsed() >= SOON)?;
         Some((job, self.all.len() - 1))
+    }
+
+    fn showed(&self, id: JobId) -> bool {
+        self.all.iter().any(|(since, job)| job.id == id && since.elapsed() >= SOON)
     }
 
     /// Whether the island is to be drawn again for this.
@@ -80,7 +86,26 @@ impl Model {
         !self.state.unseen && self.state.monitors.iter().any(|monitor| !monitor.covered)
     }
 
+    /// The island's glass wobbles once: something ended, or went into it.
+    pub(crate) fn nudge(&self) {
+        if self.island_seen() {
+            self.requests.send(jelly_core::ipc::Request::Nudge);
+        }
+    }
+
     pub(crate) fn hear_work(&mut self, info: JobInfo, cx: &mut Context<Self>) {
+        // A tick where its ring was, for one long enough to have had one.
+        let well = info.state == State::Done && info.failures.is_empty();
+        if well && self.works.showed(info.id) {
+            let text = match info.task {
+                Task::Copy { .. } | Task::CopyTo(_) => "Copied",
+                Task::Move { .. } | Task::Relocate(_) => "Moved",
+                _ => "Done",
+            };
+            self.nudge();
+            let flash = Flash { icon: icons::CHECK, level: None, text: text.into() };
+            self.hear(News::Flash(flash), cx);
+        }
         if self.works.heard(info) && self.island_seen() {
             self.share_clock.update(cx, |_, cx| cx.notify());
         }
@@ -132,6 +157,7 @@ impl Model {
             urgency: Urgency::Critical,
             ..Notice::default()
         };
+        self.nudge();
         self.hear(News::Notice(notice), cx);
     }
 
@@ -209,7 +235,6 @@ fn open(path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fileops::State;
 
     fn job(id: u64, state: State) -> JobInfo {
         JobInfo {
@@ -237,6 +262,7 @@ mod tests {
         assert!(!works.heard(job(1, State::Running)), "again within a step");
         works.all[0].0 -= SOON;
         works.heard(job(2, State::Queued));
+        assert!(works.showed(1) && !works.showed(2), "only the long one ends with a tick");
         let (shown, more) = works.shown().unwrap();
         assert_eq!((shown.id, more, part(shown)), (1, 1, Some(0.25)));
         assert!(works.heard(job(1, State::Paused)), "a pause shows at once");

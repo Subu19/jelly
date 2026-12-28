@@ -17,6 +17,8 @@ mod preview;
 mod view;
 mod watch;
 
+pub use chrome::eta_text;
+pub use model::size_text;
 pub use preview::DragView;
 use std::{
     collections::{HashMap, HashSet},

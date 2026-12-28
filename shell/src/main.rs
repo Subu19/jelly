@@ -8,6 +8,7 @@ mod audio;
 mod awake;
 mod bar;
 mod bluez;
+mod cards;
 mod chooser;
 mod controls;
 mod copies;
@@ -122,6 +123,8 @@ pub struct Model {
     pub quiet: bool,
     /// The apps that record from a microphone, by name.
     pub listening: Vec<String>,
+    /// The apps that look through a camera.
+    pub filming: Vec<String>,
     /// The island's timer, and the file jobs under way.
     pub timer: Option<jelly_core::timer::Timer>,
     pub works: doing::Works,
@@ -130,6 +133,10 @@ pub struct Model {
     /// The shelf, and which list of it is the newest.
     pub held: held::Held,
     held_turn: u64,
+    /// The place in the island a picture or text is dragged over.
+    pub over: Option<String>,
+    /// The place the next one caught was let go on.
+    caught_on: Option<String>,
     /// What is dragged now; `taking`: it comes from the shelf.
     pub dragging: Option<jelly_core::ipc::Carried>,
     /// The same, still known when its drop comes after its end.
@@ -347,6 +354,7 @@ impl Model {
             News::Tray(items) if *items == self.tray => return,
             News::System(system) if *system == self.system => return,
             News::Listening(apps) if *apps == self.listening => return,
+            News::Over(place) if *place == self.over => return,
             News::Inputs(on) if *on == self.inputs_on => return,
             _ => {}
         }
@@ -404,6 +412,7 @@ impl Model {
                 }
                 let gulp = device::plugged(self.battery.replace(battery), battery);
                 if let Some(flash) = gulp {
+                    self.nudge();
                     return self.hear(News::Flash(flash), cx);
                 }
             }
@@ -476,18 +485,45 @@ impl Model {
             }
             News::Apps(apps) => self.apps = apps,
             News::Listening(apps) => self.listening = apps,
+            News::Filming(programs) => {
+                let called = |program: String| {
+                    let ranked = self.apps.iter();
+                    let ranked = ranked.filter_map(|app| Some((apps::owns(app, &program)?, app)));
+                    let app = ranked.min_by_key(|(rank, _)| *rank);
+                    app.map_or(program, |(_, app)| app.name.clone())
+                };
+                let filming: Vec<String> = programs.into_iter().map(called).collect();
+                if filming == self.filming {
+                    return;
+                }
+                self.filming = filming;
+            }
             News::Work(info) => return self.hear_work(*info, cx),
             News::Near(state) => return self.hear_near(state, cx),
             News::Timer(time) => return self.start_timer(time, cx),
+            News::Over(place) => self.over = place,
             News::Dragging(what) => {
                 self.dragging = what;
+                self.over = None;
                 self.dragged = what.or(self.dragged);
                 self.taking &= what.is_some();
                 if what == Some(jelly_core::ipc::Carried::Files) && !self.taking {
                     self.near_look(false);
                 }
             }
-            News::Caught(Some(path)) => return self.hold(&[path], cx),
+            News::CaughtOn(place) => {
+                self.caught_on = Some(place);
+                return;
+            }
+            News::Caught(Some(path)) => {
+                let on = self.caught_on.take();
+                return self.caught(path, on.as_deref(), cx);
+            }
+            News::Copy(copy) => {
+                self.copy(copy);
+                let (icon, text) = (theme::icons::COPY, "copied".into());
+                return self.hear(News::Flash(Flash { icon, level: None, text }), cx);
+            }
             News::Caught(None) => {
                 let (icon, text) = (theme::icons::TRAY, "could not hold it".into());
                 return self.hear(News::Flash(device::Flash { icon, level: None, text }), cx);
@@ -1727,6 +1763,16 @@ fn fake_island(what: &str, tell: link::Teller) {
         let _ = tell.unbounded_send(News::PictureAt(shot));
         let _ = tell.unbounded_send(News::Picture(None));
     }
+    if says("camera") {
+        let _ = tell.unbounded_send(News::Filming(vec!["zoom".into()]));
+    }
+    // Every file beside the cover, so that the shelf can hold several.
+    if says("held") {
+        let art = std::env::var_os("JELLY_TEST_ART").map(PathBuf::from).unwrap_or_default();
+        let _ = tell.unbounded_send(News::Caught(Some(art.with_extension("notes.pdf"))));
+        let _ = tell.unbounded_send(News::Caught(Some(art)));
+    }
+    let low = says("low");
     let copies = says("copy");
     let _ = tell.unbounded_send(News::Inputs(says("inputs")));
     let (flash, notice, mut mic) = (says("flash"), says("notice"), says("mic"));
@@ -1808,6 +1854,10 @@ fn fake_island(what: &str, tell: link::Teller) {
             if game && step % 30 == 0 {
                 let _ = tell.unbounded_send(News::Sounding(Some(("Minecraft".into(), None))));
             }
+            if low && step % 30 == 0 {
+                let low = device::Battery { level: 0.12, charging: false };
+                let _ = tell.unbounded_send(News::Battery(low));
+            }
             // Again and again: the real microphone watch says it is off.
             if mic && film.is_none() {
                 let _ = tell.unbounded_send(News::Listening(vec!["Firefox".into()]));
@@ -1877,6 +1927,7 @@ fn main() {
     };
     device::watch(tell.clone());
     device::watch_microphone(tell.clone());
+    device::watch_camera(tell.clone());
     audio::watch_streams(tell.clone());
     media::watch(tell.clone());
     // A test's made-up world has made-up apps in the tray.
@@ -1992,6 +2043,9 @@ fn main() {
             system: system::System::default(),
             quiet,
             listening: Vec::new(),
+            filming: Vec::new(),
+            over: None,
+            caught_on: None,
             timer: None,
             works: doing::Works::default(),
             near: nearby::Near::start(),

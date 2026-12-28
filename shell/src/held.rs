@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// How many things it holds; one more pushes out the oldest.
-const MOST: usize = 20;
+pub const MOST: usize = 20;
 const FILE: &str = "shelf";
 const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"];
 
@@ -78,9 +78,14 @@ fn boot() -> String {
 pub fn load() -> Held {
     let text = crate::state_path(FILE).and_then(|path| std::fs::read_to_string(path).ok());
     let held = text.map(|text| Held::read(&text, &boot())).unwrap_or_default();
-    let kept: Vec<PathBuf> = held.0.iter().map(|thing| thing.path.clone()).collect();
+    let mut kept: Vec<PathBuf> = held.0.iter().map(|thing| thing.path.clone()).collect();
     std::thread::spawn(move || {
         let state = crate::state_path(FILE)?.parent()?.parent()?.to_path_buf();
+        // One of them may be on the desktop. Not known: all stay.
+        let config = crate::settings::config_path();
+        kept.extend(
+            crate::controls::read(config.as_deref()).ok()?.wallpaper().map(Path::to_path_buf),
+        );
         sweep(&state.join(jelly_core::ipc::SHELF), &kept);
         Some(())
     });
@@ -159,13 +164,54 @@ pub fn copy(paths: Vec<PathBuf>, cx: &mut App) {
     });
 }
 
+/// The places in the island a drag can be let go on, by the names of their
+/// parts.
+pub const HOLD: &str = "drop.hold";
+pub const WALL: &str = "drop.wall";
+pub const COPY: &str = "drop.copy";
+
+/// A held text or picture as itself, for the clipboard. Blocks.
+fn copied(path: &Path) -> Option<crate::copies::Copy> {
+    let kind = match path.extension()?.to_str()? {
+        "txt" => "text/plain",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        _ => return None,
+    };
+    crate::copies::from_bytes(kind, std::fs::read(path).ok()?)
+}
+
 impl Model {
+    /// A picture or text of an app was let go over the island, on the place
+    /// called `on`. It is held whatever else is done with it: the file is
+    /// the shelf's own.
+    pub fn caught(&mut self, path: PathBuf, on: Option<&str>, cx: &mut Context<Self>) {
+        self.hold(std::slice::from_ref(&path), cx);
+        match on {
+            Some(WALL) => wallpaper(path),
+            Some(COPY) => {
+                let tell = self.tell.clone();
+                std::thread::spawn(move || {
+                    let copy = copied(&path).unwrap_or_else(|| {
+                        crate::copies::Copy::Files(clip::FileCopy { paths: vec![path], cut: false })
+                    });
+                    tell.unbounded_send(crate::link::News::Copy(copy))
+                });
+            }
+            _ => {}
+        }
+    }
+
     pub fn hold(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         // A question of Drop's let go where it came from.
         if crate::nearby::marked(paths).is_some() {
             return;
         }
         self.held.add(paths);
+        self.nudge();
         self.held_changed(cx);
     }
 
@@ -238,6 +284,16 @@ mod tests {
         sweep(&own, std::slice::from_ref(&on));
         assert_eq!([on.exists(), off.exists(), new.exists()], [true, false, true]);
         std::fs::remove_dir_all(&own).unwrap();
+    }
+
+    #[test]
+    fn a_held_text_is_copied_as_a_text() {
+        let path = std::env::temp_dir().join(format!("jelly-held-{}.txt", std::process::id()));
+        std::fs::write(&path, "Dear Ana").unwrap();
+        assert_eq!(copied(&path), Some(crate::copies::Copy::Text("Dear Ana".into())));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(copied(&path), None, "gone");
+        assert_eq!(copied(Path::new("/a/b.pdf")), None, "a file stays a file");
     }
 
     #[test]
