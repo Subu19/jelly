@@ -122,35 +122,30 @@ fn neck(t: f32) -> f32 {
     (FUSE * (t / 0.2).clamp(0.0, 1.0)).max(0.01)
 }
 
-/// The menu's glass leaves its button before it opens out: its edge on the
-/// button's side is past the button by a third of the way and stays at the
-/// menu's place from there, so what joins the two is a neck, never a slab
-/// lying over the button and what is beside it. `from` is the button, `to`
-/// the menu under it (or over it), `t` how far the glass has grown.
-fn leaves(shape: GlassShape, from: Rect, to: Rect, t: f32) -> GlassShape {
-    let ([x, y], [w, h]) = (shape.center, shape.half);
-    let out = (t / LEFT_BY).clamp(0.0, 1.0);
-    let out = out * (2.0 - out);
-    let down = to.y > from.y;
-    // The edge on the button's side and the far one, measured away from it.
-    let way = if down { 1.0 } else { -1.0 };
-    let (near, far) = (y * way - h, y * way + h);
-    let (button, menu) = match down {
-        true => (from.y, to.y),
-        false => (-(from.y + from.h), -(to.y + to.h)),
-    };
-    let near = near.max(button + (menu - button) * out);
-    // Never thinner than the button, to be a drop and not a line.
-    let far = far.max(near + from.h.min(2.0 * h));
-    let half = (far - near) / 2.0;
-    let radius = shape.radius.min(half).min(w);
-    GlassShape { center: [x, (near + half) * way], half: [w, half], radius, ..shape }
+/// How much of a menu's words shows on glass reaching over `glass` when the
+/// menu lies at `menu`: none before the glass is under all of them, so they
+/// never lie beside it.
+fn words(glass: GlassShape, menu: Rect) -> f32 {
+    let ([x, y], [w, h]) = (glass.center, glass.half);
+    let sides = [x - w - menu.x, menu.x + menu.w - x - w, y - h - menu.y, menu.y + menu.h - y - h];
+    let bare = sides.into_iter().fold(0.0, f32::max);
+    let t = ((WORDS_IN - bare) / (WORDS_IN - 3.0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
-/// How far grown the glass has left its button.
-const LEFT_BY: f32 = 0.35;
+/// How far in from a menu's edge its words start.
+const WORDS_IN: f32 = 14.0;
 
 impl Popover {
+    /// The parts of its picture on the desktop and how much of each shows:
+    /// its words, and the button's own glyph, which never leaves its glass.
+    pub fn faces(&self) -> impl Iterator<Item = (Rect, f32)> {
+        let menu = self.pane.place();
+        let shown = words(self.pane.shape(), menu) * self.pane.opacity();
+        let button = self.mouth.as_ref().map(|mouth| (self.anchor, mouth.opacity()));
+        [(menu, shown)].into_iter().chain(button)
+    }
+
     /// Its glass stands in for the live lens of `window` at `lens` (on the desktop),
     /// the button it pours out of, which is not drawn meanwhile.
     pub fn stands_for(&self, window: WindowId, lens: Rect) -> bool {
@@ -197,12 +192,9 @@ impl Popover {
         // Two shapes in one place swell by a quarter of their fuse: the menu
         // reaches for the button only as far as it has left it, so the
         // button is its own size when the menu starts and when it is back.
-        let reach = |pane: &Pane| GlassShape {
-            fuse: neck(t),
-            ..leaves(pane.shape(), self.anchor, pane.place(), t)
-        };
+        let reach = |shape: GlassShape| GlassShape { fuse: neck(t), ..shape };
         let shapes = Some(mouth).filter(|mouth| mouth.shown()).map(Pane::shape).into_iter();
-        let shapes = shapes.chain(menu.map(reach));
+        let shapes = shapes.chain(menu.map(|pane| reach(pane.shape())));
         let shapes: Vec<_> = shapes.map(|shape| on_output(shape, corner, scale)).collect();
         if shapes.is_empty() {
             return None;
@@ -392,6 +384,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_menus_words_wait_for_the_glass_under_them() {
+        let menu = Rect { x: 100.0, y: 50.0, w: 200.0, h: 300.0 };
+        let glass = |w: f32, h: f32| {
+            let mut pane = Pane::new();
+            // Held at the top right, as under a button there.
+            pane.start_from(Rect { x: 300.0 - w, y: 50.0, w, h }, 18.0, 0.0);
+            pane.shape()
+        };
+        assert_eq!(words(glass(200.0, 300.0), menu), 1.0);
+        assert_eq!(words(glass(185.0, 300.0), menu), 0.0, "their left end is off the glass");
+        assert_eq!(words(glass(200.0, 280.0), menu), 0.0, "the last line is off it");
+        let part = words(glass(192.0, 300.0), menu);
+        assert!(part > 0.0 && part < 1.0, "{part}");
+    }
+
+    #[test]
     fn a_popover_opens_from_its_anchor_wherever_its_parent_is() {
         // A menu 120 down and 10 right of its parent's corner, under a
         // button there; the parent is a submenu at (500, 300) on the desktop.
@@ -406,32 +414,6 @@ mod tests {
         let (_, point) = places(parent, Size::from((0, 0)), loc, (loc, Size::from((0, 0))));
         assert!(point.w >= 1.0 && point.h >= 1.0);
         assert_eq!(anchor_radius(Rect { w: 400.0, h: 300.0, ..from }), POPOVER_RADIUS);
-    }
-
-    #[test]
-    fn the_menu_leaves_its_button_before_it_opens_out() {
-        let button = Rect { x: 560.0, y: 100.0, w: 40.0, h: 40.0 };
-        let shape = |r: Rect| GlassShape {
-            center: r.center(),
-            half: [r.w / 2.0, r.h / 2.0],
-            radius: 20.0,
-            ..GlassShape::default()
-        };
-        for menu_y in [146.0, -206.0] {
-            let menu = Rect { x: 380.0, y: menu_y, w: 220.0, h: 300.0 };
-            let top = |s: GlassShape| s.center[1] - s.half[1];
-            let bottom = |s: GlassShape| s.center[1] + s.half[1];
-            assert_eq!(leaves(shape(button), button, menu, 0.0), shape(button), "in it");
-            assert_eq!(leaves(shape(menu), button, menu, 1.0), shape(menu), "at its place");
-            // A third grown, evenly between the two: clear of the button.
-            let mid = Rect { x: 500.0, y: (100.0 + menu_y) / 2.0, w: 100.0, h: 140.0 };
-            let out = leaves(shape(mid), button, menu, 0.4);
-            match menu_y > 0.0 {
-                true => assert!(top(out) >= 145.9, "{out:?}"),
-                false => assert!(bottom(out) <= 94.1, "{out:?}"),
-            }
-            assert!(out.half[1] >= 20.0, "still a drop");
-        }
     }
 
     #[test]

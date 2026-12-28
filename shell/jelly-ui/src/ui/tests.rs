@@ -129,6 +129,28 @@ fn a_popovers_button_is_told_from_others_by_window_and_place() {
 }
 
 #[test]
+fn each_window_of_ours_has_its_own_room() {
+    let window = |app: &str, pid, room| jelly_core::ipc::WindowName {
+        id: 0,
+        app_id: app.into(),
+        title: String::new(),
+        pid: Some(pid),
+        shown: None,
+        room,
+    };
+    let all = [
+        window("jelly-settings", 7, Some([0.0, 500.0])),
+        window("jelly-files", 7, Some([400.0, 10.0])),
+        window("jelly-reel", 8, Some([1.0, 1.0])),
+        window("other", 7, None),
+    ];
+    let rooms = rooms(&all, 7);
+    assert_eq!(rooms.len(), 2);
+    assert_eq!(rooms["jelly-settings"], [0.0, 500.0]);
+    assert_eq!(rooms["jelly-files"], [400.0, 10.0]);
+}
+
+#[test]
 fn a_slider_reads_the_pointer_inside_its_bead_room() {
     let b = bounds();
     assert_eq!(across(b, point(px(100.0), px(5.0))), 0.0);

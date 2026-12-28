@@ -23,7 +23,7 @@ use zbus::{
 };
 
 use super::{APP_ID, ReelView, SIZE, bus, engine, mpris::Asked};
-use jelly_ui::{appearance, files::from_uri, theme};
+use jelly_ui::{appearance, files::from_uri, theme, ui};
 
 enum Heard {
     Play(Vec<PathBuf>),
@@ -76,7 +76,10 @@ pub fn run(args: &[String]) -> i32 {
                 window_background: WindowBackgroundAppearance::Blurred,
                 ..WindowOptions::default()
             },
-            |window, cx| cx.new(|cx| ReelView::new(left, window, cx)),
+            |window, cx| {
+                ui::set_app(window, APP_ID);
+                cx.new(|cx| ReelView::new(left, window, cx))
+            },
         );
         cx.spawn(async move |cx| {
             let window = match opened.await {

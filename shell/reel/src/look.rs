@@ -472,10 +472,10 @@ impl ReelView {
             .chosen(has && self.captions)
             .on_click(cx.listener(move |view, _, window, cx| match view.has_captions() {
                 true => view.toggle_captions(cx),
-                false => view.open_menu(Menu::Captions, shut.under(), window, cx),
+                false => view.open_menu(Menu::Captions, shut.over(icons::CAPTIONS), window, cx),
             }))
             .on_right_click(cx.listener(move |view, _, window, cx| {
-                view.open_menu(Menu::Captions, captions_place.under(), window, cx)
+                view.open_menu(Menu::Captions, captions_place.over(icons::CAPTIONS), window, cx)
             }));
         // Without any it fades, and still offers to choose a file.
         let captions = match has {
@@ -510,7 +510,7 @@ impl ReelView {
         let more_place = self.more.clone();
         let more = ui::Button::icon("more", icons::DOTS, "More").place(&self.more).on_click(
             cx.listener(move |view, _, window, cx| {
-                view.open_menu(Menu::More, more_place.under(), window, cx)
+                view.open_menu(Menu::More, more_place.over(icons::DOTS), window, cx)
             }),
         );
 

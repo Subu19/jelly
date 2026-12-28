@@ -37,6 +37,7 @@ use crate::{
     paint::{Fitted, FrameLook, MarkLook, Scene, Shaders, Still},
     pane::{Material, Skin, glass, on_output, style},
     parts::{PillParts, Spot},
+    popover::Popover,
     state::{Jelly, KeyList, area},
 };
 
@@ -114,6 +115,17 @@ impl Painter<'_> {
     ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
         let kind = Kind::ScanoutCandidate;
         render_elements_from_surface_tree(self.renderer, surface, at, self.scale, alpha, kind)
+    }
+
+    /// What a popover on its way shows, each part as much as it is there.
+    fn faces(&mut self, popover: &Popover) {
+        let Some((origin, stills)) = &popover.last else { return };
+        for (rect, shown) in popover.faces().filter(|(_, shown)| *shown > 0.004) {
+            let to = self.rect(rect);
+            let from = Rectangle::new(to.loc - origin.to_f64(), to.size);
+            let pieces = stills.iter().filter_map(|still| still.piece(from, to, to, shown));
+            self.scene.extend(pieces.map(Scene::from));
+        }
     }
 
     fn popups(&mut self, root: &WlSurface, at: Point<i32, Logical>) {
@@ -451,9 +463,8 @@ impl Jelly {
         for (popup, offset) in PopupManager::popups_for_surface(root) {
             let surface = popup.wl_surface();
             let known = self.popovers.iter_mut().find(|o| o.surface == *surface && !o.gone);
-            let alpha = known.as_ref().map_or(1.0, |o| o.pane.text());
             let parts =
-                p.surfaces(surface, p.point((at + offset - popup.geometry().loc).to_f64()), alpha);
+                p.surfaces(surface, p.point((at + offset - popup.geometry().loc).to_f64()), 1.0);
             let Some(known) = known else {
                 p.scene.extend(parts.into_iter().map(Scene::from));
                 continue;
@@ -461,7 +472,10 @@ impl Jelly {
             let origin = p.point((at + offset).to_f64());
             let still = |part| Still::of_surface(part, origin, p.scale);
             known.last = Some((origin, parts.iter().filter_map(still).collect()));
-            p.scene.extend(parts.into_iter().map(Scene::from));
+            match known.faces().all(|(_, shown)| shown >= 1.0) {
+                true => p.scene.extend(parts.into_iter().map(Scene::from)),
+                false => p.faces(known),
+            }
             let glass = known.glass(p.shaders, look, rung, p.corner, scale);
             p.scene.extend(glass.map(Scene::from));
         }
@@ -472,10 +486,7 @@ impl Jelly {
     fn add_gone_popovers(&mut self, p: &mut Painter, id: OutputId) {
         let (look, rung, scale) = (self.skin(), self.rung(id), p.scale as f32);
         for gone in self.popovers.iter().filter(|o| o.gone && o.output == id) {
-            let alpha = gone.pane.text();
-            if let Some((at, parts)) = gone.last.as_ref().filter(|_| alpha > 0.004) {
-                p.scene.extend(parts.iter().map(|part| Scene::from(part.at(*at, alpha))));
-            }
+            p.faces(gone);
             let glass = gone.glass(p.shaders, look, rung, p.corner, scale);
             p.scene.extend(glass.map(Scene::from));
         }
