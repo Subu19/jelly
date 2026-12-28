@@ -23,7 +23,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         rustix::event::{PollFd, PollFlags, Timespec, poll},
-        wayland_server::Resource,
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     utils::{IsAlive, Logical, Point},
 };
@@ -87,6 +87,8 @@ struct Caught {
     turn: u64,
     /// Whether it was let go over the island; not known while it is dragged.
     held: Option<bool>,
+    /// The place in it that was, by name.
+    on: Option<String>,
     /// Once read: its file, or that it could not be had.
     file: Option<Option<PathBuf>>,
 }
@@ -105,6 +107,8 @@ pub struct Carry {
     rests: Option<((OutputId, u8), Option<RegistrationToken>)>,
     /// What the shell was told last.
     told: Option<Carried>,
+    /// The place in the island it is over, as the shell was told.
+    over: Option<String>,
 }
 
 impl Carry {
@@ -119,6 +123,7 @@ impl Jelly {
         self.carry_ended(None);
         self.carry.what = source.metadata().map(|about| Carried::of(&about.mime_types));
         self.carry.source = Some(source);
+        self.carry.over = None;
     }
 
     /// The drag ended, `dropped` there or, without, given up.
@@ -128,7 +133,10 @@ impl Jelly {
         self.rests_on(None);
         // What was let go before is held whatever comes after.
         for caught in &mut self.carry.caught {
-            caught.held.get_or_insert(over);
+            if caught.held.is_none() {
+                caught.held = Some(over);
+                caught.on = self.carry.over.clone().filter(|_| over);
+            }
         }
         self.keep_caught();
     }
@@ -152,8 +160,17 @@ impl Jelly {
         }
         self.rests_on(self.number_at(at));
         let reads = matches!(self.carry.what, Some(Carried::Picture | Carried::Text));
-        if reads && !self.carry.asked && self.on_layer(at, PILL).is_some() {
+        if !reads {
+            return;
+        }
+        let island = self.on_layer(at, PILL);
+        if island.is_some() && !self.carry.asked {
             self.read_carried();
+        }
+        let over = island.and_then(|(_, surface, at)| named_at(&surface, at));
+        if over != self.carry.over {
+            self.carry.over = over.clone();
+            self.tell(&Told::Over(over));
         }
     }
 
@@ -161,12 +178,7 @@ impl Jelly {
     pub fn number_at(&self, at: Point<f64, Logical>) -> Option<(OutputId, u8)> {
         let (id, surface, at) = self.on_layer(at, WORKSPACES)?;
         // The shell names them as it names the island's parts.
-        let named = regions::parts(&surface);
-        let on = named.iter().find(|part| {
-            let (rect, x, y) = (part.rect, at.x as f32, at.y as f32);
-            (0.0..rect.w).contains(&(x - rect.x)) && (0.0..rect.h).contains(&(y - rect.y))
-        })?;
-        Some((id, on.name.strip_prefix("workspace.")?.parse().ok()?))
+        Some((id, named_at(&surface, at)?.strip_prefix("workspace.")?.parse().ok()?))
     }
 
     /// The island is at this place.
@@ -230,7 +242,7 @@ impl Jelly {
         self.carry.turns += 1;
         let turn = self.carry.turns;
         self.carry.asked = true;
-        self.carry.caught.push(Caught { turn, held: None, file: None });
+        self.carry.caught.push(Caught { turn, held: None, on: None, file: None });
         // An app that dies half way ends its data as one that is done does.
         let app = self.pointer.grab_start_data().and_then(|start| start.focus);
         let app = app.and_then(|(surface, _)| surface.client());
@@ -263,9 +275,14 @@ impl Jelly {
     fn keep_caught(&mut self) {
         let settled = |caught: &mut Caught| caught.held.is_some() && caught.file.is_some();
         let settled: Vec<Caught> = self.carry.caught.extract_if(.., settled).collect();
-        for Caught { held, file, .. } in settled {
+        for Caught { held, on, file, .. } in settled {
             match file.flatten() {
-                file if held == Some(true) => _ = self.tell(&Told::Caught(file)),
+                file if held == Some(true) => {
+                    if let Some(on) = on.filter(|_| file.is_some()) {
+                        self.tell(&Told::CaughtOn(on));
+                    }
+                    self.tell(&Told::Caught(file));
+                }
                 Some(file) => forget(file),
                 None => {}
             }
@@ -274,11 +291,16 @@ impl Jelly {
 }
 
 /// A monitor, a surface of the bar, and a place on it.
-type Spot = (
-    OutputId,
-    smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    Point<f64, Logical>,
-);
+type Spot = (OutputId, WlSurface, Point<f64, Logical>);
+
+/// The part of `surface` at this place on it, by its name.
+fn named_at(surface: &WlSurface, at: Point<f64, Logical>) -> Option<String> {
+    let on = regions::parts(surface).into_iter().find(|part| {
+        let (rect, x, y) = (part.rect, at.x as f32, at.y as f32);
+        (0.0..rect.w).contains(&(x - rect.x)) && (0.0..rect.h).contains(&(y - rect.y))
+    })?;
+    Some(on.name)
+}
 
 /// Takes away a file of ours that was not wanted after all.
 fn forget(file: PathBuf) {

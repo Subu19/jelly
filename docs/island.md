@@ -1,6 +1,6 @@
 # The island: one living drop
 
-**Status: approved by the owner on 2026-12-27. [All steps](#the-steps) are built.** Tick a step in the table in the pull request that finishes it.
+**Status: approved by the owner on 2026-12-27. [All steps](#the-steps) are built.** Refined on 2026-12-28 after the owner used it: one card at a time, and a shelf of cards ([step 8](#the-steps)). Tick a step in the table in the pull request that finishes it.
 
 The island should feel like one drop of jelly that always fits what it holds. Nothing in it appears, vanishes or jumps: every piece moves from where it was to where it belongs. And it should earn its place: what is going on, and what you are holding, live there.
 
@@ -88,23 +88,41 @@ pub struct Activity { id, rank, lead, trail, open, end }
 
 `lead` and `trail` are what it shows beside the clock, `open` its card, `end` how it is stopped. The rule that picks is pure and lives in `jelly-core`, with a unit test for each case.
 
-- The most pressing one has the island. The next one buds off as the round drop that music has today, and that works for any activity. The rest wait in the opened island, a row each.
+- The most pressing one has the island. The next one buds off as the round drop that music has today, and that works for any activity. The rest wait in the opened island, [a card each](#one-card-at-a-time).
 - **A glance** (volume, a network joined) takes the island for a moment and gives it back. Changing the volume twice moves the same bar. It never starts over.
 - **Hover opens it, moving away closes it**, as now. The cover in the pill *is* the cover in the card: it grows from 20 to 52 px on its way. So do the title and the meter.
 - Over a fullscreen window the same island comes down. `DropView` and its second copy of a notice go.
+
+### One card at a time
+
+The opened island shows **one** thing, never a list of rows. Two things in one card were hard to read and changed its height as they came and went.
+
+```
+ ╭──────────────────────────────────╮      ╭──────────────────────────────────╮
+ │  ▣  Midnight City         ıılı   │      │  Shelf  3 of 20           Clear  │
+ │     M83                        ● │  ⇅   │  ╭─────╮ ╭─────╮ ╭─────╮ ╭──   ○ │
+ │  0:42 ───────●────────── 4:03  ○ │      │  │  ▣ ×│ │  ▣ ×│ │  ▣ ×│ │     ● │
+ │          ◂◂   ( ❚❚ )   ▸▸        │      │  ╰─────╯ ╰─────╯ ╰─────╯ ╰──     │
+ ╰──────────────────────────────────╯      ╰──────────────────────────────────╯
+```
+
+- **Two fingers up or down, a notch of the wheel, or a dot** turns to the next card. One swipe is one card, however long it is (`swipe.rs` in `jelly-core`). The card slides the way it was turned, and the white dot travels down its column (`parts.rs`).
+- It opens on the most pressing one. The shelf is always last.
+- Every card is as tall, so the glass holds still while you turn. Each has the same shape: a picture, what it is, a number, and round buttons with the most used one the largest.
+- A dot is **red, orange or blue** while someone sees, hears or controls you, whichever card shows.
 
 ### What it holds
 
 | Activity | Beside the clock | Opened | |
 |---|---|---|---|
 | Music | cover, meter | title, a bar to scrub, buttons | today, plus the bar |
-| Microphone, camera | a dot | **which app** listens, and Mute | today a dot only |
+| Microphone, camera | a dot, red for the camera | **which app** listens or looks, and Mute | built. The kernel tells when a camera is opened; an app that gets its picture through PipeWire shows as PipeWire |
 | Screen sharing, remote keys | red dot, time | Stop | today |
 | Copying files | a ring that fills | what, how fast, Pause, Cancel | Files has all of it in its own window |
 | Screenshot, recording | the picture shrinks into the island | Copy, Edit, Show, or drag it out | today a glance |
 | Timer | a ring and the time left | Pause, +1 minute | new; typed in the launcher: `timer 10` |
-| Charger, low battery | the island gulps, a level | time left, power saver | today a glance |
-| Headphones join | their icon, their charge | Disconnect | today a glance |
+| Charger, low battery | the island gulps, a level | when low: time left, power saver | built |
+| Headphones join | their icon, their charge | | a glance; Disconnect is in the Bluetooth panel |
 | Notices | the island grows into it | its buttons | today |
 | An update of Jelly | a ring | Restart now | today a notice |
 
@@ -122,9 +140,7 @@ Pick something up, and the island reaches for it.
                           ╰───────────────────────────────╯
  3  let go                   ▣▣  4:46                      it drops in, with a ripple
  4  go anywhere: another workspace, another monitor
- 5  hover, drag it out    ╭───────────────────────────────╮
-                          │  ▣ beach.jpg   ▣ notes.pdf   ↗ all │
-                          ╰───────────────────────────────╯
+ 5  hover, drag it out    its card, below
 ```
 
 - **What it offers** depends on what is held:
@@ -132,10 +148,11 @@ Pick something up, and the island reaches for it.
 | Held | Offers |
 |---|---|
 | Files | Hold, Open with… |
-| One picture | Hold, Set as wallpaper, Copy picture |
-| Text or a link | Hold, Copy, Search or Open |
+| One picture | Hold, Wallpaper, Copy |
+| Text or a link | Hold, Copy. Search and Open are not built |
 | A window (Super and drag) | the workspaces, and Float |
 
+- **It is a row of cards**, not a list: a picture shows itself, anything else its icon and name, each with its cross. Empty places are drawn as empty cards, so it is plain that things go there, and there is always one after the last. The newest is at the end, and the end is what shows first; two fingers sideways, or the wheel over the cards, goes through them.
 - **Nothing is moved or copied by holding it.** The shelf remembers where a file is. The file stays there until you drop it somewhere, and *that* decides between copy and move, as any drag does.
 - **What you drag out stays on the shelf too**, so one file can go to several places. Each has a cross that takes it off; *Clear* takes off all. Both only take it off the shelf: **no file is ever deleted from here**.
 - Things last until the computer restarts, over logging out and an update of Jelly as well. The list is kept with the boot's id (`/proc/sys/kernel/random/boot_id`) and dropped when that differs.
@@ -151,7 +168,7 @@ Pick something up, and the island reaches for it.
 ## Small things that make it alive
 
 - It leans toward what comes near: a drag, a window about to go in.
-- Scroll on it for the volume, press the meter to pause. The bar shows in the same place each time.
+- Scroll on it for the volume while there is nothing to open (else that turns its cards), press the meter to pause. The bar shows in the same place each time.
 - A finished copy or timer: one ripple, a tick drawn in place of the ring, then calm.
 - The charger makes it gulp once. Music breathes in the meter only, never the whole glass.
 - Never: a bounce on words, a loop that runs for nothing, a colour without a meaning.
@@ -169,6 +186,7 @@ Each lands alone and leaves the desktop whole.
 | 5 ✓ | **More to show**: who listens, with Mute; file copies; screenshots; the scrub bar; the timer | the shell | one small pull request each |
 | 6 ✓ | **The shelf, for files** | `handlers.rs`, `ipc.rs`, `pill.rs` | a file goes from one workspace to another without a window in between |
 | 7 ✓ | **The shelf, for everything**: pictures and text, windows, workspaces under a drag | the same | an image goes from a web page to Files |
+| 8 ✓ | **One card at a time**, turned by a swipe; the shelf as cards; camera, low battery, Wallpaper and Copy for what apps drag, a tick and a wobble as things end | `cards.rs`, `swipe.rs`, `parts.rs`, `pill.rs` | pictures and the film show each card, and the slide |
 
 Step 1 is small, needs nothing else, and fixes what annoys most: do it first. `pill.rs`, `island.rs` and `main.rs` have one owner at a time, so not while another agent holds them.
 
@@ -189,6 +207,8 @@ Step 1 is small, needs nothing else, and fixes what annoys most: do it first. `p
 | The clock | once a minute, as now | locked, covered, screens off | none |
 | A ring's progress | a copy or a timer runs **and** the island shows | covered, locked, screens off; the timer's end is one deadline | none |
 | The half second on a workspace's number | a drag rests on it | it moves on, or is let go | none |
+| Who has a camera open | a camera is opened or closed (inotify, no polling): one look through `/proc` | at once | the same: it says who watches |
+| Where the track is, asked each second | the music's card shows | another card, or closed | none |
 | The shelf's small pictures | it is opened | kept, 20 at most | none |
 
 The GPU was over its 3 ms budget on the owner's laptop when last read. The parts add small textures and no glass; `jelly msg perf` before and after step 3 says whether that holds.

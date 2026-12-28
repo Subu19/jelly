@@ -33,7 +33,7 @@ use crate::{
 const STEP: f32 = 40.0;
 
 /// Adds up scrolling until it is a step, so a touchpad does not race.
-fn steps(sum: &Cell<f32>, event: &ScrollEvent) -> i32 {
+pub fn steps(sum: &Cell<f32>, event: &ScrollEvent) -> i32 {
     let moved = sum.get() + f32::from(event.delta.pixel_delta(px(STEP)).y);
     let whole = (moved / STEP).trunc();
     sum.set(moved - whole * STEP);

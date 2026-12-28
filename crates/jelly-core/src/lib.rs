@@ -19,6 +19,7 @@ pub mod session;
 pub mod spring;
 pub mod stack;
 pub mod stage;
+pub mod swipe;
 pub mod theme;
 pub mod timer;
 pub mod typing;

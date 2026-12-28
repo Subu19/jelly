@@ -1445,6 +1445,7 @@ impl Jelly {
             popovers: self.config.look == jelly_core::config::Look::Liquid,
             pours: self.config.look == jelly_core::config::Look::Liquid,
             floats: self.config.look == jelly_core::config::Look::Liquid,
+            places: true,
             still: self.config.visualizer == jelly_core::config::Visualizer::Off,
             unseen: self.unseen(),
             ui: self.config.ui.clone(),

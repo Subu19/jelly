@@ -23,6 +23,8 @@ use crate::{
 pub enum News {
     /// The apps that record from a microphone now, by name.
     Listening(Vec<String>),
+    /// The apps that look through a camera now, by the name of their program.
+    Filming(Vec<String>),
     /// The app that plays sound now, by name, besides music or without it.
     /// The app heard loudest, and its window's app id when one was found.
     Sounding(Option<(String, Option<String>)>),
@@ -45,6 +47,8 @@ pub enum News {
     Notice(Notice),
     CloseNotice(u32),
     Copied(crate::copies::Copy),
+    /// Put this on the clipboard, and say so.
+    Copy(crate::copies::Copy),
     Apps(Vec<AppEntry>),
     /// What NetworkManager or BlueZ said, or a job's end.
     Radio(crate::radio::Heard),
@@ -58,6 +62,10 @@ pub enum News {
     Frozen(std::path::PathBuf),
     /// A drag began or ended.
     Dragging(Option<jelly_core::ipc::Carried>),
+    /// The place in the island a picture or text is dragged over.
+    Over(Option<String>),
+    /// The place the next one caught was let go on.
+    CaughtOn(String),
     /// A picture or text the island holds now, as a file, or could not get.
     Caught(Option<std::path::PathBuf>),
     /// Where the screenshot told of next is.
@@ -132,6 +140,8 @@ pub fn start(tell: Teller) -> std::io::Result<Requests> {
                 Ok(Ok(Event::Files)) => News::Files,
                 Ok(Ok(Event::Adjust(adjust))) => News::Adjust(adjust),
                 Ok(Ok(Event::Dragging(what))) => News::Dragging(what),
+                Ok(Ok(Event::Over(place))) => News::Over(place),
+                Ok(Ok(Event::CaughtOn(place))) => News::CaughtOn(place),
                 Ok(Ok(Event::Caught(path))) => News::Caught(path),
                 Ok(Ok(Event::PictureAt(path))) => News::PictureAt(path),
                 Ok(Ok(Event::PictureSaved)) => News::Picture(None),

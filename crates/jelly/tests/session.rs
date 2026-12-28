@@ -3,7 +3,7 @@
 mod common;
 
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::{fs::PermissionsExt, net::UnixStream},
     process::Command,
     time::{Duration, Instant},
@@ -3279,6 +3279,7 @@ fn pictures_of_the_island() {
     let art = std::env::temp_dir().join(format!("jelly-island-art-{}.png", std::process::id()));
     let cover = |x: u32, y: u32| image::Rgb([(200 + x / 4) as u8, (60 + y) as u8, (180 - x) as u8]);
     image::RgbImage::from_fn(64, 64, cover).save(&art).unwrap();
+    std::fs::write(art.with_extension("notes.pdf"), "notes").unwrap();
     let states = [
         "rest",
         "mic",
@@ -3295,6 +3296,9 @@ fn pictures_of_the_island() {
         "shot",
         "timer,copy,mic,media,art",
         "media,art,sharing,inputs,mic",
+        "held",
+        "held,media,art",
+        "camera,low",
     ];
     // Only these, `mic media,art`: so that several runs can share the work.
     let only = std::env::var("JELLY_ISLAND_ONLY").ok();
@@ -3358,6 +3362,14 @@ fn pictures_of_the_island() {
                 s.pointer(801, 18);
                 std::thread::sleep(Duration::from_millis(1500));
                 shoot(&mut s, "-open");
+                // Two fingers up: the next card, and so on to the shelf.
+                for page in 1..=state.split(',').count() {
+                    for _ in 0..5 {
+                        s.device(0, true, jelly_core::ipc::DeviceInput::Scroll(10.0));
+                    }
+                    std::thread::sleep(Duration::from_millis(900));
+                    shoot(&mut s, &format!("-page{page}"));
+                }
             }
             drop(s);
             if let Some(mut bus) = bus {
@@ -3412,6 +3424,8 @@ fn film_of_the_island() {
         // Again: the machine's own microphone may have spoken since.
         "mic on",
         "over",
+        "next",
+        "back",
         "away",
         "notice Ana",
         "full",
@@ -3422,6 +3436,12 @@ fn film_of_the_island() {
                 s.pointer(800, 30);
                 std::thread::sleep(Duration::from_millis(60));
                 s.pointer(801, 20);
+            }
+            "next" | "back" => {
+                let by = if scene == "next" { 10.0 } else { -10.0 };
+                for _ in 0..5 {
+                    s.device(0, true, jelly_core::ipc::DeviceInput::Scroll(by));
+                }
             }
             "away" => s.pointer(300, 600),
             "full" => {
@@ -3519,7 +3539,7 @@ fn a_file_dropped_on_the_island_is_held_and_goes_on_from_there() {
     std::thread::sleep(Duration::from_millis(100));
     s.pointer(801, 22);
     std::thread::sleep(Duration::from_millis(1200));
-    drag(&mut s, (720, 80), into, "out");
+    drag(&mut s, (664, 120), into, "out");
     let there = std::fs::read_to_string(home.join("into/held.txt"));
     assert_eq!(there.ok().as_deref(), Some("kept"), "not dropped\n{}", s.log());
     let shelf = std::fs::read_to_string(state.join("jelly/shelf")).unwrap_or_default();
@@ -3588,10 +3608,27 @@ fn what_is_dragged_over_the_bar_is_held_or_goes_to_another_workspace() {
     assert_eq!(text, "Dear Ana, the cake was good", "{}", s.log());
     let shelf = std::fs::read_to_string(mine.join("jelly/shelf")).unwrap_or_default();
     assert!(shelf.contains("Dear%20Ana"), "not on the shelf: {shelf:?}");
-    // Let go beside the island, nothing is kept.
+    // On Copy it is held and on the clipboard as well.
     s.act("workspace 1");
     go(&mut s, &mut app, (800, 500), 600);
     s.button(LEFT, true);
+    idle(&mut [&mut app], Duration::from_millis(200));
+    app.drag(&["text/plain"], "For the clipboard");
+    go(&mut s, &mut app, (800, 30), 800);
+    go(&mut s, &mut app, (900, 34), 400);
+    picture(&mut s, "copy");
+    s.button(LEFT, false);
+    idle(&mut [&mut app], Duration::from_millis(1500));
+    assert!(mine.join("jelly/held/For the clipboard.txt").exists(), "not held\n{}", s.log());
+    let mut pipe = app.paste().expect("nothing on the clipboard");
+    idle(&mut [&mut app], Duration::from_millis(500));
+    let mut copied = String::new();
+    pipe.read_to_string(&mut copied).unwrap();
+    assert_eq!(copied, "For the clipboard");
+    // Let go beside the island, nothing is kept.
+    go(&mut s, &mut app, (800, 500), 600);
+    s.button(LEFT, true);
+    idle(&mut [&mut app], Duration::from_millis(200));
     app.drag(&["text/plain"], "Not this");
     go(&mut s, &mut app, (800, 30), 800);
     go(&mut s, &mut app, (700, 500), 300);

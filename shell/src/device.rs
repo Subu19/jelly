@@ -100,6 +100,77 @@ pub fn watch_microphone(tell: Teller) {
     });
 }
 
+/// Watches who looks through a camera, for the dot in the pill. The kernel
+/// says when one is opened or closed; only then is it asked who has it.
+pub fn watch_camera(tell: Teller) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    std::thread::spawn(move || {
+        // SAFETY: a plain syscall; what it returns is ours alone.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return;
+        }
+        // SAFETY: just opened, and owned by nothing else.
+        let mut events = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let fd = events.as_raw_fd();
+        let watch = |path: &std::path::Path, what: u32| {
+            use std::os::unix::ffi::OsStrExt;
+            let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+            // SAFETY: a descriptor of our own and a C string. One that is
+            // watched already, or that is gone, is no matter.
+            unsafe { libc::inotify_add_watch(fd, path.as_ptr(), what) };
+        };
+        // Cameras come and go, and may be opened once udev says by whom.
+        let comes = libc::IN_CREATE | libc::IN_ATTRIB;
+        watch(std::path::Path::new("/dev"), comes);
+        let (mut known, mut heard) = (Vec::new(), [0u8; 4096]);
+        loop {
+            for camera in std::fs::read_dir("/dev").into_iter().flatten().flatten() {
+                if camera.file_name().to_string_lossy().starts_with("video") {
+                    watch(&camera.path(), libc::IN_OPEN | libc::IN_CLOSE);
+                }
+            }
+            let now = filming(std::path::Path::new("/proc"));
+            if now != known {
+                known = now.clone();
+                if tell.unbounded_send(News::Filming(now)).is_err() {
+                    return;
+                }
+            }
+            if !std::io::Read::read(&mut events, &mut heard).is_ok_and(|read| read > 0) {
+                return;
+            }
+            // cost: one wake after a camera was opened or closed: a look at
+            // what cameras there are opens each for an instant.
+            std::thread::sleep(Duration::from_millis(400));
+        }
+    });
+}
+
+/// The programs that hold a camera open, by name.
+fn filming(proc: &std::path::Path) -> Vec<String> {
+    let holds = |process: &std::path::Path| {
+        // Of other users' it is not told, nor asked.
+        let files = std::fs::read_dir(process.join("fd")).into_iter().flatten().flatten();
+        files.filter_map(|file| std::fs::read_link(file.path()).ok()).any(|file| {
+            let name = file.to_string_lossy();
+            name.strip_prefix("/dev/video")
+                .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        })
+    };
+    let all = std::fs::read_dir(proc).into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut names: Vec<String> = all
+        .filter(|process| holds(process))
+        .filter_map(|process| {
+            let program = std::fs::read_link(process.join("exe")).ok()?;
+            Some(program.file_name()?.to_string_lossy().trim_end_matches(" (deleted)").to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Follows the sound server's events, line by line, for as long as `heard`
 /// says to go on. When the server goes away (PipeWire restarts) it waits
 /// and listens again, first calling `fresh` for what is true now, as it
@@ -220,8 +291,14 @@ pub fn joined(before: &crate::radio::Radios, now: &crate::radio::Radios) -> Opti
     };
     let devices = now.bluetooth.iter().flat_map(|b| &b.devices);
     let device = devices.into_iter().find(|d| d.connected && !had(&d.name));
-    let device =
-        device.map(|d| Flash { icon: icons::BLUETOOTH, level: None, text: d.name.clone() });
+    let device = device.map(|d| Flash {
+        icon: if d.audio { icons::HEADPHONES } else { icons::BLUETOOTH },
+        level: None,
+        text: match d.battery {
+            Some(charge) => format!("{} · {charge}%", d.name),
+            None => d.name.clone(),
+        },
+    });
     wifi.or(device)
 }
 
@@ -284,6 +361,23 @@ mod tests {
         assert_eq!(joined(&home, &home), None);
         // What was there when it first looked is no news.
         assert_eq!(joined(&Radios::default(), &cafe), None);
+    }
+
+    #[test]
+    fn who_holds_a_camera_open_is_named() {
+        use std::os::unix::fs::symlink;
+        let proc = std::env::temp_dir().join(format!("jelly-proc-{}", std::process::id()));
+        for (pid, program, file) in [
+            ("1", "/usr/bin/zoom", "/dev/video0"),
+            ("2", "/usr/bin/mpv", "/home/a/dev/video.mp4"),
+            ("3", "/usr/bin/zoom (deleted)", "/dev/video2"),
+        ] {
+            std::fs::create_dir_all(proc.join(pid).join("fd")).unwrap();
+            symlink(program, proc.join(pid).join("exe")).unwrap();
+            symlink(file, proc.join(pid).join("fd/3")).unwrap();
+        }
+        assert_eq!(filming(&proc), ["zoom"]);
+        std::fs::remove_dir_all(&proc).unwrap();
     }
 
     #[test]

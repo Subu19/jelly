@@ -286,6 +286,14 @@ impl Jelly {
                 }
                 Reply::Ok
             }
+            Request::Nudge => {
+                let island = self.desktop.current_output().and_then(|id| self.islands.get_mut(&id));
+                if let Some(island) = island {
+                    island.take_in();
+                    self.queue_redraw();
+                }
+                Reply::Ok
+            }
             Request::FocusWindow(id) => {
                 let id = WindowId(id);
                 if self.win(id).is_none() {

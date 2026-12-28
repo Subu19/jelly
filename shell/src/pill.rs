@@ -2,31 +2,30 @@
 
 use std::{
     path::PathBuf,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, DragMoveEvent, ElementId, Entity,
-    ExternalDragPayload, ExternalPaths, FileDragPaths, FontWeight, MouseButton, SharedString, Size,
-    Subscription, Window, div, ease_out_quint, prelude::*, px,
+    ExternalPaths, FontWeight, MouseButton, ScrollDelta, ScrollEvent, ScrollHandle, SharedString,
+    Size, Subscription, Window, div, ease_out_quint, prelude::*, px,
 };
 use jelly_core::{
     activity::{Activity, Part, Rank, Room, arrange},
     desktop::Action,
     ipc::Carried,
+    swipe::Swipe,
     timer::Timer,
 };
 
 use crate::{
     Model,
+    cards::{self, Page},
     device::Flash,
-    doing,
-    fileops::{Engine, JobId, JobInfo, State},
-    files::DragView,
-    held, nearby,
+    doing, held, nearby,
     notices::{Closed, Icon, Notice, Urgency},
     theme::{
-        BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5, S6,
+        BODY, CAPTION, CARD_RADIUS, ICON, ICON_SMALL, LABEL, PILL_HEIGHT, S1, S2, S3, S4, S5,
         alarm, color, drop_tint_item, icon, icons, ink, quiet, recording, remote, rule, tabular,
         well,
     },
@@ -50,6 +49,17 @@ pub struct PillView {
     seeking: Option<f32>,
     /// `place` is being followed.
     follows: bool,
+    /// Its cards show; the one chosen, and the swipe that turns to another.
+    open: bool,
+    page: Option<Page>,
+    swipe: Swipe,
+    began: Instant,
+    /// How far the shelf is scrolled, and the newest on it when its end was
+    /// last brought into view.
+    held: ScrollHandle,
+    held_seen: Option<Option<PathBuf>>,
+    /// Scrolling that is not a step of the volume yet.
+    louder: std::cell::Cell<f32>,
     /// What the drag over it carries, once it came over it.
     carries: Vec<PathBuf>,
     /// A drag of files was under way when it was drawn last.
@@ -85,6 +95,13 @@ impl PillView {
             place,
             seeking,
             follows,
+            open: false,
+            page: None,
+            swipe: Swipe::default(),
+            began: Instant::now(),
+            held: ScrollHandle::new(),
+            held_seen: None,
+            louder: Default::default(),
             carries,
             dragging: false,
             over,
@@ -94,7 +111,7 @@ impl PillView {
         }
     }
 
-    /// Asks the player where it is, now and each second while the card is open.
+    /// Asks the player where it is, now and each second while its card shows.
     fn follow(&mut self, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.follows, true) {
             return;
@@ -103,7 +120,8 @@ impl PillView {
             loop {
                 let track = view.update(cx, |view, cx| {
                     let model = view.model.read(cx);
-                    let open = view.hovered && !model.state.unseen;
+                    let open = view.hovered && view.page == Some(Page::Music);
+                    let open = open && !model.state.unseen;
                     let track = model.track.as_ref().filter(|_| open);
                     view.follows = track.is_some();
                     track.map(|track| track.player.clone())
@@ -150,6 +168,84 @@ impl PillView {
             let _ = view.update(cx, |view, _| view.seeking = view.seeking.filter(|at| *at != to));
         })
         .detach();
+    }
+
+    fn pages(&self, cx: &gpui::App) -> Vec<Page> {
+        let model = self.model.read(cx);
+        cards::pages(model, &model.audio.read(cx).0, self.page)
+    }
+
+    fn turn_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != Some(page) {
+            self.page = Some(page);
+            self.follow(cx);
+            cx.notify();
+        }
+    }
+
+    /// Up and down turns the pages; over the shelf's cards the wheel goes
+    /// through them first. With nothing to open, it is the volume.
+    fn scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let pages = self.pages(cx);
+        if !self.open {
+            if pages.is_empty() {
+                use jelly_core::desktop::Adjust;
+                let by = crate::bar::steps(&self.louder, event);
+                let what = if by > 0 { Adjust::Quieter } else { Adjust::Louder };
+                let requests = &self.model.read(cx).requests;
+                (0..by.unsigned_abs()).for_each(|_| requests.act(Action::Adjust(what)));
+            }
+            return;
+        }
+        let at = self.page.and_then(|page| pages.iter().position(|p| *p == page)).unwrap_or(0);
+        let now = self.began.elapsed();
+        let by = match event.delta {
+            ScrollDelta::Pixels(by) => self.swipe.fingers([by.x.into(), by.y.into()], now),
+            ScrollDelta::Lines(by) => {
+                // The toolkit counts a notch as three lines.
+                let notches = by.y / 3.0;
+                let over = self.held.bounds().contains(&event.position);
+                if pages.get(at) == Some(&Page::Held) && over {
+                    let (was, most) = (self.held.offset(), self.held.max_offset().x);
+                    let x = (was.x + px(notches * cards::STEP)).clamp(-most, px(0.0));
+                    if x != was.x {
+                        self.held.set_offset(gpui::point(x, was.y));
+                        return cx.notify();
+                    }
+                }
+                self.swipe.wheel(notches, now)
+            }
+        };
+        let to = (at as i32 + by).clamp(0, pages.len().max(1) as i32 - 1) as usize;
+        if let Some(page) = pages.get(to).filter(|_| to != at) {
+            self.turn_to(*page, cx);
+        }
+    }
+
+    /// A dot for each page, down the right side; a click goes there.
+    fn dots(&self, pages: &[Page], at: usize, cx: &Context<Self>) -> Div {
+        let cell =
+            |dot: Div| div().size(px(S3 + 2.0)).flex().items_center().justify_center().child(dot);
+        let dots = pages.iter().enumerate().map(|(nth, page)| {
+            if nth == at {
+                return part(jelly_core::parts::PAGE, "", cell(dot(DOT, ink())));
+            }
+            let round = match page.tone(self.model.read(cx)) {
+                Some(tone) => dot(DOT, tone),
+                None => div().size(px(DOT)).rounded_full().border_1().border_color(quiet()),
+            };
+            let page = *page;
+            // one-off: a dot of the pages.
+            let goes = ui::Pressable::bare(("page", nth), page.name())
+                .tip()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    cx.stop_propagation();
+                    view.turn_to(page, cx);
+                }))
+                .child(cell(round));
+            part(format!("{}.{nth}", jelly_core::parts::PAGE), "", goes)
+        });
+        div().flex_none().flex().flex_col().justify_center().children(dots)
     }
 
     /// The same island, come down over a fullscreen window.
@@ -208,9 +304,6 @@ const LEAST: f32 = 120.0;
 /// Across: the microphone's dot and a cover.
 const DOT: f32 = 6.0;
 const COVER: f32 = 20.0;
-/// A held file's picture, and the most the list of them is tall.
-const HELD: f32 = 28.0;
-const HELD_TALL: f32 = 200.0;
 
 /// What sits beside the clock at rest.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -257,7 +350,7 @@ fn number_width(text: impl Into<SharedString>, window: &Window) -> f32 {
 /// A part of what the pill holds, under its own name: Jelly moves it from
 /// where it was. An older one does not, and it fades in when it comes, so
 /// that what was there already does not fade with it.
-fn part(
+pub fn part(
     name: impl Into<SharedString>,
     face: impl Into<SharedString>,
     what: impl IntoElement,
@@ -283,7 +376,7 @@ fn clock_parts(time: &str) -> Div {
 }
 
 /// What tells one cover from another.
-fn cover_of(track: &crate::media::Track) -> String {
+pub fn cover_of(track: &crate::media::Track) -> String {
     track.art.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
 }
 
@@ -294,7 +387,7 @@ pub fn elapsed(time: Duration) -> String {
 }
 
 /// What is left of it: ten minutes begin as 10:00, and 0:00 is the end.
-fn remaining(timer: &Timer) -> String {
+pub fn remaining(timer: &Timer) -> String {
     elapsed(timer.left(SystemTime::now()) + Duration::from_millis(999))
 }
 
@@ -308,7 +401,7 @@ pub fn number(text: impl Into<SharedString>) -> Div {
 }
 
 /// The track's cover, rounded as an app icon is, or `instead`.
-fn art(
+pub fn art(
     track: &crate::media::Track,
     size: f32,
     instead: impl Fn() -> AnyElement + 'static,
@@ -321,7 +414,7 @@ fn art(
 /// An app that plays sound while no music does: a game, a call. Shown
 /// only while it is heard and the visualizer is on; named and pictured as
 /// installed when it can be found.
-fn app_sound(
+pub fn app_sound(
     model: &Model,
     levels: &crate::audio::Levels,
 ) -> Option<(String, Option<std::path::PathBuf>)> {
@@ -339,7 +432,7 @@ fn app_sound(
 }
 
 /// The app's icon, or `instead`.
-fn app_icon(
+pub fn app_icon(
     icon: Option<std::path::PathBuf>,
     size: f32,
     instead: impl Fn() -> AnyElement + 'static,
@@ -444,8 +537,13 @@ fn grown(notice: &Notice, more: usize, model: &Entity<Model>, accent: gpui::Hsla
         .on_click(move |_, _, cx| click(cx))
         .on_mouse_down(MouseButton::Right, move |_, _, cx| away(cx));
     // Drop's question can be dragged onto a folder in Files: that says yes.
-    let card = match nearby::dragged(notice) {
-        Some(path) => goes_out(card, vec![(path, false)], model),
+    // A screenshot goes into any app.
+    let shot = match &notice.icon {
+        Some(Icon::File(path)) if notice.id == doing::SHOT => Some(path.clone()),
+        _ => None,
+    };
+    let card = match nearby::dragged(notice).or(shot) {
+        Some(path) => cards::goes_out(card, vec![(path, false)], model),
         None => card,
     };
     div().child(card)
@@ -482,253 +580,6 @@ fn fanned(stack: &[&Notice], model: &Entity<Model>, accent: gpui::Hsla) -> Div {
     div().flex().flex_col().children(cards).children(rest)
 }
 
-/// One activity, opened: what it is, more about it, and its buttons.
-fn activity(
-    id: &'static str,
-    lead: impl IntoElement,
-    what: impl Into<SharedString>,
-    more: Option<String>,
-    buttons: impl IntoIterator<Item = ui::Button>,
-) -> AnyElement {
-    let words = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_baseline()
-        .gap(px(S2))
-        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(what.into()))
-        .children(more.map(|more| number(more).flex_none().text_color(quiet())));
-    let row = div()
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .child(div().size(px(ICON)).flex_none().flex().items_center().justify_center().child(lead))
-        .child(words)
-        .child(div().flex().flex_none().gap(px(S1)).children(buttons));
-    part(id, "", row)
-}
-
-fn stop_button(id: &'static str, stop: impl Fn() + 'static) -> ui::Button {
-    ui::Button::stop(id, "Stop").on_click(move |_, _, cx| {
-        cx.stop_propagation();
-        stop();
-    })
-}
-
-/// The timer: what is left of it, a pause, a minute more, and its end.
-fn timer_row(timer: Timer, entity: &Entity<Model>) -> AnyElement {
-    let now = SystemTime::now();
-    let change = |button: ui::Button, change: Option<fn(&mut Timer)>| {
-        let model = entity.clone();
-        button.size(ui::Size::Small).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            model.update(cx, |model, cx| model.change_timer(change, cx));
-        })
-    };
-    let (glyph, name) = match timer.paused() {
-        true => (icons::PLAY, "Go on"),
-        false => (icons::PAUSE, "Pause"),
-    };
-    let turn: fn(&mut Timer) = |timer| timer.pause(!timer.paused(), SystemTime::now());
-    let add: fn(&mut Timer) = |timer| timer.add(Duration::from_secs(60), SystemTime::now());
-    let buttons = [
-        change(ui::Button::icon("timer-pause", glyph, name), Some(turn)),
-        change(ui::Button::new("timer-more", "+1 minute"), Some(add)),
-        change(ui::Button::icon("timer-end", icons::CLOSE, "End the timer"), None),
-    ];
-    let ring = ui::Progress::ring(Some(timer.done(now))).glyph();
-    let left = Some(remaining(&timer));
-    activity("timer", ring, if timer.paused() { "Paused" } else { "Timer" }, left, buttons)
-}
-
-/// Files being copied, moved or deleted: which, how far, a pause and a stop.
-fn work_row(job: &JobInfo, more: usize, engine: &Engine) -> AnyElement {
-    let (id, paused) = (job.id, job.state == State::Paused);
-    let far = doing::part(job).map(|part| format!("{:.0}%", part * 100.0));
-    let others = (more > 0).then(|| format!("+{more}"));
-    let said: Vec<String> = far.into_iter().chain(others).collect();
-    let (glyph, name) = if paused { (icons::PLAY, "Go on") } else { (icons::PAUSE, "Pause") };
-    let does = |button: ui::Button, act: fn(&Engine, JobId, bool)| {
-        let engine = engine.clone();
-        button.size(ui::Size::Small).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            act(&engine, id, !paused);
-        })
-    };
-    let buttons = [
-        does(ui::Button::icon("work-pause", glyph, name), |e, id, on| e.pause(id, on)),
-        does(ui::Button::icon("work-end", icons::CLOSE, "Cancel"), |e, id, _| e.cancel(id)),
-    ];
-    let ring = ui::Progress::ring(doing::part(job)).glyph();
-    let title = match &job.state {
-        State::Asking(_) => "Files has a question".to_string(),
-        _ => job.task.title(),
-    };
-    activity("work", ring, title, Some(said.join(" ")), buttons)
-}
-
-/// What goes to or comes from a device near, and the way to stop it.
-fn near_row(moving: &nearby::Transfer, more: usize, entity: &Entity<Model>) -> AnyElement {
-    let far = moving.part().map(|part| format!("{:.0}%", part * 100.0));
-    let others = (more > 0).then(|| format!("+{more}"));
-    let said: Vec<String> = [Some(moving.way()), far, others].into_iter().flatten().collect();
-    let (id, entity) = (moving.id.clone(), entity.clone());
-    let cancel = ui::Button::icon("near-end", icons::CLOSE, "Cancel").size(ui::Size::Small);
-    let cancel = cancel.on_click(move |_, _, cx| {
-        cx.stop_propagation();
-        entity.update(cx, |model, cx| model.near_does(nearby::Go::Cancel(id.clone()), cx));
-    });
-    let ring = ui::Progress::ring(moving.part()).glyph();
-    activity("near", ring, short(&moving.what, 28), Some(said.join(" · ")), [cancel])
-}
-
-/// Who listens, and the way to stop them hearing anything.
-fn mic_row(model: &Model, entity: &Entity<Model>) -> AnyElement {
-    use jelly_core::desktop::Adjust;
-    let off = model.system.mic.is_some_and(|(_, muted)| muted);
-    let who = match model.listening.as_slice() {
-        [one] => format!("{} listens", short(one, 24)),
-        [one, rest @ ..] => format!("{} and {} more listen", short(one, 20), rest.len()),
-        [] => String::new(),
-    };
-    let glyph = if off { icons::MIC_OFF } else { icons::MIC };
-    let entity = entity.clone();
-    let mute = ui::Button::new("mic-mute", if off { "Unmute" } else { "Mute" })
-        .size(ui::Size::Small)
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            entity.update(cx, |model, _| model.adjust(Adjust::MicMute));
-        });
-    let lead = icon(glyph, ICON, crate::theme::microphone());
-    // Not "mic", the dot beside the clock: that would be stretched into this.
-    activity("listens", lead, who, off.then(|| "muted".to_string()), [mute])
-}
-
-/// The pill opened under the pointer: every activity, one row each, and
-/// what plays with its buttons.
-fn opened(
-    model: &Model,
-    entity: &Entity<Model>,
-    levels: crate::audio::Levels,
-    accent: gpui::Hsla,
-    scrub: Option<Div>,
-) -> Div {
-    use jelly_core::desktop::Adjust;
-    let mut card = div().w(px(DROP_WIDTH)).flex().flex_col().gap(px(S3)).px(px(S5)).py(px(S4));
-    if !model.shared.is_empty() {
-        let sharing = model.sharing.clone();
-        let since = model.shared_since.map(|since| elapsed(since.elapsed()));
-        let stop = move || sharing.stop_all();
-        card = card.child(activity(
-            "stop-sharing",
-            dot(8.0, recording()),
-            "Sharing your screen",
-            since,
-            [stop_button("share-end", stop)],
-        ));
-    }
-    if model.inputs_on {
-        let inputs = model.inputs.clone();
-        let keys = icon(icons::KEYBOARD, ICON, remote());
-        let stop = move || inputs.stop_all();
-        card = card.child(activity(
-            "stop-inputs",
-            keys,
-            "Another computer controls this one",
-            None,
-            [stop_button("inputs-end", stop)],
-        ));
-    }
-    if let Some(timer) = model.timer {
-        card = card.child(timer_row(timer, entity));
-    }
-    if let Some((job, more)) = model.works.shown() {
-        card = card.child(work_row(job, more, &model.engine));
-    }
-    if let Some((moving, more)) = model.near.moving() {
-        card = card.child(near_row(moving, more, entity));
-    }
-    if !model.listening.is_empty() {
-        card = card.child(mic_row(model, entity));
-    }
-    // An app's sound has no buttons: what it is, and that it plays.
-    if let Some((name, picture)) = app_sound(model, &levels) {
-        let still = move || {
-            let well = div().size(px(52.0)).rounded(px(CARD_RADIUS)).bg(well());
-            well.flex()
-                .items_center()
-                .justify_center()
-                .child(Meter::music(levels, accent).beat(Beat::Art))
-                .into_any_element()
-        };
-        let words = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&name, 40)))
-            .child(div().text_color(quiet()).child("Playing"));
-        let from = picture.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
-        let about = div()
-            .flex()
-            .items_center()
-            .gap(px(S3))
-            .child(part("cover", from, app_icon(picture, 52.0, still)))
-            .child(div().flex_1().min_w_0().child(part("title", name, words)))
-            .child(part("meter", "", Meter::music(levels, accent).beat(Beat::Art)));
-        return card.child(about).children(shelf_rows(model, entity));
-    }
-    let card = card.children(shelf_rows(model, entity));
-    let Some(track) = &model.track else { return card };
-    let button = |id: &'static str, picture: &'static [u8], name: &'static str, what, size: f32| {
-        let model = entity.clone();
-        let glyph = div().p(px(4.0)).child(icon(picture, size, ink()));
-        // one-off: a bare glyph larger than a button's; its jelly reaches a
-        // little past it, in room it gives back.
-        let button = ui::Pressable::bare(id, name)
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                model.update(cx, |model, _| model.adjust(what));
-            })
-            .child(glyph);
-        div().flex_none().m(px(-4.0)).child(button)
-    };
-    let toggle = if track.playing { icons::PAUSE } else { icons::PLAY };
-    let still = move || {
-        let well = div().size(px(52.0)).rounded(px(CARD_RADIUS)).bg(well());
-        well.flex()
-            .items_center()
-            .justify_center()
-            .child(Meter::music(levels, accent).beat(Beat::Art))
-            .into_any_element()
-    };
-    let words = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(short(&track.title, 40)))
-        .child(div().text_color(quiet()).truncate().child(short(&track.artist, 40)));
-    let about = div()
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .child(part("cover", cover_of(track), art(track, 52.0, still)))
-        .child(div().flex_1().min_w_0().child(part("title", track.title.clone(), words)))
-        .child(part("meter", "", Meter::music(levels, accent).beat(Beat::Art)));
-    let buttons = div()
-        .flex()
-        .justify_center()
-        .items_center()
-        .gap(px(S6))
-        .child(button("previous", icons::PREVIOUS, "Previous", Adjust::PreviousTrack, 22.0))
-        .child(button("play", toggle, "Play or pause", Adjust::PlayPause, 28.0))
-        .child(button("next", icons::NEXT, "Next", Adjust::NextTrack, 22.0));
-    let buttons = div().flex().justify_center().child(part("buttons", "", buttons));
-    let scrub = scrub.map(|scrub| part("scrub", "", scrub));
-    card.child(about).children(scrub).child(buttons)
-}
-
 fn short(text: &str, most: usize) -> SharedString {
     if text.chars().count() <= most {
         return text.to_string().into();
@@ -737,123 +588,26 @@ fn short(text: &str, most: usize) -> SharedString {
     format!("{}…", cut.trim_end()).into()
 }
 
-/// What the shelf shows here: nothing while others see the screen.
-fn shelf(model: &Model) -> &[held::Thing] {
-    if model.shared.is_empty() { &model.held.0 } else { &[] }
-}
-
-/// A drag that starts on the shelf.
-#[derive(Clone)]
-struct Taken(Vec<(PathBuf, bool)>);
-
-/// Lets these be dragged out of the island: into Files, or any app.
-fn goes_out(
-    el: gpui::Stateful<Div>,
-    things: Vec<(PathBuf, bool)>,
-    entity: &Entity<Model>,
-) -> gpui::Stateful<Div> {
-    let entity = entity.clone();
-    el.on_drag(Taken(things), move |taken, _, _, cx| {
-        // The island stays as it is, rather than ask for them back.
-        entity.update(cx, |model, _| model.taking = true);
-        let paths: Vec<PathBuf> = taken.0.iter().map(|(path, _)| path.clone()).collect();
-        cx.new(|_| DragView::files(&paths))
-    })
-    .external_drag_payload::<Taken>(|taken, _, _| {
-        Some(ExternalDragPayload::Files(FileDragPaths::new(taken.0.clone())))
-    })
-}
-
-/// The shelf in the opened island: each thing to drag out, or to take off.
-fn shelf_rows(model: &Model, entity: &Entity<Model>) -> Vec<AnyElement> {
-    let things = shelf(model);
-    if things.is_empty() {
-        return Vec::new();
-    }
-    let off = |button: ui::Button, path: Option<PathBuf>| {
-        let entity = entity.clone();
-        button.size(ui::Size::Small).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            entity.update(cx, |model, cx| model.let_go(path.as_deref(), cx));
-        })
-    };
-    let there: Vec<_> =
-        model.held.there().map(|thing| (thing.path.clone(), thing.look.folder)).collect();
-    let words = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(match things.len() {
-        1 => "1 thing held".to_string(),
-        n => format!("{n} things held"),
-    });
-    let all = div().id("held-all").px(px(S2)).text_color(quiet()).child("Drag all");
-    let all = (there.len() > 1).then(|| goes_out(all, there, entity).cursor_grab());
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(px(S3))
-        .child(icon(icons::TRAY, ICON, ink()))
-        .child(words)
-        .children(all)
-        .child(off(ui::Button::new("held-clear", "Clear"), None));
-    let rows = things.iter().enumerate().map(|(at, thing)| {
-        let name = thing.path.file_name().unwrap_or(thing.path.as_os_str());
-        let name = SharedString::from(name.to_string_lossy().into_owned());
-        let glyph = match thing.look.folder {
-            true => icons::FOLDER,
-            false if held::picture(&thing.path) => icons::PICTURE,
-            false => icons::FILE,
-        };
-        let plain = move || {
-            let mark = div().size(px(HELD)).flex_none().flex().items_center().justify_center();
-            mark.child(icon(glyph, ICON, quiet())).into_any_element()
-        };
-        let picture = match &thing.look.thumb {
-            Some(thumb) => gpui::img(thumb.clone())
-                .size(px(HELD))
-                .flex_none()
-                .rounded(px(S1))
-                .object_fit(gpui::ObjectFit::Cover)
-                .with_fallback(plain)
-                .into_any_element(),
-            None => plain(),
-        };
-        let gone = thing.look.gone;
-        let more = gone.then(|| div().flex_none().text_color(quiet()).child("not there any more"));
-        let row = div()
-            .id(("held", at))
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(S3))
-            .when(gone, |row| row.opacity(0.5))
-            .child(picture)
-            .child(div().min_w_0().truncate().child(name))
-            .children(more);
-        let row = match gone {
-            true => row,
-            false => {
-                goes_out(row, vec![(thing.path.clone(), thing.look.folder)], entity).cursor_grab()
-            }
-        };
-        let cross = ui::Button::icon(("held-off", at), icons::CLOSE, "Take off the shelf");
-        let cross = off(cross, Some(thing.path.clone()));
-        div().flex().items_center().gap(px(S2)).child(row).child(cross)
-    });
-    // Twenty fit no screen's island: the rest is a scroll away.
-    let list = div().id("held-list").max_h(px(HELD_TALL)).overflow_y_scroll();
-    let list = list.flex().flex_col().gap(px(S1)).children(rows);
-    vec![part("held.head", "", head), part("held.list", "", list)]
-}
-
 impl PillView {
     /// Files are dragged somewhere: the island is a place to let them go.
     /// Once they are over it, it says what it can do with them.
     fn drop_place(&self, what: Carried, accent: gpui::Hsla, cx: &Context<Self>) -> Div {
         type Does = std::rc::Rc<dyn Fn(Vec<PathBuf>, &mut gpui::App)>;
         let picture = matches!(self.carries.as_slice(), [one] if held::picture(one));
+        // An older compositor does not tell where these are let go.
+        let places = self.model.read(cx).state.places;
+        let picture = picture || (what == Carried::Picture && places);
+        let over = self.model.read(cx).over.clone();
+        let named = |id: SharedString, place: gpui::Stateful<Div>| {
+            div().flex_1().min_w_0().child(part(id, "", place)).into_any_element()
+        };
         let place = |id: SharedString, glyph, words: SharedString, does: Does| {
-            // one-off: a place to drop on, which no button is.
-            let place = div().id(id).flex_1().h(px(44.0)).rounded(px(CARD_RADIUS)).bg(well());
+            let lit = over.as_deref() == Some(id.as_ref());
+            let tint = if lit { drop_tint_item(accent) } else { well() };
+            // one-off: a place to drop things on, which no button is.
+            let place = div().id(id.clone()).h(px(44.0)).rounded(px(CARD_RADIUS));
             let place = place
+                .bg(tint)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -862,15 +616,16 @@ impl PillView {
                 .child(words);
             // Only files come here themselves; the rest the compositor takes.
             if what != Carried::Files {
-                return place;
+                return named(id, place);
             }
-            place
+            let place = place
                 .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_tint_item(accent)))
                 .on_drop(cx.listener(move |view, paths: &ExternalPaths, _, cx| {
                     cx.stop_propagation();
                     view.carries.clear();
                     does(paths.paths().to_vec(), cx);
-                }))
+                }));
+            named(id, place)
         };
         let hold: Does = std::rc::Rc::new(held::hold);
         let copy: Does = std::rc::Rc::new(held::copy);
@@ -879,15 +634,19 @@ impl PillView {
         });
         let first = match what {
             Carried::Window => "Float, or a tile again",
-            _ if self.carries.is_empty() => "Hold it here",
+            Carried::Files if self.carries.is_empty() => "Hold it here",
             _ => "Hold",
         };
         let glyph = if what == Carried::Window { icons::WINDOW } else { icons::TRAY };
         let places = [
-            Some(place("drop-hold".into(), glyph, first.into(), hold)),
-            picture.then(|| place("drop-wall".into(), icons::PICTURE, "Wallpaper".into(), wall)),
-            (!self.carries.is_empty())
-                .then(|| place("drop-copy".into(), icons::COPY, "Copy".into(), copy)),
+            Some(place(held::HOLD.into(), glyph, first.into(), hold)),
+            picture.then(|| place(held::WALL.into(), icons::PICTURE, "Wallpaper".into(), wall)),
+            match what {
+                Carried::Files => !self.carries.is_empty(),
+                Carried::Window => false,
+                _ => places,
+            }
+            .then(|| place(held::COPY.into(), icons::COPY, "Copy".into(), copy)),
         ];
         let row = div().w(px(DROP_WIDTH)).flex().gap(px(S2)).p(px(S3));
         let row = row.children(places.into_iter().flatten());
@@ -907,7 +666,7 @@ impl PillView {
         let near = (!devices.is_empty()).then(|| {
             div().w(px(DROP_WIDTH)).flex().gap(px(S2)).px(px(S3)).pb(px(S3)).children(devices)
         });
-        div().child(part("drop", "", row)).children(near.map(|near| part("drop.near", "", near)))
+        div().child(row).children(near)
     }
 
     /// The pill at rest: the clock, and one thing on either side of it. As
@@ -922,9 +681,9 @@ impl PillView {
         let track = model.track.as_ref().filter(|track| track.playing);
         let app = app_sound(model, &levels);
         let left = model.timer.map(|timer| remaining(&timer)).unwrap_or_default();
-        let held = shelf(model).len();
+        let held = cards::shelf(model).len();
         let charge = model.battery.map(crate::bar::level).unwrap_or_default();
-        let low = model.battery.is_some_and(|b| b.level <= 0.15 && !b.charging);
+        let low = cards::low(model).is_some();
         let playing = track.is_some() || app.is_some();
         let cover = match track {
             Some(track) => track.art.is_some(),
@@ -1002,8 +761,10 @@ impl PillView {
             End::Deck => ICON_SMALL + S1 + number_width(model.state.deck.to_string(), window),
             End::Battery => ICON_SMALL + S1 + number_width(charge.clone(), window),
         };
-        // Like a phone: a dot while something listens. It is the clock's own.
-        let mic = (!model.listening.is_empty()).then(|| dot(DOT, crate::theme::microphone()));
+        // Like a phone: a dot while something listens, or sees through the
+        // camera. It is the clock's own.
+        let mic = cards::watched(model).map(|tone| dot(DOT, tone));
+        let seen = if model.filming.is_empty() { "" } else { "camera" };
         let part_of = |end: End| Part { what: end, wide: wide(end) };
         let goes = |on: bool, rank, lead: Option<End>, trail: Option<End>| {
             on.then(|| Activity { rank, lead: lead.map(part_of), trail: trail.map(part_of) })
@@ -1062,7 +823,7 @@ impl PillView {
             .children(lead.map(|end| div().flex_none().mr(px(S2)).child(named(end))))
             .child(space(before))
             .child(clock)
-            .children(mic.map(|dot| div().flex_none().ml(px(S1)).child(part("mic", "", dot))))
+            .children(mic.map(|dot| div().flex_none().ml(px(S1)).child(part("mic", seen, dot))))
             .child(space(after))
             .children(trail.map(|end| div().flex_none().ml(px(S2)).child(named(end))))
     }
@@ -1080,6 +841,15 @@ impl Render for PillView {
             let model = self.model.clone();
             cx.defer(move |cx| model.update(cx, |model, _| model.peek_held = false));
         }
+        // What its card shows can end, or start, under the pointer.
+        let pages = self.pages(cx);
+        let page = self.page.filter(|page| pages.contains(page));
+        if let Some(page) = page.or(pages.first().copied()).filter(|_| self.hovered)
+            && self.page != Some(page)
+        {
+            self.page = Some(page);
+            self.follow(cx);
+        }
         let model = self.model.read(cx);
         let levels = model.audio.read(cx).0;
         let accent = color(model.state.accent);
@@ -1090,15 +860,7 @@ impl Render for PillView {
         let stack: Vec<&Notice> = (model.peek.iter())
             .filter_map(|id| model.shelf.shown.iter().find(|n| n.id == *id))
             .collect();
-        let going = model.track.is_some()
-            || app_sound(model, &levels).is_some()
-            || !model.shared.is_empty()
-            || model.inputs_on
-            || model.timer.is_some()
-            || model.works.shown().is_some()
-            || model.near.moving().is_some()
-            || !model.listening.is_empty()
-            || !shelf(model).is_empty();
+        self.open = false;
         let takes = model
             .dragging
             .filter(|what| !model.taking && monitor.focused && *what != Carried::Other);
@@ -1119,7 +881,8 @@ impl Render for PillView {
             }
         } else if self.over {
             return div();
-        } else if going && self.hovered {
+        } else if !pages.is_empty() && self.hovered {
+            self.open = true;
             // Never narrower than it was when the pointer came: shrinking
             // from under the pointer on its edge would end the hover.
             let now = window.viewport_size().width;
@@ -1134,12 +897,33 @@ impl Render for PillView {
                 let row = div().flex().items_center().gap(px(S2));
                 row.child(time(at)).child(bar).child(time(long))
             });
-            let card = opened(model, &self.model, levels, accent, scrub).min_w(now);
+            let at = self.page.and_then(|page| pages.iter().position(|p| *p == page));
+            let (at, held) = (at.unwrap_or(0), cards::shelf(model));
+            // The newest is at the end: that is what shows first.
+            if pages[at] != Page::Held {
+                self.held_seen = None;
+            } else {
+                let newest = held.first().map(|thing| thing.path.clone());
+                if self.held_seen.as_ref() != Some(&newest) {
+                    // The empty place after it, if there is one.
+                    self.held.scroll_to_item(held.len().min(held::MOST - 1));
+                    self.held_seen = Some(newest);
+                }
+            }
+            let page = pages[at].card(model, &self.model, levels, accent, scrub, &self.held);
+            // one-off: every card is as tall, so that the glass holds still.
+            let page = div().flex_1().min_w_0().h(px(cards::TALL)).flex().flex_col().child(page);
+            let dots = (pages.len() > 1).then(|| self.dots(&pages, at, cx));
+            let card = div().w(px(DROP_WIDTH)).min_w(now).flex().gap(px(S3)).px(px(S5));
+            let card = card.py(px(S4)).child(page).children(dots);
             (card, Some(if self.leaving { "closing" } else { "open" }.to_string()))
         } else {
             // Its parts come in one by one, each under its own name.
             (self.rest(model, levels, accent, window), None)
         };
+        if !self.open {
+            self.held_seen = None;
+        }
         // What is new comes in softly once the glass holds it; the controls
         // go before the glass shrinks.
         let content = match key.filter(|_| self.over || !ui::parts_move()) {
@@ -1174,6 +958,7 @@ impl Render for PillView {
                     cx.notify();
                 }
             }))
+            .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| view.scrolled(event, cx)))
             // Beside a place is on the first one: nothing is lost by it.
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 view.carries.clear();
@@ -1186,6 +971,16 @@ impl Render for PillView {
             }))
             .on_mouse_move(cx.listener(|view, _: &gpui::MouseMoveEvent, _, cx| {
                 if !view.hovered || view.leaving {
+                    if !view.hovered {
+                        // What is most pressing now, until it is turned.
+                        view.page = None;
+                        let pages = view.pages(cx);
+                        view.page = pages.first().copied();
+                        if pages.contains(&Page::Battery) {
+                            // How long it lasts, as it is now.
+                            crate::system::refresh(view.model.read(cx).tell.clone());
+                        }
+                    }
                     (view.hovered, view.leaving) = (true, false);
                     view.follow(cx);
                     view.model.update(cx, |model, cx| model.look_at_held(cx));
