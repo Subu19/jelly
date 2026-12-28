@@ -226,6 +226,10 @@ The functions below are what the screens still use until step 5 of [jelly-ui.md]
 
 Window roots set `.font_family(theme::font())`: Inter where installed, else a sans with real weights.
 
+### The pointer
+
+A drop of glass (`crates/jelly/src/cursor.rs`, `pointer.frag`). Its tip is the hotspot, on every frame, and all of it lies below and right: it never covers what is aimed at. Only the belly moves on springs: it swings behind the tip, squashes under a press and fills with the accent over a link. The kinds that work around the hotspot (text, resize, grab) are bare glyphs with no glass. Pictures: `picture_of_the_pointer` in the session tests.
+
 ### Tooltips
 
 Every icon-only control has one: a tiny glass-faced pill of words under it.

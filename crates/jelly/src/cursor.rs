@@ -1,5 +1,6 @@
 //! Pointer images from the system's cursor theme, and Jelly's own pointer:
-//! a glass lens, and a glyph on the hotspot drawn by pointer.frag.
+//! a drop of glass whose tip is the hotspot, drawn by pointer.frag over a
+//! lens. All of it hangs below and right of what is aimed at.
 
 use std::{collections::HashMap, time::Instant};
 
@@ -94,24 +95,28 @@ fn fallback() -> CursorImage {
     (buffer(&pixels, (SIZE, SIZE)), (0, 0).into())
 }
 
-/// The lens trailing the hotspot: a short lag with a little bounce. The
-/// glyph never trails: it is drawn on the hotspot every frame.
-const FOLLOW: Tuning = Tuning { response: 0.09, damping: 0.72 };
-/// One glyph into the next: quick, read as the new one halfway.
+/// The belly swinging after the tip: a short lag and a jelly's bounce. The
+/// tip never trails: it is on the hotspot every frame.
+const FOLLOW: Tuning = Tuning { response: 0.13, damping: 0.5 };
+/// One kind into the next: quick, read as the new one halfway.
 const MORPH: Tuning = Tuning { response: 0.1, damping: 0.9 };
-/// The lens taking a kind's shape: quick, with a little jelly.
-const LENS: Tuning = Tuning { response: 0.14, damping: 0.68 };
-const PRESS: Tuning = Tuning { response: 0.1, damping: 0.6 };
-/// How much smaller the lens is pressed.
-const SQUASH: f32 = 0.2;
-/// The most it stretches along its way, and the speed in pixels per
-/// second that takes it there.
-const MOST_STRETCH: f32 = 0.6;
-const FULL_SPEED: f32 = 2400.0;
-/// The most the lens trails, in pointer pixels: the dot never leaves it.
-const MOST_TRAIL: f32 = 9.0;
-/// The glyph's size, to the shapes in pointer.frag.
-pub const GLYPH: f32 = 0.65;
+/// The belly filling or draining: quick, with a little jelly.
+const FILL: Tuning = Tuning { response: 0.14, damping: 0.6 };
+const PRESS: Tuning = Tuning { response: 0.1, damping: 0.5 };
+/// Layout pixels to one of the units below and in pointer.frag.
+pub const UNIT: f32 = 0.85;
+/// The middle of the tip's rounding, and of the belly at rest, from the
+/// hotspot; and their radii.
+const TIP: [f32; 2] = [0.6, 1.0];
+const BELLY: [f32; 2] = [8.2, 13.4];
+const TIP_ROUND: f32 = 0.9;
+const ROUND: f32 = 6.2;
+/// The belly over a link.
+const FULL: f32 = 7.4;
+/// The farthest the belly swings from where it hangs.
+const MOST_SWING: f32 = 5.0;
+/// How much shorter the drop is pressed.
+const SQUASH: f32 = 0.28;
 /// Farther than this from the hotspot it was put there (a warp, another
 /// monitor), not moved: it is there at once.
 const JUMP: f32 = 300.0;
@@ -167,52 +172,25 @@ pub fn kind(icon: CursorIcon) -> (Kind, f32) {
     }
 }
 
-/// The lens a kind shows, in pointer pixels: half its size, its corner,
-/// how much it stretches along the kind's angle, how much of the accent.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Lens {
-    half: [f32; 2],
-    radius: f32,
-    stretch: f32,
-    accent: f32,
-}
-
-fn lens(kind: Kind, angle: f32) -> Lens {
-    let round = |r: f32| Lens { half: [r; 2], radius: r, stretch: 0.0, accent: 0.0 };
+/// The belly's size for a kind: none for those drawn around the hotspot,
+/// which are a bare glyph.
+fn belly(kind: Kind) -> f32 {
+    use Kind as K;
     match kind {
-        // A glass I-beam, upright or on its side.
-        Kind::Text if angle != 0.0 => Lens { half: [11.0, 3.0], ..round(3.0) },
-        Kind::Text => Lens { half: [3.0, 11.0], ..round(3.0) },
-        Kind::Hand => Lens { accent: 1.0, ..round(15.0) },
-        Kind::Grabbing => Lens { accent: 1.0, ..round(10.5) },
-        Kind::Resize => Lens { stretch: 0.7, ..round(11.0) },
-        Kind::Grab | Kind::Move | Kind::ZoomIn | Kind::ZoomOut => round(14.0),
-        Kind::Wait | Kind::Progress | Kind::No => round(13.0),
-        Kind::Cross => round(9.0),
-        _ => round(12.0),
+        K::Hand => FULL,
+        K::Arrow | K::Progress | K::Help | K::Copy | K::Alias | K::Menu => ROUND,
+        _ => 0.0,
     }
 }
 
-/// The glyph pointer.frag draws on the hotspot for a kind: the plain dot
-/// for the arrow and the link, whose lenses tell them apart.
-fn glyph(kind: Kind) -> f32 {
-    const DOT: f32 = 17.0;
-    match kind {
-        Kind::Arrow | Kind::Hand => DOT,
-        _ => kind as u8 as f32,
-    }
-}
-
-/// Jelly's pointer: a glass lens trailing the hotspot on a spring, taking
-/// each kind's shape, and a glyph right on the hotspot. It stretches along
-/// its way and squashes under a press.
+/// Jelly's pointer: a drop of glass, its tip on the hotspot and its belly
+/// swinging after it on a spring. It fills with the accent over a link,
+/// squashes under a press, and melts into the glyph of any other kind.
 pub struct Droplet {
     pub glass: Id,
     pub id: Id,
     at: [Spring; 2],
-    half: [Spring; 2],
-    radius: Spring,
-    stretch: Spring,
+    round: Spring,
     accent: Spring,
     press: Spring,
     pressed: bool,
@@ -225,15 +203,17 @@ pub struct Droplet {
     born: Instant,
 }
 
-/// What the pointer looks like now: the lens (layout pixels) and how much
-/// accent it takes; the glyph's `u_shape` and `u_move` for pointer.frag,
-/// and the angle of the glyph it comes from, in radians.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What the pointer looks like now: the lens under the drop (layout pixels,
+/// empty without a drop) and how much accent it takes; `u_shape`, `u_move`
+/// and the belly's radius for pointer.frag, and the angle of the glyph it
+/// comes from, in radians.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DropShape {
-    pub lens: GlassShape,
+    pub lens: Vec<GlassShape>,
     pub accent: f32,
     pub shape: [f32; 4],
     pub motion: [f32; 4],
+    pub round: f32,
     pub from_angle: f32,
 }
 
@@ -243,14 +223,11 @@ impl Droplet {
         let (press, morph, angle) = (Spring::new(0.0), Spring::new(1.0), Spring::new(0.0));
         let (from, to, born) = (Kind::Arrow, Kind::Arrow, Instant::now());
         let from_angle = 0.0;
-        let rest = lens(Kind::Arrow, 0.0);
         Droplet {
             glass: Id::new(),
             id: Id::new(),
             at,
-            half: rest.half.map(Spring::new),
-            radius: Spring::new(rest.radius),
-            stretch: Spring::new(0.0),
+            round: Spring::new(ROUND),
             accent: Spring::new(0.0),
             press,
             pressed: false,
@@ -282,18 +259,14 @@ impl Droplet {
         // Half a turn round, a double arrow is the same: the short way.
         let turn = (angle - self.angle.value + 90.0).rem_euclid(180.0) - 90.0;
         let angle = self.angle.value + turn;
-        let shape = lens(kind, angle);
+        let accent = if matches!(kind, Kind::Hand | Kind::Grabbing) { 1.0 } else { 0.0 };
         let far = (to[0] - self.at[0].value).hypot(to[1] - self.at[1].value) > JUMP;
         let [x, y] = &mut self.at;
-        let [w, h] = &mut self.half;
         let springs = [
             (x, to[0], FOLLOW, calm || far),
             (y, to[1], FOLLOW, calm || far),
-            (w, shape.half[0], LENS, calm),
-            (h, shape.half[1], LENS, calm),
-            (&mut self.radius, shape.radius, LENS, calm),
-            (&mut self.stretch, shape.stretch, LENS, calm),
-            (&mut self.accent, shape.accent, LENS, calm),
+            (&mut self.round, belly(kind), FILL, calm),
+            (&mut self.accent, accent, FILL, calm),
             (&mut self.press, if self.pressed { 1.0 } else { 0.0 }, PRESS, calm),
             (&mut self.morph, 1.0, MORPH, calm),
             (&mut self.angle, angle, MORPH, calm),
@@ -322,48 +295,51 @@ impl Droplet {
     /// Its shape with the hotspot at `hotspot`, `size` pointer pixels to
     /// one of the system's (24 is 1).
     pub fn shape(&self, hotspot: [f32; 2], size: f32) -> DropShape {
-        let squash = (1.0 - SQUASH * self.press.value) * size;
-        // Stretched along its way, and along a resize's angle.
-        let velocity = self.at.each_ref().map(|spring| spring.velocity);
-        let speed = velocity[0].hypot(velocity[1]);
-        let amount = (speed / FULL_SPEED).min(1.0) * MOST_STRETCH;
-        let along = match speed > 1.0 {
-            true => velocity.map(|v| v / speed * amount),
-            false => [0.0; 2],
-        };
-        let angle = self.angle.value.to_radians();
-        let axis = [angle.cos(), angle.sin()];
-        let resize = axis.map(|d| d * self.stretch.value.max(0.0));
-        // A stretch has no sign: either way along the axis lengthens it.
-        let along = match along[0] * axis[0] + along[1] * axis[1] < 0.0 {
-            true => along.map(|a| -a),
-            false => along,
-        };
-        let stretch = [along[0] + resize[0], along[1] + resize[1]];
-        let long = stretch[0].hypot(stretch[1]);
-        let most = MOST_STRETCH + 0.3;
-        let stretch = stretch.map(|s| if long > most { s / long * most } else { s });
-        let half = self.half.each_ref().map(|h| h.value.max(1.0) * squash);
+        let unit = size * UNIT;
+        // It swings freely at first, and ever less towards its limit.
         let trail = [0, 1].map(|at| self.at[at].value - hotspot[at]);
-        let (long, most) = (trail[0].hypot(trail[1]), MOST_TRAIL * size);
-        let trail = trail.map(|t| if long > most { t / long * most } else { t });
-        let lens = GlassShape {
-            center: [hotspot[0] + trail[0], hotspot[1] + trail[1]],
-            half,
-            radius: (self.radius.value * squash).clamp(0.0, half[0].min(half[1])),
-            stretch,
-            ..GlassShape::default()
+        // Put there and not stepped yet, as at the very start: it just hangs.
+        let far = trail[0].hypot(trail[1]) > JUMP;
+        let trail = trail.map(|t| if far { 0.0 } else { t / unit });
+        let long = trail[0].hypot(trail[1]);
+        let swing = if long > 0.0 { MOST_SWING * (long / MOST_SWING).tanh() / long } else { 0.0 };
+        let press = self.press.value;
+        let way =
+            [0, 1].map(|at| (BELLY[at] - TIP[at]) * (1.0 - SQUASH * press) + trail[at] * swing);
+        let length = way[0].hypot(way[1]);
+        // The same jelly in it: longer is thinner, shorter is fatter.
+        let rest = (BELLY[0] - TIP[0]).hypot(BELLY[1] - TIP[1]);
+        let round = self.round.value.max(0.0) * (rest / length.max(1.0)).sqrt().clamp(0.85, 1.15);
+        // The tip always sticks out of the belly.
+        let out = (round + 2.0).max(length) / length.max(1e-3);
+        let belly = [0, 1].map(|at| TIP[at] + way[at] * out);
+        // Beads from the belly to the tip, each as wide as the drop is there.
+        let bead = |t: f32| {
+            let r = ((TIP_ROUND + (round - TIP_ROUND) * t) * unit).max(0.5);
+            GlassShape {
+                center: [0, 1].map(|at| hotspot[at] + (TIP[at] + (belly[at] - TIP[at]) * t) * unit),
+                half: [r; 2],
+                radius: r,
+                ..GlassShape::default()
+            }
+        };
+        let lens = match round > 1.0 {
+            true => [1.0, 0.75, 0.55, 0.38].map(bead).to_vec(),
+            false => Vec::new(),
         };
         let morph = self.morph.value.clamp(0.0, 1.0);
-        let shape = [glyph(self.from), glyph(self.to), morph, angle];
+        let angle = self.angle.value.to_radians();
+        let shape = [self.from as u8 as f32, self.to as u8 as f32, morph, angle];
         // Only a spinner tells the time: anything else stays the same picture.
         let seconds = match self.spins() {
             true => self.born.elapsed().as_secs_f32() % 3600.0,
             false => 0.0,
         };
-        let motion = [0.0, 0.0, self.press.value.clamp(0.0, 1.2), seconds];
+        let motion = [belly[0], belly[1], press.clamp(0.0, 1.2), seconds];
         let accent = self.accent.value.clamp(0.0, 1.0);
-        DropShape { lens, accent, shape, motion, from_angle: self.from_angle.to_radians() }
+        // Melting into a glyph, the drop's outline stays whole.
+        let round = round.max(ROUND * 0.6);
+        DropShape { lens, accent, shape, motion, round, from_angle: self.from_angle.to_radians() }
     }
 }
 
@@ -407,93 +383,91 @@ mod tests {
         frames
     }
 
+    /// How far the belly hangs from the hotspot, in units.
+    fn hangs(shape: &DropShape) -> f32 {
+        shape.motion[0].hypot(shape.motion[1])
+    }
+
     #[test]
-    fn the_lens_trails_the_hotspot_and_rests_on_it_while_the_glyph_never_trails() {
+    fn the_belly_swings_after_the_tip_and_rests_below_and_right_of_it() {
         let mut drop = Droplet::new();
         assert!(!drop.step(AT, CursorIcon::Default, false, FRAME), "it starts where it is");
         let to = [160.0, 100.0];
         drop.step(to, CursorIcon::Default, false, FRAME);
         let shape = drop.shape(to, 1.0);
-        let behind = to[0] - shape.lens.center[0];
-        assert!(behind > 0.0 && behind <= MOST_TRAIL, "it lags, never far: {shape:?}");
-        assert!(shape.lens.stretch[0] > 0.0 && shape.lens.stretch[1] == 0.0, "along its way");
-        assert_eq!(shape.motion[..2], [0.0; 2], "the glyph is on the hotspot");
+        let behind = BELLY[0] - shape.motion[0];
+        assert!(behind > 0.0 && behind < MOST_SWING + 0.01, "it lags, never far: {shape:?}");
         settle(&mut drop, to, CursorIcon::Default);
-        let rest = now(&drop).lens;
-        assert_eq!((rest.center, rest.stretch, rest.half), (to, [0.0; 2], [12.0; 2]));
+        let rest = now(&drop);
+        assert_eq!((rest.motion[..2].to_vec(), rest.round), (BELLY.to_vec(), ROUND));
+        // Nothing of it lies on what is aimed at, up and left of the tip.
+        for bead in &rest.lens {
+            assert!(bead.center[0] > to[0] && bead.center[1] - bead.radius > to[1], "{bead:?}");
+        }
         assert!(!drop.step(to, CursorIcon::Default, false, FRAME), "at rest it asks for nothing");
+    }
+
+    #[test]
+    fn drawn_before_it_ever_moved_it_just_hangs() {
+        let shape = Droplet::new().shape(AT, 1.0);
+        assert_eq!(shape.motion[..2], BELLY, "{shape:?}");
+    }
+
+    #[test]
+    fn the_tip_sticks_out_however_it_is_thrown_and_pressed() {
+        for (x, y) in [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (0.4, 1.0)] {
+            let mut drop = Droplet::new();
+            settle(&mut drop, AT, CursorIcon::Pointer);
+            drop.press(true);
+            for n in 1..60 {
+                let to = [AT[0] + x * 25.0 * n as f32, AT[1] + y * 25.0 * n as f32];
+                drop.step(to, CursorIcon::Pointer, false, FRAME);
+                let shape = drop.shape(to, 1.0);
+                let away = (shape.motion[0] - TIP[0]).hypot(shape.motion[1] - TIP[1]);
+                assert!(away >= shape.round + 1.9 && away < 26.0, "{shape:?}");
+            }
+        }
     }
 
     #[test]
     fn a_press_squashes_and_springs_back() {
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Default, false, FRAME);
+        let rest = now(&drop);
         drop.press(true);
         settle(&mut drop, AT, CursorIcon::Default);
-        assert!(now(&drop).lens.half[0] < 12.0);
-        assert_eq!(now(&drop).motion[2], 1.0);
+        let down = now(&drop);
+        assert!(hangs(&down) < hangs(&rest) && down.round > rest.round, "shorter and fatter");
+        assert_eq!(down.motion[2], 1.0);
         drop.press(false);
         settle(&mut drop, AT, CursorIcon::Default);
-        assert_eq!(now(&drop).lens.half, [12.0; 2]);
+        assert_eq!(now(&drop), rest);
     }
 
     #[test]
-    fn each_kind_has_its_lens() {
+    fn a_link_fills_the_drop_and_a_glyph_has_no_glass() {
         let mut drop = Droplet::new();
-        drop.step(AT, CursorIcon::Default, false, FRAME);
         settle(&mut drop, AT, CursorIcon::Pointer);
         let hand = now(&drop);
-        assert!(hand.lens.half[0] > 12.0 && hand.accent == 1.0, "a link swells into the accent");
-        settle(&mut drop, AT, CursorIcon::Text);
-        let text = now(&drop);
-        assert!(text.lens.half[1] > 3.0 * text.lens.half[0], "text is a tall beam: {text:?}");
-        assert_eq!(text.accent, 0.0);
-        settle(&mut drop, AT, CursorIcon::VerticalText);
-        let side = now(&drop).lens;
-        assert!(side.half[0] > 3.0 * side.half[1], "on its side: {side:?}");
-        settle(&mut drop, AT, CursorIcon::NsResize);
-        let resize = now(&drop).lens;
-        assert!(resize.stretch[1] > 0.5 && resize.stretch[0].abs() < 1e-3, "{resize:?}");
-        settle(&mut drop, AT, CursorIcon::Grabbing);
-        assert!(now(&drop).lens.half[0] < 12.0 && now(&drop).accent == 1.0);
+        assert!(hand.round > ROUND && hand.accent == 1.0, "a link swells into the accent");
+        for icon in [CursorIcon::Text, CursorIcon::NsResize, CursorIcon::Grab, CursorIcon::Wait] {
+            settle(&mut drop, AT, icon);
+            assert!(now(&drop).lens.is_empty(), "{icon:?} covers nothing");
+        }
+        settle(&mut drop, AT, CursorIcon::Copy);
+        assert_eq!(now(&drop).round, ROUND, "a drop again, with its badge");
     }
 
     #[test]
-    fn one_glyph_melts_into_the_next_within_a_tenth_of_a_second() {
+    fn one_kind_melts_into_the_next_within_a_tenth_of_a_second() {
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Default, false, FRAME);
         drop.step(AT, CursorIcon::Text, false, FRAME);
         let [from, to, morph, _] = now(&drop).shape;
-        assert_eq!((from, to), (17.0, Kind::Text as u8 as f32));
+        assert_eq!((from, to), (Kind::Arrow as u8 as f32, Kind::Text as u8 as f32));
         assert!(morph > 0.0 && morph < 0.5);
         (0..12).for_each(|_| _ = drop.step(AT, CursorIcon::Text, false, FRAME));
         assert!(now(&drop).shape[2] > 0.5, "it reads as text in 0.1 s");
-        // The link and the arrow share the dot: the lens tells them apart.
-        let mut drop = Droplet::new();
-        drop.step(AT, CursorIcon::Pointer, true, FRAME);
-        assert_eq!(now(&drop).shape[..2], [17.0; 2]);
-    }
-
-    #[test]
-    fn a_resize_lens_looks_the_same_dragged_either_way() {
-        let stretch = |by: f32| {
-            let mut drop = Droplet::new();
-            settle(&mut drop, AT, CursorIcon::NsResize);
-            let to = [AT[0], AT[1] + by];
-            drop.step(to, CursorIcon::NsResize, false, FRAME);
-            drop.shape(to, 1.0).lens.stretch[1]
-        };
-        assert!((stretch(40.0) - stretch(-40.0)).abs() < 1e-4);
-        assert!(stretch(40.0) > 0.7, "moving along it, longer still");
-    }
-
-    #[test]
-    fn every_kind_but_the_arrow_and_the_link_has_its_own_glyph() {
-        let mut drop = Droplet::new();
-        for icon in [CursorIcon::Copy, CursorIcon::Help, CursorIcon::Grab, CursorIcon::Alias] {
-            drop.step(AT, icon, true, FRAME);
-            assert_ne!(now(&drop).shape[1], 17.0, "{icon:?}");
-        }
     }
 
     #[test]
@@ -520,7 +494,7 @@ mod tests {
         drop.step(AT, CursorIcon::Default, false, FRAME);
         assert!(drop.spins(), "melting out of the wait");
         settle(&mut drop, AT, CursorIcon::Default);
-        assert!(!drop.spins(), "a dot again, and still");
+        assert!(!drop.spins(), "a drop again, and still");
     }
 
     #[test]
@@ -528,9 +502,13 @@ mod tests {
         let mut drop = Droplet::new();
         drop.step(AT, CursorIcon::Default, false, FRAME);
         assert!(!drop.step([150.0, 100.0], CursorIcon::Pointer, true, FRAME));
-        assert_eq!(now(&drop).lens.center, [150.0, 100.0]);
+        assert_eq!(now(&drop).motion[..2], BELLY);
         assert_eq!(now(&drop).accent, 1.0);
         drop.step([150.0, 900.0], CursorIcon::Pointer, false, FRAME);
-        assert_eq!(now(&drop).lens.center, [150.0, 900.0], "another monitor is no journey");
+        assert_eq!(
+            drop.at.each_ref().map(|s| s.value),
+            [150.0, 900.0],
+            "another monitor is no journey"
+        );
     }
 }

@@ -13,17 +13,17 @@ uniform float tint;
 
 // Kind it comes from, kind it goes to, how far (0 to 1), its angle (radians).
 uniform vec4 u_shape;
-// The trail (where the body lags to, pointer pixels), the press (0 to 1),
-// and seconds, for the spinner.
+// The middle of the drop's belly, the press (0 to 1), and seconds, for the
+// spinner.
 uniform vec4 u_move;
 uniform vec4 u_fill;
 uniform vec4 u_edge;
 uniform vec4 u_accent;
 // Screen pixels per pointer pixel.
 uniform float u_unit;
-// Where the hotspot lies from the middle (screen pixels), and the angle of
-// the kind it comes from.
-uniform vec3 u_place;
+// Where the hotspot lies from the middle (screen pixels), the angle of the
+// kind it comes from, and the belly's radius.
+uniform vec4 u_place;
 
 const float PI = 3.14159265;
 
@@ -71,10 +71,25 @@ float spinner(vec2 p, float r, float w, float t) {
     return ring(p, r, w);
 }
 
-// The plain arrow: a rounded dart with a notch, its tip on the hotspot.
-float arrow(vec2 p) {
-    vec2 tip = vec2(1.3, 1.7), notch = vec2(5.6, 12.9);
-    return min(tri(p, tip, vec2(1.7, 17.0), notch), tri(p, tip, notch, vec2(12.2, 12.0))) - 1.4;
+// The middle of the tip's rounding and its radius, as in cursor.rs.
+const vec2 TIP = vec2(0.6, 1.0);
+const float TIP_ROUND = 0.9;
+
+// The drop: its tip on the hotspot, widening into the belly, with a slight
+// waist. Straight sides around two circles.
+float drop(vec2 p) {
+    vec2 way = u_move.xy - TIP;
+    float h = length(way);
+    vec2 dir = way / h;
+    vec2 q = vec2(abs(dot(p - TIP, vec2(-dir.y, dir.x))), dot(p - TIP, dir));
+    float t = clamp(q.y / h, 0.0, 1.0);
+    float b = (TIP_ROUND - u_place.w) / h;
+    float a = sqrt(max(1.0 - b * b, 0.0));
+    float k = dot(q, vec2(-b, a));
+    float d = k < 0.0 ? length(q) - TIP_ROUND
+        : k > a * h ? length(q - vec2(0.0, h)) - u_place.w
+        : dot(q, vec2(a, b)) - TIP_ROUND;
+    return d + 2.4 * t * (1.0 - t) * (1.0 - t);
 }
 
 // Two heads on a line, along x.
@@ -112,21 +127,12 @@ float paw(vec2 p, float reach) {
     return d;
 }
 
-// A pointing hand, the tip of its finger on the hotspot.
-float hand(vec2 p) {
-    float finger = seg(p, vec2(0.0, 2.4), vec2(0.0, 10.0), 2.4);
-    float palm = length(p - vec2(2.2, 14.2)) - 5.6;
-    float thumb = seg(p, vec2(-1.5, 13.5), vec2(-5.2, 11.2), 2.0);
-    float knuckles = seg(p, vec2(4.0, 9.6), vec2(7.0, 11.6), 2.2);
-    return join(join(join(finger, palm, 2.0), thumb, 1.2), knuckles, 1.6);
-}
-
 // What a kind looks like. Kinds as in `cursor.rs`.
 float kind(float which, vec2 p, float angle, float t) {
     int k = int(which + 0.5);
-    vec2 badge = p - vec2(14.0, 16.5);
-    if (k == 0) return arrow(p);
-    if (k == 1) return hand(p);
+    vec2 badge = p - u_move.xy - vec2(u_place.w + 6.5, 4.0);
+    if (k == 0) return drop(p);
+    if (k == 1) return drop(p);
     if (k == 2) return beam(turn(p, angle));
     if (k == 3) return min(cross_arrow(p), cross_arrow(turn(p, PI * 0.5)));
     if (k == 4) return double_arrow(turn(p, angle));
@@ -136,8 +142,8 @@ float kind(float which, vec2 p, float angle, float t) {
     }
     if (k == 6) return min(ring(p, 7.5, 1.6), seg(turn(p, PI * 0.25), vec2(-7.0, 0.0), vec2(7.0, 0.0), 1.6));
     if (k == 7) return spinner(p, 7.5, 1.8, t);
-    if (k == 8) return min(arrow(p), spinner(badge, 3.8, 1.2, t));
-    if (k == 9) return min(arrow(p), length(badge) - 3.0);
+    if (k == 8) return min(drop(p), spinner(badge, 3.8, 1.2, t));
+    if (k == 9) return min(drop(p), length(badge) - 3.0);
     if (k == 10 || k == 11) {
         float glass = min(ring(p, 6.0, 1.4), seg(p, vec2(4.6, 4.6), vec2(10.0, 10.0), 1.9));
         float minus = seg(p, vec2(-2.6, 0.0), vec2(2.6, 0.0), 0.8);
@@ -146,15 +152,14 @@ float kind(float which, vec2 p, float angle, float t) {
     }
     if (k == 12) {
         float plus = min(seg(badge, vec2(-3.2, 0.0), vec2(3.2, 0.0), 1.1), seg(badge, vec2(0.0, -3.2), vec2(0.0, 3.2), 1.1));
-        return min(arrow(p), plus);
+        return min(drop(p), plus);
     }
-    if (k == 13) return min(arrow(p), ring(badge, 2.8, 1.0));
+    if (k == 13) return min(drop(p), ring(badge, 2.8, 1.0));
     if (k == 14) {
         float lines = min(seg(badge, vec2(-3.0, -2.0), vec2(3.0, -2.0), 0.9), seg(badge, vec2(-3.0, 2.0), vec2(3.0, 2.0), 0.9));
-        return min(arrow(p), lines);
+        return min(drop(p), lines);
     }
     if (k == 15) return paw(p, 1.0);
-    if (k == 17) return length(p) - 3.0;
     return paw(p, 0.45);
 }
 
@@ -164,13 +169,17 @@ float accented(float which) {
     return (k == 1 || k == 16) ? 1.0 : 0.0;
 }
 
+// How much of a kind is the drop, which is clear, and not a solid glyph.
+float glassy(float which) {
+    int k = int(which + 0.5);
+    return (k == 0 || k == 1 || k == 8 || k == 9 || (k >= 12 && k <= 14)) ? 1.0 : 0.0;
+}
+
 float field(vec2 p) {
-    // The tip stays on the hotspot; the body farther out trails behind.
-    vec2 q = p - u_move.xy * smoothstep(3.0, 20.0, length(p));
-    // Pressed, it shrinks toward the hotspot.
-    q /= 1.0 - 0.14 * u_move.z;
-    float a = kind(u_shape.x, q, u_place.z, u_move.w);
-    float b = kind(u_shape.y, q, u_shape.w, u_move.w);
+    // Pressed, a glyph shrinks toward the hotspot; the drop squashes itself.
+    vec2 q = p / (1.0 - 0.14 * u_move.z);
+    float a = kind(u_shape.x, mix(q, p, glassy(u_shape.x)), u_place.z, u_move.w);
+    float b = kind(u_shape.y, mix(q, p, glassy(u_shape.y)), u_shape.w, u_move.w);
     return mix(a, b, u_shape.z);
 }
 
@@ -187,7 +196,23 @@ void main() {
 
     float lean = mix(accented(u_shape.x), accented(u_shape.y), clamp(u_shape.z, 0.0, 1.0));
     vec4 fill = mix(u_fill, u_accent, lean);
+    // The drop is solid at its tip, to aim with, and clears into the belly,
+    // where the lens shows; a rim of ink keeps its outline on any picture.
+    float clear = mix(glassy(u_shape.x), glassy(u_shape.y), clamp(u_shape.z, 0.0, 1.0));
+    vec2 way = u_move.xy - TIP;
+    float far = dot(p - TIP, way) / dot(way, way);
+    // A badge, beyond the belly, is solid.
+    float body = 1.0 - smoothstep(0.0, 1.0, length(p - u_move.xy) - u_place.w - 1.0);
+    body = max(body, 1.0 - step(0.9, far));
+    float open = clear * body * smoothstep(0.15, 0.85, far) * smoothstep(0.6, 2.0, -d);
+    fill.a *= 1.0 - open * mix(0.82, 0.3, lean);
+    // The rim of a coloured drop is ink too.
+    fill.rgb = mix(fill.rgb, u_fill.rgb, lean * clear * (1.0 - smoothstep(0.5, 1.5, -d)));
+    // Light caught high on the belly.
+    vec2 spot = (p - u_move.xy) / u_place.w + vec2(0.3, 0.38);
+    float glint = 0.75 * clear * body * exp(-dot(spot, spot) * 16.0);
     vec4 color = vec4(fill.rgb, 1.0) * fill.a * inside;
+    color = mix(color, vec4(1.0), glint * inside);
     color += vec4(u_edge.rgb, 1.0) * u_edge.a * line;
     color.a += shade;
     gl_FragColor = color * alpha;

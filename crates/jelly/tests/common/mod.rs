@@ -40,6 +40,7 @@ use wayland_protocols::ext::{
     },
 };
 use wayland_protocols::wp::{
+    cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
     fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
     idle_inhibit::zv1::client::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1},
     keyboard_shortcuts_inhibit::zv1::client::{
@@ -441,6 +442,8 @@ pub struct Data {
     pub entered: u32,
     /// Pointer enters and leaves, once [`App::watch_pointer`] asked for them.
     pub pointer_enters: u32,
+    /// Of the last enter.
+    pub pointer_entered: u32,
     pub pointer_leaves: u32,
     /// What else the pointer did, once watched: moves, buttons, scrolls.
     pub pointer_moves: u32,
@@ -504,6 +507,7 @@ impl App {
             locked: false,
             entered: 0,
             pointer_enters: 0,
+            pointer_entered: 0,
             pointer_leaves: 0,
             pointer_moves: 0,
             pointer_buttons: Vec::new(),
@@ -884,6 +888,15 @@ impl App {
         held
     }
 
+    /// Asks for a named pointer, once it was watched and is over a window.
+    pub fn point_as(&mut self, shape: wp_cursor_shape_device_v1::Shape) {
+        let manager: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 =
+            self.globals.bind(&self.qh, 1..=1, ()).unwrap();
+        let pointer = self.seat.get_pointer(&self.qh, ());
+        manager.get_pointer(&pointer, &self.qh, ()).set_shape(self.data.pointer_entered, shape);
+        self.run();
+    }
+
     /// Holds the pointer in place, like a game does.
     pub fn lock_pointer(&mut self, index: usize) {
         use zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1};
@@ -1145,7 +1158,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Data {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Enter { .. } => data.pointer_enters += 1,
+            wl_pointer::Event::Enter { serial, .. } => {
+                data.pointer_enters += 1;
+                data.pointer_entered = serial;
+            }
             wl_pointer::Event::Leave { .. } => data.pointer_leaves += 1,
             wl_pointer::Event::Motion { .. } => data.pointer_moves += 1,
             wl_pointer::Event::Button { button, state, serial, .. } => {
@@ -1357,6 +1373,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Data {
 
 delegate_noop!(Data: ext_image_capture_source_v1::ExtImageCaptureSourceV1);
 delegate_noop!(Data: xdg_positioner::XdgPositioner);
+delegate_noop!(Data: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(Data: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 impl Dispatch<JellyGlassV1, ()> for Data {
     fn event(
         data: &mut Self,

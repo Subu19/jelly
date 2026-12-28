@@ -71,7 +71,7 @@ impl Shaders {
                     name("u_edge", UniformType::_4f),
                     name("u_accent", UniformType::_4f),
                     name("u_unit", UniformType::_1f),
-                    name("u_place", UniformType::_3f),
+                    name("u_place", UniformType::_4f),
                 ],
             )?,
             wall: renderer.compile_custom_pixel_shader(include_str!("wall.frag"), &[])?,
@@ -477,6 +477,8 @@ pub struct MarkLook {
     pub edge: [f32; 4],
     pub accent: [f32; 4],
     pub from_angle: f32,
+    /// The radius of the drop's belly.
+    pub round: f32,
 }
 
 /// Jelly's pointer, drawn by its shader around the hotspot.
@@ -508,7 +510,7 @@ impl Element for Mark {
     fn current_commit(&self) -> CommitCounter {
         let l = &self.look;
         let within = self.within();
-        let place = [within[0], within[1], self.unit, l.from_angle];
+        let place = [within[0], within[1], self.unit, l.from_angle, l.round];
         let all = l.shape.iter().chain(&l.motion).chain(&l.fill).chain(&l.edge).chain(&l.accent);
         fingerprint(all.chain(&place).copied())
     }
@@ -545,7 +547,7 @@ impl RenderElement<GlesRenderer> for Mark {
             Uniform::new("u_edge", l.edge),
             Uniform::new("u_accent", l.accent),
             Uniform::new("u_unit", self.unit),
-            Uniform::new("u_place", (self.within()[0], self.within()[1], l.from_angle)),
+            Uniform::new("u_place", (self.within()[0], self.within()[1], l.from_angle, l.round)),
         ];
         let size: Size<i32, Buffer> = (dst.size.w, dst.size.h).into();
         frame.render_pixel_shader_to(&self.program, src, dst, size, Some(damage), 1.0, &uniforms)

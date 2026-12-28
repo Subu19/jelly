@@ -964,14 +964,13 @@ impl Jelly {
         let here = screen.map(|screen| screen.id);
         match self.cursor.clone() {
             CursorImageStatus::Hidden => {}
-            // Jelly's own pointer, for every named cursor: a glyph on the
-            // hotspot over a lens of glass trailing it, leaning to the accent
-            // over a link.
+            // Jelly's own pointer, for every named cursor: a drop of glass
+            // with its tip on the hotspot, in the accent over a link.
             CursorImageStatus::Named(_) if self.droplet_shown() => {
                 // Only on the monitor the pointer is on.
                 if let Some(id) = here {
                     let size = self.cursors.size() as f32 / 24.0;
-                    let unit = p.scale as f32 * size * crate::cursor::GLYPH;
+                    let unit = p.scale as f32 * size * crate::cursor::UNIT;
                     let hotspot = [hotspot.x as f32, hotspot.y as f32];
                     let drop = self.cursors.droplet.shape(hotspot, size);
                     let accent = paint(self.config.accent, 1.0);
@@ -982,7 +981,8 @@ impl Jelly {
                         Tone::Light => [1.0, 1.0, 1.0, 0.85],
                     };
                     let (shape, motion, from_angle) = (drop.shape, drop.motion, drop.from_angle);
-                    let look = MarkLook { shape, motion, fill, edge, accent, from_angle };
+                    let round = drop.round;
+                    let look = MarkLook { shape, motion, fill, edge, accent, from_angle, round };
                     let at: Point<f64, Physical> = at.to_physical(scale);
                     let mark = self.cursors.droplet.id.clone();
                     p.scene.push(p.shaders.mark(mark, at, unit, look).into());
@@ -992,14 +992,16 @@ impl Jelly {
                         let from = lens.tint[at];
                         from + (accent[at] - from) * drop.accent
                     });
-                    let shapes = vec![on_output(drop.lens, p.corner, p.scale as f32)];
+                    let on = |shape| on_output(shape, p.corner, p.scale as f32);
+                    let shapes: Vec<_> = drop.lens.into_iter().map(on).collect();
                     // Solid and Minimal glass is opaque: never hide what is aimed at.
                     let tint = [tint[0], tint[1], tint[2], tint[3].min(0.45)];
                     let style = GlassStyle { tint, ..lens };
                     let (rung, glass_id) = (self.rung(id), self.cursors.droplet.glass.clone());
                     // A dragged icon hangs from the hotspot: the lens stays off it.
-                    if self.drag_icon.is_none() {
-                        p.scene.push(glass(p.shaders, glass_id, shapes, 0.0, style, rung).into());
+                    if self.drag_icon.is_none() && !shapes.is_empty() {
+                        let fuse = p.scale as f32;
+                        p.scene.push(glass(p.shaders, glass_id, shapes, fuse, style, rung).into());
                     }
                 }
             }
