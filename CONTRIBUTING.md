@@ -6,7 +6,7 @@ how the agents work together is [docs/agents.md](docs/agents.md).
 
 ## Build and test
 
-The libraries to install are in the [README](README.md#start).
+The libraries to install are in the [README](README.md#install).
 
 ```sh
 dev/check          # only what your change needs
