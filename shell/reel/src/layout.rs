@@ -32,13 +32,11 @@ pub(super) fn cards(room: f32) -> (usize, f32) {
 /// (none yet: the first is where they start).
 pub(super) fn step(at: Option<usize>, key: &str, cols: usize, len: usize) -> Option<usize> {
     let Some(at) = at else {
-        return matches!(key, "left" | "right" | "up" | "down" | "tab")
-            .then_some(0)
-            .filter(|_| len > 0);
+        return matches!(key, "left" | "right" | "up" | "down").then_some(0).filter(|_| len > 0);
     };
     let to = match key {
         "left" => at.checked_sub(1),
-        "right" | "tab" => Some(at + 1),
+        "right" => Some(at + 1),
         "up" => at.checked_sub(cols.max(1)),
         "down" => Some(at + cols.max(1)),
         "home" => Some(0),

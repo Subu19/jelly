@@ -407,7 +407,8 @@ impl SidebarItem {
 }
 
 impl RenderOnce for SidebarItem {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = self.id.clone();
         let el = div()
             .id(self.id)
             .relative()
@@ -447,7 +448,8 @@ impl RenderOnce for SidebarItem {
             .when(self.faded, |el| el.opacity(0.7))
             .when(self.focused, |el| el.child(ring(ROW_HIGHLIGHT_RADIUS)));
         let el = match self.click {
-            Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),
+            Some(click) => keys::stop(el, &id, ROW_HIGHLIGHT_RADIUS, window, cx)
+                .on_click(move |event, window, cx| click(event, window, cx)),
             None => el,
         };
         let el = match self.right {

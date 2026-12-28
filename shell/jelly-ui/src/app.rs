@@ -8,7 +8,7 @@ use futures::{
     channel::mpsc::{UnboundedSender, unbounded},
 };
 use gpui::{
-    AnyView, AppContext, Bounds, Context, Entity, IntoElement, Render, SharedString,
+    AnyView, AppContext, Bounds, Context, Entity, FocusHandle, IntoElement, Render, SharedString,
     TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div, point,
     prelude::*, px, size,
 };
@@ -119,7 +119,12 @@ impl<V: Render> Ready<V> {
             };
             let opened = cx.open_window(options, move |window, cx| {
                 let view = cx.new(|cx| view(window, cx));
-                cx.new(|_| Root { shown: view.clone().into(), view })
+                let home = cx.focus_handle();
+                // Unless the view took them as it was made.
+                if window.focused(cx).is_none() {
+                    window.focus(&home, cx);
+                }
+                cx.new(|_| Root { shown: view.clone().into(), view, home })
             });
             cx.spawn(async move |cx| {
                 let window = match opened.await {
@@ -154,11 +159,13 @@ impl<V: Render> Ready<V> {
 struct Root<V> {
     view: Entity<V>,
     shown: AnyView,
+    home: FocusHandle,
 }
 
 impl<V: Render> Render for Root<V> {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Tab and Shift+Tab among the controls, for every app.
+        ui::tab_keys(div(), &self.home, window, cx)
             .size_full()
             .font_family(theme::font())
             .text_size(theme::tx(theme::BODY))

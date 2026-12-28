@@ -67,7 +67,7 @@ impl Tile {
 }
 
 impl RenderOnce for Tile {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let name = self.title.clone().unwrap_or_default();
         let bottom =
             div()
@@ -86,11 +86,18 @@ impl RenderOnce for Tile {
                     div().text_size(tx(LABEL)).text_color(quiet()).truncate().child(text)
                 }));
         // Pressed, the tile's own fill is the jelly.
+        let id = self.id.clone();
         let tile = match self.click {
-            Some(click) => jelly(
-                div().id(self.id).relative(),
-                Look::Fill(theme::card_fill()),
-                Some(TILE_RADIUS),
+            Some(click) => keys::stop(
+                jelly(
+                    div().id(self.id).relative(),
+                    Look::Fill(theme::card_fill()),
+                    Some(TILE_RADIUS),
+                ),
+                &id,
+                TILE_RADIUS,
+                window,
+                cx,
             )
             .cursor_pointer()
             .on_click(move |event, window, cx| click(event, window, cx)),

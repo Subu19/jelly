@@ -228,7 +228,7 @@ pub(super) fn dots(typed: &str) -> String {
 }
 
 impl RenderOnce for Field {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shown = match self.kind {
             Kind::Password => dots(&self.value),
             _ => self.value.to_string(),
@@ -247,6 +247,7 @@ impl RenderOnce for Field {
             Kind::Search => Role::SearchInput,
             Kind::Password => Role::PasswordInput,
         };
+        let id = self.id.clone();
         let el = div()
             .id(self.id)
             .relative()
@@ -269,7 +270,8 @@ impl RenderOnce for Field {
             .children(self.end)
             .when(self.focused, |el| el.child(ring(self.size.tall() / 2.0)));
         match self.click {
-            Some(click) => el.on_click(move |event, window, cx| click(event, window, cx)),
+            Some(click) => keys::stop(el, &id, self.size.tall() / 2.0, window, cx)
+                .on_click(move |event, window, cx| click(event, window, cx)),
             None => el,
         }
     }
