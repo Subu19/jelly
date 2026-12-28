@@ -172,7 +172,10 @@ pub(super) fn show_tip(
     // gpui puts the tooltip's top left a pixel off the pointer; it holds
     // an empty box there and the pill is laid from it.
     let anchor = window.mouse_position() + point(px(1.0), px(1.0));
-    let hidden = PRESSED.get() || cx.has_active_drag();
+    // Nor under an open menu: the pointer still rests on the button that
+    // opened it, and the pill would lie in the menu's glass.
+    let menu = SHOWN.with_borrow(Clone::clone).is_some_and(|open| open.is_open(cx));
+    let hidden = menu || PRESSED.get() || cx.has_active_drag();
     cx.new(|_| TipView {
         words,
         key,
@@ -193,7 +196,7 @@ pub(super) struct TipView {
     at: gpui::Point<Pixels>,
     width: f32,
     born: Instant,
-    /// A button was down when it came: it shows nothing.
+    /// A button was down or a menu open when it came: it shows nothing.
     hidden: bool,
 }
 
