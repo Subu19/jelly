@@ -24,8 +24,8 @@ use super::{
 };
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
-    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, icon, ink, nested, quiet,
-    sp, tx, well,
+    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, S4, icon, ink, nested,
+    quiet, sp, tx, well,
 };
 use crate::ui;
 
@@ -417,7 +417,7 @@ impl FilesView {
         Some(match self.overlay.as_ref()? {
             Overlay::Look => self.look_view(cx)?,
             Overlay::Props(_) => self.props_view(cx),
-            Overlay::Keys => keys_view(),
+            Overlay::Keys => keys_view(self.fitted(720.0)),
             Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
             Overlay::Failures(title, failures) => self.failures_view(title, failures, cx),
             Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
@@ -427,14 +427,20 @@ impl FilesView {
 
     /// How wide the card is, in a window `size` large.
     fn dialog_width(&self, size: gpui::Size<gpui::Pixels>) -> Option<f32> {
+        let fitted = |want: f32| want.min(f32::from(size.width) - 2.0 * S4);
         Some(match self.overlay.as_ref()? {
             Overlay::Look => f32::from(size.width) * 0.82,
-            Overlay::Props(_) => 460.0,
-            Overlay::Keys => 720.0,
-            Overlay::Clash(..) => 480.0,
-            Overlay::Failures(..) => 520.0,
-            Overlay::Confirm(..) | Overlay::Replace(..) => 420.0,
+            Overlay::Props(_) => fitted(460.0),
+            Overlay::Keys => fitted(720.0),
+            Overlay::Clash(..) => fitted(480.0),
+            Overlay::Failures(..) => fitted(520.0),
+            Overlay::Confirm(..) | Overlay::Replace(..) => fitted(420.0),
         })
+    }
+
+    /// A dialog's width, narrower in a narrow window.
+    fn fitted(&self, want: f32) -> f32 {
+        want.min(f32::from(self.window_size.width) - 2.0 * S4)
     }
 
     /// Opens, keeps or closes the popup the dialog pours into, out of the
@@ -655,7 +661,7 @@ impl FilesView {
             },
         ));
         self.card()
-            .w(px(460.0))
+            .w(px(self.fitted(460.0)))
             .p(px(20.0))
             .gap(px(16.0))
             .child(
@@ -705,7 +711,7 @@ impl FilesView {
                 .child(format!("{size} · {when}{mark}"))
         };
         self.card()
-            .w(px(480.0))
+            .w(px(self.fitted(480.0)))
             .p(px(20.0))
             .gap(px(12.0))
             .child(
@@ -796,7 +802,7 @@ impl FilesView {
             );
         }
         self.card()
-            .w(px(520.0))
+            .w(px(self.fitted(520.0)))
             .p(px(20.0))
             .gap(px(12.0))
             .child(
@@ -829,7 +835,7 @@ impl FilesView {
             },
         ));
         self.card()
-            .w(px(420.0))
+            .w(px(self.fitted(420.0)))
             .p(px(20.0))
             .gap(px(16.0))
             .child(
@@ -844,8 +850,8 @@ impl FilesView {
 }
 
 /// `?`: every key, so nothing needs the mouse.
-fn keys_view() -> AnyElement {
-    const KEYS: [(&str, &str); 34] = [
+fn keys_view(width: f32) -> AnyElement {
+    const KEYS: [(&str, &str); 35] = [
         ("Enter", "open"),
         ("Space", "Quick Look"),
         ("arrows, h j k l", "move (letters type ahead)"),
@@ -867,6 +873,7 @@ fn keys_view() -> AnyElement {
         ("Ctrl+Shift+C", "copy path"),
         ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
         ("Ctrl+Shift+N", "new folder"),
+        ("Ctrl+D", "duplicate"),
         ("Ctrl+T / Ctrl+W", "new tab / close tab"),
         ("Ctrl+Tab", "next tab"),
         ("F3", "split in two"),
@@ -885,7 +892,7 @@ fn keys_view() -> AnyElement {
     for (keys, what) in KEYS {
         grid = grid.child(
             div()
-                .w(relative(0.5))
+                .w(relative(if width < 600.0 { 1.0 } else { 0.5 }))
                 .flex()
                 .gap(px(10.0))
                 .text_size(tx(LABEL))
@@ -895,7 +902,7 @@ fn keys_view() -> AnyElement {
     }
     ui::dialog_card()
         .id("keys")
-        .w(px(720.0))
+        .w(px(width))
         .p(px(22.0))
         .gap(px(14.0))
         .child(div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keys"))
@@ -903,28 +910,78 @@ fn keys_view() -> AnyElement {
         .into_any_element()
 }
 
-/// What follows the pointer while dragging.
+/// What follows the pointer while dragging: the files as a stack of cards,
+/// a picture's own thumbnail on top, how many there are, and their name;
+/// all of it just past the pointer's tip, so what it is over stays seen.
 pub struct DragView {
     words: SharedString,
+    /// The first few, top first.
+    cards: Vec<DragCard>,
+    count: usize,
+    /// Where the pointer took hold, from the corner of what was dragged.
+    held: gpui::Point<gpui::Pixels>,
 }
 
+/// One card of the stack.
+pub enum DragCard {
+    Thumb(PathBuf),
+    Folder(String),
+    File(String, Kind),
+}
+
+impl DragCard {
+    /// A dragged path's card: its thumbnail when there is one made, else
+    /// its kind's picture.
+    pub fn of(path: &Path, dir: bool, thumb: Option<PathBuf>) -> DragCard {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match (thumb, dir) {
+            (Some(thumb), false) => DragCard::Thumb(thumb),
+            (_, true) => DragCard::Folder(name),
+            (None, false) => {
+                let kind = Kind::of(&name, false);
+                DragCard::File(name, kind)
+            }
+        }
+    }
+}
+
+/// Cards drawn in a stack at most.
+const STACK: usize = 3;
+/// A card's side, and how far each card under it peeks out.
+const DRAG_CARD: f32 = 64.0;
+const PEEK_OUT: f32 = 6.0;
+
 impl DragView {
+    /// Files by name alone, each card its kind's picture.
     pub fn files(paths: &[PathBuf]) -> DragView {
+        DragView::stack(paths, |path| DragCard::of(path, false, None), Default::default())
+    }
+
+    pub fn stack(
+        paths: &[PathBuf],
+        card: impl Fn(&Path) -> DragCard,
+        held: gpui::Point<gpui::Pixels>,
+    ) -> DragView {
         let words = match paths {
             [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             _ => count_text(paths.len()),
         };
-        DragView { words: words.into() }
+        let cards = paths.iter().take(STACK).map(|p| card(p)).collect();
+        DragView { words: words.into(), cards, count: paths.len(), held }
     }
 
     pub fn pin(path: &Path) -> DragView {
-        DragView {
-            words: path.file_name().unwrap_or_default().to_string_lossy().into_owned().into(),
-        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        DragView { words: name.into(), cards: Vec::new(), count: 1, held: Default::default() }
     }
 
     pub fn none() -> DragView {
-        DragView { words: SharedString::default() }
+        DragView {
+            words: SharedString::default(),
+            cards: Vec::new(),
+            count: 0,
+            held: Default::default(),
+        }
     }
 }
 
@@ -941,19 +998,91 @@ impl gpui::Render for DragView {
         } else {
             ""
         };
-        div()
+        let label = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(6.0))
+            .gap(sp(S2))
+            .max_w(px(220.0))
+            .px(sp(S3))
+            .py(px(5.0))
             .rounded_full()
-            .bg(crate::theme::card_fill())
+            .bg(theme::card_fill())
             .shadow_lg()
             .text_size(tx(LABEL))
             .text_color(ink())
-            .child(self.words.clone())
-            .when(!how.is_empty(), |b| b.child(div().text_color(quiet()).child(how)))
+            .child(div().min_w_0().truncate().child(self.words.clone()))
+            .when(!how.is_empty(), |b| b.child(div().flex_none().text_color(quiet()).child(how)));
+        if self.cards.is_empty() {
+            return div().child(label);
+        }
+        // The stack: the top card lowest and leftmost, those under it
+        // peeking out above and to the right.
+        let under = self.cards.len() - 1;
+        let side = DRAG_CARD + PEEK_OUT * under as f32;
+        let mut stack = div().relative().flex_none().size(px(side));
+        for (at, card) in self.cards.iter().enumerate().rev() {
+            let art: AnyElement = match card {
+                DragCard::Thumb(thumb) => img(thumb.clone())
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .into_any_element(),
+                DragCard::Folder(name) => {
+                    super::icons::folder_art(44.0, super::icons::folder_colour(name))
+                        .into_any_element()
+                }
+                DragCard::File(name, kind) => {
+                    super::icons::file_art(44.0, name, *kind).into_any_element()
+                }
+            };
+            let thumb = matches!(card, DragCard::Thumb(_));
+            stack = stack.child(
+                div()
+                    .absolute()
+                    .left(px(PEEK_OUT * at as f32))
+                    .top(px(PEEK_OUT * (under - at) as f32))
+                    .size(px(DRAG_CARD))
+                    .rounded(px(CARD_RADIUS))
+                    .overflow_hidden()
+                    .bg(theme::card_fill())
+                    .shadow_lg()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    // Those under the top one are quieter.
+                    .when(at > 0, |card| card.opacity(0.85))
+                    .when(!thumb, |card| card.p(sp(S2)))
+                    .child(art),
+            );
+        }
+        if self.count > 1 {
+            stack = stack.child(
+                div()
+                    .absolute()
+                    .top(px(-PEEK_OUT))
+                    .right(px(-PEEK_OUT))
+                    .min_w(px(22.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded_full()
+                    .bg(theme::accent())
+                    .text_color(theme::on_accent())
+                    .text_size(tx(CAPTION))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .flex()
+                    .justify_center()
+                    .child(self.count.to_string()),
+            );
+        }
+        // Just past the tip of the pointer, wherever it took hold.
+        div()
+            .pl(self.held.x + px(14.0))
+            .pt(self.held.y + px(16.0))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(sp(S2))
+            .child(stack)
+            .child(label)
     }
 }
 
@@ -961,6 +1090,21 @@ impl gpui::Render for DragView {
 mod tests {
     use super::*;
     use crate::files::model::tests::scratch;
+
+    #[test]
+    fn a_dragged_file_shows_its_thumbnail_or_its_kind() {
+        let p = Path::new;
+        let thumb = Some(PathBuf::from("/cache/t.png"));
+        assert!(matches!(DragCard::of(p("/a/sea.jpg"), false, thumb.clone()), DragCard::Thumb(_)));
+        assert!(
+            matches!(DragCard::of(p("/a/Photos"), true, thumb), DragCard::Folder(n) if n == "Photos")
+        );
+        assert!(matches!(DragCard::of(p("/a/b.pdf"), false, None), DragCard::File(_, Kind::Pdf)));
+        let many = [PathBuf::from("/a/1"), PathBuf::from("/a/2"), "/a/3".into(), "/a/4".into()];
+        let drag =
+            DragView::stack(&many, |path| DragCard::of(path, true, None), Default::default());
+        assert_eq!((drag.cards.len(), drag.count, drag.words.as_ref()), (3, 4, "4 items"));
+    }
 
     #[test]
     fn text_is_peeked_and_binary_is_not() {

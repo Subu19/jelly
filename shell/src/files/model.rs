@@ -528,6 +528,54 @@ impl Grid {
     }
 }
 
+/// What fits beside the sidebar in a room `main` wide: a tile of a third of
+/// a laptop's screen still shows the folder whole, and gives up the rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    /// The search as a field; else a button that opens one over the title.
+    pub search: bool,
+    /// Icons, list and columns side by side; else in "…".
+    pub views: bool,
+    pub preview: bool,
+    /// Both panes of a split; else only the one in use.
+    pub split: bool,
+}
+
+impl Fit {
+    pub fn at(main: f32) -> Fit {
+        Fit {
+            search: main >= 640.0,
+            views: main >= 460.0,
+            preview: main >= 720.0,
+            split: main >= 600.0,
+        }
+    }
+}
+
+/// The narrowest a name may get in the list before a column gives way.
+pub const NAME_LEAST: f32 = 150.0;
+
+/// Which of the list's columns (as `Prefs::widths`: name, size, modified,
+/// kind) show in a list `width` wide: kind goes first, then the date, then
+/// the size; the name always stays.
+pub fn columns_shown(width: f32, widths: [f32; 4]) -> [bool; 4] {
+    let mut on = [true; 4];
+    for col in [3, 2, 1] {
+        let used: f32 = (1..4).filter(|&c| on[c]).map(|c| widths[c]).sum();
+        if width - used >= NAME_LEAST {
+            break;
+        }
+        on[col] = false;
+    }
+    on
+}
+
+/// In the columns view, a pane `width` wide: whether the folder above shows,
+/// and whether what is chosen (inside it, or its preview) shows beside.
+pub fn columns_fit(width: f32) -> (bool, bool) {
+    (width >= 640.0, width >= 400.0)
+}
+
 /// One line of the icon grid: a group's heading, or a row of items (the
 /// items shown from `start` up to `end`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1327,6 +1375,28 @@ pub mod tests {
         assert_eq!(s.step(7, 0, 1), 10, "down to a short last row lands on its end");
         assert_eq!(s.step(10, 0, 1), 10);
         assert_eq!(s.step(2, 0, -1), 2);
+    }
+
+    #[test]
+    fn a_narrow_tile_keeps_the_folder_and_gives_up_the_rest() {
+        let wide = Fit::at(1300.0);
+        assert!(wide.search && wide.views && wide.preview && wide.split);
+        // Half a laptop's screen.
+        let half = Fit::at(500.0);
+        assert!(!half.search && half.views && !half.preview && !half.split);
+        // A third, or a small screen: everything waits in "…".
+        assert_eq!(
+            Fit::at(300.0),
+            Fit { search: false, views: false, preview: false, split: false }
+        );
+        let widths = [320.0, 90.0, 150.0, 130.0];
+        assert_eq!(columns_shown(900.0, widths), [true; 4]);
+        assert_eq!(columns_shown(450.0, widths), [true, true, true, false], "kind goes first");
+        assert_eq!(columns_shown(330.0, widths), [true, true, false, false], "then the date");
+        assert_eq!(columns_shown(200.0, widths), [true, false, false, false], "the name stays");
+        assert_eq!(columns_fit(1000.0), (true, true));
+        assert_eq!(columns_fit(500.0), (false, true));
+        assert_eq!(columns_fit(300.0), (false, false));
     }
 
     #[test]

@@ -14,6 +14,7 @@ pub mod model;
 pub mod pick;
 pub mod places;
 mod preview;
+mod storage;
 mod view;
 mod watch;
 
@@ -36,8 +37,8 @@ use jelly_core::desktop::Action;
 
 use self::{
     model::{
-        AHEAD, Folder, Grid, History, Line, Mode, Selection, Shelves, Sort, Source, count_text,
-        jump, letter_moves, quote, resolve,
+        AHEAD, Fit, Folder, Grid, History, Line, Mode, Selection, Shelves, Sort, Source,
+        count_text, jump, letter_moves, quote, resolve,
     },
     places::{Dirs, ICON_SIZES, Place, Prefs, View, favourites},
     watch::Watch,
@@ -51,6 +52,7 @@ use crate::{
     },
     link::Requests,
     theme::color,
+    ui,
 };
 
 pub const APP_ID: &str = "jelly-files";
@@ -68,6 +70,11 @@ pub const HEAD: f32 = 56.0;
 /// The window's edge to the sidebar, and the sidebar to the content.
 pub const INSET: f32 = 10.0;
 pub const GUTTER: f32 = 22.0;
+
+/// The sidebar to the content: less in a narrow window, where room is short.
+fn gutter(window: &Window) -> f32 {
+    if ui::narrow(window) { crate::theme::S3 } else { GUTTER }
+}
 
 /// Which of a pane's folders an answer is for: the one shown, or in the
 /// columns view the one above it or the one chosen inside it.
@@ -327,6 +334,12 @@ pub struct FilesView {
     pointer: Point<Pixels>,
     /// The content's width at the last frame, for the grid's columns.
     last_width: f32,
+    /// What fit beside the sidebar at the last frame.
+    room: Fit,
+    /// The storage page, while a pane shows it.
+    storage: Option<storage::Storage>,
+    /// How large home's disk is and how much is free, for the sidebar.
+    home_use: Option<(u64, u64)>,
     /// A column was sized, to be remembered once the drag ends.
     resized: bool,
     /// `bsdtar` is there, so archives can be made and opened.
@@ -436,6 +449,9 @@ impl FilesView {
             stale: HashSet::new(),
             pointer: Point::default(),
             last_width: SIZE.0 - SIDEBAR - 2.0 * (INSET + GUTTER),
+            room: Fit::at(SIZE.0 - SIDEBAR - 2.0 * (INSET + GUTTER)),
+            storage: None,
+            home_use: None,
             resized: false,
             archiver: false,
             after: None,
@@ -562,6 +578,9 @@ impl FilesView {
             let tab = &mut self.tabs[self.tab];
             tab.panes.push(pane);
             tab.active = 1;
+            if !self.room.split {
+                self.say("Split in two: Tab shows the other half".into(), false);
+            }
         }
         self.went(window, cx);
     }
@@ -770,6 +789,7 @@ impl FilesView {
     ) {
         // The name to save under stays, wherever it goes.
         self.field = self.field.take().filter(|field| matches!(field, Field::Name));
+        self.storage = None;
         self.close_menu(cx);
         self.band = None;
         self.ahead.0.clear();
@@ -788,8 +808,14 @@ impl FilesView {
 
     /// After going anywhere: the title, the free space and the watch.
     fn went(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The storage page stays only in the pane it is in, while in use.
+        if self.storage.as_ref().is_some_and(|s| s.pane != self.pane().id) {
+            self.storage = None;
+        }
         let folder = &self.pane().folder;
-        let title = if let Some(ask) = self.asked() {
+        let title = if self.storage_shown() {
+            "Storage".to_string()
+        } else if let Some(ask) = self.asked() {
             ask.title.clone()
         } else if let Some(label) = folder.label() {
             label.to_string()
@@ -797,15 +823,18 @@ impl FilesView {
             folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
         };
         window.set_window_title(&title);
-        let (dir, id) = (folder.dir.clone(), self.pane().id);
-        let work = cx.background_executor().spawn(async move { places::free_space(&dir) });
+        let (dir, id, home) = (folder.dir.clone(), self.pane().id, self.dirs.home.clone());
+        let work = cx
+            .background_executor()
+            .spawn(async move { (places::free_space(&dir), places::usage(&home)) });
         cx.spawn(async move |view, cx| {
-            let free = work.await;
+            let (free, home_use) = work.await;
             let _ = view.update(cx, |view, cx| {
+                view.home_use = home_use;
                 if let Some(pane) = view.pane_by_id(id) {
                     pane.free = free;
-                    cx.notify();
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -937,6 +966,10 @@ impl FilesView {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // From the storage page, back to the folder under it.
+        if self.storage_shown() {
+            return self.close_storage(window, cx);
+        }
         let here = self.pane().folder.dir.clone();
         if let Some(to) = self.pane_mut().history.back(here) {
             self.jump_to(to, Source::Dir, None, window, cx);
@@ -1189,6 +1222,8 @@ impl FilesView {
         ) {
             self.reread_trash(cx);
         }
+        // What a job did shows on the storage page: room freed or taken.
+        self.read_storage(false, cx);
         cx.notify();
     }
 
@@ -1357,6 +1392,25 @@ impl FilesView {
         if !paths.is_empty() {
             self.transfer(paths, into, copy, cx);
         }
+    }
+
+    /// Ctrl+D: a copy of each beside it, numbered by the engine.
+    fn duplicate(&mut self, cx: &mut Context<Self>) {
+        let folder = &self.pane().folder;
+        let paths = self.pane().chosen_paths();
+        if folder.search.is_some() || folder.listed() || paths.is_empty() {
+            return;
+        }
+        let into = folder.dir.clone();
+        self.transfer(paths, into, true, cx);
+    }
+
+    /// From recent files or what a search found, to where it lives.
+    fn show_in_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.pane().chosen_paths().into_iter().next() else { return };
+        let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        self.go(dir, name, window, cx);
     }
 
     /// A drop: Ctrl copies, Shift moves; else within one filesystem it
@@ -1541,6 +1595,9 @@ impl FilesView {
 
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         self.prefs.preview = !self.prefs.preview;
+        if self.prefs.preview && !self.room.preview {
+            self.say("The preview shows when the window is wider".into(), false);
+        }
         self.save_prefs(cx);
         cx.notify();
     }
@@ -1619,6 +1676,18 @@ impl FilesView {
                 _ => return,
             }
         }
+        // The storage page takes the keys it uses, and those of the window;
+        // the folder under it takes none.
+        if self.storage_shown() {
+            if self.storage_key(key, held.alt, window, cx) {
+                cx.stop_propagation();
+                return cx.notify();
+            }
+            let window_key = ctrl && matches!(key, "t" | "w" | "tab" | "n" | "l");
+            if !window_key && typed != Some("?") {
+                return;
+            }
+        }
         let count = self.count();
         let at = self.pane().folder.chosen;
         let ahead_going = !self.ahead.0.is_empty() && self.ahead.1.elapsed() < AHEAD;
@@ -1668,6 +1737,7 @@ impl FilesView {
             "l" if ctrl => self.start_path(cx),
             "f" if ctrl => self.start_search(cx),
             "a" if ctrl => self.select_all(cx),
+            "d" if ctrl => self.duplicate(cx),
             // Files.
             "c" if ctrl && shift => self.copy_path(),
             "c" if ctrl => self.clip(false, cx),
@@ -2048,12 +2118,33 @@ impl FilesView {
 
     // Widths.
 
+    /// The room between the sidebar and the window's edge.
+    fn main_width(&self, window: &Window) -> f32 {
+        let width = f32::from(window.viewport_size().width);
+        width - ui::sidebar_width(window) - 2.0 * (INSET + gutter(window))
+    }
+
+    /// The panes drawn: both of a split where they fit, else the one in use.
+    fn panes_shown(&self, fit: Fit) -> std::ops::Range<usize> {
+        let tab = &self.tabs[self.tab];
+        match fit.split {
+            true => 0..tab.panes.len(),
+            false => tab.active..tab.active + 1,
+        }
+    }
+
+    /// The preview beside the folder, when asked for and there is room.
+    fn preview_shown(&self, fit: Fit) -> bool {
+        self.prefs.preview && self.prefs.view != View::Columns && fit.preview
+    }
+
     fn content_width(&self, window: &Window) -> f32 {
-        let mut width = f32::from(window.viewport_size().width) - SIDEBAR - 2.0 * (INSET + GUTTER);
-        if self.prefs.preview && self.prefs.view != View::Columns {
+        let fit = self.room;
+        let mut width = self.main_width(window);
+        if self.preview_shown(fit) {
             width -= PREVIEW + crate::theme::S3;
         }
-        let panes = self.tabs[self.tab].panes.len() as f32;
+        let panes = self.panes_shown(fit).len() as f32;
         (width - crate::theme::S3 * (panes - 1.0)) / panes
     }
 
@@ -2082,6 +2173,7 @@ pub fn drop_copies(ctrl: bool, shift: bool, from: Option<u64>, into: u64) -> boo
 
 impl Render for FilesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.room = Fit::at(self.main_width(window));
         self.last_width = self.content_width(window);
         self.sync(cx);
         self.root(window, cx)
@@ -2164,6 +2256,9 @@ thread_local! {
     /// Who waits for a Files window to be seen.
     static WAITING: std::cell::RefCell<Vec<futures::channel::oneshot::Sender<()>>> =
         Default::default();
+    /// What stops while no Files window can be seen.
+    static UNSEEN: std::cell::RefCell<Vec<std::sync::Weak<std::sync::atomic::AtomicBool>>> =
+        Default::default();
 }
 
 /// Whether a Files window or a file chooser can be seen now, as the
@@ -2174,7 +2269,20 @@ pub fn set_shown(shown: bool) {
         for waiting in WAITING.take() {
             let _ = waiting.send(());
         }
+    } else {
+        for stop in UNSEEN.take().iter().filter_map(std::sync::Weak::upgrade) {
+            stop.store(true, Relaxed);
+        }
     }
+}
+
+/// Work off the UI thread that stops once no Files window can be seen;
+/// it is begun again when one is.
+fn stop_when_unseen(stop: &Arc<std::sync::atomic::AtomicBool>) {
+    UNSEEN.with_borrow_mut(|stops| {
+        stops.retain(|stop| stop.strong_count() > 0);
+        stops.push(Arc::downgrade(stop));
+    });
 }
 
 fn shown() -> bool {
@@ -2203,5 +2311,11 @@ mod shown_tests {
         assert_eq!(wait.try_recv(), Ok(None));
         set_shown(true);
         assert_eq!(wait.try_recv(), Ok(Some(())));
+        // A count under way stops when the window goes unseen.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        stop_when_unseen(&stop);
+        set_shown(false);
+        assert!(stop.load(Relaxed));
+        set_shown(true);
     }
 }

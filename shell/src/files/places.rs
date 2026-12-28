@@ -189,6 +189,12 @@ impl Prefs {
 
 /// Free bytes on the filesystem holding `dir`, for the status bar.
 pub fn free_space(dir: &Path) -> Option<u64> {
+    usage(dir).map(|(_, free)| free)
+}
+
+/// How large the filesystem holding `dir` is and how much of it is free to
+/// use, in bytes.
+pub fn usage(dir: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -196,7 +202,8 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
         return None;
     }
-    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+    let block = stat.f_frsize as u64;
+    Some((stat.f_blocks as u64 * block, stat.f_bavail as u64 * block))
 }
 
 #[cfg(test)]
@@ -245,5 +252,7 @@ mod tests {
     fn free_space_is_known_for_a_real_folder() {
         assert!(free_space(&std::env::temp_dir()).is_some());
         assert!(free_space(Path::new("/no/such/place")).is_none());
+        let (total, free) = usage(&std::env::temp_dir()).unwrap();
+        assert!(total > 0 && free <= total);
     }
 }
