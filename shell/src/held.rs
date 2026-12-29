@@ -145,6 +145,11 @@ pub fn open_way(model: WeakEntity<Model>, cx: &mut App) {
     cx.set_global(Way(model));
 }
 
+/// The shell's model, for what a window of its own asks of it.
+pub fn model(cx: &App) -> Option<gpui::Entity<Model>> {
+    cx.try_global::<Way>().and_then(|way| way.0.upgrade())
+}
+
 /// Holds these files in the island.
 pub fn hold(paths: Vec<PathBuf>, cx: &mut App) {
     let model = cx.try_global::<Way>().map(|way| way.0.clone());

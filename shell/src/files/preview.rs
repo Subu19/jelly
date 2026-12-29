@@ -2,7 +2,6 @@
 //! folder, Quick Look over it on Space, and Properties. What they read
 //! comes off the UI thread.
 
-use crate::appimage::Offer;
 use std::{
     io::Read,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -382,11 +381,10 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.overlay.as_ref()?;
-        // Poured, the card is in a popup: here only what closes it on a click.
-        let card = match ui::popover_glass() {
-            true => None,
-            false => self.dialog_view(window, cx),
-        };
+        // The card is on a surface of its own: here only what closes it on a
+        // click. Quick Look without popup glass has none, and is drawn here.
+        let here = matches!(self.overlay, Some(Overlay::Look)) && !ui::popover_glass();
+        let card = here.then(|| self.dialog_view(window, cx)).flatten();
         Some(
             div()
                 .id("overlay")
@@ -427,7 +425,6 @@ impl FilesView {
             Overlay::Failures(title, failures) => self.failures_view(title, failures, cx),
             Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
             Overlay::Replace(words, _) => self.confirm_view(words, "Replace", cx),
-            Overlay::AppImage(path, offer) => self.appimage_view(path, *offer, cx),
         })
     }
 
@@ -440,7 +437,7 @@ impl FilesView {
             Overlay::Keys => fitted(720.0),
             Overlay::Clash(..) => fitted(480.0),
             Overlay::Failures(..) => fitted(520.0),
-            Overlay::Confirm(..) | Overlay::Replace(..) | Overlay::AppImage(..) => fitted(420.0),
+            Overlay::Confirm(..) | Overlay::Replace(..) => fitted(420.0),
         })
     }
 
@@ -449,30 +446,34 @@ impl FilesView {
         want.min(f32::from(self.window_size.width) - 2.0 * S4)
     }
 
-    /// Opens, keeps or closes the popup the dialog pours into, out of the
-    /// window's title.
+    /// Opens, keeps or closes what the dialog is on: under the island like
+    /// every dialog, but Quick Look, which pours out of the window's title.
     pub(super) fn pour_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let size = window.viewport_size();
         (self.window_size, self.handle) = (size, Some(window.window_handle()));
-        let width = self.dialog_width(size).filter(|_| ui::popover_glass());
-        if self.poured.as_ref().map(|p| p.width) == width {
+        let look = matches!(self.overlay, Some(Overlay::Look));
+        let width = self.dialog_width(size);
+        let peek = width.filter(|_| look && ui::popover_glass());
+        let ask = width.filter(|_| !look);
+        if self.under.as_ref().map(|u| u.width) != ask {
+            if let Some(old) = self.under.take() {
+                old.close(cx);
+            }
+            self.under =
+                ask.map(|width| crate::under::island(cx.entity(), width, Self::dialog_view, cx));
+        }
+        if self.poured.as_ref().map(|p| p.width) == peek {
             return;
         }
         // Quick Look follows the window's width: the same popup, wider.
-        if let (Some(Overlay::Look), Some(poured), Some(width)) =
-            (&self.overlay, &mut self.poured, width)
-        {
+        if let (Some(poured), Some(width)) = (&mut self.poured, peek) {
             return poured.resize(width, cx);
         }
         if let Some(old) = self.poured.take() {
             old.close(cx);
         }
-        self.poured = width.map(|width| {
-            let top = match self.overlay {
-                Some(Overlay::Look) => 0.08,
-                _ => 0.16,
-            };
-            let to = gpui::point((size.width - px(width)) / 2.0, size.height * top);
+        self.poured = peek.map(|width| {
+            let to = gpui::point((size.width - px(width)) / 2.0, size.height * 0.08);
             let from = self.title_place.bounds();
             ui::pour(cx.entity(), from, to, width, Self::dialog_view, window, cx)
         });
@@ -828,44 +829,6 @@ impl FilesView {
             .into_any_element()
     }
 
-    fn appimage_view(&self, path: &Path, offer: Offer, cx: &mut Context<Self>) -> AnyElement {
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let (words, more) = match offer {
-            Offer::Install => (
-                format!("Install {name}?"),
-                "It moves to Applications and shows in the launcher. Installing or running it \
-                 runs code from this file: only do so if you trust where it came from.",
-            ),
-            Offer::Uninstall => (
-                format!("Uninstall {name}?"),
-                "It goes to the trash and leaves the launcher. Its settings stay.",
-            ),
-        };
-        let no =
-            ui::Button::new("appimage-no", "Cancel").on_click(cx.listener(|view, _, _, cx| {
-                view.overlay = None;
-                cx.notify();
-            }));
-        let once = (offer == Offer::Install).then(|| {
-            ui::Button::new("appimage-once", "Run once")
-                .on_click(cx.listener(|view, _, _, cx| view.run_once(cx)))
-        });
-        let yes = match offer {
-            Offer::Install => ui::Button::new("appimage-yes", "Install"),
-            Offer::Uninstall => ui::Button::danger("appimage-yes", "Uninstall"),
-        };
-        let yes = yes.on_click(cx.listener(|view, _, _, cx| view.accept_offer(cx)));
-        self.card()
-            .w(px(self.fitted(420.0)))
-            .p(px(20.0))
-            .gap(px(16.0))
-            .child(div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child(words))
-            .child(div().text_color(quiet()).child(more))
-            .child(div().flex().justify_end().gap(sp(S2)).child(no).children(once).child(yes))
-            .into_any_element()
-    }
-
-    /// Asked before what cannot be undone.
     fn confirm_view(&self, words: &str, verb: &str, cx: &mut Context<Self>) -> AnyElement {
         let no = ui::Button::new("confirm-no", "Cancel").on_click(cx.listener(|view, _, _, cx| {
             view.overlay = None;

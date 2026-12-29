@@ -22,6 +22,7 @@ mod fileops;
 mod files;
 mod find;
 mod held;
+mod install;
 mod keyring;
 mod known;
 mod link;
@@ -44,6 +45,7 @@ mod shot;
 mod sum;
 mod system;
 mod tray;
+mod under;
 mod update;
 mod walls;
 
@@ -220,8 +222,6 @@ pub struct Model {
     pub thumbs: HashMap<PathBuf, std::sync::Arc<gpui::Image>>,
     /// Asked to be shown in Files while its window was on its way.
     files_shows: Vec<(Vec<std::path::PathBuf>, bool)>,
-    /// An AppImage Files is to ask about, once its window is there.
-    files_offer: Option<(PathBuf, appimage::Offer)>,
     /// Copies, moves and the trash: one for the whole shell, so jobs and
     /// undo outlive the Files window.
     pub engine: fileops::Engine,
@@ -1142,6 +1142,24 @@ impl Model {
         if bare { Anchor::empty() } else { Anchor::TOP }
     }
 
+    /// The surface of a dialog under the island, which takes the panel's
+    /// place. It holds no keys: who asks for those says so.
+    pub fn under_island(&mut self, size: (f32, f32), cx: &mut Context<Self>) -> Surface<'static> {
+        if let Some(open) = self.panel.take() {
+            open.close(cx);
+        }
+        Surface {
+            name: jelly_core::ipc::PANEL,
+            size,
+            below: TOP + PILL_HEIGHT + 14.0,
+            layer: Layer::Overlay,
+            keys: false,
+            room: None,
+            anchor: self.dialog_anchor(),
+            side: 0.0,
+        }
+    }
+
     /// A portal dialog: on the panel's glass under the island, holding the keys.
     fn open_dialog<V: Render + 'static>(
         &mut self,
@@ -1155,21 +1173,9 @@ impl Model {
         if up || self.share_opens {
             return;
         }
-        if let Some(open) = self.panel.take() {
-            open.close(cx);
-        }
         self.share_opens = true;
         let model = cx.entity();
-        let surface = Surface {
-            name: jelly_core::ipc::PANEL,
-            size,
-            below: TOP + PILL_HEIGHT + 14.0,
-            layer: Layer::Overlay,
-            keys: true,
-            room: None,
-            anchor: self.dialog_anchor(),
-            side: 0.0,
-        };
+        let surface = Surface { keys: true, ..self.under_island(size, cx) };
         open(surface, cx, view, move |window, cx| {
             model.update(cx, |model, cx| {
                 model.after(window, cx);
@@ -1494,16 +1500,21 @@ impl Model {
         for (paths, items) in std::mem::take(&mut self.files_shows) {
             let _ = window.update(cx, |view, window, cx| view.show(paths, items, window, cx));
         }
-        if let Some((path, offer)) = self.files_offer.take() {
-            let _ = window.update(cx, |view, _, cx| view.offer(path, offer, cx));
-        }
     }
 
-    /// Files, at the file's folder, asking about it.
-    pub fn offer(&mut self, path: PathBuf, offer: appimage::Offer, cx: &mut Context<Self>) {
-        self.files_shows.push((vec![path.clone()], true));
-        self.files_offer = Some((path, offer));
-        self.open_files(cx);
+    /// The island's dialog about an AppImage.
+    pub fn offer(&mut self, file: PathBuf, offer: appimage::Offer, cx: &mut Context<Self>) {
+        let model = cx.entity();
+        let view = move |window: &mut Window, cx: &mut Context<install::InstallView>| {
+            install::InstallView::new(model, file, offer, window, cx)
+        };
+        self.open_dialog(install::SIZE, view, cx);
+    }
+
+    /// A word on the island, gone by itself.
+    pub fn flash(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        let flash = device::Flash { icon: theme::icons::CHECK, level: None, text: text.into() };
+        self.hear(News::Flash(flash), cx);
     }
 
     pub fn adjust(&mut self, what: Adjust) {
@@ -2103,7 +2114,6 @@ fn main() {
             files: None,
             files_opens: false,
             files_shows: Vec::new(),
-            files_offer: None,
             engine,
             showing: None,
             panel_opens: false,
