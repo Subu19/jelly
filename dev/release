@@ -1,0 +1,61 @@
+#!/bin/sh
+# Makes a release of Jelly on this machine. Needs Docker, and `gh` to publish.
+#
+#   dev/release build v1.2.3     only the archive, into target/release-out
+#   dev/release publish v1.2.3   build, sign and publish it on GitHub
+#
+# The signing key is ~/.config/jelly-release/key (or $JELLY_KEY); its public
+# half is dist/release.pub, which every installed Jelly checks against. A fork
+# puts its own there: ssh-keygen -t ed25519 -f ~/.config/jelly-release/key
+# See docs/releases.md.
+set -eu
+cd "$(dirname "$0")/.."
+die() { echo "dev/release: $1" >&2; exit 1; }
+
+what=${1:-}
+tag=${2:-}
+case $what in build | publish) ;; *) sed -n '2,10p' "$0"; exit 1 ;; esac
+echo "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "name the version, like v1.2.3"
+key=${JELLY_KEY:-$HOME/.config/jelly-release/key}
+repo=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
+# Only what is committed goes in, so only that may be there.
+[ -z "$(git status --porcelain)" ] || die "commit or stash your changes first"
+if [ "$what" = publish ]; then
+    [ -r "$key" ] || die "no signing key at $key"
+    [ "$(awk '{print $2}' "$key.pub")" = "$(awk '{print $3}' dist/release.pub)" ] ||
+        die "$key is not the key in dist/release.pub"
+    git fetch -q --tags origin
+    git merge-base --is-ancestor HEAD origin/main || die "this commit is not on main"
+    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "$tag exists already"
+fi
+
+rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+docker build -q -t jelly-release --build-arg RUST="$rust" - <dev/release.Dockerfile >/dev/null
+
+out=$PWD/target/release-out
+src=$(mktemp -d)
+trap 'rm -rf "$src"' EXIT
+rm -rf "$out" && mkdir -p "$out" "$src/jelly/target/release"
+git archive HEAD | tar -x -C "$src/jelly"
+docker run --rm -v "$src/jelly:/src" -v jelly-release-registry:/opt/cargo/registry \
+    -v jelly-release-git:/opt/cargo/git -v jelly-release-target:/cache \
+    -e OWNER="$(id -u):$(id -g)" jelly-release sh -euc '
+    # The cache only grows: past this many GB it starts over.
+    [ "$(du -s --block-size=1G /cache | cut -f1)" -lt 20 ] || find /cache -mindepth 1 -delete
+    cd /src && CARGO_TARGET_DIR=/cache/main cargo build --locked --release -p jelly
+    cd /src/shell && CARGO_TARGET_DIR=/cache/shell cargo build --locked --release
+    cd /src/drop && CARGO_TARGET_DIR=/cache/drop cargo build --locked --release
+    cp /cache/main/release/jelly /cache/shell/release/jelly-shell /cache/shell/release/jelly-reel \
+        /cache/drop/release/jelly-dropd /src/target/release/
+    chown -R "$OWNER" /src'
+
+# The version, when its code was committed, and where newer ones are.
+echo "$tag $(git log -1 --format=%ct) $repo" >"$src/jelly/VERSION"
+(cd "$src" && tar -czf "$out/jelly-x86_64.tar.gz" jelly/VERSION jelly/install.sh jelly/dist jelly/target/release)
+cp "$src/jelly/VERSION" "$out/VERSION"
+echo "Built $out/jelly-x86_64.tar.gz"
+[ "$what" = publish ] || exit 0
+
+ssh-keygen -q -Y sign -f "$key" -n jelly-release "$out/jelly-x86_64.tar.gz"
+gh release create "$tag" --repo "$repo" --target "$(git rev-parse HEAD)" --title "Jelly $tag" \
+    --generate-notes "$out/jelly-x86_64.tar.gz" "$out/jelly-x86_64.tar.gz.sig" "$out/VERSION" dist/release.pub

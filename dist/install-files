@@ -4,6 +4,8 @@
 # installed by the very update that brings it: the running updater is the
 # one from before, and knows only its own list.
 set -eu
+# First what the programs need: one that cannot start is not put in place.
+sh dist/needs
 for new in target/release/jelly target/release/jelly-shell target/release/jelly-reel target/release/jelly-dropd target/jelly-update; do
     to=/usr/local/bin/${new##*/}
     cmp -s "$new" "$to" && continue
@@ -45,5 +47,8 @@ install -Dm644 dist/jelly-dropd.service /usr/lib/systemd/user/jelly-dropd.servic
 install -Dm644 dist/org.jelly.Drop.service /usr/share/dbus-1/services/org.jelly.Drop.service
 install -Dm755 dist/jelly-drop-port /usr/local/bin/jelly-drop-port
 /usr/local/bin/jelly-drop-port open || true
-# And what Jelly newly needs from the system.
-sh dist/needs
+# ananicy (CachyOS) runs the login screen, and so every session, at nice 16:
+# this puts the compositor first again.
+[ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules /etc/ananicy.d/jelly.rules
+# What the next update is checked against.
+install -Dm644 dist/release.pub /usr/local/share/jelly/release.pub

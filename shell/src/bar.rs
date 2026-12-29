@@ -265,7 +265,7 @@ impl Render for StatusView {
                 .on_hover(hover(Panel::Power, Action::Power))
                 .on_scroll(scroll(Adjust::Brighter, Adjust::Darker))
         });
-        // While Jelly updates, a ring that fills with the build; then a
+        // While Jelly updates, a turning ring; then a
         // restart to finish, or a red mark when it did not. Seen even after
         // the island's notice tucked away.
         let update = &model.update;
@@ -275,12 +275,8 @@ impl Render for StatusView {
                 // sees it turn, and it would wake the bar 8 times a second.
                 let covered =
                     model.state.monitors.iter().any(|m| m.name == self.monitor && m.covered);
-                let done = update.percent().map(|p| f32::from(p) / 100.0);
-                let done = if covered { Some(done.unwrap_or(0.3)) } else { done };
-                let label = match update.percent() {
-                    Some(p) => format!("Jelly is updating, {p}%"),
-                    None => format!("Jelly is updating: {}", update.words()),
-                };
+                let done = covered.then_some(0.3);
+                let label = format!("Jelly is updating: {}", update.words());
                 Some((label, ui::Progress::ring(done).glyph().into_any_element()))
             }
             Update::Restart => {

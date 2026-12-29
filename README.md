@@ -42,18 +42,36 @@ and see every workspace at once with `Super+O`.
 
 ## Install
 
-You need Rust 1.100.1 or later ([rustup](https://rustup.rs) picks the right
-one by itself) and a few libraries:
+### From a release
+
+For x86_64 with systemd and Debian 13, Ubuntu 25.04, Fedora 42, Arch or newer.
+
+```sh
+base=https://github.com/Subu19/jelly/releases/latest/download
+curl -fLO $base/jelly-x86_64.tar.gz -fLO $base/jelly-x86_64.tar.gz.sig
+curl -fLO https://raw.githubusercontent.com/Subu19/jelly/main/dist/release.pub
+ssh-keygen -Y verify -f release.pub -I jelly -n jelly-release \
+    -s jelly-x86_64.tar.gz.sig < jelly-x86_64.tar.gz &&
+    tar -xzf jelly-x86_64.tar.gz && ./jelly/install.sh
+```
+
+The last lines install only if the download is signed with Jelly's key.
+
+### From the code
+
+You need [rustup](https://rustup.rs), which picks the right Rust by itself,
+and a few libraries:
 
 ```sh
 # Arch
 sudo pacman -S --needed base-devel seatd libinput libdrm mesa libdisplay-info \
-    libxkbcommon wayland pam fontconfig freetype2 nasm alsa-lib
+    libxkbcommon wayland pam fontconfig freetype2 nasm alsa-lib pipewire clang
 
 # Debian, Ubuntu
-sudo apt install build-essential pkg-config libseat-dev libinput-dev libudev-dev \
+sudo apt install build-essential pkg-config clang libseat-dev libinput-dev libudev-dev \
     libgbm-dev libdrm-dev libdisplay-info-dev libegl-dev libwayland-dev \
-    libxkbcommon-dev libpam0g-dev libfontconfig-dev libfreetype-dev nasm libasound2-dev
+    libxkbcommon-dev libpam0g-dev libfontconfig-dev libfreetype-dev nasm libasound2-dev \
+    libpipewire-0.3-dev libglib2.0-dev
 ```
 
 Then:
@@ -62,9 +80,10 @@ Then:
 ./install.sh
 ```
 
-Log out and pick **Jelly** on the login screen. On Arch, the installer also
-fetches the programs Jelly uses (Wi-Fi, Bluetooth, sound and so on). On other
-systems it lists them for you. `./install.sh remove` takes Jelly out again.
+Log out and pick **Jelly** on the login screen. On Arch, Debian, Ubuntu and
+Fedora the installer also fetches the programs Jelly uses (Wi-Fi, Bluetooth,
+sound and so on). On other systems it lists them for you. `./install.sh remove`
+takes Jelly out again.
 
 <details>
 <summary>Try it first, without installing</summary>
@@ -105,7 +124,8 @@ file, `~/.config/jelly/config.toml`: see [docs/settings.md](docs/settings.md).
 
 ## Update
 
-Run `jelly-update`, or use **Settings → About**. The bar updates on the spot.
+Run `jelly-update`, or use **Settings → About**. It downloads the latest
+release and checks its signature. The bar updates on the spot.
 If Jelly needs a restart, it asks first and reopens your apps afterwards.
 
 ## If something goes wrong
