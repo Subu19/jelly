@@ -37,6 +37,8 @@ pub enum News {
         paths: Vec<std::path::PathBuf>,
         items: bool,
     },
+    /// Ask in Files whether to install this AppImage, or to take it out.
+    Offer(std::path::PathBuf, crate::appimage::Offer),
     /// An app asks for a file: Files answers, in a window of its own.
     Pick(Box<crate::files::pick::Ask>, crate::files::pick::Answer),
     Adjust(Adjust),

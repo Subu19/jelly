@@ -44,6 +44,7 @@ use self::{
     watch::Watch,
 };
 use crate::{
+    appimage::{self, Offer},
     apps::AppEntry,
     copies::{Copy, Keeper},
     fileops::{
@@ -190,6 +191,8 @@ enum Overlay {
     Confirm(String, Task),
     /// A file chooser saving over these, asked first.
     Replace(String, Vec<PathBuf>),
+    /// An AppImage: whether to install it, or to take it out again.
+    AppImage(PathBuf, Offer),
 }
 
 /// What to do once a job is done.
@@ -1088,10 +1091,61 @@ impl FilesView {
             self.go(path, None, window, cx);
         } else {
             let paths = pane.chosen_paths();
+            // One not yet installed is asked about rather than opened.
+            let new = |p: &Path| appimage::named(p) && !appimage::Dirs::user().installed(p);
+            if self.mode == Mode::Browse && new(&path) {
+                return self.offer(path, Offer::Install, cx);
+            }
             for path in paths.iter().filter(|p| !self.is_dir_shown(p)) {
                 self.activate(path);
             }
         }
+    }
+
+    /// Asks about an AppImage. A file chooser has its own business.
+    pub fn offer(&mut self, path: PathBuf, offer: Offer, cx: &mut Context<Self>) {
+        if self.mode != Mode::Browse {
+            return;
+        }
+        self.close_overlay();
+        self.overlay = Some(Overlay::AppImage(path, offer));
+        cx.notify();
+    }
+
+    /// The dialog's yes. Unpacking and moving take a while: off the UI thread.
+    fn accept_offer(&mut self, cx: &mut Context<Self>) {
+        let Some(Overlay::AppImage(path, offer)) = self.overlay.take() else { return };
+        let done = cx.background_executor().spawn(async move {
+            let dirs = appimage::Dirs::user();
+            match offer {
+                Offer::Install => {
+                    let name = dirs.install(&path)?;
+                    Ok(format!("Installed {name}. It is in the launcher."))
+                }
+                Offer::Uninstall => {
+                    dirs.uninstall(&path)?;
+                    Ok("Uninstalled. The AppImage is in the trash.".to_string())
+                }
+            }
+        });
+        cx.spawn(async move |view, cx| {
+            let done: Result<String, String> = done.await;
+            let _ = view.update(cx, |view, cx| {
+                let warn = done.is_err();
+                view.say(done.unwrap_or_else(|error| error), warn);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Starts the AppImage where it lies.
+    fn run_once(&mut self, cx: &mut Context<Self>) {
+        let Some(Overlay::AppImage(path, _)) = self.overlay.take() else { return };
+        let path = quote(&path);
+        self.requests.act(Action::Spawn(format!("chmod u+x {path} && {path}")));
+        cx.notify();
     }
 
     fn is_dir_shown(&self, path: &Path) -> bool {
@@ -1681,6 +1735,7 @@ impl FilesView {
                     };
                     return self.answer(answer, cx);
                 }
+                Overlay::AppImage(..) if key == "enter" => return self.accept_offer(cx),
                 Overlay::Confirm(..) | Overlay::Replace(..) if key == "enter" => {
                     return self.confirmed(window, cx);
                 }

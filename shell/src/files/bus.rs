@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use zbus::{blocking::Connection, interface};
 
 use crate::{
+    appimage::Offer,
     fileops::clip::from_uri,
     link::{News, Teller},
 };
@@ -44,12 +45,27 @@ impl FileManager {
     }
 }
 
+/// Jelly's own, on the same connection: what FileManager1 has no word for.
+struct Installer {
+    tell: Teller,
+}
+
+#[interface(name = "org.jelly.Files")]
+impl Installer {
+    fn install(&self, uri: String) {
+        if let Some(path) = from_uri(&uri) {
+            let _ = self.tell.unbounded_send(News::Offer(path, Offer::Install));
+        }
+    }
+}
+
 /// Takes the name for as long as the connection is held. Another file
 /// manager that has it keeps it.
 pub fn serve(tell: Teller) -> Option<Connection> {
     let start = || {
         let bus = zbus::blocking::connection::Builder::session()?
-            .serve_at(PATH, FileManager { tell })?
+            .serve_at(PATH, FileManager { tell: tell.clone() })?
+            .serve_at(PATH, Installer { tell })?
             .build()?;
         bus.request_name(NAME)?;
         zbus::Result::Ok(bus)
@@ -86,6 +102,27 @@ pub fn open(args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("jelly-shell: could not ask Files to open it: {error}");
+            1
+        }
+    }
+}
+
+/// `jelly-shell --install FILE` (what `jelly-appimage.desktop` runs).
+pub fn install(args: &[String]) -> i32 {
+    let Some(arg) = args.first() else { return 1 };
+    let path = match arg.starts_with("file://") {
+        true => from_uri(arg),
+        false => std::path::absolute(arg).ok(),
+    };
+    let Some(path) = path else { return 1 };
+    let call = Connection::session().and_then(|bus| {
+        let uri = crate::fileops::clip::to_uri(&path);
+        bus.call_method(Some(NAME), PATH, Some("org.jelly.Files"), "Install", &uri).map(drop)
+    });
+    match call {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("jelly-shell: could not ask to install it: {error}");
             1
         }
     }

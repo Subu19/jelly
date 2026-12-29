@@ -10,3 +10,5 @@ video/mpeg=jelly-reel.desktop
 video/ogg=jelly-reel.desktop
 video/mp2t=jelly-reel.desktop
 video/x-m4v=jelly-reel.desktop
+application/vnd.appimage=jelly-appimage.desktop
+application/x-iso9660-appimage=jelly-appimage.desktop

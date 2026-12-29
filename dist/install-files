@@ -23,6 +23,7 @@ install -Dm644 dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-porta
 install -Dm644 dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal
 install -Dm644 dist/jelly-files.desktop /usr/share/applications/jelly-files.desktop
 install -Dm644 dist/jelly-reel.desktop /usr/share/applications/jelly-reel.desktop
+install -Dm644 dist/jelly-appimage.desktop /usr/share/applications/jelly-appimage.desktop
 install -Dm644 dist/jelly-mimeapps.list /usr/share/applications/jelly-mimeapps.list
 # The pictures of Jelly's apps, in the icon theme every desktop shares.
 for icon in dist/icons/hicolor/*/apps/*.png; do

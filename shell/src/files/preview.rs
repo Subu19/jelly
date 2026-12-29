@@ -2,6 +2,7 @@
 //! folder, Quick Look over it on Space, and Properties. What they read
 //! comes off the UI thread.
 
+use crate::appimage::Offer;
 use std::{
     io::Read,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -426,6 +427,7 @@ impl FilesView {
             Overlay::Failures(title, failures) => self.failures_view(title, failures, cx),
             Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
             Overlay::Replace(words, _) => self.confirm_view(words, "Replace", cx),
+            Overlay::AppImage(path, offer) => self.appimage_view(path, *offer, cx),
         })
     }
 
@@ -438,7 +440,7 @@ impl FilesView {
             Overlay::Keys => fitted(720.0),
             Overlay::Clash(..) => fitted(480.0),
             Overlay::Failures(..) => fitted(520.0),
-            Overlay::Confirm(..) | Overlay::Replace(..) => fitted(420.0),
+            Overlay::Confirm(..) | Overlay::Replace(..) | Overlay::AppImage(..) => fitted(420.0),
         })
     }
 
@@ -823,6 +825,43 @@ impl FilesView {
                     cx.notify();
                 }),
             )))
+            .into_any_element()
+    }
+
+    fn appimage_view(&self, path: &Path, offer: Offer, cx: &mut Context<Self>) -> AnyElement {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let (words, more) = match offer {
+            Offer::Install => (
+                format!("Install {name}?"),
+                "It moves to Applications and shows in the launcher. Installing or running it \
+                 runs code from this file: only do so if you trust where it came from.",
+            ),
+            Offer::Uninstall => (
+                format!("Uninstall {name}?"),
+                "It goes to the trash and leaves the launcher. Its settings stay.",
+            ),
+        };
+        let no =
+            ui::Button::new("appimage-no", "Cancel").on_click(cx.listener(|view, _, _, cx| {
+                view.overlay = None;
+                cx.notify();
+            }));
+        let once = (offer == Offer::Install).then(|| {
+            ui::Button::new("appimage-once", "Run once")
+                .on_click(cx.listener(|view, _, _, cx| view.run_once(cx)))
+        });
+        let yes = match offer {
+            Offer::Install => ui::Button::new("appimage-yes", "Install"),
+            Offer::Uninstall => ui::Button::danger("appimage-yes", "Uninstall"),
+        };
+        let yes = yes.on_click(cx.listener(|view, _, _, cx| view.accept_offer(cx)));
+        self.card()
+            .w(px(self.fitted(420.0)))
+            .p(px(20.0))
+            .gap(px(16.0))
+            .child(div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child(words))
+            .child(div().text_color(quiet()).child(more))
+            .child(div().flex().justify_end().gap(sp(S2)).child(no).children(once).child(yes))
             .into_any_element()
     }
 
