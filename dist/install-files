@@ -50,5 +50,5 @@ install -Dm755 dist/jelly-drop-port /usr/local/bin/jelly-drop-port
 # ananicy (CachyOS) runs the login screen, and so every session, at nice 16:
 # this puts the compositor first again.
 [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules /etc/ananicy.d/jelly.rules
-# What the next update is checked against.
-install -Dm644 dist/release.pub /usr/local/share/jelly/release.pub
+# The key releases were once signed with.
+rm -rf /usr/local/share/jelly

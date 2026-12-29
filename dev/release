@@ -2,11 +2,9 @@
 # Makes a release of Jelly on this machine. Needs Docker, and `gh` to publish.
 #
 #   dev/release build v1.2.3     only the archive, into target/release-out
-#   dev/release publish v1.2.3   build, sign and publish it on GitHub
+#   dev/release publish v1.2.3   build and publish it on GitHub
 #
-# The signing key is ~/.config/jelly-release/key (or $JELLY_KEY); its public
-# half is dist/release.pub, which every installed Jelly checks against. A fork
-# puts its own there: ssh-keygen -t ed25519 -f ~/.config/jelly-release/key
+# Whoever may push to the repository may publish.
 # See docs/releases.md.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,19 +12,15 @@ die() { echo "dev/release: $1" >&2; exit 1; }
 
 what=${1:-}
 tag=${2:-}
-case $what in build | publish) ;; *) sed -n '2,10p' "$0"; exit 1 ;; esac
+case $what in build | publish) ;; *) sed -n '2,8p' "$0"; exit 1 ;; esac
 echo "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "name the version, like v1.2.3"
-key=${JELLY_KEY:-$HOME/.config/jelly-release/key}
 repo=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
 # Only what is committed goes in, so only that may be there.
 [ -z "$(git status --porcelain)" ] || die "commit or stash your changes first"
 if [ "$what" = publish ]; then
-    [ -r "$key" ] || die "no signing key at $key"
-    [ "$(awk '{print $2}' "$key.pub")" = "$(awk '{print $3}' dist/release.pub)" ] ||
-        die "$key is not the key in dist/release.pub"
-    git fetch -q --tags origin
+    git fetch -q origin main || die "cannot reach origin"
     git merge-base --is-ancestor HEAD origin/main || die "this commit is not on main"
-    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "$tag exists already"
+    [ -z "$(git ls-remote origin "refs/tags/$tag")" ] || die "$tag exists already"
 fi
 
 rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
@@ -56,6 +50,5 @@ cp "$src/jelly/VERSION" "$out/VERSION"
 echo "Built $out/jelly-x86_64.tar.gz"
 [ "$what" = publish ] || exit 0
 
-ssh-keygen -q -Y sign -f "$key" -n jelly-release "$out/jelly-x86_64.tar.gz"
 gh release create "$tag" --repo "$repo" --target "$(git rev-parse HEAD)" --title "Jelly $tag" \
-    --generate-notes "$out/jelly-x86_64.tar.gz" "$out/jelly-x86_64.tar.gz.sig" "$out/VERSION" dist/release.pub
+    --generate-notes "$out/jelly-x86_64.tar.gz" "$out/VERSION"
