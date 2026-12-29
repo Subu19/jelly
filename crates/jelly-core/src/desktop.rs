@@ -152,6 +152,9 @@ pub struct NewWindow {
     pub parent: Option<WindowId>,
     /// The size the app asks for, used while it floats.
     pub size_hint: Option<(i32, i32)>,
+    /// The largest size the app will draw, 0 where it has no limit. One that
+    /// cannot fill its monitor floats.
+    pub max_size: (i32, i32),
     /// Dialogs float and stay with their parent.
     pub dialog: bool,
     /// A rule says it floats, like games.
@@ -521,17 +524,17 @@ impl Desktop {
     // Windows
 
     pub fn open(&mut self, window: NewWindow) {
-        let NewWindow { id, parent, size_hint, dialog, float } = window;
+        let NewWindow { id, parent, size_hint, max_size, dialog, float } = window;
         if self.windows.contains_key(&id) {
             return;
         }
         let parent = parent.filter(|p| self.windows.contains_key(p));
         let size_hint = size_hint.filter(|(w, h)| *w > 0 && *h > 0);
-        // One that floats from the start comes at the size it chose, like a
-        // dialog. A tile set afloat later has no size of its own to go by.
-        let own_size = dialog || float;
-        self.windows.insert(id, Window { parent, size_hint, own_size, rect: None });
+        self.windows.insert(id, Window { parent, size_hint, own_size: false, rect: None });
         if dialog && parent.is_some_and(|p| self.deck_history.contains(&p)) {
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.own_size = true;
+            }
             self.deck_history.push(id);
             return;
         }
@@ -540,7 +543,15 @@ impl Desktop {
         if self.workspaces[at].at.is_none() || self.on_screen(at) {
             self.deck_open = false;
         }
-        self.attach(at, id, dialog || float);
+        let (usable, (w, h)) = (self.usable(at), max_size);
+        let small = (w > 0 && w < usable.w) || (h > 0 && h < usable.h);
+        let afloat = dialog || float || small;
+        // One that floats from the start comes at the size it chose, like a
+        // dialog. A tile set afloat later has no size of its own to go by.
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.own_size = afloat;
+        }
+        self.attach(at, id, afloat);
     }
 
     pub fn close(&mut self, id: WindowId) {
@@ -747,13 +758,13 @@ impl Desktop {
         None
     }
 
-    fn take_focused(&mut self) -> Option<Vec<WindowId>> {
+    fn take_focused(&mut self) -> Option<(Vec<WindowId>, bool)> {
         self.take(self.focused()?)
     }
 
-    /// Takes a window out of its place. Returns it with its dialogs; a dialog
-    /// takes its parent along.
-    fn take(&mut self, id: WindowId) -> Option<Vec<WindowId>> {
+    /// Takes a window out of its place. Returns it with its dialogs, and
+    /// whether it floated there; a dialog takes its parent along.
+    fn take(&mut self, id: WindowId) -> Option<(Vec<WindowId>, bool)> {
         let at = self.workspace_of(id);
         let group: Vec<WindowId> = if at.is_none() {
             let card = self.card_of(id)?;
@@ -773,14 +784,15 @@ impl Desktop {
             let rest = rest.filter(|w| *w != root && belongs_to(&self.windows, *w, root));
             std::iter::once(root).chain(rest).collect()
         };
+        let afloat = at.is_some_and(|at| self.workspaces[at].floats.contains(&group[0]));
         group.iter().for_each(|id| self.detach(*id));
-        Some(group)
+        Some((group, afloat))
     }
 
     /// Puts a group from [`Desktop::take_focused`] on a workspace.
-    fn put(&mut self, at: usize, group: &[WindowId]) {
+    fn put(&mut self, at: usize, (group, afloat): &(Vec<WindowId>, bool)) {
         for (i, id) in group.iter().enumerate() {
-            self.attach(at, *id, i > 0);
+            self.attach(at, *id, *afloat || i > 0);
         }
         self.tidy();
     }
@@ -974,8 +986,8 @@ impl Desktop {
             let at = self.active_or_new();
             self.put(at, &group);
         } else {
-            self.deck.push(group[0]);
-            self.deck_history.extend(group);
+            self.deck.push(group.0[0]);
+            self.deck_history.extend(group.0);
             self.tidy();
         }
         true
@@ -1352,7 +1364,14 @@ mod tests {
     }
 
     fn new(id: u64) -> NewWindow {
-        NewWindow { id: w(id), parent: None, size_hint: None, dialog: false, float: false }
+        NewWindow {
+            id: w(id),
+            parent: None,
+            size_hint: None,
+            max_size: (0, 0),
+            dialog: false,
+            float: false,
+        }
     }
 
     /// One monitor with windows 1 to `n`, the last one focused.
@@ -1755,6 +1774,19 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_cannot_fill_the_screen_floats() {
+        let mut d = desktop(1);
+        // As Cloudflare's app: a narrow range of sizes, none of them the screen.
+        d.open(NewWindow { max_size: (710, 760), size_hint: Some((698, 748)), ..new(2) });
+        let place = place(&d, 2).unwrap();
+        assert_eq!((place.role, place.rect.w, place.rect.h), (Role::Float, 698, 748));
+        assert!(d.picks_own_size(w(2)));
+        // As a browser: a largest size no screen reaches.
+        d.open(NewWindow { max_size: (16384, 16384), ..new(3) });
+        assert!(!d.floating(w(3)));
+    }
+
+    #[test]
     fn only_what_floats_on_screen_is_floating() {
         let mut d = desktop(1);
         d.open(NewWindow { parent: Some(w(1)), dialog: true, ..new(2) });
@@ -1903,6 +1935,15 @@ mod tests {
     }
 
     #[test]
+    fn a_floating_window_sent_away_still_floats() {
+        let mut d = desktop(1);
+        d.open(NewWindow { max_size: (710, 760), ..new(2) });
+        assert!(d.apply(&Action::SendToWorkspace(5)));
+        assert!(d.apply(&Action::Workspace(5)));
+        assert!(d.floating(w(2)));
+    }
+
+    #[test]
     fn other_actions_are_not_layout() {
         let mut d = desktop(1);
         for action in [Action::Close, Action::Quit, Action::Lock, Action::Spawn("x".into())] {
@@ -1937,6 +1978,7 @@ mod tests {
                         id: w(last),
                         parent,
                         size_hint,
+                        max_size: (0, 0),
                         dialog: parent.is_some(),
                         float: false,
                     });

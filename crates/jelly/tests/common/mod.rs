@@ -637,6 +637,11 @@ impl App {
         wait(&mut [self], || session.windows().iter().any(|window| window.title == title));
     }
 
+    /// Commits with nothing new to show, as apps do to say hello.
+    pub fn commit(&self, index: usize) {
+        self.data.windows[index].surface.commit();
+    }
+
     /// Takes the picture away, as apps do to hide a window.
     pub fn unmap(&mut self, index: usize) {
         self.data.windows[index].surface.attach(None, 0, 0);
