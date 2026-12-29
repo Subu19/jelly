@@ -1,6 +1,6 @@
 # What a release is built in. Debian 13 is the oldest system a release runs
-# on: what is built here also runs on newer distributions (Ubuntu 25.04,
-# Fedora 42, Arch).
+# on: what is built here also runs on newer distributions (Ubuntu, Fedora,
+# Arch).
 FROM debian:trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl git pkg-config clang meson ninja-build nasm hwdata \

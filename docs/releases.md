@@ -46,4 +46,5 @@ A fork makes its own key, puts the public half in `dist/release.pub` as
 ## Where it runs
 
 x86_64, systemd, glibc 2.41 or newer. Other machines, ARM among them, build
-from the code with `./install.sh`.
+from the code with `./install.sh`. Debian 13 and Ubuntu do not package
+`xwayland-satellite`, so X11 apps need it installed by hand there.

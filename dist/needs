@@ -21,7 +21,8 @@ xwayland-satellite
 deepfilternet-ladspa lsp-plugins-lv2
 ffmpeg
 fuse2
-openssh curl
+openssh curl diffutils
+seatd libinput libxkbcommon mesa vulkan-icd-loader wayland pipewire pam glib2 alsa-lib fontconfig
 '
 # The portals; what Jelly does not answer itself, GTK's portal does.
 # gvfs: drives, phones and network shares in Files.
@@ -31,7 +32,8 @@ openssh curl
 # the screen and power settings. xwayland-satellite: X11 apps.
 # deepfilternet-ladspa, lsp-plugins-lv2: the studio mic's noise removal and
 # voice chain. ffmpeg: video wallpapers.
-# fuse2: most AppImages need it to start. openssh, curl: jelly-update.
+# fuse2: most AppImages need it to start. openssh, curl, diffutils: jelly-update.
+# The last line: the libraries a release's programs load.
 
 # Each one at a time: one that conflicts or that this release of the system
 # does not have must not keep the others out.

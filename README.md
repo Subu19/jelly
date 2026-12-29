@@ -44,7 +44,7 @@ and see every workspace at once with `Super+O`.
 
 ### From a release
 
-For x86_64 with systemd and Debian 13, Ubuntu 25.04, Fedora 42, Arch or newer.
+For x86_64 with systemd and Debian 13, Ubuntu 26.04, Fedora 43, Arch or newer.
 
 ```sh
 base=https://github.com/Subu19/jelly/releases/latest/download
