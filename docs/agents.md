@@ -86,4 +86,4 @@ Jelly builds only on Linux. The lead knows where the build machine is from its o
 
 ## Landing on `main`
 
-`main` is what `jelly-update` installs on people's laptops. It always builds and logs in. Never push to it; never merge what did not pass `dev/check`.
+Releases are cut from `main` and installed on people's laptops ([releases.md](releases.md)). It always builds and logs in. Never push to it; never merge what did not pass `dev/check`.

@@ -188,6 +188,7 @@ things".
    `dist/jelly-mimeapps.list`.
 4. The program and the entry in `install.sh` (install and remove) and
    `dist/install-files`, and the program in `jelly-update back`.
-5. A build dependency it adds is checked at the top of `jelly-update`, with
-   the command that installs it, and listed in the README.
+5. A build dependency it adds goes in `dev/release.Dockerfile` and in the
+   README, what it needs to run in `dist/needs`, and its program in the copy
+   list of `dev/release`.
 6. `dev/check` knows its folder.

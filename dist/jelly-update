@@ -1,7 +1,8 @@
 #!/bin/sh
-# Updates Jelly from its repository. A new shell takes over at once, without
-# a blink of the bar; a new compositor waits until Jelly restarts (the
-# island offers it) or the next log in, so open apps are never cut off.
+# Updates Jelly to the latest release: downloaded, checked against the key it
+# was installed with, and put in place. A new shell takes over at once, without
+# a blink of the bar; a new compositor waits until Jelly restarts (the island
+# offers it) or the next log in, so open apps are never cut off.
 #
 #   jelly-update          update if there is something new
 #   jelly-update check    only say whether there is something new
@@ -10,21 +11,15 @@
 # How far it is goes to $XDG_STATE_HOME/jelly/update, which the shell shows
 # in Settings, on the island and in the bar; what it did goes to update.log
 # beside it. In a terminal it asks for the password with sudo, elsewhere
-# with pkexec. install.sh writes where the repository is.
+# with pkexec. install.sh writes where the releases are.
 set -eu
-repo=@REPO@
+from='@FROM@'
+# Put in place by an updater from before releases, which did not fill that in.
+case $from in @*) from=Subu19/jelly ;; esac
+url=${JELLY_RELEASES:-https://github.com/$from/releases/latest/download}
 dir=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
 say() {
     echo "$1${2:+: $2}"
-}
-# Said out loud: a silent exit left Settings showing the last result. Only
-# an update says so in Settings; a check never changes what it shows.
-cd "$repo" 2>/dev/null || {
-    if [ "${1:-}" != check ]; then
-        mkdir -p "$dir" && echo "failed it does not know where Jelly's folder is: run install.sh once" >"$dir/update"
-    fi
-    say "Jelly did not update" "run install.sh once"
-    exit 1
 }
 log=$dir/update.log
 mkdir -p "$dir"
@@ -37,23 +32,31 @@ else
     flock -w 3 9 || { say "Jelly is updating already"; exit 0; }
 fi
 
-# Never waits forever on the network, nor asks for a name or a password.
-fetch() {
-    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=20} \
-        timeout -k 10 120 git fetch -q origin main 9>&-
+# Never waits forever on the network.
+get() {
+    curl -fsSL --connect-timeout 20 --max-time "$2" -o "$work/$1" "$url/$1" 9>&-
 }
-# What is installed: a build that failed, or a password not given, left the
-# repository ahead of it, and that is not up to date.
+# What is installed: "version time repository". Anything else counts as old.
 installed=$(cat "$dir/installed" 2>/dev/null) || installed=
-git cat-file -e "$installed^{commit}" 2>/dev/null || installed=$(git rev-parse HEAD)
+since=$(echo "$installed" | awk '$2 ~ /^[0-9]+$/ { print $2 }')
+since=${since:-0}
+work=$dir/download
+mkdir -p "$work"
+# Sets `version` and `newer`, from the latest release's own word.
+latest() {
+    get VERSION 60 2>>"$log" || return 1
+    read -r version made _ <"$work/VERSION" || return 1
+    newer=
+    [ "$made" -le "$since" ] || newer=1
+}
 
 if [ "${1:-}" = check ]; then
-    fetch
-    new=$(git rev-list --count "$installed..origin/main")
-    if [ "$new" -eq 0 ] && [ "$installed" = "$(git rev-parse HEAD)" ]; then
+    log=/dev/null
+    latest || exit 1
+    if [ -z "$newer" ]; then
         say "Jelly is up to date"
     else
-        say "A Jelly update is ready" "$((new > 0 ? new : 1)) new changes"
+        say "A Jelly update is ready" "$version"
     fi
     exit 0
 fi
@@ -65,14 +68,15 @@ as_root() {
     if [ "$ask" = pkexec ]; then
         # Its own session and no input: with no password dialog to answer,
         # pkexec cannot fall back to a terminal and freeze; it says so instead.
-        setsid -w pkexec sh -eu -c "$1" sh "$repo" </dev/null >>"$log" 2>&1 9>&- || got=$?
+        setsid -w pkexec sh -eu -c "$1" sh "$2" </dev/null >>"$log" 2>&1 9>&- || got=$?
     else
-        sudo sh -eu -c "$1" sh "$repo" >>"$log" 2>&1 9>&- || got=$?
+        sudo sh -eu -c "$1" sh "$2" >>"$log" 2>&1 9>&- || got=$?
     fi
     case $got in
     0) ;;
     # What pkexec says: the dialog was dismissed, or the password refused.
     126) fail "no password was given" ;;
+    3) fail "the download is not signed by Jelly's key: nothing was installed" ;;
     127) fail "the password was not accepted, or no password dialog could open" ;;
     *) fail "it could not be copied into place" ;;
     esac
@@ -99,7 +103,7 @@ if [ "${1:-}" = back ]; then
     [ -e "$to.old" ] || continue
     cp -pP "$to.old" "$to.new"
     mv -f "$to.new" "$to"
-done'
+done' -
     # The next check offers the newer one again.
     [ ! -e "$dir/installed.old" ] || mv -f "$dir/installed.old" "$dir/installed"
     step done && say "Jelly went back" "restart Jelly to finish: on the island, or Settings, About"
@@ -108,76 +112,40 @@ fi
 
 step checking
 date >"$log"
-fetch >>"$log" 2>&1 || case $? in
-124 | 137) fail "the repository took too long to answer: check the network and try again" ;;
-*) fail "the repository cannot be reached: check the network and try again" ;;
-esac
-new=$(git rev-list --count HEAD..origin/main)
-if [ "$new" -eq 0 ] && [ "$installed" = "$(git rev-parse HEAD)" ]; then
+latest || fail "the releases cannot be reached: check the network and try again"
+if [ -z "$newer" ]; then
     step current
     say "Jelly is up to date"
     exit 0
 fi
-
-# Only main, and only a fast-forward: local work is never thrown away.
-branch=$(git symbolic-ref -q --short HEAD) || branch=
-[ "$branch" = main ] || fail "Jelly's folder is on ${branch:-no branch}, not main: switch it to main"
-# Cargo rewrites its lock files while building; that is never the user's work.
-git checkout -q -- Cargo.lock shell/Cargo.lock 2>>"$log" || true
-git checkout -q -- drop/Cargo.lock 2>>"$log" || true
-git merge -q --ff-only origin/main >>"$log" 2>&1 || {
-    [ -z "$(git status --porcelain --untracked-files=no)" ] ||
-        fail "Jelly's folder has changes not committed: commit or stash them"
-    fail "Jelly's folder has commits of its own that are not on main"
-}
-# A build from nothing needs a few GB: better said now than half way.
-free=$(df -Pk . | awk 'NR == 2 { print $4 }')
-[ "${free:-0}" -ge 3145728 ] || fail "the disk is nearly full: the build needs about 3 GB free"
-# It works on battery too, but a long build drains it.
-if ls /sys/class/power_supply/*/online >/dev/null 2>&1 && ! grep -qx 1 /sys/class/power_supply/*/online; then
-    say "On battery" "the build takes a while, plug in if you can"
-fi
-
-# Reel's AV1 decoder is assembled with nasm, and its sound needs ALSA's
-# headers: said now, not as "the build failed".
-command -v nasm >/dev/null || fail "the build needs nasm now: install it (sudo pacman -S nasm) and update again"
-pkg-config --exists alsa 2>/dev/null || fail "the build needs ALSA's headers now: install alsa-lib and update again"
-say "Updating Jelly" "building, this takes a while"
-# Cargo draws its bar into the log as well: the shell reads N/M from it.
-# Two builds, said apart, so the shell shows one bar over both. Not with
-# the lock: a cache server the build starts (sccache) would keep it held.
-build() {
-    step "building $1/2"
-    echo "== $2" >>"$log"
-    CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=100 \
-        ./install.sh build "$2" >>"$log" 2>&1 9>&- || {
-        ! grep -q "No space left on device" "$log" || fail "the disk filled up while building"
-        ! grep -q "SIGKILL" "$log" || fail "the build ran out of memory"
-        ! grep -q "requires rustc" "$log" || fail "Rust is too old: run rustup update"
-        fail "the build failed"
-    }
-}
-build 1 compositor
-build 2 shell
+step downloading
+say "Updating Jelly" "downloading $version"
+rm -f "$work/jelly-x86_64.tar.gz" "$work/jelly-x86_64.tar.gz.sig"
+get jelly-x86_64.tar.gz 900 2>>"$log" && get jelly-x86_64.tar.gz.sig 60 2>>"$log" ||
+    fail "the download did not finish: try again"
 
 step installing
 say "Installing Jelly" "it asks for your password"
-# The updater comes along, so the next update is done by this one.
-# Quoted for the shell whatever the path holds; sed would read | & \\.
-REPO="$repo" awk '$0 == "repo=@REPO@" { n = split(ENVIRON["REPO"], p, "\047"); q = p[1]; for (i = 2; i <= n; i++) q = q "\047\\\047\047" p[i]; print "repo=\047" q "\047"; next } 1' dist/jelly-update >target/jelly-update
-# Each next to its place, then renamed over it: a running program is never
-# written into (this very updater goes on reading its old copy), and one
-# that did not change is left alone, so the running compositor can tell
-# whether it is the newest.
-# The list is read from the new version, so what it adds is installed now.
-copy='cd "$1"
-sh dist/install-files'
-portals_changed=
-cmp -s dist/jelly.portal /usr/share/xdg-desktop-portal/portals/jelly.portal || portals_changed=1
-cmp -s dist/jelly-portals.conf /usr/share/xdg-desktop-portal/jelly-portals.conf || portals_changed=1
-as_root "$copy"
+portals_before=$(cat /usr/share/xdg-desktop-portal/jelly-portals.conf /usr/share/xdg-desktop-portal/portals/jelly.portal 2>/dev/null) || true
+# All of it as root, on a copy only root can write: what is checked is what
+# is installed. The key is the one installed last time, never the download's.
+# shellcheck disable=SC2016
+as_root 'work=$(mktemp -d)
+trap "rm -rf \"$work\"" EXIT
+cp "$1/jelly-x86_64.tar.gz" "$1/jelly-x86_64.tar.gz.sig" "$work/"
+cd "$work"
+ssh-keygen -Y verify -f /usr/local/share/jelly/release.pub -I jelly -n jelly-release \
+    -s jelly-x86_64.tar.gz.sig <jelly-x86_64.tar.gz || exit 3
+tar -xzf jelly-x86_64.tar.gz
+cd jelly
+read -r version made from <VERSION
+sed "s|^from=.@FROM@.\$|from=\x27$from\x27|" dist/jelly-update >target/jelly-update
+sh dist/install-files' "$work"
 [ ! -e "$dir/installed" ] || cp "$dir/installed" "$dir/installed.old"
-git rev-parse HEAD >"$dir/installed"
+cp "$work/VERSION" "$dir/installed"
+rm -rf "$work"
+portals_changed=
+[ "$portals_before" = "$(cat /usr/share/xdg-desktop-portal/jelly-portals.conf /usr/share/xdg-desktop-portal/portals/jelly.portal 2>/dev/null)" ] || portals_changed=1
 # The portal service reads its list at start: apps see new portals only then.
 [ -z "$portals_changed" ] || systemctl --user try-restart xdg-desktop-portal.service >>"$log" 2>&1 9>&- || true
 

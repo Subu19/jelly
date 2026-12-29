@@ -15,7 +15,7 @@ You are probably an agent. These rules are the same for every agent and every hu
 | `shell/jelly-ui/` | the toolkit the shell and Jelly's apps are drawn with | parts in `src/ui/`, tokens in `src/theme.rs`; plan in [docs/jelly-ui.md](docs/jelly-ui.md) |
 | `shell/<app>/` | Jelly's apps (`shell/reel/`; Files next): a crate and a program each, `jelly-<app>`, built on `jelly-ui` alone | follow [docs/apps.md](docs/apps.md) |
 | `drop/` | Drop, files to and from phones: `jelly-dropd`, a program of its own with no window | only `src/engine.rs` touches LocalSend's engine; `engine/` is a copy, never edited. [docs/drop.md](docs/drop.md) |
-| `dist/`, `install.sh` | what gets installed, and the updater | `main` is what `jelly-update` installs on real laptops |
+| `dist/`, `install.sh` | what gets installed, and the updater | `jelly-update` installs the latest release on real laptops; `dev/release` makes one from `main` ([docs/releases.md](docs/releases.md)) |
 
 Find code with CodeGraph (`codegraph_explore`, or `codegraph explore "<question>"`) before grep, when `.codegraph/` exists.
 

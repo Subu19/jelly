@@ -1151,7 +1151,7 @@ pub fn settings(page: usize, doc: &Doc, world: &World) -> Vec<Line> {
             };
             // While it runs, the same progress as on the island and the bar.
             let tail = match update.running() {
-                true => Tail::Progress(update.percent()),
+                true => Tail::Progress(None),
                 false => Tail::Text(button.into()),
             };
             lines.push(row("Update Jelly", update.words(), tail, act));
@@ -2210,14 +2210,12 @@ mod tests {
         let update = |l: &Line| matches!(l, Line::Row { act: Some(Act::Update), .. });
         assert!(lines.iter().any(update), "an update row on About");
         // A second press while it runs starts nothing.
-        let running = Update::Building(Some((3, 9)));
+        let running = Update::Downloading;
         let lines = settings(about, &doc, &World { update: &running, ..world });
         let row =
             lines.iter().find(|l| matches!(l, Line::Row { title, .. } if title == "Update Jelly"));
-        assert!(
-            matches!(row, Some(Line::Row { act: None, about, tail: Tail::Progress(Some(33)), .. })
-                if about.contains("33%"))
-        );
+        assert!(matches!(row, Some(Line::Row { act: None, about, tail: Tail::Progress(None), .. })
+                if about.contains("Downloading")));
         // Installed, with a new compositor: the row restarts Jelly.
         let lines =
             settings(about, &doc, &World { update: &Update::Restart, battery: None, ..world });
