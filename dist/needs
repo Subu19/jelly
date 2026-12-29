@@ -40,7 +40,8 @@ seatd libinput libxkbcommon mesa vulkan-icd-loader wayland pipewire pam glib2 al
 each() {
     failed=
     for package in $2; do
-        $1 "$package" </dev/null >/dev/null 2>&1 || failed="$failed $package"
+        # Already there: an update asks nothing of the network for it.
+        $3 "$package" >/dev/null 2>&1 || $1 "$package" </dev/null >/dev/null 2>&1 || failed="$failed $package"
     done
     [ -z "$failed" ] || echo "Could not install:$failed"
     exit 0
@@ -56,13 +57,13 @@ if ! command -v pacman >/dev/null; then
         each "apt-get install -y --no-install-recommends" "$common gvfs-backends polkitd pkexec
             network-manager dnsmasq-base iptables ffmpeg openssh-client libfuse2t64
             libseat1 libinput10 libxkbcommon0 libgbm1 libegl1 libgl1-mesa-dri mesa-vulkan-drivers
-            libpipewire-0.3-0t64 libpam0g libglib2.0-0t64 libasound2t64 libfontconfig1"
+            libpipewire-0.3-0t64 libpam0g libglib2.0-0t64 libasound2t64 libfontconfig1" "dpkg -s"
     elif command -v dnf >/dev/null; then
         echo "Installing what Jelly needs"
         each "dnf install -y" "$common gvfs-mtp gvfs-smb polkit NetworkManager dnsmasq iptables-nft
             ffmpeg-free openssh-clients fuse-libs libseat libinput libxkbcommon mesa-libgbm
             mesa-libEGL mesa-dri-drivers mesa-vulkan-drivers pipewire-libs pam glib2 alsa-lib
-            fontconfig"
+            fontconfig" "rpm -q"
     fi
     echo "Install these, or what your system calls them:" $needs
     exit 0
