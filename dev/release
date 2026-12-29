@@ -24,9 +24,9 @@ if [ "$what" = publish ]; then
     [ -r "$key" ] || die "no signing key at $key"
     [ "$(awk '{print $2}' "$key.pub")" = "$(awk '{print $3}' dist/release.pub)" ] ||
         die "$key is not the key in dist/release.pub"
-    git fetch -q --tags origin
+    git fetch -q origin main || die "cannot reach origin"
     git merge-base --is-ancestor HEAD origin/main || die "this commit is not on main"
-    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "$tag exists already"
+    [ -z "$(git ls-remote origin "refs/tags/$tag")" ] || die "$tag exists already"
 fi
 
 rust=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
