@@ -972,7 +972,7 @@ impl FilesView {
             Act::Look => self.toggle_look(cx),
             Act::AppImage(offer) => {
                 if let Some(path) = self.pane().folder.path() {
-                    self.offer(path, offer, cx);
+                    crate::install::offer(path, offer, cx);
                 }
             }
             Act::NewTab(path) => self.new_tab(path, window, cx),

@@ -103,7 +103,7 @@ One pull request each. The owner looks at each on the laptop before the next sta
 ### 6. Everything pours
 - Goal: every menu button pours its menu the way ⋯ does, and a dialog pours out of what raised it instead of sitting on a scrim inside the window.
 - Slice: `choice` and the popover code in `ui.rs`, `crates/jelly/src/popover.rs`, the overlays in `shell/src/files/preview.rs`, the dialogs of Settings.
-- States: a menu near a screen's edge (a poured popup only shortens); a dialog raised by a key, with no control to pour from, pours from the window's title; Esc, click beside, keys; reduced motion.
+- States: a menu near a screen's edge (a poured popup only shortens); a dialog comes from the island (design.md §9); only Quick Look pours from the window's title; Esc, click beside, keys; reduced motion.
 - When this lands, `ui::cover` has no caller left and goes.
 
 ### 7. The bar side

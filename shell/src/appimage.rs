@@ -4,7 +4,7 @@
 
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -64,8 +64,9 @@ impl Dirs {
         text.lines().find_map(|line| line.strip_prefix(MARK)).map(PathBuf::from)
     }
 
-    /// Moves the file into `apps` and writes its entry. The name it got.
-    pub fn install(&self, file: &Path) -> Result<String, String> {
+    /// Moves the file into `apps` and writes its entry. Where it is now.
+    /// `at` hears how far it is, of 100.
+    pub fn install(&self, file: &Path, at: &dyn Fn(u8)) -> Result<PathBuf, String> {
         let kind = kind(file).ok_or("This is not an AppImage.")?;
         let name = file.file_name().ok_or("This is not a file.")?;
         let to = self.apps.join(name);
@@ -77,17 +78,19 @@ impl Dirs {
         if file != to {
             // A rename does not cross disks.
             if fs::rename(file, &to).is_err() {
-                fs::copy(file, &to).map_err(say)?;
+                copy(file, &to, &|done| at(done / 2)).map_err(say)?;
                 fs::remove_file(file).map_err(say)?;
             }
         }
         fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).map_err(say)?;
 
+        at(50);
         // Only type 2 is sure to unpack rather than start when asked to.
         let (own, icon) = match kind {
             2 => self.unpack(&to),
             _ => Default::default(),
         };
+        at(90);
         let icon = icon.and_then(|bytes| {
             let path = self.icon(&to, if bytes.starts_with(b"\x89PNG") { "png" } else { "svg" });
             fs::create_dir_all(path.parent()?).ok()?;
@@ -98,7 +101,8 @@ impl Dirs {
         fs::create_dir_all(entry.parent().ok_or("No data folder.")?).map_err(say)?;
         let text = desktop(&own, &to, icon.as_deref());
         fs::write(&entry, &text).map_err(say)?;
-        Ok(value(&text, "Name").unwrap_or_default().into())
+        at(100);
+        Ok(to)
     }
 
     /// The app's own desktop entry and icon, as far as it has them. This runs
@@ -170,6 +174,28 @@ impl Dirs {
             let _ = fs::remove_file(self.icon(file, kind));
         }
         fs::remove_file(self.entry(file)).map_err(|error| format!("Could not remove it: {error}"))
+    }
+}
+
+/// Copies, saying how far it is, of 100.
+fn copy(from: &Path, to: &Path, at: &dyn Fn(u8)) -> std::io::Result<()> {
+    let mut from = fs::File::open(from)?;
+    let all = from.metadata()?.len().max(1);
+    let mut to = fs::File::create(to)?;
+    let mut piece = vec![0; 1 << 20];
+    let (mut done, mut said) = (0, 0);
+    loop {
+        let read = from.read(&mut piece)?;
+        if read == 0 {
+            return Ok(());
+        }
+        to.write_all(&piece[..read])?;
+        done += read as u64;
+        let now = (done * 100 / all).min(100) as u8;
+        if now != said {
+            said = now;
+            at(now);
+        }
     }
 }
 
@@ -267,12 +293,12 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let text = root.join("Not.AppImage");
         fs::write(&text, "just words in a file").unwrap();
-        assert!(dirs.install(&text).is_err());
+        assert!(dirs.install(&text, &|_| {}).is_err());
         // Type 1: never run.
         let file = root.join("My App.AppImage");
         fs::write(&file, b"\x7fELF\x02\x01\x01\0AI\x01rest").unwrap();
-        assert_eq!(dirs.install(&file).unwrap(), "My App");
         let to = dirs.apps.join("My App.AppImage");
+        assert_eq!(dirs.install(&file, &|_| {}).unwrap(), to);
         assert!(!file.exists() && dirs.installed(&to));
         assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o111, 0o111);
         assert_eq!(dirs.file_of("jelly-appimage-My-App.desktop"), Some(to.clone()));
