@@ -7,10 +7,10 @@ changes nothing for anyone until a release is made.
 
 ```sh
 git switch main && git pull
-dev/release publish v0.2.0
+make release V=v0.2.0     # the same as: dev/release publish v0.2.0
 ```
 
-`dev/release build v0.2.0` stops before publishing, with the archive in
+`make build V=v0.2.0` stops before publishing, with the archive in
 `target/release-out`. It needs Docker; publishing needs `gh`, signed in.
 
 It builds only what is committed, inside Debian 13 (`dev/release.Dockerfile`),
