@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install AppImage
+Icon=jelly-files
+Exec=jelly-shell --install %f
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;
+NoDisplay=true
+StartupNotify=false

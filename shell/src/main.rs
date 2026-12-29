@@ -2,6 +2,7 @@
 //! below is the compositor's work, which also decides what is where.
 
 mod appearance;
+mod appimage;
 mod apps;
 mod asking;
 mod audio;
@@ -219,6 +220,8 @@ pub struct Model {
     pub thumbs: HashMap<PathBuf, std::sync::Arc<gpui::Image>>,
     /// Asked to be shown in Files while its window was on its way.
     files_shows: Vec<(Vec<std::path::PathBuf>, bool)>,
+    /// An AppImage Files is to ask about, once its window is there.
+    files_offer: Option<(PathBuf, appimage::Offer)>,
     /// Copies, moves and the trash: one for the whole shell, so jobs and
     /// undo outlive the Files window.
     pub engine: fileops::Engine,
@@ -392,6 +395,7 @@ impl Model {
                 self.files_shows.push((paths, items));
                 return self.open_files(cx);
             }
+            News::Offer(path, offer) => return self.offer(path, offer, cx),
             News::Pick(ask, answer) => return self.pick(*ask, answer, cx),
             News::Adjust(what) => return self.adjust(what),
             News::Clock(clock) => self.clock = clock.into(),
@@ -1490,6 +1494,16 @@ impl Model {
         for (paths, items) in std::mem::take(&mut self.files_shows) {
             let _ = window.update(cx, |view, window, cx| view.show(paths, items, window, cx));
         }
+        if let Some((path, offer)) = self.files_offer.take() {
+            let _ = window.update(cx, |view, _, cx| view.offer(path, offer, cx));
+        }
+    }
+
+    /// Files, at the file's folder, asking about it.
+    pub fn offer(&mut self, path: PathBuf, offer: appimage::Offer, cx: &mut Context<Self>) {
+        self.files_shows.push((vec![path.clone()], true));
+        self.files_offer = Some((path, offer));
+        self.open_files(cx);
     }
 
     pub fn adjust(&mut self, what: Adjust) {
@@ -1902,6 +1916,10 @@ fn main() {
     if args.first().is_some_and(|arg| arg == "--version") {
         return println!("jelly-shell {}", env!("CARGO_PKG_VERSION"));
     }
+    // `jelly-shell --install FILE`: the running shell offers to install it.
+    if args.first().is_some_and(|arg| arg == "--install") {
+        std::process::exit(files::bus::install(&args[1..]));
+    }
     if args.first().is_some_and(|arg| arg == "--open") {
         std::process::exit(files::bus::open(&args[1..]));
     }
@@ -2085,6 +2103,7 @@ fn main() {
             files: None,
             files_opens: false,
             files_shows: Vec::new(),
+            files_offer: None,
             engine,
             showing: None,
             panel_opens: false,

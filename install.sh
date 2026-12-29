@@ -20,6 +20,8 @@ portal=/usr/share/xdg-desktop-portal/portals/jelly.portal
 files=/usr/share/applications/jelly-files.desktop
 # Reel, the video player: its launcher tile, and "Open with" for videos.
 reel=/usr/share/applications/jelly-reel.desktop
+# Offered for AppImages: asks to install them.
+appimage=/usr/share/applications/jelly-appimage.desktop
 # Jelly's default apps (Reel for videos), read only in a Jelly session.
 mimeapps=/usr/share/applications/jelly-mimeapps.list
 ananicy=/etc/ananicy.d/jelly.rules
@@ -93,6 +95,7 @@ install)
         done
         gtk-update-icon-cache -q -t /usr/share/icons/hicolor 2>/dev/null || true
         install -Dm644 dist/jelly-mimeapps.list "${11}"
+        install -Dm644 dist/jelly-appimage.desktop "${12}"
         # ananicy (CachyOS) runs the login screen, and so every session, at
         # nice 16: this puts the compositor first again.
         [ ! -d /etc/ananicy.d ] || install -Dm644 dist/jelly.rules "$7"
@@ -105,7 +108,7 @@ install)
         install -Dm755 dist/jelly-drop-port /usr/local/bin/jelly-drop-port
         /usr/local/bin/jelly-drop-port open || true
         sh dist/needs
-    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules" "$reel" "$mimeapps"
+    ' sh "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$hotspot_rules" "$reel" "$mimeapps" "$appimage"
     # What jelly-update compares the repository with.
     state=${XDG_STATE_HOME:-$HOME/.local/state}/jelly
     mkdir -p "$state" && git rev-parse HEAD >"$state/installed" 2>/dev/null || true
@@ -141,7 +144,7 @@ remove)
         /usr/lib/systemd/user/jelly-dropd.service /usr/share/dbus-1/services/org.jelly.Drop.service
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update /usr/local/bin/jelly-reel \
         /usr/local/bin/jelly-hotspot "$hotspot_rules" /usr/share/polkit-1/actions/org.jelly.hotspot.policy \
-        "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$reel" "$mimeapps"
+        "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$reel" "$mimeapps" "$appimage"
     for icon in dist/icons/hicolor/*/apps/*.png; do
         sudo rm -f "/usr/share/icons/hicolor/${icon#dist/icons/hicolor/}"
     done

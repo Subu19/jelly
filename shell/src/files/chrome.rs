@@ -15,6 +15,7 @@ use super::{
     model::{Kind, Line, Sort, Source, free_name, quote, segments, size_text},
 };
 use crate::{
+    appimage::{self, Offer},
     fileops::{State, Task},
     nearby,
     theme::{
@@ -59,6 +60,8 @@ pub enum Act {
     Duplicate,
     /// The picture or film on the desktop.
     Wallpaper,
+    /// Ask to install the chosen AppImage, or to take it out.
+    AppImage(Offer),
     /// From a list (recent, found) to the folder it is in.
     ShowInFolder,
     Storage,
@@ -794,6 +797,12 @@ impl FilesView {
                 if !entry.dir && one && wall && self.mode == super::Mode::Browse {
                     items.push(item("Set as wallpaper", "", Act::Wallpaper));
                 }
+                if !entry.dir && one && appimage::named(&path) && self.mode == super::Mode::Browse {
+                    items.push(match appimage::Dirs::user().installed(&path) {
+                        true => item("Uninstall…", "", Act::AppImage(Offer::Uninstall)),
+                        false => item("Install…", "", Act::AppImage(Offer::Install)),
+                    });
+                }
                 items.push(item("Cut", "Ctrl+X", Act::Cut));
                 items.push(item("Copy", "Ctrl+C", Act::Copy));
                 items.push(Item { on: fixed, ..item("Duplicate", "Ctrl+D", Act::Duplicate) });
@@ -961,6 +970,11 @@ impl FilesView {
                 }
             }
             Act::Look => self.toggle_look(cx),
+            Act::AppImage(offer) => {
+                if let Some(path) = self.pane().folder.path() {
+                    self.offer(path, offer, cx);
+                }
+            }
             Act::NewTab(path) => self.new_tab(path, window, cx),
             Act::Cut => self.clip(true, cx),
             Act::Copy => self.clip(false, cx),

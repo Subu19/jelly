@@ -32,6 +32,8 @@ and see every workspace at once with `Super+O`.
 - **Drop:** send files to and from your phone or another computer. The other
   side uses the free [LocalSend](https://localsend.org) app.
 - **Reel:** plays films and music.
+- **AppImages install like apps:** open one and it goes into the launcher.
+  Right click it there to take it out.
 - Screenshots you can draw on, and screen sharing in calls.
 - Clipboard history, emoji, night light.
 - Three looks: **Liquid** (glass), **Solid** (no see-through) and **Minimal**

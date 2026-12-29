@@ -2,8 +2,8 @@
 //! in and a list.
 
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, ObjectFit, SharedString, Size,
-    Subscription, Window, div, img, prelude::*, px,
+    AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, ObjectFit,
+    SharedString, Size, Subscription, Window, div, img, prelude::*, px,
 };
 use jelly_core::{
     desktop::Action,
@@ -11,7 +11,7 @@ use jelly_core::{
 };
 
 use crate::{
-    Model,
+    Model, appimage,
     find::{self, Do, Item, Picture, Sources},
     theme::{
         BODY, CAPTION, CARD_RADIUS, ICON_LARGE, LABEL, PANEL_INSET, S1, S2, S3, icon, icons, ink,
@@ -152,6 +152,9 @@ impl PanelView {
         match key {
             "escape" => return window.remove_window(),
             "enter" | "return" => return self.run(self.chosen, held.shift, window, cx),
+            "delete" if held.shift && self.panel != Panel::Clipboard => {
+                return self.uninstall(self.chosen, window, cx);
+            }
             "delete" if self.panel == Panel::Clipboard => {
                 let chosen = self.items.get(self.chosen).map(|item| item.does.clone());
                 let copy = match chosen {
@@ -305,7 +308,22 @@ impl PanelView {
             .explain(about)
             .end(ui::Chip::new(key))
             .on_click(cx.listener(move |view, _, window, cx| view.run(at, false, window, cx)));
-        Self::pointed(row, at, cx)
+        // Right click: an installed AppImage is asked about in Files.
+        Self::pointed(row, at, cx).on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |view, _, window, cx| view.uninstall(at, window, cx)),
+        )
+    }
+
+    /// Shift+Delete or a right click on an app installed from an AppImage.
+    fn uninstall(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let app = match self.items.get(at).map(|item| &item.does) {
+            Some(Do::Launch(app) | Do::Focus(_, Some(app))) => app,
+            _ => return,
+        };
+        let Some(file) = appimage::Dirs::user().file_of(&app.id) else { return };
+        self.model.update(cx, |model, cx| model.offer(file, appimage::Offer::Uninstall, cx));
+        window.remove_window();
     }
 
     /// An emoji in the grid; its name shows under the grid when chosen.
