@@ -1083,6 +1083,7 @@ mod tests {
                 id,
                 parent: None,
                 size_hint: None,
+                max_size: (0, 0),
                 dialog: false,
                 float: false,
             });
@@ -1335,6 +1336,7 @@ mod tests {
             id: WindowId(2),
             parent: None,
             size_hint: None,
+            max_size: (0, 0),
             dialog: false,
             float: false,
         });

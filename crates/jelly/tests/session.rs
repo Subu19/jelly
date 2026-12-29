@@ -103,6 +103,13 @@ fn passing_windows_float_and_browsers_do_not() {
     let player = app.prepare("Picture-in-Picture");
     app.show(&mut s, player, "Picture-in-Picture");
     assert_eq!(s.window("Picture-in-Picture").role, "float");
+    // Says only once it draws that it will never be as big as the screen,
+    // after it was told a tile's size: Cloudflare's app.
+    let small = app.prepare("small");
+    app.commit(small);
+    app.toplevel(small).set_max_size(710, 760);
+    app.show(&mut s, small, "small");
+    assert_eq!(s.window("small").role, "float");
     let plain = app.prepare("plain");
     app.show(&mut s, plain, "plain");
     assert_eq!(s.window("plain").role, "tile");
