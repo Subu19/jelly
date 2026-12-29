@@ -107,7 +107,6 @@ remove)
     sudo rm -f /usr/local/bin/jelly /usr/local/bin/jelly-shell /usr/local/bin/jelly-update /usr/local/bin/jelly-reel \
         /usr/local/bin/jelly-hotspot "$hotspot_rules" /usr/share/polkit-1/actions/org.jelly.hotspot.policy \
         "$session" "$pam" "$target" "$portals" "$portal" "$files" "$ananicy" "$locked" "$reel" "$mimeapps" "$appimage"
-    sudo rm -rf /usr/local/share/jelly
     for icon in dist/icons/hicolor/*/apps/*.png; do
         sudo rm -f "/usr/share/icons/hicolor/${icon#dist/icons/hicolor/}"
     done

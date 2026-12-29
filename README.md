@@ -47,15 +47,9 @@ and see every workspace at once with `Super+O`.
 For x86_64 with systemd and Debian 13, Ubuntu 26.04, Fedora 43, Arch or newer.
 
 ```sh
-base=https://github.com/Subu19/jelly/releases/latest/download
-curl -fLO $base/jelly-x86_64.tar.gz -fLO $base/jelly-x86_64.tar.gz.sig
-curl -fLO https://raw.githubusercontent.com/Subu19/jelly/main/dist/release.pub
-ssh-keygen -Y verify -f release.pub -I jelly -n jelly-release \
-    -s jelly-x86_64.tar.gz.sig < jelly-x86_64.tar.gz &&
-    tar -xzf jelly-x86_64.tar.gz && ./jelly/install.sh
+curl -fLO https://github.com/Subu19/jelly/releases/latest/download/jelly-x86_64.tar.gz
+tar -xzf jelly-x86_64.tar.gz && ./jelly/install.sh
 ```
-
-The last lines install only if the download is signed with Jelly's key.
 
 ### From the code
 
@@ -125,7 +119,7 @@ file, `~/.config/jelly/config.toml`: see [docs/settings.md](docs/settings.md).
 ## Update
 
 Run `jelly-update`, or use **Settings → About**. It downloads the latest
-release and checks its signature. The bar updates on the spot.
+release. The bar updates on the spot.
 If Jelly needs a restart, it asks first and reopens your apps afterwards.
 
 ## If something goes wrong

@@ -22,26 +22,20 @@ Docker volumes named `jelly-release-*`, which are emptied past 20 GB.
 | File | What |
 |---|---|
 | `jelly-x86_64.tar.gz` | the programs, `dist/`, `install.sh` and `VERSION` |
-| `jelly-x86_64.tar.gz.sig` | its signature |
 | `VERSION` | tag, commit time, repository: what `jelly-update check` reads |
-| `release.pub` | the public half of the key |
 
 A release is newer when its commit is: a build from your own code that is newer
 than the latest release is left alone.
 
-## The key
+## Who can release
 
-Releases install as root, so whoever holds the key controls every machine that
-updates from it.
+Anyone who may push to the repository: GitHub's permissions are the only
+check. Releases install as root and are not signed, so a stolen account or
+token of any of them reaches every machine that updates. Keep two-factor login
+on, and remove people who should no longer release.
 
-- It is `~/.config/jelly-release/key`. Keep a copy somewhere safe: without it,
-  installed machines accept no further update until reinstalled by hand.
-- To put a passphrase on it: `ssh-keygen -p -f ~/.config/jelly-release/key`.
-- A machine checks against the key it already has
-  (`/usr/local/share/jelly/release.pub`), never the one in the download.
-
-A fork makes its own key, puts the public half in `dist/release.pub` as
-`jelly ssh-ed25519 AAAA…`, and releases to its own repository.
+A fork releases to its own repository: the updater follows the one the
+release was built from.
 
 ## Where it runs
 

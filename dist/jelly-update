@@ -1,6 +1,5 @@
 #!/bin/sh
-# Updates Jelly to the latest release: downloaded, checked against the key it
-# was installed with, and put in place. A new shell takes over at once, without
+# Updates Jelly to the latest release: downloaded and put in place. A new shell takes over at once, without
 # a blink of the bar; a new compositor waits until Jelly restarts (the island
 # offers it) or the next log in, so open apps are never cut off.
 #
@@ -76,7 +75,6 @@ as_root() {
     0) ;;
     # What pkexec says: the dialog was dismissed, or the password refused.
     126) fail "no password was given" ;;
-    3) fail "the download is not signed by Jelly's key: nothing was installed" ;;
     127) fail "the password was not accepted, or no password dialog could open" ;;
     *) fail "it could not be copied into place" ;;
     esac
@@ -120,22 +118,19 @@ if [ -z "$newer" ]; then
 fi
 step downloading
 say "Updating Jelly" "downloading $version"
-rm -f "$work/jelly-x86_64.tar.gz" "$work/jelly-x86_64.tar.gz.sig"
-get jelly-x86_64.tar.gz 900 2>>"$log" && get jelly-x86_64.tar.gz.sig 60 2>>"$log" ||
+rm -f "$work/jelly-x86_64.tar.gz"
+get jelly-x86_64.tar.gz 900 2>>"$log" ||
     fail "the download did not finish: try again"
 
 step installing
 say "Installing Jelly" "it asks for your password"
 portals_before=$(cat /usr/share/xdg-desktop-portal/jelly-portals.conf /usr/share/xdg-desktop-portal/portals/jelly.portal 2>/dev/null) || true
-# All of it as root, on a copy only root can write: what is checked is what
-# is installed. The key is the one installed last time, never the download's.
+# Unpacked where only root can write, so nothing changes it on the way.
 # shellcheck disable=SC2016
 as_root 'work=$(mktemp -d)
 trap "rm -rf \"$work\"" EXIT
-cp "$1/jelly-x86_64.tar.gz" "$1/jelly-x86_64.tar.gz.sig" "$work/"
+cp "$1/jelly-x86_64.tar.gz" "$work/"
 cd "$work"
-ssh-keygen -Y verify -f /usr/local/share/jelly/release.pub -I jelly -n jelly-release \
-    -s jelly-x86_64.tar.gz.sig <jelly-x86_64.tar.gz || exit 3
 tar -xzf jelly-x86_64.tar.gz
 cd jelly
 read -r version made from <VERSION
