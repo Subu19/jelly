@@ -33,23 +33,28 @@ use crate::theme::{
     quiet, rule, sp, tabular, tx, well,
 };
 
+mod art;
 mod button;
 mod choice;
 mod dial;
 mod dialog;
 mod drag;
 mod field;
+#[path = "../film.rs"]
+mod film;
 mod glass;
 mod keys;
 mod lens;
 mod menu;
 mod meter;
 mod motion;
+mod pages;
 mod part;
 mod press;
 mod row;
 mod sidebar;
 mod slider;
+mod split;
 mod surface;
 mod switch;
 #[cfg(test)]
@@ -57,23 +62,27 @@ mod tests;
 mod tile;
 mod tip;
 
+pub use art::*;
 pub use button::*;
 pub use choice::*;
 pub use dial::*;
 pub use dialog::*;
 use drag::*;
 pub use field::*;
+pub use film::*;
 pub use glass::*;
 pub use keys::{ringed, tab_keys};
 pub use lens::*;
 pub use menu::*;
 pub use meter::*;
 pub use motion::*;
+pub use pages::*;
 pub use part::*;
 pub use press::*;
 pub use row::*;
 pub use sidebar::*;
 pub use slider::*;
+pub use split::*;
 pub use surface::*;
 pub use switch::*;
 pub use tile::*;

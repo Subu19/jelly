@@ -20,7 +20,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use chrono::{DateTime, Datelike, Local};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate};
 use gpui::SharedString;
 
 use super::pick::{Ask, Filter};
@@ -331,6 +331,11 @@ pub fn segments(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
         way.push((part.as_os_str().to_string_lossy().into_owned(), here.clone()));
     }
     way
+}
+
+/// What a folder is called where it is the title: Home for the home folder.
+pub fn folder_name(path: &Path, home: &Path) -> String {
+    segments(path, home).pop().map_or("/".into(), |(name, _)| name)
 }
 
 /// A path as one word for the shell.
@@ -857,6 +862,120 @@ impl Line {
     }
 }
 
+/// What a search is narrowed to, by kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Sorts {
+    #[default]
+    Any,
+    Folders,
+    Pictures,
+    Films,
+    Music,
+    Documents,
+    Archives,
+}
+
+impl Sorts {
+    pub const ALL: [Sorts; 7] = [
+        Sorts::Any,
+        Sorts::Folders,
+        Sorts::Pictures,
+        Sorts::Films,
+        Sorts::Music,
+        Sorts::Documents,
+        Sorts::Archives,
+    ];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Sorts::Any => "Any kind",
+            Sorts::Folders => "Folders",
+            Sorts::Pictures => "Pictures",
+            Sorts::Films => "Films",
+            Sorts::Music => "Music",
+            Sorts::Documents => "Documents",
+            Sorts::Archives => "Archives",
+        }
+    }
+
+    /// By the kind the picture and the Kind column already show.
+    fn lets(self, entry: &Entry) -> bool {
+        match self {
+            Sorts::Any => true,
+            Sorts::Folders => entry.dir,
+            Sorts::Pictures => entry.kind == Kind::Image,
+            Sorts::Films => entry.kind == Kind::Video,
+            Sorts::Music => entry.kind == Kind::Audio,
+            Sorts::Documents => matches!(entry.kind, Kind::Document | Kind::Pdf | Kind::Text),
+            Sorts::Archives => entry.kind == Kind::Archive,
+        }
+    }
+}
+
+/// And by when it was last changed: by the calendar, weeks from Monday.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum When {
+    #[default]
+    Any,
+    Today,
+    Week,
+    Month,
+    Year,
+}
+
+impl When {
+    pub const ALL: [When; 5] = [When::Any, When::Today, When::Week, When::Month, When::Year];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            When::Any => "Any time",
+            When::Today => "Today",
+            When::Week => "This week",
+            When::Month => "This month",
+            When::Year => "This year",
+        }
+    }
+
+    /// The first day it takes, seen on `today`.
+    fn since(self, today: NaiveDate) -> Option<NaiveDate> {
+        let back = match self {
+            When::Any => return None,
+            When::Today => 0,
+            When::Week => today.weekday().num_days_from_monday(),
+            When::Month => today.day0(),
+            When::Year => today.ordinal0(),
+        };
+        today.checked_sub_days(Days::new(back.into()))
+    }
+}
+
+/// The two groups of chips under a search, one of each on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Narrow {
+    pub kind: Sorts,
+    pub when: When,
+}
+
+impl Narrow {
+    pub fn off(self) -> bool {
+        self == Narrow::default()
+    }
+
+    pub fn lets(self, entry: &Entry, today: NaiveDate) -> bool {
+        self.kind.lets(entry)
+            && self.when.since(today).is_none_or(|since| {
+                entry.modified.is_some_and(|at| DateTime::<Local>::from(at).date_naive() >= since)
+            })
+    }
+
+    /// What is chosen, for the words that say what hides things.
+    pub fn words(self) -> String {
+        let kind = (self.kind != Sorts::Any).then(|| self.kind.word());
+        let when = (self.when != When::Any).then(|| self.when.word());
+        kind.into_iter().chain(when).map(|w| format!("“{w}”")).collect::<Vec<_>>().join(" and ")
+    }
+}
+
 /// Where the entries come from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -878,6 +997,7 @@ pub struct Job {
     rev: bool,
     hidden: bool,
     filter: String,
+    narrow: Narrow,
     /// A file chooser's filter: only files it lets through show.
     only: Option<Arc<Filter>>,
     /// The name to choose once done.
@@ -888,6 +1008,7 @@ pub struct Done {
     asked: u64,
     entries: Result<Arc<Vec<Entry>>, String>,
     order: Vec<usize>,
+    narrowed: usize,
     keep: Option<String>,
 }
 
@@ -913,7 +1034,13 @@ impl Job {
         if let (Some(only), Ok(entries)) = (&self.only, &entries) {
             order.retain(|&i| entries[i].dir || only.lets(&entries[i].name));
         }
-        Done { asked: self.asked, entries, order, keep: self.keep }
+        let mut narrowed = 0;
+        if let (false, Ok(entries)) = (self.narrow.off(), &entries) {
+            let (today, all) = (Local::now().date_naive(), order.len());
+            order.retain(|&i| self.narrow.lets(&entries[i], today));
+            narrowed = all - order.len();
+        }
+        Done { asked: self.asked, entries, order, narrowed, keep: self.keep }
     }
 }
 
@@ -1053,6 +1180,9 @@ pub struct Folder {
     pub rev: bool,
     pub hidden: bool,
     pub filter: String,
+    pub narrow: Narrow,
+    /// How many the narrowing hides of what would show.
+    pub narrowed: usize,
     /// A file chooser's filter: only files it lets through show.
     pub only: Option<Arc<Filter>>,
     asked: u64,
@@ -1086,6 +1216,8 @@ impl Folder {
             rev: false,
             hidden: false,
             filter: String::new(),
+            narrow: Narrow::default(),
+            narrowed: 0,
             only: None,
             asked: 0,
             reading: false,
@@ -1110,6 +1242,7 @@ impl Folder {
             rev: self.rev,
             hidden: self.hidden,
             filter: self.filter.clone(),
+            narrow: self.narrow,
             only: self.only.clone(),
             keep,
         }
@@ -1124,6 +1257,7 @@ impl Folder {
         self.end_search();
         (self.dir, self.source, self.entries) = (dir, source, Arc::default());
         (self.order, self.chosen, self.filter) = (Vec::new(), 0, String::new());
+        (self.narrow, self.narrowed) = (Narrow::default(), 0);
         self.job(true, keep)
     }
 
@@ -1150,7 +1284,7 @@ impl Folder {
             Ok(entries) => self.entries = entries,
             Err(why) => self.trouble = Some(why),
         }
-        self.order = done.order;
+        (self.order, self.narrowed) = (done.order, done.narrowed);
         let kept = done.keep.and_then(|name| self.row_named(&name));
         self.chosen = kept.unwrap_or(self.chosen.min(self.order.len().saturating_sub(1)));
         true
@@ -1162,6 +1296,9 @@ impl Folder {
         self.end_search();
         self.stop = Arc::default();
         self.searched += 1;
+        // A filter or a read still on its way would bring the folder back
+        // among what is found.
+        (self.asked, self.reading) = (self.asked + 1, false);
         (self.entries, self.order, self.chosen) = (Arc::default(), Vec::new(), 0);
         (self.search, self.searching, self.filter) = (Some(query.clone()), true, String::new());
         Search {
@@ -1361,6 +1498,9 @@ pub mod tests {
         assert_eq!(names, ["/", "usr", "lib"]);
         assert_eq!(way[2].1, Path::new("/usr/lib"));
         assert_eq!(segments(Path::new("/"), home).len(), 1);
+        assert_eq!(folder_name(home, home), "Home");
+        assert_eq!(folder_name(Path::new("/"), home), "/");
+        assert_eq!(folder_name(Path::new("/usr/lib"), home), "lib");
     }
 
     #[test]
@@ -1738,6 +1878,57 @@ pub mod tests {
         assert_eq!(entries[0].name, "caf\u{fffd}.txt");
         assert_eq!(entries[0].path_in(&dir), dir.join(odd));
         assert!(entries[0].path_in(&dir).exists());
+    }
+
+    #[test]
+    fn narrowing_takes_kinds_and_dates_without_reading_again() {
+        let today = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap(); // a Wednesday
+        let since = |when: When| when.since(today).map(|d| d.to_string());
+        assert_eq!(since(When::Any), None);
+        assert_eq!(since(When::Today).unwrap(), "2026-03-04");
+        assert_eq!(since(When::Week).unwrap(), "2026-03-02");
+        assert_eq!(since(When::Month).unwrap(), "2026-03-01");
+        assert_eq!(since(When::Year).unwrap(), "2026-01-01");
+
+        let now = SystemTime::now();
+        let aged = |name: &str, dir: bool, days: u64| Entry {
+            modified: Some(now - Duration::from_secs(days * 86_400)),
+            ..entry(name, dir, 1, 0)
+        };
+        let mut folder = Folder::new("/x".into());
+        let late = folder.job(true, None);
+        folder.search("o".into());
+        assert!(!folder.done(late.run()), "what was asked before the search is dropped");
+        let batch = vec![
+            aged("photos", true, 0),
+            aged("boat.jpg", false, 0),
+            aged("old.png", false, 800),
+            aged("song.flac", false, 0),
+            aged("notes.txt", false, 0),
+        ];
+        let job = folder.found(1, batch, false).unwrap();
+        folder.done(job.run());
+        assert_eq!(folder.order.len(), 5);
+        folder.narrow = Narrow { kind: Sorts::Pictures, when: When::Year };
+        let job = folder.rearrange();
+        assert!(!folder.reading, "nothing is read again");
+        folder.done(job.run());
+        let shown =
+            |f: &Folder| (0..f.order.len()).map(|r| f.at(r).name.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&folder), ["boat.jpg"]);
+        assert_eq!(folder.narrowed, 4);
+        // What still streams in obeys it too.
+        let job = folder.found(1, vec![aged("moon.jpg", false, 0)], true).unwrap();
+        folder.done(job.run());
+        assert_eq!(shown(&folder), ["boat.jpg", "moon.jpg"]);
+        folder.narrow = Narrow { kind: Sorts::Folders, when: When::Any };
+        let job = folder.rearrange();
+        folder.done(job.run());
+        assert_eq!(shown(&folder), ["photos"]);
+        assert_eq!(folder.narrow.words(), "“Folders”");
+        // Going somewhere takes the narrowing with the search.
+        folder.go("/y".into(), None);
+        assert!(folder.narrow.off());
     }
 
     #[test]

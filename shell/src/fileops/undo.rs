@@ -1,7 +1,7 @@
 //! What was done, so it can be undone and done again. Undo never deletes for
 //! good: copies it takes back go to the trash.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use super::{job::Task, trash::TrashItem};
 
@@ -16,6 +16,8 @@ pub enum Done {
     Moved(Vec<(PathBuf, PathBuf)>),
     Trashed(Vec<TrashItem>),
     Renamed(PathBuf, PathBuf),
+    /// Each from and to, in the order they were done.
+    RenamedMany(Vec<(PathBuf, PathBuf)>),
     /// A new folder (`true`) or file.
     Made(PathBuf, bool),
     /// What a compressing or extracting made, and the job that did it.
@@ -31,6 +33,7 @@ impl Done {
         match self {
             Done::Copied(pairs) | Done::Moved(pairs) => pairs.is_empty(),
             Done::Trashed(found) => found.is_empty(),
+            Done::RenamedMany(pairs) => pairs.is_empty(),
             Done::Renamed(..) | Done::Made(..) | Done::Packed(..) => false,
         }
     }
@@ -42,6 +45,7 @@ impl Done {
             Done::Moved(pairs) => format!("Move of {}", count(pairs.len())),
             Done::Trashed(found) => format!("Trash of {}", count(found.len())),
             Done::Renamed(..) => "Rename".into(),
+            Done::RenamedMany(pairs) => format!("Rename of {}", count(pairs.len())),
             Done::Made(_, true) => "New folder".into(),
             Done::Made(_, false) => "New file".into(),
             Done::Packed(task, _) if matches!(**task, Task::Extract(_)) => "Extract".into(),
@@ -58,6 +62,10 @@ impl Done {
                 Task::Relocate(pairs.iter().map(|(from, to)| (to.clone(), from.clone())).collect())
             }
             Done::Trashed(found) => Task::Restore(found.clone()),
+            // Backwards, so a folder has its old name before what is in it.
+            Done::RenamedMany(pairs) => Task::RenameMany(
+                pairs.iter().rev().map(|(from, to)| (to.clone(), from.clone())).collect(),
+            ),
             Done::Renamed(from, to) => Task::Rename {
                 path: to.clone(),
                 name: from.file_name().unwrap_or_default().to_os_string(),
@@ -67,12 +75,46 @@ impl Done {
         }
     }
 
+    /// Undone only in part, each of `went` having gone back: what can be done
+    /// again, and what can still be undone. Only of what moves things.
+    pub fn parted(&self, went: &[(PathBuf, PathBuf)]) -> (Option<Done>, Option<Done>) {
+        let (pairs, kind): (_, fn(_) -> Done) = match self {
+            Done::Moved(pairs) => (pairs, Done::Moved),
+            Done::RenamedMany(pairs) => (pairs, Done::RenamedMany),
+            _ => return (None, None),
+        };
+        let back: HashMap<_, _> = went.iter().map(|(from, to)| (from, to)).collect();
+        let (mut gone, mut left) = (Vec::new(), Vec::new());
+        for (from, to) in pairs {
+            match back.get(to) {
+                Some(now) => gone.push(((*now).clone(), to.clone())),
+                None => left.push((from.clone(), to.clone())),
+            }
+        }
+        // None went: trying again would only fail again, before every older
+        // step.
+        if gone.is_empty() {
+            return (None, None);
+        }
+        (Some(kind(gone)), (!left.is_empty()).then(|| kind(left)))
+    }
+
+    /// Where each thing it moved or renamed was, and is.
+    pub fn moved(&self) -> Vec<(PathBuf, PathBuf)> {
+        match self {
+            Done::Moved(pairs) | Done::RenamedMany(pairs) => pairs.clone(),
+            Done::Renamed(from, to) => vec![(from.clone(), to.clone())],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn redo(&self) -> Task {
         match self {
             Done::Packed(task, _) => (**task).clone(),
             Done::Copied(pairs) => Task::CopyTo(pairs.clone()),
             Done::Moved(pairs) => Task::Relocate(pairs.clone()),
             Done::Trashed(found) => Task::Trash(found.iter().map(|f| f.original.clone()).collect()),
+            Done::RenamedMany(pairs) => Task::RenameMany(pairs.clone()),
             Done::Renamed(from, to) => Task::Rename {
                 path: from.clone(),
                 name: to.file_name().unwrap_or_default().to_os_string(),

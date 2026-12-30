@@ -36,7 +36,9 @@ The bevel fits each piece: a small drop gets a smaller curve than the launcher i
 
 A switch's knob, a slider's bead and a chosen pill are white at rest and turn to a lens while touched or moving.
 
-Reel's control pane is a float of Panel glass over the picture (it bends the film behind it); on Solid and Minimal it is the flat fill.
+**Glass over a moving picture.** Panel glass lies behind what a window draws, so its words stay sharp; a picture the window drew itself would hide it. So a film is not drawn by the window: it is a surface of its own under it (`ui::film`), and the glass goes between the two. Everything that floats over a film (Reel's controls, its title, a notice) is then the same Panel as a menu, and on Solid and Minimal the flat fill. What sits on that pane is bare glyphs, never glass on glass.
+
+A film fills its window to the edges. No padding, no corner of its own, no second rim: the window's edge is the only one, and what the film leaves over is black.
 
 Until the steps of [glass-system.md](glass-system.md) are built: only `lens_button` (the ⋯ of Files) is a float with real glass at rest. Other floats, sidebars and toolbars still draw the Panel's rim in the shell (`ui::glass`), and dialogs still sit on a scrim.
 
@@ -123,7 +125,7 @@ Inter (the system sans) throughout.
 One meaning per colour:
 
 - **Where you are** (sidebar item, tab, view switch): a neutral white pill.
-- **What you selected** (files, rows, picks): the accent as a tinted fill (`theme::chosen`). No outlines.
+- **What you selected** (files, rows, picks): the accent as a tinted fill (`theme::chosen`). No outlines. In the icon grid the picture stands on a quiet plate and the accent is behind the name alone: a large amber tint over dark glass is mud. The keys' ring shows only once the keys are used.
 - **Solid accent** only for the primary button, a switch that is on, a slider's fill and progress. Never more than one accent button in view. The accent is the user's choice, amber `#f2a65a` by default.
 - **Meanings, never decoration:** red `#ff453a` for recording and danger, orange `#ff9f0a` for the microphone, blue `#0a84ff` for remote control, green `#34c759` for live levels (`theme::recording/microphone/remote/live`).
 - **Jelly's palette** (`theme::PALETTE`): amber `#f2a65a`, rose `#ef6f8a`, lilac `#a98bf0`, sky `#5aa9f2`, mint `#52c7b0`, leaf `#7cc46a`, honey `#e3bd4e`, slate `#8b96a3`. The accents to choose from, and the pages' colours.
@@ -135,6 +137,12 @@ Every colour and shadow is made in jelly-ui's `theme.rs` or `ui/`; `dev/check` r
 ## 8. Icons
 
 - One set, [Phosphor Icons](https://phosphoricons.com) (MIT, licence in `shell/jelly-ui/PHOSPHOR-LICENSE`), in `theme::icons`: each a filled path on a 256 square, so `icon()` tints it. Regular weight in rows, the bar, the island and toolbars; Fill for media controls and for the glyph of a chosen item where the part can show one. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
+- **One part, one look.** What marks the chosen one of several side by side is always the glass pill of `turning`, never a fill of an app's own; a job under way is always a ring. What shows only for a while (tabs, a running job, an error) gets a picture test of its own, as nobody meets it by chance: `pictures_of_files_at_work`.
+- **Files and folders** are pictures, not glyphs: `ui::file_art` and `ui::folder_art`, drawn as SVG in `shell/jelly-ui/src/art.rs` on a 128 square. No app draws its own.
+  - Each kind has a shape of its own (a song is a record in its sleeve, a package a box, code a dark window, an archive a zip), so it is told apart before its name is read. The colour repeats what the shape says. Letters (`PDF`) are written only where the shape cannot say it.
+  - A folder is two leaves of glass with a bright rim, and up to three of the things it holds stand between them: pictures as themselves, texts by the shape of their lines, the rest as sheets in their kind's colour. Above the front leaf they are sharp; through it the same things are seen out of focus, over a little of the folder's colour. An empty folder is empty.
+  - Every folder is sky until the user gives it a colour: a colour that means nothing is noise. The places everyone has (Downloads, Music…) wear their sidebar colour and their glyph.
+  - Under 36 px the same picture is drawn bold: one glyph, no fine lines.
 - An icon-only button always has a name for screen readers, and the name is its tooltip (see Tooltips).
 
 ## 9. Dialogs and alerts
@@ -180,6 +188,8 @@ The parts every screen is built from live in `shell/jelly-ui/src/ui/`; `JELLY_TE
 | `Row::new`, `::hero`, `::pick`, `List`, `Section`, `Card` | a page's content |
 | `Sidebar` `.top .heading .item`, `SidebarItem` | a window's places; the marker comes with it |
 | `Meter::level`, `::music`, `Progress::ring`, `::bar`, `BigValue`, `Chip`, `IconTile` | what is shown, not pressed |
+| `page_tabs(id, names, chosen)` `.on_change .on_close .each` | what a window has open (Files' folders), across its width: the capsule and glass pill of `tabs`, the cross on the one in use and on the one under the pointer |
+| `Working::new(done, title)` `.detail .paused .narrow .button` | a job under way, in any app: a ring, two short lines and its buttons, always as wide so it holds still. Shown only once the work has taken 0.4 s; what is not known yet turns, it is never given a made-up part |
 | `Pressable::flush`, `::bare` `.corner .chosen .tip` | anything to press that has no part: an emoji, a workspace's dot |
 | `switch`, `slider`, `dial`, `choice`, `tabs`, `tile` | as below |
 

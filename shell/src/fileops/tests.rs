@@ -907,3 +907,151 @@ fn a_broken_locked_or_stopped_archive_says_why_and_leaves_nothing() {
     let names = sandbox.names("in");
     assert!(!names.iter().any(|n| n.ends_with(".part") || n == "big.zip"), "{names:?}");
 }
+
+#[test]
+fn many_renames_swap_and_one_undo_puts_them_all_back() {
+    let sandbox = Sandbox::new("rename-many");
+    sandbox.write("d/a", b"A");
+    sandbox.write("d/b", b"B");
+    sandbox.write("d/folder/c", b"C");
+    let engine = sandbox.engine();
+    let pair = |from: &str, to: &str| (sandbox.at(from), sandbox.at(to));
+    // A swap, and a folder renamed after what is in it.
+    let pairs = vec![pair("d/folder/c", "d/folder/e"), pair("d/a", "d/b"), pair("d/b", "d/a")];
+    let pairs = [pairs, vec![pair("d/folder", "d/kept")]].concat();
+    let info = wait(&engine, engine.start(Task::RenameMany(pairs)));
+    assert_eq!(info.state, State::Done);
+    assert_eq!(info.failures, []);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"B");
+    assert_eq!(fs::read(sandbox.at("d/b")).unwrap(), b"A");
+    assert_eq!(sandbox.names("d"), ["a", "b", "kept"]);
+    assert_eq!(sandbox.names("d/kept"), ["e"]);
+    assert_eq!(engine.undo_label().unwrap(), "Rename of 4 items");
+    let info = wait(&engine, engine.undo().unwrap());
+    assert_eq!(info.failures, []);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"A");
+    assert_eq!(sandbox.names("d"), ["a", "b", "folder"]);
+    assert_eq!(sandbox.names("d/folder"), ["c"]);
+    assert_eq!(engine.undo_label(), None, "one step was the whole of it");
+    let info = wait(&engine, engine.redo().unwrap());
+    assert_eq!(info.failures, []);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"B");
+}
+
+#[test]
+fn many_renames_never_overwrite_and_undo_restores_what_did_move() {
+    let sandbox = Sandbox::new("rename-part");
+    sandbox.write("d/a", b"A");
+    sandbox.write("d/b", b"B");
+    sandbox.write("d/in-the-way", b"keep");
+    let engine = sandbox.engine();
+    let pair = |from: &str, to: &str| (sandbox.at(from), sandbox.at(to));
+    let task = Task::RenameMany(vec![pair("d/a", "d/b"), pair("d/b", "d/in-the-way")]);
+    let info = wait(&engine, engine.start(task));
+    // b could not move, so a, which wanted its name, stays too.
+    assert_eq!(info.failures.len(), 2, "{:?}", info.failures);
+    assert_eq!(sandbox.names("d"), ["a", "b", "in-the-way"]);
+    assert_eq!(fs::read(sandbox.at("d/in-the-way")).unwrap(), b"keep");
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"A");
+    let task = Task::RenameMany(vec![pair("d/a", "d/a2"), pair("d/b", "d/in-the-way")]);
+    let info = wait(&engine, engine.start(task));
+    assert_eq!(info.failures.len(), 1);
+    assert_eq!(sandbox.names("d"), ["a2", "b", "in-the-way"]);
+    wait(&engine, engine.undo().unwrap());
+    assert_eq!(sandbox.names("d"), ["a", "b", "in-the-way"]);
+}
+
+#[test]
+fn an_undo_done_in_part_can_be_gone_on_with() {
+    let sandbox = Sandbox::new("undo-part");
+    sandbox.write("d/a", b"A");
+    sandbox.write("d/b", b"B");
+    let engine = sandbox.engine();
+    let pair = |from: &str, to: &str| (sandbox.at(from), sandbox.at(to));
+    let pairs = vec![pair("d/a", "d/x"), pair("d/b", "d/y")];
+    let info = wait(&engine, engine.start(Task::RenameMany(pairs.clone())));
+    assert_eq!(info.moved, pairs);
+    let way = sandbox.write("d/a", b"in the way");
+    let info = wait(&engine, engine.undo().unwrap());
+    assert_eq!(info.failures.len(), 1);
+    assert_eq!(sandbox.names("d"), ["a", "b", "x"]);
+    assert_eq!(engine.undo_label().unwrap(), "Rename of 1 item");
+    fs::remove_file(way).unwrap();
+    let info = wait(&engine, engine.undo().unwrap());
+    assert_eq!(info.failures, []);
+    assert_eq!(sandbox.names("d"), ["a", "b"]);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"A");
+    // One that goes nowhere at all does not stand before the older steps.
+    wait(&engine, engine.redo().unwrap());
+    sandbox.write("d/a", b"in the way");
+    wait(&engine, engine.undo().unwrap());
+    assert_eq!(engine.undo_label(), None);
+}
+
+/// Run again as root of a user namespace of its own, where it may mount.
+#[test]
+fn deleting_a_folder_leaves_a_disk_mounted_in_it_alone() {
+    const INSIDE: &str = "JELLY_TEST_MOUNTS";
+    if std::env::var_os(INSIDE).is_none() {
+        let unshare = || {
+            let mut command = std::process::Command::new("unshare");
+            command.arg("-rm");
+            command
+        };
+        if !unshare().arg("true").status().is_ok_and(|status| status.success()) {
+            return eprintln!("skipped: no user namespaces here");
+        }
+        let name = "fileops::tests::deleting_a_folder_leaves_a_disk_mounted_in_it_alone";
+        let mut again = unshare();
+        again.arg(std::env::current_exe().unwrap()).args(["--exact", name]).env(INSIDE, "1");
+        let out = again.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let sandbox = Sandbox::new("mounted");
+    let precious = sandbox.write("elsewhere/precious", b"P");
+    sandbox.write("d/plain/file", b"F");
+    fs::create_dir_all(sandbox.at("d/disk")).unwrap();
+    // The same disk, so a device number would not tell.
+    let mount = |args: &[&std::ffi::OsStr], program: &str| {
+        assert!(std::process::Command::new(program).args(args).status().unwrap().success());
+    };
+    let (from, at) = (sandbox.at("elsewhere"), sandbox.at("d/disk"));
+    mount(&["--bind".as_ref(), from.as_ref(), at.as_ref()], "mount");
+    symlink(sandbox.at("d"), sandbox.at("link")).unwrap();
+    let engine = sandbox.engine();
+    // By a link to the folder above it too.
+    for path in ["link/disk", "d"] {
+        let info = wait(&engine, engine.start(Task::Delete(vec![sandbox.at(path)])));
+        assert_eq!(info.failures.len(), 1, "{:?}", info.failures);
+        assert!(precious.exists(), "{path}");
+    }
+    assert_eq!(sandbox.names("d"), ["disk"], "the rest went");
+    mount(&[at.as_ref()], "umount");
+}
+
+#[test]
+fn how_far_a_job_is_is_never_a_guess() {
+    let mut info = JobInfo {
+        id: 1,
+        task: Task::EmptyTrash,
+        state: State::Running,
+        total_items: 4,
+        total_bytes: 0,
+        counted: false,
+        done_items: 1,
+        done_bytes: 0,
+        current: None,
+        speed: 0,
+        eta: None,
+        failures: Vec::new(),
+        made: Vec::new(),
+        moved: Vec::new(),
+    };
+    assert_eq!(info.part(), None, "still counting");
+    info.counted = true;
+    assert_eq!(info.part(), Some(0.25));
+    (info.total_bytes, info.done_bytes) = (10, 20);
+    assert_eq!(info.part(), Some(1.0), "a file that grew");
+}

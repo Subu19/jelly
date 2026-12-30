@@ -54,6 +54,9 @@ pub enum Task {
         path: PathBuf,
         name: OsString,
     },
+    /// Many at once, each from and to, in one folder each. See
+    /// `rename::pairs` for their order.
+    RenameMany(Vec<(PathBuf, PathBuf)>),
     /// Back where they were deleted from.
     Restore(Vec<TrashItem>),
     /// Deletes these from the trash for good.
@@ -103,6 +106,7 @@ impl Task {
             Task::Rename { path, name } => {
                 format!("Renaming {} to “{}”", what(std::slice::from_ref(path)), name.display())
             }
+            Task::RenameMany(pairs) => format!("Renaming {}", items(pairs.len())),
             Task::Restore(found) => format!("Putting back {}", items(found.len())),
             Task::Forget(found) => format!("Deleting {} from the trash", items(found.len())),
             Task::EmptyTrash => "Emptying the trash".into(),
@@ -125,6 +129,7 @@ impl Task {
             Task::NewFolder { .. }
                 | Task::NewFile { .. }
                 | Task::Rename { .. }
+                | Task::RenameMany(_)
                 | Task::Size(_)
                 | Task::Mount(_)
                 | Task::Unmount(_)
@@ -217,11 +222,22 @@ pub struct JobInfo {
     pub failures: Vec<Failure>,
     /// What the job made: new folders, copies, where a drive was mounted.
     pub made: Vec<PathBuf>,
+    /// Where each thing it moved or renamed was, and is. Told at the end.
+    pub moved: Vec<(PathBuf, PathBuf)>,
 }
 
 impl JobInfo {
     pub fn finished(&self) -> bool {
         matches!(self.state, State::Done | State::Failed(_) | State::Cancelled)
+    }
+
+    /// How far it is, 0 to 1; none until it is known how much there is.
+    pub fn part(&self) -> Option<f32> {
+        let (done, total) = match self.total_bytes {
+            0 => (self.done_items, self.total_items),
+            bytes => (self.done_bytes, bytes),
+        };
+        (self.counted && total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
     }
 }
 
@@ -337,6 +353,7 @@ impl Engine {
             eta: None,
             failures: Vec::new(),
             made: Vec::new(),
+            moved: Vec::new(),
         };
         let job = Arc::new(Job {
             task,
@@ -473,6 +490,7 @@ fn run(inner: &Inner, job: &Arc<Job>) {
         info.current = None;
         info.speed = 0;
         info.eta = None;
+        info.moved = done.as_ref().map(Done::moved).unwrap_or_default();
     });
     let clean = info.state == State::Done && info.failures.is_empty();
     {
@@ -480,6 +498,11 @@ fn run(inner: &Inner, job: &Arc<Job>) {
         match (&job.purpose, done) {
             (Purpose::Do, Some(done)) => history.push(done),
             (Purpose::Undo(undone), _) if clean => history.undone(undone.clone()),
+            (Purpose::Undo(undone), _) => {
+                let (gone, left) = undone.parted(&info.moved);
+                gone.into_iter().for_each(|done| history.undone(done));
+                left.into_iter().for_each(|done| history.redone(done));
+            }
             (Purpose::Redo, Some(done)) => history.redone(done),
             _ => {}
         }

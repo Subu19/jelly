@@ -1672,28 +1672,27 @@ fn the_shells_own_menus_have_glass_behind_them() {
     assert_eq!(s.screenshot().at(middle.0, middle.1), before.at(middle.0, middle.1), "gone");
 }
 
-/// Reel, a program of its own that the compositor does not know: it plays,
-/// opens its menu, and stops drawing once it cannot be seen. Needs a built
-/// `jelly-reel` in `JELLY_TEST_REEL` and `ffmpeg`; skipped without them.
-/// `JELLY_SHOTS` keeps its pictures.
-#[test]
-fn reel_is_an_app_like_any_other() {
-    let Some(reel) = std::env::var_os("JELLY_TEST_REEL") else {
-        return eprintln!("skipped: JELLY_TEST_REEL names no jelly-reel");
-    };
-    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &[]) else { return };
-    let film = s.dir.join("film.mp4");
+/// A film made by `ffmpeg` from the lavfi source `what`, in the session's
+/// folder; none where there is no `ffmpeg`.
+fn film(s: &Session, name: &str, what: &str) -> Option<std::path::PathBuf> {
+    let film = s.dir.join(name);
     let made = std::process::Command::new("ffmpeg")
-        .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24"])
+        .args(["-loglevel", "error", "-f", "lavfi", "-i", what])
         .args(["-t", "60", "-pix_fmt", "yuv420p"])
         .arg(&film)
         .status();
     if !made.is_ok_and(|made| made.success()) {
-        return eprintln!("skipped: no ffmpeg to make a film with");
+        eprintln!("skipped: no ffmpeg to make a film with");
+        return None;
     }
-    let mut child = std::process::Command::new(reel)
+    Some(film)
+}
+
+/// Reel started on `file` in the session, once its window is up.
+fn reel(s: &mut Session, program: &std::ffi::OsStr, file: &std::path::Path) -> std::process::Child {
+    let child = std::process::Command::new(program)
         .args(std::env::var("JELLY_TEST_REEL_ARG").ok())
-        .arg(&film)
+        .arg(file)
         .env("WAYLAND_DISPLAY", &s.display)
         .env("XDG_RUNTIME_DIR", &s.dir)
         .env("HOME", &s.dir)
@@ -1704,12 +1703,116 @@ fn reel_is_an_app_like_any_other() {
         .spawn()
         .unwrap();
     wait(&mut [], || s.windows().iter().any(|w| w.app_id == "jelly-reel"));
-    let window = |s: &mut Session| {
-        s.windows().into_iter().find(|w| w.app_id == "jelly-reel").expect("Reel's window")
+    child
+}
+
+fn reels_window(s: &mut Session) -> jelly_core::ipc::WindowInfo {
+    s.windows().into_iter().find(|w| w.app_id == "jelly-reel").expect("Reel's window")
+}
+
+/// Whether the picture on screen changes by itself: the film is playing.
+/// Window commits do not say so, a film's frames are a surface's of their own.
+fn moving(s: &mut Session) -> bool {
+    let before = s.screenshot();
+    std::thread::sleep(Duration::from_millis(300));
+    s.screenshot().changed(&before) > 2000
+}
+
+/// A film of upright stripes, red and blue, 16 pixels each: what is bent,
+/// frosted or covered over it shows.
+const STRIPES: &str = "nullsrc=size=960x540:rate=24,format=rgb24,\
+    geq=r='255*mod(floor(X/16)\\,2)':g=0:b='255*(1-mod(floor(X/16)\\,2))'";
+
+/// The film fills Reel's window to its edges, the window in its shape, and
+/// the controls are glass over it: what lies under them is the film, bent
+/// and frosted. Needs what [`reel_is_an_app_like_any_other`] does.
+#[test]
+fn reels_film_lies_under_its_controls_glass() {
+    let Some(program) = std::env::var_os("JELLY_TEST_REEL") else {
+        return eprintln!("skipped: JELLY_TEST_REEL names no jelly-reel");
     };
+    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &[]) else { return };
+    let Some(film) = film(&s, "stripes.mp4", STRIPES) else { return };
+    let mut child = reel(&mut s, &program, &film);
+    // The window takes the film's shape.
+    wait(&mut [], || {
+        let [.., w, h] = reels_window(&mut s).rect.unwrap();
+        (w * 9 - h * 16).abs() < 32 && reels_window(&mut s).frames > 30
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let [x, y, w, h] = reels_window(&mut s).rect.unwrap();
+    // Held still, the controls stay.
+    s.pointer(x + w / 2, y + h / 2);
+    s.press("space");
+    std::thread::sleep(Duration::from_millis(900));
+    s.pointer(x + w / 2 + 5, y + h / 2);
+    std::thread::sleep(Duration::from_millis(900));
+    let shot = s.screenshot();
+    // Red or blue as the film is, and nothing else over or through it.
+    let raw = |p: [u8; 3]| p[1] < 60 && (p[0] > 190 && p[2] < 70 || p[2] > 190 && p[0] < 70);
+    // No padding, no corner of its own, no bars: the film is at every edge.
+    let edge = |along: &mut dyn Iterator<Item = (i32, i32)>| {
+        let all: Vec<_> = along.map(|(x, y)| shot.at(x, y)).collect();
+        let seen = all.iter().filter(|p| raw(**p)).count();
+        assert!(seen * 10 > all.len() * 8, "{seen} of {} are film: {:?}", all.len(), &all[..8]);
+    };
+    edge(&mut (y + h / 4..y + h / 2).map(|y| (x + 1, y)));
+    edge(&mut (y + h / 4..y + h / 2).map(|y| (x + w - 2, y)));
+    edge(&mut (x + w / 2..x + w - 40).map(|x| (x, y + 1)));
+    edge(&mut (x + 40..x + w - 40).map(|x| (x, y + h / 4)));
+    // The pane: at most 860 across, 12 from the bottom, 48 tall.
+    let wide = (w - 24).min(860);
+    let (left, top) = (x + (w - wide) / 2, y + h - 12 - 48);
+    let row = |at: i32| (left + 30..left + wide - 30).map(move |x| (x, at));
+    let under: Vec<_> = row(top + 4).map(|(x, y)| shot.at(x, y)).collect();
+    let above: Vec<_> = row(top - 40).map(|(x, y)| shot.at(x, y)).collect();
+    let count = |all: &[[u8; 3]]| all.iter().filter(|p| raw(**p)).count();
+    assert!(count(&above) * 10 > under.len() * 8, "raw film above the pane");
+    assert!(count(&under) * 10 < under.len(), "not raw film under it: {}", count(&under));
+    // Still the film's colours and no other: not what is behind the window,
+    // nor a fill of the pane's own.
+    let mean = |at: usize| under.iter().map(|p| u32::from(p[at])).sum::<u32>() / under.len() as u32;
+    let (red, green, blue) = (mean(0), mean(1), mean(2));
+    assert!(red > green + 20 && blue > green + 20, "frosted film: {red} {green} {blue}");
+    // Bent: at the pane's two ends the film is seen from further in, so
+    // stripes lie where they do not above it.
+    let moved = (2..10)
+        .flat_map(|n| [left + n, left + wide - 1 - n])
+        .filter(|x| {
+            let (bent, raw) = (shot.at(*x, top + 24), shot.at(*x, top - 40));
+            (bent[0] > bent[2]) != (raw[0] > raw[2])
+        })
+        .count();
+    assert!(moved >= 4, "bent at its ends: {moved} of 16");
+    // Frosted: the stripes' swing is far less than the film's.
+    let swing = |all: &[[u8; 3]]| {
+        let reds = all.iter().map(|p| i32::from(p[0]));
+        reds.clone().max().unwrap() - reds.min().unwrap()
+    };
+    assert!(swing(&under) * 2 < swing(&above), "{} of {}", swing(&under), swing(&above));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// Reel, a program of its own that the compositor does not know: it plays,
+/// opens its menu, and stops drawing once it cannot be seen. Needs a built
+/// `jelly-reel` in `JELLY_TEST_REEL` and `ffmpeg`; skipped without them.
+/// `JELLY_SHOTS` keeps its pictures.
+#[test]
+fn reel_is_an_app_like_any_other() {
+    let Some(reel_program) = std::env::var_os("JELLY_TEST_REEL") else {
+        return eprintln!("skipped: JELLY_TEST_REEL names no jelly-reel");
+    };
+    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &[]) else { return };
+    let Some(film) = film(&s, "film.mp4", "testsrc2=size=960x540:rate=24") else { return };
+    let mut child = reel(&mut s, &reel_program, &film);
+    let window = reels_window;
     assert_eq!(window(&mut s).role, "float");
     let frames = |s: &mut Session| window(s).frames;
     wait(&mut [], || frames(&mut s) > 30);
+    // The controls, once their coming is over, would be still: the film is not.
+    std::thread::sleep(Duration::from_millis(1000));
+    wait(&mut [], || moving(&mut s));
     // The controls, with the film held still.
     let [x, y, w, h] = window(&mut s).rect.unwrap();
     s.pointer(x + w / 2, y + h / 2);
@@ -1718,21 +1821,23 @@ fn reel_is_an_app_like_any_other() {
     s.pointer(x + w / 2 + 5, y + h / 2);
     std::thread::sleep(Duration::from_millis(500));
     let before = s.screenshot();
-    // "More", the last of the controls.
-    s.pointer(x + w - 48, y + h - 48);
+    // "More", the last of the controls, at the pane's end.
+    let [x, y, w, h] = window(&mut s).rect.unwrap();
+    let end = x + (w + (w - 24).min(860)) / 2;
+    s.pointer(end - 22, y + h - 36);
     s.button(0x110, true);
     s.button(0x110, false);
     std::thread::sleep(Duration::from_millis(900));
     let menu = s.screenshot();
     // Its lines alone would leave most of the film as it was.
-    let square = (0..50).flat_map(|n| (0..100).map(move |m| (x + w - 60 + n, y + h - 300 + m)));
+    let square = (0..50).flat_map(|n| (0..100).map(move |m| (end - 60 + n, y + h - 300 + m)));
     let glass = square.filter(|(x, y)| menu.at(*x, *y) != before.at(*x, *y)).count();
     assert!(glass > 4000, "its menu has no glass behind it: {glass} of 5000");
     s.press("escape");
+    std::thread::sleep(Duration::from_millis(600));
     // Playing on a workspace nobody looks at, it draws nothing.
     s.press("space");
-    let was = frames(&mut s);
-    wait(&mut [], || frames(&mut s) > was + 10);
+    wait(&mut [], || moving(&mut s));
     s.act("workspace 2");
     std::thread::sleep(Duration::from_millis(1000));
     // Decoding would take far more of the processor than this.
@@ -1747,7 +1852,8 @@ fn reel_is_an_app_like_any_other() {
     let spent = busy(child.id()) - spent;
     assert!(spent <= 3, "nor decoded: {spent} ticks of the processor in a second");
     s.act("workspace 1");
-    wait(&mut [], || frames(&mut s) > hidden + 10);
+    std::thread::sleep(Duration::from_millis(1000));
+    wait(&mut [], || moving(&mut s));
     child.kill().unwrap();
     child.wait().unwrap();
 }
@@ -6082,6 +6188,85 @@ fn pictures_of_the_panels() {
     }
 }
 
+/// What Files shows only for a while: a few tabs, and a job under way. An
+/// archiver that never gets on holds the job half done.
+#[test]
+#[ignore]
+fn pictures_of_files_at_work() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else { return };
+    let out = std::env::var("JELLY_FILES_OUT").unwrap_or("/tmp/jelly-files-pics".into());
+    std::fs::create_dir_all(&out).unwrap();
+    let tone = std::env::var("JELLY_PICS_TONE").unwrap_or("dark".into());
+    let own = std::env::temp_dir().join(format!("jelly-files-work-{tone}-{}", std::process::id()));
+    std::fs::create_dir_all(&own).unwrap();
+    let wall = own.join("wall.png");
+    let paint = |x: u32, y: u32| image::Rgb([(x / 9) as u8, (y / 6) as u8, 150]);
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    let tar = own.join("bsdtar");
+    std::fs::write(&tar, "#!/bin/sh\necho 'a notes-1.txt' >&2\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&tar, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", own.display(), std::env::var("PATH").unwrap_or_default());
+    let xdg = own.to_str().unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("PATH", path.as_str()),
+        ("XDG_CACHE_HOME", xdg),
+        ("XDG_DATA_HOME", xdg),
+        ("XDG_STATE_HOME", xdg),
+    ];
+    let config = format!("look = 'liquid'\ntone = '{tone}'\nwallpaper = '{}'", wall.display());
+    let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+    for name in ["Documents", "Downloads", "Pictures"] {
+        std::fs::create_dir_all(s.dir.join(name)).unwrap();
+        for at in 0..30 {
+            std::fs::write(s.dir.join(name).join(format!("notes-{at}.txt")), "a\nb").unwrap();
+        }
+    }
+    let shoot = |s: &mut Session, what: &str| {
+        std::thread::sleep(Duration::from_millis(900));
+        s.screenshot();
+        let to = std::path::Path::new(&out).join(format!("{tone}-work-{what}.png"));
+        std::fs::copy(s.dir.join("shot.png"), to).unwrap();
+    };
+    let started = Instant::now();
+    while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    for key in ["shift+d", "o", "w", "return"] {
+        s.press(key);
+    }
+    s.press("ctrl+t");
+    shoot(&mut s, "tabs");
+    // Over the tab that is not chosen: how it lights, and its close button.
+    s.pointer(650, 215);
+    s.pointer(652, 215);
+    shoot(&mut s, "tabs-over");
+    s.press("ctrl+t");
+    s.press("ctrl+t");
+    shoot(&mut s, "tabs-many");
+    for _ in 0..3 {
+        s.press("ctrl+w");
+    }
+    // The folder is read again as its tab comes back, and a key is the
+    // menu's only once it is up.
+    std::thread::sleep(Duration::from_millis(600));
+    s.press("ctrl+a");
+    s.press("shift+f10");
+    std::thread::sleep(Duration::from_millis(1200));
+    for key in ["up", "up", "up"] {
+        s.press(key);
+    }
+    shoot(&mut s, "menu");
+    s.press("return");
+    shoot(&mut s, "job");
+    drop(s);
+    let _ = std::fs::remove_dir_all(own);
+}
+
 /// Pictures of Files in both tones, for a person to look at: a folder of
 /// downloads in date groups, by name, as a list, an empty folder and a
 /// search that found nothing, saved to `/tmp/jelly-files-pics/`. Needs a
@@ -6096,7 +6281,8 @@ fn pictures_of_files() {
     let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
         return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
     };
-    let out = std::path::PathBuf::from("/tmp/jelly-files-pics");
+    let out = std::env::var_os("JELLY_FILES_OUT").unwrap_or("/tmp/jelly-files-pics".into());
+    let out = std::path::PathBuf::from(out);
     std::fs::create_dir_all(&out).unwrap();
     let days = |n: u64| SystemTime::now() - Duration::from_secs(n * 86_400 + 60);
     let touch = |path: &std::path::Path, n: u64| {
@@ -6190,6 +6376,27 @@ fn pictures_of_files() {
         };
         image::RgbImage::from_fn(600, 400, lake).save(down.join("lake.png")).unwrap();
         made.push((down.join("lake.png"), 1));
+        // Pictures in a folder, newer than what else it holds, and code.
+        let walls = down.join("Wallpapers");
+        for (at, [r, g, b]) in [[240, 150, 90], [90, 160, 110], [120, 100, 200]].iter().enumerate()
+        {
+            let hills = |x: u32, y: u32| {
+                let ridge = 200.0 + 60.0 * (x as f32 / 90.0 + at as f32).sin();
+                let near = y as f32 > ridge;
+                image::Rgb(if near { [*r, *g, *b] } else { [200, 215, 235] })
+            };
+            let path = walls.join(format!("hills-{at}.png"));
+            image::RgbImage::from_fn(480, 320, hills).save(&path).unwrap();
+        }
+        let code = "//! Says hello.\n\nuse std::env;\n\n/// The name given, else the world.\nfn name() -> String {\n    env::args().nth(1).unwrap_or_else(|| \"world\".to_string())\n}\n\nfn main() {\n    println!(\"hello, {}\", name());\n}\n";
+        std::fs::write(down.join("main.rs"), code).unwrap();
+        made.push((down.join("main.rs"), 3));
+        // The places everyone has, to be seen at home.
+        for name in ["Desktop", "Documents", "Music", "Pictures", "Videos", "Projects"] {
+            std::fs::create_dir_all(s.dir.join(name)).unwrap();
+        }
+        std::fs::copy(down.join("lake.png"), s.dir.join("Pictures/lake.png")).unwrap();
+        std::fs::write(s.dir.join("Documents/a.txt"), "a").unwrap();
         for (path, age) in &made {
             touch(path, *age);
         }
@@ -6198,12 +6405,21 @@ fn pictures_of_files() {
         let prefs = |view: &str, sort: &str| {
             let dir = &config_dir;
             std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("files.toml"), format!("view = '{view}'\nsort = '{sort}'\n"))
-                .unwrap();
+            let painted = [("PulseBoard", "Rose"), ("geist-font", "Mint")]
+                .map(|(name, colour)| format!("'{}' = '{colour}'\n", down.join(name).display()))
+                .concat();
+            let words = format!("view = '{view}'\nsort = '{sort}'\n[colours]\n{painted}");
+            std::fs::write(dir.join("files.toml"), words).unwrap();
         };
         let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
         let shoot = |s: &mut Session, what: &str| {
             std::thread::sleep(Duration::from_millis(900));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
+        // At once: a drag held on a folder opens it.
+        let snap = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(150));
             s.screenshot();
             std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
         };
@@ -6252,7 +6468,11 @@ fn pictures_of_files() {
                         s.pointer(at.0 - by, at.1);
                         std::thread::sleep(Duration::from_millis(60));
                     }
-                    shoot(&mut s, &format!("files-{what}"));
+                    let name = format!("files-{what}");
+                    match what {
+                        "drag" => snap(&mut s, &name),
+                        _ => shoot(&mut s, &name),
+                    }
                 }
                 s.pointer(1000, 700);
                 s.pointer(1002, 700);
@@ -6336,6 +6556,118 @@ fn pictures_of_files() {
             }
             close(&mut s);
         }
+        // A search narrowed by its chips, to nothing, and rename of many.
+        prefs("grid", "name");
+        open(&mut s);
+        std::thread::sleep(Duration::from_millis(600));
+        for key in ["ctrl+f", "a", "return"] {
+            s.press(key);
+        }
+        shoot(&mut s, "find-chips");
+        // Tab goes to the chips: two on is Pictures, six more is Today.
+        for key in ["tab", "right", "right", "return"] {
+            s.press(key);
+        }
+        shoot(&mut s, "find-pictures");
+        for key in ["right", "right", "right", "right", "right", "right", "return"] {
+            s.press(key);
+        }
+        shoot(&mut s, "find-hidden");
+        for key in ["escape", "escape"] {
+            s.press(key);
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        for key in ["ctrl+a", "f2"] {
+            s.press(key);
+        }
+        shoot(&mut s, "rename-many");
+        let typed = |s: &mut Session, keys: &[&str]| keys.iter().for_each(|key| s.press(key));
+        typed(&mut s, &["shift+e", "m", "p", "t", "y", "tab"]);
+        typed(&mut s, &["shift+r", "e", "c", "e", "i", "p", "t", "s"]);
+        shoot(&mut s, "rename-clash");
+        // Round to how, two on to numbers, then the name.
+        typed(&mut s, &["shift+tab", "shift+tab", "right", "right", "tab"]);
+        typed(&mut s, &["shift+t", "r", "i", "p"]);
+        shoot(&mut s, "rename-number");
+        s.press("return");
+        shoot(&mut s, "rename-done");
+        s.press("ctrl+z");
+        shoot(&mut s, "rename-undone");
+        s.press("escape");
+        close(&mut s);
+        // A file held over a folder: it says it is about to open, and does.
+        prefs("grid", "name");
+        open(&mut s);
+        std::thread::sleep(Duration::from_millis(900));
+        s.pointer(598, 625);
+        s.button(LEFT, true);
+        for by in [8, 4, 0] {
+            s.pointer(1078 - by, 275);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        snap(&mut s, "spring-arming");
+        std::thread::sleep(Duration::from_millis(900));
+        shoot(&mut s, "spring-open");
+        s.button(LEFT, false);
+        std::thread::sleep(Duration::from_millis(300));
+        s.press("ctrl+z");
+        close(&mut s);
+        // What the preview and Quick Look make of each sort of thing.
+        prefs("grid", "name");
+        open(&mut s);
+        let find = |s: &mut Session, keys: &[&str]| {
+            std::thread::sleep(Duration::from_millis(1500));
+            for key in keys {
+                s.press(key);
+            }
+        };
+        shoot(&mut s, "look-opened");
+        find(&mut s, &["shift+w", "a"]);
+        shoot(&mut s, "look-keys");
+        s.press("ctrl+i");
+        shoot(&mut s, "look-preview-folder");
+        for (keys, what) in [
+            (&["shift+r", "e"][..], "many"),
+            (&["shift+l", "a"][..], "picture"),
+            (&["m", "a"][..], "code"),
+            (&["s", "o"][..], "song"),
+        ] {
+            find(&mut s, keys);
+            shoot(&mut s, &format!("look-preview-{what}"));
+            if what != "song" {
+                // Sooner, a space is a letter of the name being typed.
+                std::thread::sleep(Duration::from_millis(1500));
+                s.press("space");
+                shoot(&mut s, &format!("look-quick-{what}"));
+                s.press("escape");
+            }
+        }
+        // Several chosen, then the menu of a folder's colour.
+        find(&mut s, &["shift+w", "a"]);
+        s.press("shift+down");
+        shoot(&mut s, "look-several");
+        s.press("escape");
+        s.press("ctrl+i");
+        s.press("ctrl+a");
+        shoot(&mut s, "look-all");
+        s.press("escape");
+        find(&mut s, &["shift+w", "a"]);
+        // Off where the menu opens: a line under it would take the keys' start.
+        s.pointer(1500, 500);
+        s.press("shift+f10");
+        shoot(&mut s, "look-menu");
+        for key in ["up", "up", "up", "right"] {
+            std::thread::sleep(Duration::from_millis(200));
+            s.press(key);
+        }
+        shoot(&mut s, "look-menu-colour");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(200));
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(200));
+        s.press("backspace");
+        shoot(&mut s, "look-home");
+        close(&mut s);
         // The file chooser, asked as an app would: saving, then opening.
         let choosers = [
             ("save", vec!["SaveFile", "osssa{sv}", "/r/1", "org.example.Mail", "", "Save report"]),
@@ -6998,5 +7330,251 @@ fn pictures_of_apps_at_widths() {
             drop(s);
             let _ = std::fs::remove_dir_all(&mine);
         }
+    }
+}
+
+/// Pictures of the storage page in both tones, for a person to look at, saved
+/// to `/tmp/jelly-storage-pics/`: the page, the rows that free room, a folder
+/// gone into, a review, a first count under way, and narrow. Home is a
+/// scratch folder under `/var/tmp`, so nothing of the real one is read or
+/// touched. Needs a built `jelly-shell` in `JELLY_TEST_SHELL`:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_storage -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_storage() {
+    use std::{os::fd::AsRawFd, path::Path};
+    /// The sidebar's Storage card, in the window as it opens.
+    const CARD: (i32, i32) = (368, 722);
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-storage-pics");
+    std::fs::create_dir_all(&out).unwrap();
+    // Takes its room on the disk without writing it.
+    let large = |path: &Path, mb: i64| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(path).unwrap();
+        // SAFETY: an open file of this test, grown to a length.
+        let done = unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, mb << 20) };
+        assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+    };
+    let small = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let only = std::env::var("JELLY_PICS_TONE").ok();
+    let wanted = |tone: &&str| only.as_deref().is_none_or(|only| only == *tone);
+    for tone in ["dark", "light"].into_iter().filter(wanted) {
+        let wall =
+            std::env::temp_dir().join(format!("jelly-storage-{tone}-{}.png", std::process::id()));
+        let paint = |x: u32, y: u32| {
+            let (fx, fy) = (x as f32 / 1600.0, y as f32 / 900.0);
+            let rgb = match tone {
+                "light" => [170.0 + 60.0 * fx, 195.0 + 30.0 * fy, 225.0 - 40.0 * fx * fy],
+                _ => [20.0 + 40.0 * fx, 30.0 + 30.0 * fy, 60.0 + 50.0 * (1.0 - fx)],
+            };
+            image::Rgb(rgb.map(|v| v as u8))
+        };
+        image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+        let home = std::path::PathBuf::from(format!(
+            "/var/tmp/jelly-storage-home-{tone}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let at = |path: &str| home.join(path);
+        large(&at("Videos/Trip to the lakes/day one.mkv"), 720);
+        large(&at("Videos/Trip to the lakes/day two.mkv"), 640);
+        large(&at("Videos/recording.mp4"), 260);
+        large(&at("Pictures/2025/raw.nef"), 300);
+        large(&at("Pictures/2026/raw.nef"), 420);
+        large(&at("Pictures/scans.tif"), 90);
+        large(&at("Music/Albums/live.flac"), 380);
+        large(&at("Documents/archive.pdf"), 120);
+        large(&at("Downloads/distro.iso"), 560);
+        large(&at("Games/world/assets.pak"), 340);
+        large(&at("code/website/node_modules/dep/blob.js"), 210);
+        small(&at("code/website/package.json"), "{}");
+        large(&at("code/engine/target/debug/engine.o"), 430);
+        small(
+            &at("code/engine/target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        );
+        small(&at("code/engine/Cargo.toml"), "[package]");
+        large(&at(".cache/mozilla/firefox/entries"), 310);
+        large(&at(".cache/thumbnails/large/all"), 60);
+        large(&at(".cache/pip/wheels"), 140);
+        for n in 0..30 {
+            small(&at(&format!("Documents/notes/{n}.txt")), "a note");
+        }
+        // A copy of one song in two places, with something in it to hash.
+        let song = vec![7u8; 3 << 20];
+        for path in ["Music/song.mp3", "Downloads/song.mp3"] {
+            std::fs::write(at(path), &song).unwrap();
+        }
+        let trash = at(".local/share/Trash");
+        for (name, mb) in [("old project.zip", 180), ("video draft.mov", 240)] {
+            large(&trash.join("files").join(name), mb);
+            let info = format!(
+                "[Trash Info]\nPath={}\nDeletionDate=2026-12-01T10:00:00\n",
+                at("Documents").join(name).display().to_string().replace(' ', "%20")
+            );
+            small(&trash.join("info").join(format!("{name}.trashinfo")), &info);
+        }
+        let cache = at(".cache");
+        let data = at(".local/share");
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+            ("HOME", home.to_str().unwrap()),
+            ("XDG_CACHE_HOME", cache.to_str().unwrap()),
+            ("XDG_DATA_HOME", data.to_str().unwrap()),
+            ("XDG_STATE_HOME", data.to_str().unwrap()),
+        ];
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
+        let shoot = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(900));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
+        let click = |s: &mut Session, (x, y): (i32, i32)| {
+            s.pointer(x, y);
+            std::thread::sleep(Duration::from_millis(150));
+            s.button(LEFT, true);
+            s.button(LEFT, false);
+        };
+        let files = |s: &mut Session| {
+            let started = Instant::now();
+            while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+                assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+                s.act("files");
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            std::thread::sleep(Duration::from_millis(900));
+        };
+        // A first count, held part way.
+        {
+            let mut held = env.to_vec();
+            held.push(("JELLY_TEST_STORAGE_HOLD", "9"));
+            let Some(mut s) = Session::start_with(&config, &[], &held) else { return };
+            files(&mut s);
+            click(&mut s, CARD);
+            std::thread::sleep(Duration::from_millis(1200));
+            shoot(&mut s, "first-count");
+        }
+        let _ = std::fs::remove_file(at(".cache/jelly/storage.json"));
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        files(&mut s);
+        click(&mut s, CARD);
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(at(".cache/jelly/storage.json").is_file(), "not saved\n{}", s.log());
+        shoot(&mut s, "page");
+        s.pointer(900, 326);
+        shoot(&mut s, "hover");
+        click(&mut s, (600, 570));
+        shoot(&mut s, "clicked");
+        s.press("backspace");
+        s.pointer(20, 880);
+        // Down off the map to the rows: the page follows.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        shoot(&mut s, "rows");
+        // Up to the map again, and into its first block.
+        for _ in 0..12 {
+            s.press("up");
+        }
+        s.press("return");
+        shoot(&mut s, "inside");
+        s.press("backspace");
+        // The rows again, the last of them; three up are the app caches.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        for _ in 0..3 {
+            s.press("up");
+        }
+        s.press("return");
+        shoot(&mut s, "review");
+        s.press("space");
+        s.press("down");
+        s.press("space");
+        shoot(&mut s, "review-chosen");
+        // The one button, up to the question; not agreed to.
+        s.press("return");
+        shoot(&mut s, "confirm");
+        // Agreed to: the two chosen are gone for good, and the saved count
+        // says so without another walk.
+        let counted_at = |home: &Path| {
+            let saved = std::fs::read_to_string(home.join(".cache/jelly/storage.json")).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
+            (json["at"].as_i64().unwrap(), json["caches"].as_array().unwrap().len())
+        };
+        let (at_before, caches_before) = counted_at(&home);
+        s.press("return");
+        shoot(&mut s, "deleted");
+        assert!(!at(".cache/mozilla").exists(), "not deleted\n{}", s.log());
+        assert!(!at(".cache/pip").exists() && at(".cache/thumbnails").exists());
+        assert_eq!(counted_at(&home), (at_before, caches_before - 2));
+        s.press("backspace");
+        // A file of the user's own goes to the trash, and Ctrl+Z puts it back.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        s.press("up");
+        s.press("return");
+        s.press("space");
+        s.press("return");
+        std::thread::sleep(Duration::from_millis(900));
+        let film = at("Videos/Trip to the lakes/day one.mkv");
+        assert!(!film.exists() && at(".local/share/Trash/files/day one.mkv").exists());
+        s.press("ctrl+z");
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(film.exists(), "not put back\n{}", s.log());
+        s.press("backspace");
+        // Copies, only looked for when asked: the last row.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        s.press("return");
+        std::thread::sleep(Duration::from_millis(600));
+        s.press("return");
+        s.press("ctrl+a");
+        shoot(&mut s, "copies");
+        s.press("backspace");
+        for _ in 0..12 {
+            s.press("up");
+        }
+        // Narrow: tiled beside another window, and the split moved until it is.
+        let width = |s: &mut Session| {
+            s.windows().iter().find(|w| w.app_id == "jelly-files").unwrap().rect.unwrap()[2]
+        };
+        if width(&mut s) < 1560 {
+            s.act("float");
+        }
+        let mut other = App::open(&mut s, "other");
+        s.act("focus left");
+        for _ in 0..40 {
+            idle(&mut [&mut other], Duration::from_millis(150));
+            if width(&mut s) <= 620 {
+                break;
+            }
+            s.act("resize left");
+        }
+        idle(&mut [&mut other], Duration::from_millis(1500));
+        shoot(&mut s, "narrow");
+        for _ in 0..12 {
+            s.press("down");
+        }
+        idle(&mut [&mut other], Duration::from_millis(300));
+        shoot(&mut s, "narrow-rows");
+        s.press("return");
+        idle(&mut [&mut other], Duration::from_millis(300));
+        shoot(&mut s, "narrow-review");
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

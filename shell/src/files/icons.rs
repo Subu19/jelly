@@ -1,11 +1,20 @@
-//! Pictures for files, drawn by Jelly: soft folders in the palette's
-//! colours, sheets that say their kind by colour and ending, and the
-//! Phosphor glyphs of the window's buttons and places.
+//! Which of Jelly's pictures a file or folder wears, and in what colour;
+//! and the Phosphor glyphs of the window's buttons and places.
 
-use gpui::{Div, FontWeight, Hsla, div, prelude::*, px};
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
-use super::model::{Kind, extension};
-use crate::theme::color;
+use gpui::Div;
+use jelly_ui::art::{Kind as Shape, Rgb};
+
+use super::{
+    model::{Kind, extension},
+    places::Place,
+    preview::peek_text,
+};
+use crate::{fileops::thumbs, ui};
 
 /// The MIME type a name's ending stands for, as far as the views need it:
 /// the icon to show and the apps that open it.
@@ -82,95 +91,216 @@ pub fn mime(name: &str, dir: bool) -> &'static str {
     }
 }
 
-/// A folder as Jelly draws it, `size` wide: a soft tab behind a rounded
-/// body, in `colour`.
-pub fn folder_art(size: f32, colour: Hsla) -> Div {
-    let tab = Hsla { l: colour.l * 0.84, ..colour };
-    let body = div()
-        .absolute()
-        .left_0()
-        .bottom(px(size * 0.1))
-        .w(px(size))
-        .h(px(size * 0.64))
-        .rounded(px((size * 0.13).max(2.5)))
-        .bg(colour)
-        .when(size >= 32.0, |b| b.shadow(crate::theme::folder_shadows()));
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .bottom(px(size * 0.62))
-                .w(px(size * 0.42))
-                .h(px(size * 0.2))
-                .rounded(px((size * 0.07).max(1.5)))
-                .bg(tab),
-        )
-        .child(body)
+/// A folder as Jelly draws it, `size` wide, with what it holds looking out.
+pub fn folder_art(size: f32, name: &str, inside: Vec<ui::Inside>) -> Div {
+    ui::folder_art(size, folder_colour(name), inside, None)
 }
 
-/// A file as Jelly draws it, `size` high: a sheet with its kind's colour
-/// along the bottom and its ending written on it.
+/// A file as Jelly draws it, `size` wide: a shape for its kind.
 pub fn file_art(size: f32, name: &str, kind: Kind) -> Div {
-    let ext = extension(name).to_uppercase();
-    let words = (size >= 40.0 && !ext.is_empty() && ext.chars().count() <= 4).then_some(ext);
-    let sheet = div()
-        .w(px(size * 0.64))
-        .h(px(size * 0.8))
-        .flex()
-        .flex_col()
-        .justify_end()
-        .overflow_hidden()
-        .rounded(px((size * 0.1).max(2.0)))
-        .bg(crate::theme::paper())
-        .shadow(crate::theme::pill_shadows())
-        .child(
-            div()
-                .h(px(size * 0.36))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(kind_colour(name, kind))
-                .text_color(crate::theme::pure_white())
-                .text_size(px((size * 0.12).max(9.0)))
-                .font_weight(FontWeight::BOLD)
-                .children(words),
-        );
-    div().flex_none().size(px(size)).flex().items_center().justify_center().child(sheet)
+    ui::file_art(size, shape(name, kind), kind_colour(name, kind), &extension(name))
 }
 
-/// What colour a kind of file wears: Jelly's palette, by what it is.
-pub fn kind_colour(name: &str, kind: Kind) -> Hsla {
+/// The shape a file is drawn in, by its ending where that says more than its
+/// kind does.
+pub fn shape(name: &str, kind: Kind) -> Shape {
+    match extension(name).as_str() {
+        "xls" | "xlsx" | "ods" | "csv" | "tsv" => Shape::Sheet,
+        "ppt" | "pptx" | "odp" | "key" => Shape::Slides,
+        "epub" | "mobi" | "azw3" | "cbz" | "cbr" => Shape::Book,
+        "appimage" | "deb" | "rpm" | "exe" | "msi" | "apk" | "flatpak" | "flatpakref" | "snap"
+        | "jar" => Shape::Package,
+        "iso" | "img" | "dmg" | "qcow2" | "vdi" | "vmdk" => Shape::Disc,
+        "ttf" | "otf" | "woff" | "woff2" => Shape::Font,
+        "pem" | "crt" | "cer" | "gpg" | "asc" | "p12" | "pfx" | "pub" | "kdbx" => Shape::Key,
+        _ => match kind {
+            Kind::Pdf => Shape::Pdf,
+            Kind::Document => Shape::Document,
+            Kind::Text => Shape::Text,
+            Kind::Code => Shape::Code,
+            Kind::Image => Shape::Picture,
+            Kind::Video => Shape::Film,
+            Kind::Audio => Shape::Music,
+            Kind::Archive => Shape::Archive,
+            Kind::Program => Shape::Package,
+            Kind::Folder | Kind::Other => Shape::Unknown,
+        },
+    }
+}
+
+/// What colour a file wears: Jelly's palette, by what it is.
+pub fn kind_colour(name: &str, kind: Kind) -> Rgb {
     use crate::theme::{AMBER, HONEY, LEAF, LILAC, MINT, ROSE, SKY, SLATE};
-    let ext = extension(name);
-    color(match kind {
-        Kind::Pdf => ROSE,
-        _ if matches!(ext.as_str(), "xls" | "xlsx" | "ods" | "csv") => LEAF,
-        _ if matches!(ext.as_str(), "ppt" | "pptx" | "odp" | "key") => AMBER,
-        Kind::Document | Kind::Text => SKY,
-        Kind::Code => MINT,
-        Kind::Image => LEAF,
-        Kind::Video => LILAC,
-        Kind::Audio => HONEY,
-        Kind::Folder | Kind::Archive | Kind::Program | Kind::Other => SLATE,
-    })
+    match shape(name, kind) {
+        Shape::Pdf | Shape::Font => ROSE,
+        Shape::Sheet | Shape::Picture => LEAF,
+        Shape::Slides | Shape::Package => AMBER,
+        Shape::Document | Shape::Text => SKY,
+        Shape::Code => MINT,
+        Shape::Film | Shape::Book => LILAC,
+        Shape::Music | Shape::Key => HONEY,
+        Shape::Archive | Shape::Disc | Shape::Unknown => SLATE,
+    }
 }
 
-/// A folder's colour: one of the palette, picked by its name, so the same
-/// folder is the same colour everywhere.
-pub fn folder_colour(name: &str) -> Hsla {
-    use crate::theme::{HONEY, LEAF, LILAC, MINT, ROSE, SKY};
-    const COLOURS: [[u8; 3]; 7] = [SKY, LILAC, MINT, SKY, ROSE, HONEY, LEAF];
-    let hash = name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-    color(COLOURS[hash as usize % COLOURS.len()])
+/// A folder's colour and the glyph on its front: a place everyone has wears
+/// its sidebar's, any folder the colour the user gave it.
+pub fn wears(places: &[Place], given: Option<usize>, path: &Path) -> (Rgb, Option<&'static [u8]>) {
+    let place = places.iter().find(|p| p.path == path && p.icon != glyph::HOME);
+    let glyph = place.map(|p| p.icon);
+    let own = given.and_then(|at| crate::theme::PALETTE.get(at).copied());
+    (own.unwrap_or_else(|| glyph.map_or_else(|| folder_colour(""), place_colour)), glyph)
+}
+
+/// The most things in a folder whose dates are asked for, to find the newest.
+const DATED: usize = 4000;
+
+/// One thing in a folder that may look out of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub name: std::ffi::OsString,
+    pub dir: bool,
+    pub modified: Option<SystemTime>,
+}
+
+/// Which up to three things look out of a folder: the newest files,
+/// then the newest folders, hidden ones left out, the nearest last.
+pub fn look_out(mut held: Vec<Held>) -> Vec<Held> {
+    held.retain(|h| !h.name.as_encoded_bytes().starts_with(b"."));
+    let age = |h: &Held| (!h.dir, h.modified);
+    held.sort_by(|a, b| age(a).cmp(&age(b)).then_with(|| b.name.cmp(&a.name)));
+    held.split_off(held.len().saturating_sub(3))
+}
+
+/// One of the things looking out, as read off the UI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peeking {
+    pub path: PathBuf,
+    pub dir: bool,
+    /// A picture or a film, which shows as itself once it has a thumbnail.
+    pub picture: bool,
+    pub thumb: Option<PathBuf>,
+    /// Its thumbnail is worth making: any picture, but a film only where it
+    /// is the newest, as that takes a decoder.
+    pub make: bool,
+    /// A file of words: the shape of its first lines.
+    pub lines: Vec<[u8; 2]>,
+    pub colour: Rgb,
+}
+
+/// How many things a folder holds and, where `look`, which look out of it:
+/// one read for both. On a share only the count. Slow: off the UI thread.
+pub fn holds(dir: &Path, cache: &Path, large: bool, look: bool) -> Option<(usize, Vec<Peeking>)> {
+    let shown = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."));
+    if !look || remote(dir) {
+        return Some((shown.count(), Vec::new()));
+    }
+    let all: Vec<std::fs::DirEntry> = shown.collect();
+    let held = all.iter().take(DATED).map(|e| {
+        let meta = std::fs::metadata(e.path()).ok();
+        Held {
+            name: e.file_name(),
+            dir: meta.as_ref().is_some_and(|m| m.is_dir()),
+            modified: meta.and_then(|m| m.modified().ok()),
+        }
+    });
+    let mut peeks: Vec<Peeking> = look_out(held.collect())
+        .into_iter()
+        .map(|h| {
+            let path = dir.join(&h.name);
+            let name = h.name.to_string_lossy();
+            let kind = Kind::of(&name, h.dir);
+            let picture = matches!(kind, Kind::Image | Kind::Video);
+            let thumb = picture.then(|| kept(cache, &path, large)).flatten();
+            let colour = kind_colour(&name, kind);
+            let make = kind == Kind::Image && thumb.is_none();
+            let lines = match kind {
+                Kind::Text | Kind::Code => peek_text(&path).map_or_else(Vec::new, |t| shape_of(&t)),
+                _ => Vec::new(),
+            };
+            Peeking { path, dir: h.dir, picture, thumb, make, lines, colour }
+        })
+        .collect();
+    if let Some(newest) = peeks.iter_mut().rev().find(|p| p.picture) {
+        newest.make = newest.thumb.is_none();
+    }
+    // What shows itself stands in front, where most of it is seen.
+    peeks.sort_by_key(|p| p.picture as u8 * 2 + !p.lines.is_empty() as u8);
+    Some((all.len(), peeks))
+}
+
+/// Where a text's first lines begin and how long they are, in hundredths of
+/// a page 60 letters wide: all that is left to see of it on a folder.
+fn shape_of(text: &str) -> Vec<[u8; 2]> {
+    let part = |letters: usize| (letters.min(60) * 100 / 60) as u8;
+    let line = |line: &str| {
+        let from = part(line.chars().take_while(|c| c.is_whitespace()).count().min(30));
+        [from, part(line.trim().chars().take(60).count()).min(100 - from)]
+    };
+    text.lines().take(12).map(line).collect()
+}
+
+/// A picture's thumbnail already made and still true, of either size.
+fn kept(cache: &Path, source: &Path, large: bool) -> Option<PathBuf> {
+    let (uri, mtime) = (thumbs::uri(source), thumbs::mtime(source)?);
+    [large, !large]
+        .map(|large| thumbs::cache_path(cache, &uri, large))
+        .into_iter()
+        .find(|thumb| thumbs::fresh(thumb, &uri, mtime))
+}
+
+/// Whether a folder is on a share, where looking into every folder shown
+/// would be a trip each: NFS, SMB, CIFS, FUSE (sshfs, rclone), 9p, Ceph, AFS.
+// ponytail: FUSE takes local drives (ntfs-3g) with it; read mountinfo if that matters.
+pub fn remote(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return true };
+    // SAFETY: a struct of plain numbers, filled by the call below.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid C string and a struct of the right type to fill.
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0 {
+        return true;
+    }
+    matches!(
+        stat.f_type as u32,
+        0x6969
+            | 0x517B
+            | 0xFF53_4D42
+            | 0xFE53_4D42
+            | 0x6573_5546
+            | 0x0102_1997
+            | 0x00C3_6400
+            | 0x5346_414F
+    )
+}
+
+/// A folder's colour until the user gives it one: all alike, so that a
+/// colour means something once it is there.
+pub fn folder_colour(_name: &str) -> Rgb {
+    crate::theme::SKY
+}
+
+/// A place's colour in the sidebar, by what it is for.
+pub fn place_colour(glyph: &[u8]) -> Rgb {
+    use crate::theme::{AMBER, HONEY, LEAF, LILAC, MINT, ROSE, SKY, SLATE};
+    match glyph {
+        glyph::HOME => AMBER,
+        glyph::DOWNLOADS => ROSE,
+        glyph::DESKTOP => MINT,
+        glyph::PICTURES => LEAF,
+        glyph::MUSIC => HONEY,
+        glyph::VIDEOS => LILAC,
+        glyph::DRIVE => SLATE,
+        _ => SKY,
+    }
 }
 
 /// The window's glyphs: Phosphor, as the rest of the shell's icons.
 pub mod glyph {
-    pub use crate::theme::icons::{BACK, CLOSE, FILE, FIND, FOLDER, GRID, HOME, PAUSE, PLAY, PLUS};
+    pub use crate::theme::icons::{BACK, CLOSE, FIND, GRID, HOME, PAUSE, PLAY, PLUS};
     use jelly_ui::phosphor;
     phosphor! {
         DESKTOP = r#"<path d="M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24h72v16H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16H136V200h72a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40ZM48,56H208a8,8,0,0,1,8,8v80H40V64A8,8,0,0,1,48,56ZM208,184H48a8,8,0,0,1-8-8V160H216v16A8,8,0,0,1,208,184Z"/>"#; // desktop
@@ -197,11 +327,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_keeps_its_colour_and_files_wear_their_kind() {
-        assert_eq!(folder_colour("Receipts"), folder_colour("Receipts"));
-        let pdf = kind_colour("a.pdf", Kind::Pdf);
-        assert_eq!(pdf, color(crate::theme::ROSE));
-        assert_eq!(kind_colour("b.xlsx", Kind::Document), color(crate::theme::LEAF));
-        assert_ne!(kind_colour("c.txt", Kind::Text), pdf);
+    fn the_newest_three_look_out_nearest_last_and_hidden_ones_do_not() {
+        let held = |name: &str, at: u64| Held {
+            name: name.into(),
+            dir: false,
+            modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at)),
+        };
+        let all = vec![held("old", 1), held(".new", 9), held("c", 4), held("a", 2), held("b", 3)];
+        let names: Vec<_> = look_out(all).into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(look_out(vec![held(".x", 1)]).is_empty());
+        let folder = Held { dir: true, ..held("folder", 9) };
+        let names: Vec<_> =
+            look_out(vec![held("file", 1), folder]).into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["folder", "file"], "a file has more to show");
+    }
+
+    #[test]
+    fn a_folder_is_counted_and_what_shows_itself_stands_in_front() {
+        let dir = crate::files::model::tests::scratch("holds");
+        let at = |name: &str, secs: u64| {
+            let file = std::fs::File::options().write(true).open(dir.join(name)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        for (age, name) in ["a.png", "b.png", "c.txt", ".hidden"].into_iter().enumerate() {
+            std::fs::write(dir.join(name), "x\n    let long").unwrap();
+            at(name, 100 + age as u64);
+        }
+        let cache = dir.join("none");
+        let (count, peeks) = holds(&dir, &cache, false, true).unwrap();
+        assert_eq!(count, 3);
+        let seen: Vec<_> = peeks
+            .iter()
+            .map(|p| (p.path.file_name().unwrap().to_str().unwrap(), p.picture, p.make))
+            .collect();
+        assert_eq!(seen, [("c.txt", false, false), ("a.png", true, true), ("b.png", true, true)]);
+        assert_eq!(peeks[0].lines, [[0, 1], [6, 13]]);
+        assert_eq!(holds(&dir, &cache, false, false).unwrap(), (3, Vec::new()));
+        assert!(holds(&dir.join("gone"), &cache, false, true).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn places_wear_their_colour_and_a_given_one_wins() {
+        use crate::theme::{MINT, ROSE, SKY};
+        let place = |path: &str, icon| Place { name: String::new(), path: path.into(), icon };
+        let places = [place("/h", glyph::HOME), place("/h/Downloads", glyph::DOWNLOADS)];
+        let of = |path: &str, given| wears(&places, given, Path::new(path));
+        assert_eq!(of("/h/Downloads", None), (ROSE, Some(glyph::DOWNLOADS)));
+        assert_eq!(of("/h/Downloads", Some(4)), (MINT, Some(glyph::DOWNLOADS)));
+        assert_eq!(of("/h", None), (SKY, None), "home is not a picture's place");
+        assert_eq!(of("/h/code", None), (SKY, None));
+        assert_eq!(of("/h/code", Some(99)), (SKY, None), "no such colour");
+    }
+
+    #[test]
+    fn a_file_wears_the_shape_and_colour_of_what_it_is() {
+        use crate::theme::{AMBER, LEAF, ROSE, SLATE};
+        let of =
+            |name| (shape(name, Kind::of(name, false)), kind_colour(name, Kind::of(name, false)));
+        assert_eq!(of("a.pdf"), (Shape::Pdf, ROSE));
+        assert_eq!(of("b.xlsx"), (Shape::Sheet, LEAF));
+        assert_eq!(of("T3-Code-x86_64.AppImage"), (Shape::Package, AMBER));
+        assert_eq!(of("setup.exe"), (Shape::Package, AMBER));
+        assert_eq!(of("arch.iso"), (Shape::Disc, SLATE));
+        assert_eq!(of("no ending"), (Shape::Unknown, SLATE));
     }
 }

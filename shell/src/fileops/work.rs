@@ -37,7 +37,7 @@ use gio::{FileCopyFlags, IOErrorEnum, glib, prelude::*};
 use super::{
     drives,
     job::{Answer, Choice, Clash, Failure, Inner, Job, State, Task, lock},
-    remove_tree, rename_new, say,
+    mounted_on, remove_tree, rename_new, say,
     trash::{self, TrashItem},
     undo::Done,
 };
@@ -68,6 +68,14 @@ fn said(error: &glib::Error) -> String {
 /// Copies what GIO copies: modes, times, extended attributes; never through a link.
 const METADATA: FileCopyFlags = FileCopyFlags::NOFOLLOW_SYMLINKS.union(FileCopyFlags::ALL_METADATA);
 
+/// Where a file waits while another takes its name. Hidden, and never taken
+/// for a dead shell's half copy, which is deleted.
+fn aside(from: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    from.with_file_name(format!(".jelly-renaming-{}-{n}", std::process::id()))
+}
+
 /// Temporary names are short and plain, whatever the real name is.
 fn temporary(target: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -75,15 +83,20 @@ fn temporary(target: &Path) -> PathBuf {
     target.with_file_name(format!(".jelly-{}-{n}.part", std::process::id()))
 }
 
-/// A name split into its stem without any " (N)", that N, and its ending.
-fn split(name: &[u8], dir: bool) -> (&[u8], Option<u32>, &[u8]) {
+/// Where a name's ending begins: its length when it has none.
+pub(crate) fn ending_at(name: &[u8], dir: bool) -> usize {
     let dot = if dir { None } else { name.iter().rposition(|&b| b == b'.').filter(|&at| at > 0) };
     let mut at = dot.unwrap_or(name.len());
     // "archive.tar.gz" keeps both of its endings.
     if dot.is_some() && at > 4 && name[..at].ends_with(b".tar") {
         at -= 4;
     }
-    let (stem, ending) = name.split_at(at);
+    at
+}
+
+/// A name split into its stem without any " (N)", that N, and its ending.
+fn split(name: &[u8], dir: bool) -> (&[u8], Option<u32>, &[u8]) {
+    let (stem, ending) = name.split_at(ending_at(name, dir));
     let number = stem.strip_suffix(b")").and_then(|inner| {
         let open = inner.windows(2).rposition(|pair| pair == b" (")?;
         let digits = &inner[open + 2..];
@@ -155,6 +168,16 @@ fn inside(target: &Path, source: &Path) -> bool {
 fn unique(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     paths.iter().filter(|path| seen.insert(path.as_path())).cloned().collect()
+}
+
+fn not_renamed(to: &Path, error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => {
+            let name = to.file_name().unwrap_or_default().display();
+            format!("There is already a “{name}” here")
+        }
+        _ => say(error),
+    }
 }
 
 fn checked_name(name: &OsStr) -> Result<(), String> {
@@ -246,6 +269,7 @@ impl<'a> Work<'a> {
             Task::Copy { .. } | Task::CopyTo(_) => Done::Copied(std::mem::take(&mut self.copied)),
             Task::Move { .. } | Task::Relocate(_) => Done::Moved(std::mem::take(&mut self.moved)),
             Task::Trash(_) => Done::Trashed(std::mem::take(&mut self.trashed)),
+            Task::RenameMany(_) => Done::RenamedMany(std::mem::take(&mut self.moved)),
             Task::Rename { .. } => {
                 let (from, to) = self.renamed.take()?;
                 Done::Renamed(from, to)
@@ -377,6 +401,7 @@ impl<'a> Work<'a> {
             Task::NewFolder { inside, name } => self.make(&inside, &name, true)?,
             Task::NewFile { inside, name } => self.make(&inside, &name, false)?,
             Task::Rename { path, name } => self.rename(&path, &name),
+            Task::RenameMany(pairs) => self.rename_many(&pairs),
             Task::RemoveEmpty(path) => self.remove_empty(&path),
             Task::Compress(paths) => self.compress(&unique(&paths))?,
             Task::Extract(path) => self.extract(&path)?,
@@ -982,7 +1007,8 @@ impl<'a> Work<'a> {
 
     // ---- deleting and the rest ----
 
-    /// Deletes for good, never following a link. Whether all of it went.
+    /// Deletes for good, never following a link nor going into a disk mounted
+    /// in it. Whether all of it went.
     fn delete(&mut self, path: &Path) -> Result<bool, Stop> {
         self.check()?;
         self.current(path);
@@ -990,6 +1016,10 @@ impl<'a> Work<'a> {
             Ok(meta) => meta,
             Err(error) => return self.fail(path, error).map(|()| false),
         };
+        if meta.is_dir() && mounted_on(path) {
+            self.fail_why(path, "A disk is mounted here: eject it first".into());
+            return Ok(false);
+        }
         let mut whole = true;
         if meta.is_dir() {
             match fs::read_dir(path) {
@@ -1057,6 +1087,65 @@ impl<'a> Work<'a> {
             }
             Err(error) => self.fail_why(path, say(&error)),
         }
+    }
+
+    /// Renames them together, each within its folder. One whose new name
+    /// another of them has now waits under a name of its own until that one
+    /// has gone, so swaps and chains work; nothing is ever overwritten.
+    /// Folders deeper down come first in `pairs`, and are done with first.
+    /// Never stopped half way: it is only renames.
+    fn rename_many(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        self.job.set(|info| (info.total_items, info.counted) = (pairs.len() as u64, true));
+        let depth = |path: &Path| path.components().count();
+        for level in pairs.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
+            let froms: HashSet<&Path> = level.iter().map(|(from, _)| from.as_path()).collect();
+            let (mut waiting, mut now) = (Vec::new(), Vec::new());
+            for (from, to) in level {
+                let name = to.file_name().unwrap_or_default();
+                if let Err(why) = checked_name(name) {
+                    self.fail_why(from, why);
+                } else if froms.contains(to.as_path()) {
+                    let temp = aside(from);
+                    match rename_new(from, &temp) {
+                        Ok(()) => waiting.push((from, to, temp)),
+                        Err(error) => self.fail_why(from, say(&error)),
+                    }
+                } else {
+                    now.push((from, to));
+                }
+            }
+            for (from, to) in now {
+                match rename_new(from, to) {
+                    Ok(()) => self.went(from, to),
+                    Err(error) => self.fail_why(from, not_renamed(to, &error)),
+                }
+            }
+            for (from, to, temp) in waiting {
+                let Err(error) = rename_new(&temp, to) else {
+                    self.went(from, to);
+                    continue;
+                };
+                let why = not_renamed(to, &error);
+                // Back where it was, unless one of the others is there now:
+                // then beside it, and undo knows.
+                if rename_new(&temp, from).is_ok() {
+                    self.fail_why(from, why);
+                    continue;
+                }
+                let other = free_name(from, temp.is_dir());
+                let at = if rename_new(&temp, &other).is_ok() { other } else { temp };
+                let name = at.file_name().unwrap_or_default().display();
+                self.fail_why(from, format!("{why}; it is now “{name}”"));
+                self.went(from, &at);
+            }
+        }
+    }
+
+    /// One of many is now at `to`.
+    fn went(&mut self, from: &Path, to: &Path) {
+        self.done(1, 0);
+        self.moved.push((from.to_path_buf(), to.to_path_buf()));
+        self.job.set(|info| info.made.push(to.to_path_buf()));
     }
 
     fn remove_empty(&mut self, path: &Path) {

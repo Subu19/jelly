@@ -71,15 +71,6 @@ impl Works {
     }
 }
 
-/// 0 to 1; `None` while the files are still counted.
-pub fn part(job: &JobInfo) -> Option<f32> {
-    let (done, total) = match job.total_bytes {
-        0 => (job.done_items, job.total_items),
-        bytes => (job.done_bytes, bytes),
-    };
-    (job.counted && total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
-}
-
 impl Model {
     /// Someone could see the island of some monitor now.
     pub(crate) fn island_seen(&self) -> bool {
@@ -251,6 +242,7 @@ mod tests {
             eta: None,
             failures: Vec::new(),
             made: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -264,7 +256,7 @@ mod tests {
         works.heard(job(2, State::Queued));
         assert!(works.showed(1) && !works.showed(2), "only the long one ends with a tick");
         let (shown, more) = works.shown().unwrap();
-        assert_eq!((shown.id, more, part(shown)), (1, 1, Some(0.25)));
+        assert_eq!((shown.id, more, shown.part()), (1, 1, Some(0.25)));
         assert!(works.heard(job(1, State::Paused)), "a pause shows at once");
         assert!(works.heard(job(1, State::Done)));
         assert!(works.shown().is_none(), "the second is young");

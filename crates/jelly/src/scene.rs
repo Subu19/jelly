@@ -13,7 +13,7 @@ use jelly_glass::{GlassStyle, Rung};
 use smithay::{
     backend::renderer::{
         element::{
-            Id, Kind,
+            Element, Id, Kind,
             memory::MemoryRenderBufferRenderElement,
             solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
@@ -70,6 +70,15 @@ pub struct Ghost {
     pub parts: Vec<Still>,
     pub strip: Id,
     pub halo: Id,
+}
+
+/// Where Panel glass goes among the pictures of `surface`'s tree, which lie
+/// front to back: right under its own, over every subsurface stacked below
+/// it (a film under a window's controls, `wl_subsurface.place_below`). With
+/// no picture of its own, behind them all.
+fn under(parts: &[WaylandSurfaceRenderElement<GlesRenderer>], surface: &WlSurface) -> usize {
+    let own = Id::from_wayland_resource(surface);
+    parts.iter().position(|part| *part.id() == own).map_or(parts.len(), |at| at + 1)
 }
 
 pub fn title_of(window: &Window) -> String {
@@ -257,8 +266,11 @@ impl Painter<'_> {
                 behind =
                     self.lenses(lenses.iter(), from, Scale::from(1.0), alpha(layer), |_| false);
             }
+            let mut parts = parts;
+            let lower = parts.split_off(under(&parts, layer.wl_surface()));
             self.scene.extend(parts.into_iter().map(Scene::from));
             self.scene.append(&mut behind);
+            self.scene.extend(lower.into_iter().map(Scene::from));
         }
     }
 
@@ -677,7 +689,8 @@ impl Jelly {
                 // Live lenses on the shell's controls, in front of what it
                 // drew: they bend the track and what shows through it.
                 // Control glass lies over what the shell drew; a Panel behind
-                // it, so its words stay sharp. The scene is front to back.
+                // it, so its words stay sharp, but over any subsurface below
+                // the window's own. The scene is front to back.
                 let mut behind = Vec::new();
                 if s.above.is_none() {
                     let from = [
@@ -690,7 +703,11 @@ impl Jelly {
                     let lenses = lenses.into_iter().flatten().chain(&placed);
                     behind = p.lenses(lenses, from, by, alpha, poured);
                 }
-                for part in parts {
+                let glass_at = under(&parts, win.surface());
+                for (at, part) in parts.into_iter().enumerate() {
+                    if at == glass_at {
+                        p.scene.append(&mut behind);
+                    }
                     if direct {
                         p.scene.push(Scene::Surface(part));
                     } else if let Some(part) = p.fitted(part, clip, crop, by) {
@@ -736,6 +753,8 @@ impl Jelly {
         let line = if minimal { 0.06 + 0.10 * s.focus } else { 0.10 + 0.08 * s.focus };
         let edge = if urgent { URGENT } else { [1.0, 1.0, 1.0, line] };
         let lift = if floats { lift } else { 0.22 + 0.30 * s.focus };
+        // On a pale desktop the same shade reads as soot.
+        let lift = if skin.tone == Tone::Light { 0.45 * lift } else { lift };
         let look = FrameLook {
             fill: [0.0; 4],
             edge,
