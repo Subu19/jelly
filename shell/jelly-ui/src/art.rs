@@ -357,9 +357,7 @@ pub fn file(kind: Kind, colour: Rgb, small: bool) -> String {
             defs += &fade("face", &light(colour, 0.25), &c);
             // A slide on its stand: wide, unlike a page.
             let detail = match small {
-                true => format!(
-                    r##"<rect x="30" y="66" width="14" height="22" rx="4" fill="#fff"/><rect x="52" y="54" width="14" height="34" rx="4" fill="#fff"/><rect x="74" y="42" width="14" height="46" rx="4" fill="#fff"/>"##
-                ),
+                true => r##"<rect x="30" y="66" width="14" height="22" rx="4" fill="#fff"/><rect x="52" y="54" width="14" height="34" rx="4" fill="#fff"/><rect x="74" y="42" width="14" height="46" rx="4" fill="#fff"/>"##.to_string(),
                 false => format!(
                     r##"{}<path d="M28 88h72" stroke="#fff" stroke-opacity=".5" stroke-width="2" stroke-linecap="round"/><rect x="34" y="70" width="11" height="16" rx="3" fill="#fff" opacity=".7"/><rect x="50" y="62" width="11" height="24" rx="3" fill="#fff" opacity=".85"/><rect x="66" y="52" width="11" height="34" rx="3" fill="#fff"/><circle cx="92" cy="46" r="9" fill="#fff" opacity=".3"/><path d="M92 46v-9a9 9 0 0 1 9 9z" fill="#fff"/>"##,
                     lines(&[[28.0, 37.0, 34.0]], 6.0, "#fff", 0.95)
@@ -461,9 +459,7 @@ pub fn file(kind: Kind, colour: Rgb, small: bool) -> String {
             let disc = if small {
                 String::new()
             } else {
-                format!(
-                    r##"<circle cx="80" cy="67" r="37" fill="url(#disc)"/><circle cx="80" cy="67" r="30" fill="none" stroke="#fff" stroke-opacity=".12"/><circle cx="80" cy="67" r="24" fill="none" stroke="#fff" stroke-opacity=".10"/><circle cx="80" cy="67" r="36.300" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.300"/>"##
-                )
+                r##"<circle cx="80" cy="67" r="37" fill="url(#disc)"/><circle cx="80" cy="67" r="30" fill="none" stroke="#fff" stroke-opacity=".12"/><circle cx="80" cy="67" r="24" fill="none" stroke="#fff" stroke-opacity=".10"/><circle cx="80" cy="67" r="36.300" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.300"/>"##.to_string()
             };
             let (x, w) = if small { (16, 96) } else { (10, 84) };
             let note = if small { "translate(64 68) scale(1.450)" } else { "translate(52 69)" };

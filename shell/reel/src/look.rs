@@ -100,6 +100,8 @@ struct Line {
     keys: SharedString,
     on: bool,
     chosen: bool,
+    /// It begins a group.
+    parted: bool,
     act: Act,
 }
 
@@ -125,12 +127,12 @@ impl ReelView {
             return;
         }
         let view = cx.entity().downgrade();
-        let items = lines.into_iter().map(|Line { words, keys, on, chosen, act }| {
+        let items = lines.into_iter().map(|Line { words, keys, on, chosen, parted, act }| {
             let view = view.clone();
             let chose = move |window: &mut Window, cx: &mut App| {
                 let _ = view.update(cx, |view, cx| view.act(act.clone(), window, cx));
             };
-            ui::MenuItem::new(words, chose).key(keys).ticked(chosen).disabled(!on)
+            ui::MenuItem::new(words, chose).key(keys).ticked(chosen).disabled(!on).parted(parted)
         });
         self.menu = Some(ui::Menu::new(items).open(hang.clone(), window, cx));
         self.hang = Some(hang);
@@ -144,12 +146,14 @@ impl ReelView {
             keys: keys.to_string().into(),
             on: true,
             chosen: false,
+            parted: false,
             act,
         };
         // Lines that only say something, and a menu's title.
         let said =
             |words: &str, value: String| Line { on: false, ..line(words, &value, Act::Nothing) };
         let title = |words: &str| said(words, String::new());
+        let first = |line: Line| Line { parted: true, ..line };
         match menu {
             Menu::More => {
                 let subtitles = film.is_some_and(|film| film.subtitles.is_some());
@@ -167,17 +171,18 @@ impl ReelView {
                     if subtitles { "Choose other subtitles…" } else { "Choose subtitles…" };
                 let still = paused && picture;
                 let fill = if self.fill { "Show the whole picture" } else { "Fill the window" };
+                // The film, how it plays, its picture, and the window.
                 vec![
                     line("Open…", "Ctrl+O", Act::Open),
                     line(other, "", Act::Subtitles),
-                    line("Speed…", "[ ]", Act::SpeedMenu),
+                    first(line("Speed…", "[ ]", Act::SpeedMenu)),
                     line("Loop…", looping, Act::RepeatMenu),
                     line(mute, mute_keys, Act::Mute),
+                    first(Line { on: picture, ..line(fill, "Z", Act::Fill) }),
                     Line { on: still, ..line("Back one frame", ",", Act::FrameBack) },
                     Line { on: still, ..line("On one frame", ".", Act::FrameOn) },
-                    line(side, "L", Act::Side),
-                    Line { on: picture, ..line(fill, "Z", Act::Fill) },
                     Line { on: picture, ..line("Save the picture", "S", Act::Snapshot) },
+                    first(line(side, "L", Act::Side)),
                     line("Info", "I", Act::Info),
                     line("Keys…", "?", Act::Keys),
                 ]
@@ -644,7 +649,9 @@ impl ReelView {
         let inner = theme::nested(CARD_RADIUS, S1);
         let frame = div().w(px(across)).h(px(tall)).rounded(px(inner)).overflow_hidden();
         let frame = match picture {
-            Some(picture) => frame.child(img(picture).size_full().object_fit(ObjectFit::Contain)),
+            // GPUI cuts what is in a box square: the picture rounds itself.
+            Some(picture) => frame
+                .child(img(picture).size_full().rounded(px(inner)).object_fit(ObjectFit::Contain)),
             None => frame.bg(theme::well()),
         };
         let card =
