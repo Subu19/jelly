@@ -10,7 +10,7 @@ use std::{
 use gpui::{
     AnyElement, ClickEvent, Context, Div, DragMoveEvent, ExternalDragPayload, ExternalPaths,
     FileDragPaths, FontWeight, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, SharedString,
-    Stateful, UniformListScrollHandle, Window, div, img, list, prelude::*, px, uniform_list,
+    Stateful, UniformListScrollHandle, Window, div, list, prelude::*, px, uniform_list,
 };
 
 use super::{
@@ -350,7 +350,7 @@ impl FilesView {
                 .items_center()
                 .justify_center()
                 .child(
-                    img(source)
+                    ui::picture(source)
                         .w(px(size))
                         .h(px(size * 0.82))
                         .object_fit(gpui::ObjectFit::Contain)

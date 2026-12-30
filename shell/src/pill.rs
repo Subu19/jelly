@@ -417,7 +417,7 @@ pub fn art(
     instead: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
     let Some(path) = track.art.clone() else { return instead() };
-    let picture = gpui::img(path).size(px(size)).flex_none().rounded(px(size * 0.22));
+    let picture = ui::picture(path).size(px(size)).flex_none().rounded(px(size * 0.22));
     picture.with_fallback(instead).into_any_element()
 }
 
@@ -448,7 +448,7 @@ pub fn app_icon(
     instead: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
     let Some(path) = icon else { return instead() };
-    gpui::img(path).size(px(size)).flex_none().with_fallback(instead).into_any_element()
+    ui::picture(path).size(px(size)).flex_none().with_fallback(instead).into_any_element()
 }
 
 /// A glyph and how far the level goes, in one straight line; or the words.
@@ -1066,7 +1066,7 @@ fn picture(notice: &Notice, size: f32, tone: gpui::Hsla) -> gpui::AnyElement {
         Some(Icon::Pixels(image)) => image.clone().into(),
         _ => return bell(),
     };
-    let picture = gpui::img(source).size(px(size)).flex_none().rounded(rounded);
+    let picture = ui::picture(source).size(px(size)).flex_none().rounded(rounded);
     picture.with_fallback(bell).into_any_element()
 }
 

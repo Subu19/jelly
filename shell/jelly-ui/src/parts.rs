@@ -176,7 +176,7 @@ impl Parts {
                 vec![
                     Button::icon("bare", icons::PLAY, "Play").on_glass().into_any_element(),
                     Button::new("flat", "Later").on_glass().into_any_element(),
-                    Button::icon("lens", icons::PLUS, "Real glass").floating().into_any_element(),
+                    Button::icon("lens", icons::PLUS, "Real glass").into_any_element(),
                     Link::new("link", "Sound").into_any_element(),
                 ],
             ))
@@ -184,7 +184,6 @@ impl Parts {
                 "Menus",
                 vec![
                     Button::icon("more", icons::DOTS, "More")
-                        .floating()
                         .menu(move |_, _| Self::menu(&more))
                         .into_any_element(),
                     Button::new("right", "Right-click me")

@@ -585,7 +585,7 @@ impl FilesView {
         let more = self.more_place.clone();
         // Glass buttons, as the ⋯ beside them; one with nowhere to go fades.
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
-            ui::Button::icon(id, glyph, name).floating().disabled(!on)
+            ui::Button::icon(id, glyph, name).disabled(!on)
         };
         let history = div()
             .flex()
@@ -616,7 +616,6 @@ impl FilesView {
                     true => bar.child(div().w(px(240.0)).flex_none().child(self.search_box(cx))),
                     false => bar.child(
                         ui::Button::icon("find", g::FIND, "Search")
-                            .floating()
                             .key("Ctrl+F")
                             .on_click(cx.listener(|v, _, _, cx| v.start_search(cx))),
                     ),
@@ -636,7 +635,7 @@ impl FilesView {
                 })),
             );
         }
-        bar.child(ui::Button::icon("more", g::DOTS, "More").floating().place(&more).on_click({
+        bar.child(ui::Button::icon("more", g::DOTS, "More").place(&more).on_click({
             let more = more.clone();
             cx.listener(move |v, _, window, cx| {
                 v.open_menu(MenuOn::More, Some(more.over(g::DOTS)), window, cx)
@@ -783,7 +782,7 @@ impl FilesView {
                     });
                 })
             });
-        let new = ui::Button::icon("new-tab", g::PLUS, "New tab").key("Ctrl+T").floating();
+        let new = ui::Button::icon("new-tab", g::PLUS, "New tab").key("Ctrl+T");
         let new = new.on_click(
             cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
         );

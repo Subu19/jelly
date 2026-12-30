@@ -140,25 +140,23 @@ impl GlassStyle {
     }
 
     /// Glass that carries words: the launcher, menus, notices. A frosted
-    /// face dark enough for white text and lighter than a dark window under
-    /// it, so it stands above that, and a clear rim that bends what is
-    /// behind it. The rim ends before the words begin: under them it would
-    /// draw what is behind out into streaks.
+    /// face dark enough for white text, and a clear rim that bends and
+    /// splits what is behind it.
     pub fn panel() -> Self {
         GlassStyle {
-            tint: [0.16, 0.17, 0.20, 0.45],
+            tint: [0.025, 0.030, 0.050, 0.40],
             blur: 18.0,
-            rim_blur: 0.07,
-            range: (0.05, 0.58),
+            rim_blur: 0.03,
+            range: (0.02, 0.58),
             saturation: 1.45,
-            refraction: 34.0,
-            depth: 22.0,
-            dispersion: 0.10,
+            refraction: 50.0,
+            depth: 34.0,
+            dispersion: 0.25,
             rim: 0.95,
             rim_width: 1.2,
             rim_base: 0.5,
             inner_glow: 0.12,
-            iris: 0.4,
+            iris: 0.85,
             ..GlassStyle::liquid()
         }
     }
@@ -179,7 +177,7 @@ impl GlassStyle {
             rim: 0.7,
             rim_width: 1.0,
             rim_base: 0.6,
-            iris: 0.5,
+            iris: 1.0,
             dark_edge: 0.0,
             light_spill: 0.0,
             inner_glow: 0.04,
@@ -240,18 +238,13 @@ impl GlassStyle {
 
     /// The same for a piece `size` large: one much wider than tall lies over
     /// a line of words or a row's icon, and bends only its rim, or their
-    /// tops and feet show again at its edges.
+    /// tops and feet show again at its edges. So does a small round button,
+    /// whose rim would reach its glyph.
     pub fn over_words(self, [w, h]: [f32; 2]) -> Self {
         let long = (w / h.max(1.0) - 2.0).clamp(0.0, 1.0);
-        let by = 1.0 - 0.72 * long;
+        let small = ((w.min(h) - 16.0) / 24.0).clamp(0.0, 1.0);
+        let by = (1.0 - 0.72 * long) * small;
         GlassStyle { refraction: self.refraction * by, depth: self.depth * by, ..self }
-    }
-
-    /// The same laid in a window, on its glass (a sidebar): the window's edge
-    /// is the only bright one, so this one's is a quiet line, with no prism
-    /// and no shadow.
-    pub fn within(self) -> Self {
-        GlassStyle { rim: self.rim * 0.3, iris: 0.0, dark_edge: 0.0, shadow: 0.0, ..self }
     }
 
     /// The same look on an output with this scale.
@@ -313,6 +306,8 @@ mod tests {
         assert_eq!(glass.over_words([40.0, 40.0]).refraction, 14.0, "a round button");
         assert_eq!(glass.over_words([80.0, 40.0]).refraction, 14.0);
         let row = glass.over_words([216.0, 38.0]);
+        // A small button's glyph ends 7 px from its rim.
+        assert!(glass.over_words([28.0, 28.0]).refraction <= 7.0);
         // A sidebar's icon tile begins 6 px in.
         assert!(row.refraction < 6.0 && row.depth < 6.0, "{} {}", row.refraction, row.depth);
         assert!(row.refraction > 0.0, "still glass");

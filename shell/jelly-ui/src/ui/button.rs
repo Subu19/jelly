@@ -71,7 +71,6 @@ pub struct Button {
     kind: Kind,
     size: Size,
     on_glass: bool,
-    floating: bool,
     chosen: bool,
     disabled: bool,
     focused: bool,
@@ -93,7 +92,6 @@ impl Button {
             kind: Kind::Plain,
             size: Size::Regular,
             on_glass: false,
-            floating: false,
             chosen: false,
             disabled: false,
             focused: false,
@@ -140,13 +138,6 @@ impl Button {
     /// It lies on glass already (a notice, the island), so it brings none.
     pub fn on_glass(mut self) -> Self {
         self.on_glass = true;
-        self
-    }
-
-    /// It floats over the window's content, and nothing is ever drawn over
-    /// it: real glass where the look has any. Only for a glyph.
-    pub fn floating(mut self) -> Self {
-        self.floating = true;
         self
     }
 
@@ -211,11 +202,10 @@ impl Button {
             }
             (Kind::Primary, ..) => Look::Accent,
             (_, Some(_), _) if self.on_glass => Look::Bare,
-            (_, Some(_), _) if self.floating => Look::Lens,
-            (_, Some(_), _) => Look::Round,
+            (_, Some(_), _) => Look::Glass,
             (_, None, Size::Small) => Look::Fill(well()),
             (_, None, _) if self.on_glass => Look::Fill(well()),
-            (_, None, _) => Look::Capsule,
+            (_, None, _) => Look::Glass,
         }
     }
 }
@@ -268,7 +258,7 @@ impl RenderOnce for Button {
             .when(self.focused, |el| el.child(ring(tall / 2.0)));
         if self.disabled {
             // Its tooltip still says what it would do.
-            let el = el.opacity(0.4);
+            let el = el.opacity(DISABLED);
             return match self.glyph {
                 Some(_) => tipped(el, self.words),
                 None => el,

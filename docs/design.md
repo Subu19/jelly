@@ -19,17 +19,27 @@ Four layers, each with one job:
 | **Floats** | what you press or navigate with: round buttons, toolbar capsules (back and forward, view switch, search, tabs), chips, capsule buttons, the sidebar | real glass at rest |
 | **Pours** | what comes and goes: menus, popovers, dialogs, notices, panels | Panel glass that pours out of what opened it and goes back into it, joined by a neck. Nothing just appears |
 
-What looks like glass is glass. In the Liquid look no part imitates glass with a fill and a drawn rim; Solid and Minimal draw the same shapes flat.
+What looks like glass is glass. Solid and Minimal draw the same shapes flat.
+
+**One glass.** These rules are for every screen and every app, and each has a check: `dev/check` refuses the code, `dev/check glass` looks at the pictures.
+
+1. **A button has one glass.** A screen names the action (`Button`, `Choice`, `PopUp`), never the glass: there is no real and fake to choose from. The part takes a Control lens wherever the compositor lays lenses. Where it cannot (a dialog on its own surface, the island) the part draws the same glass by hand, and `drawn_glass_looks_like_the_real_one` compares the two in both tones. Change one, and measure the other again.
+2. **A menu is its button.** Its first frame and its last are the button at rest, glyph, glass and shadow. No disc is left, nothing snaps (`a_menu_starts_and_ends_as_its_button`). It is so in every app, and under every kind of button.
+3. **Clear, not grey.** Glass shows what is behind it. Legibility comes from frost and the solid cards on it, not from a darker tint. A change to a material's numbers in `pane::style` needs the owner to have seen it on a real screen first.
+4. **A picture keeps to its box.** `ui::picture`, never GPUI's `img`: that one grows to a tall picture's height and covers what is under it (`files_tall_pictures_keep_to_their_squares…`).
+5. **What is drawn over controls says so.** Lenses lie over what the window draws, so a tooltip or a dragged picture puts out the ones under it with `ui::over_lenses`.
+6. **White on white has an edge.** A knob or bead takes `knob_shadows` or `bead_shadows`, and is looked at in the light tone too.
+7. **Fix the part, not the screen.** A mismatch seen on one screen is looked for on all of them, and fixed in `jelly-ui` or the compositor.
 
 Glass comes in named materials, picked by what the thing is for (`pane::style` in `crates/jelly/src/pane.rs`, numbers in `GlassStyle::lens/panel/window` in `crates/jelly-glass/src/lib.rs`). There is no new material: Window for bodies, Control for small floats, Panel for the sidebar and everything that pours, Lens for the bar.
 
 | Material | Used for | Face | Rim |
 |---|---|---|---|
 | **Lens** | the island pill, the centre blob, workspace and status chips | lightly frosted (blur 6), dark tint 22%, range 0.03–0.55, so the clock stays ≥7:1 | clearer rim (35% of the face's blur), strongest bend (48 px over a 36 px bevel), prism rim (iris 0.85) |
-| **Panel** | launcher, quick menus, popovers, notices, dialogs, sidebars, key list and hints, lock screen, knobs | frosted (blur 18), smoke tint 45%, range 0.05–0.58, so white text stays ≥4.5:1 and the panel is lighter than a dark window under it: what is nearer is lighter | clear (7% of the face's blur) over a bend of 34 px in a 22 px bevel, which ends before the words begin, dispersion 0.10, a faint prism (iris 0.4). Laid in a window (a sidebar) its rim is a quiet line, with no prism and no shadow (`GlassStyle::within`): the window's edge is the only bright one |
+| **Panel** | launcher, quick menus, popovers, notices, dialogs, sidebars, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
 | **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
 | **Control** | small floats; a switch's knob, a slider's bead and a chosen pill while touched or moving | clear: blur 0.3, white tint 5–10%, full range, so the track under it shows, bent | bend fitted to a thumb (14 px over 9 px), prism rim, small shadow. A piece more than twice as wide as tall lies over words or a row's icon and bends its rim alone (4 px over 2.5 px from three times on), so nothing shows twice at its ends |
-| **Solid content** | cards, rows of words | near-solid `#2b2e35` at 88%; long text never sits on clear glass. The user may slide cards from solid to clear (`ui.card_clear`, 0 to 1; an old `cards = "frosted"` reads as 0.6): the fill mixes toward white at 7% dark, white at 45% light, over the window's frost | none |
+| **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may slide cards from solid to clear (`ui.card_clear`, 0 to 1; an old `cards = "frosted"` reads as 0.6): the fill mixes toward white at 7% dark, white at 45% light, over the window's frost | none |
 
 The island is one piece of glass: it is a Lens and frosts into a Panel as a panel or notice pours out of it, and back.
 The bevel fits each piece: a small drop gets a smaller curve than the launcher it is fused with.
@@ -39,8 +49,6 @@ A switch's knob, a slider's bead and a chosen pill are white at rest and turn to
 **Glass over a moving picture.** Panel glass lies behind what a window draws, so its words stay sharp; a picture the window drew itself would hide it. So a film is not drawn by the window: it is a surface of its own under it (`ui::film`), and the glass goes between the two. Everything that floats over a film (Reel's controls, its title, a notice) is then the same Panel as a menu, and on Solid and Minimal the flat fill. What sits on that pane is bare glyphs, never glass on glass.
 
 A film fills its window to the edges. No padding, no corner of its own, no second rim: the window's edge is the only one, and what the film leaves over is black.
-
-Until the steps of [glass-system.md](glass-system.md) are built: only `lens_button` (the ⋯ of Files) is a float with real glass at rest. Other floats, sidebars and toolbars still draw the Panel's rim in the shell (`ui::glass`), and dialogs still sit on a scrim.
 
 The user can tune the glass in Settings › Appearance › Glass (Liquid only; `[glass]` in the config). The knobs never change one material alone: each is a multiple applied to every material in `pane::style`, so a Lens stays clearer than a Panel and a Panel than a Window, whatever the setting. At their defaults (1.0, milk 0.5, neutral) every material is exactly as in the table.
 
@@ -156,8 +164,8 @@ Every colour and shadow is made in jelly-ui's `theme.rs` or `ui/`; `dev/check` r
 
 `tone = "dark" | "light"` in the config (default dark; Settings › Appearance › Tone). The compositor reads it and tells the shell in its state, so glass and words always flip together; an older compositor that does not say means dark.
 
-- **Dark:** as above. Ink `#ecf0ee`, quiet `#bac7c8`, cards `#2b2e35` at 88%, window frost `#0f1113` at 50%.
-- **Light:** light glass (no darkening, a pale tint, the face kept bright enough that dark words read at 4.5 : 1 or more), ink `#1b1e24`, quiet `#474d57`, cards white at 82%, window frost `#f6f7fa` at 38%, so the wallpaper's colour comes through; glass stops short of white, or white cards do not show on it, fills and rules dark-on-light. Solid and Minimal draw a light fill.
+- **Dark:** as above. Ink `#ecf0ee`, quiet `#bac7c8`, cards `#202329` at 92%, window frost `#0f1113` at 50%.
+- **Light:** light glass (no darkening, a pale tint, the face kept bright enough that dark words read at 4.5 : 1 or more), ink `#1b1e24`, quiet `#4f5560`, cards white at 82%, window frost `#f6f7fa` at 72%, fills and rules dark-on-light. Solid and Minimal draw a light fill.
 - The lock screen stays dark in both: its clock sits on the darkened wallpaper.
 - In the shell, colours are functions in `theme.rs` (`ink()`, `quiet()`, `well()`, `card_fill()`…) that read the tone when called. Call them while drawing; never keep what they return.
 - Words on the accent or on a white knob or pill are always dark (`theme::on_accent()`).
@@ -180,7 +188,7 @@ The parts every screen is built from live in `shell/jelly-ui/src/ui/`; `JELLY_TE
 
 | Closed part | Use for |
 |---|---|
-| `Button::new`, `::primary`, `::danger`, `::icon` `.size .on_glass .floating .chosen .disabled .focused .tip .key .menu .on_click .on_right_click` | an action: plain, the one main one, one that cannot be undone (red words, never a red fill), a glyph |
+| `Button::new`, `::primary`, `::danger`, `::icon` `.size .on_glass .chosen .disabled .focused .tip .key .menu .on_click .on_right_click` | an action: plain, the one main one, one that cannot be undone (red words, never a red fill), a glyph |
 | `Link::new` | words that lead elsewhere: "Sound ›" |
 | `Menu::new([MenuItem::new, ::more])` `.key .ticked .disabled .parted` | what is behind a button (`Button::menu`) or a right-click (`Menu::open`); a level below opens in the same place, with a way back. More than about seven lines are in groups, `.parted()` the first of each: a thin line over it. What is rarely used goes a level below |
 | `PopUp::new` | one of several, where they do not fit side by side |
@@ -218,7 +226,6 @@ The functions below are what the screens still use until step 5 of [jelly-ui.md]
 | `big_value(text, unit, size)` | the number a card is about, tabular |
 | `dial(id, value, caption)` `.on_change .size` | an amount as a 270° arc (volume) |
 | `meter(levels, colour, height)` | a live level, as bars |
-| `lens_button(id, icon, name)` | a `round_button` that is real glass at rest; a menu pours out of it |
 | `pick_row(id, picture, title, explain, chosen)` | one of a list to choose from |
 | `chip(text)` | a small quiet word beside something |
 | `typing_field(id, icon, text, placeholder)` | a line the keys type into now |
@@ -232,7 +239,8 @@ The functions below are what the screens still use until step 5 of [jelly-ui.md]
 | `tipped(el, words)`, `.key("F")` | a tooltip on a control, and the key it shows (see Tooltips) |
 | `jelly(el, look, radius)` | makes anything pressable move as `button` does; `Look::Flush` for what sits in a card |
 | `lifted(el, chosen)` | `raised`, laid under the content so it can fade on the springs |
-| `glass(el)` | the shell's imitation of glass; goes when the last window has lenses |
+| `picture(source)` | any picture: `img` that keeps to the box it is given |
+| `over_lenses()` | the last child of what is drawn over controls: puts out the lenses under it |
 
 Window roots set `.font_family(theme::font())`: Inter where installed, else a sans with real weights.
 
@@ -248,12 +256,13 @@ Every icon-only control has one: a tiny glass-faced pill of words under it.
 - **Key**, when a key does the same, as a chip at the right end: "Full screen" and `F`. Typed as the key is written in the keys help (`Space`, `← →`, `[ ]`).
 - **When**: after the pointer has rested on the control for 0.5 s; it goes the moment the pointer leaves, and never shows while a button is down or something is being dragged. Reduced motion or not it only fades in (0.12 s); nothing grows.
 - **Where**: under the control, centred on it; above it when there is no room under (a bar at the bottom of a window); never past the window's edge, and never over the control it names.
-- **Make**: `round_button`, `lens_button` and the icons of `tabs` get theirs from their name, so there is nothing to add. `.key("F")` (`ui::Keyed`) adds the key; `ui::tipped(el, words)` gives one to any other control that has an id (a labelled button, a slider in a wrapper).
+- **Make**: `Button::icon` and the icons of `tabs` get theirs from their name, so there is nothing to add. `.key("F")` (`ui::Keyed`) adds the key; `ui::tipped(el, words)` gives one to any other control that has an id (a labelled button, a slider in a wrapper).
 - A control with words of its own that say all (Cancel, Connect) has none. The tooltip is for what the pointer cannot read.
 
 ## 12. Checklist for a new surface
 
 - Is it glass because it floats, or solid because it holds content?
+- Does it follow "One glass" (section 1)? `dev/check glass` passes?
 - Does it grow out of the island?
 - Could a picture, tile or meter replace a sentence?
 - One control per row, one accent action in view?

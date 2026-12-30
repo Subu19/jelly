@@ -51,6 +51,14 @@ thread_local! {
     static DRAWN: RefCell<Drawn> = RefCell::default();
 }
 
+/// Use for: every picture an app shows. It keeps to the box it is given (both
+/// a width and a height), whatever its own shape: GPUI's own `img` stretches
+/// its box to the picture's, so a tall one would spill over what is under it.
+pub fn picture(source: impl Into<gpui::ImageSource>) -> gpui::Img {
+    // So wide a shape never asks for more height than the box has.
+    img(source).aspect_ratio(1e6)
+}
+
 /// Use for: a file, `size` wide, as a picture of its kind in `colour`; its
 /// ending is written on it where the shape alone does not say what it is.
 pub fn file_art(size: f32, kind: Kind, colour: Rgb, ending: &str) -> Div {
@@ -76,7 +84,7 @@ pub fn file_art(size: f32, kind: Kind, colour: Rgb, ending: &str) -> Div {
             .text_color(ink)
             .child(ending.to_uppercase())
     });
-    picture(size, of).children(words)
+    sketch(size, of).children(words)
 }
 
 /// Use for: a folder, `size` wide, in its `colour`, with the last three of
@@ -88,10 +96,10 @@ pub fn folder_art(
     inside: Vec<Inside>,
     glyph: Option<&'static [u8]>,
 ) -> Div {
-    picture(size, Of::Folder { colour, inside, glyph })
+    sketch(size, Of::Folder { colour, inside, glyph })
 }
 
-fn picture(size: f32, of: Of) -> Div {
+fn sketch(size: f32, of: Of) -> Div {
     let source = move |window: &mut Window, cx: &mut App| {
         let pixels = (size * window.scale_factor()).round().max(1.0) as i32;
         drawn((of.clone(), pixels), size < SMALL, window, cx).map(Ok)
@@ -100,7 +108,7 @@ fn picture(size: f32, of: Of) -> Div {
         .relative()
         .flex_none()
         .size(px(size))
-        .child(img(source).size(px(size)).object_fit(ObjectFit::Fill))
+        .child(picture(source).size(px(size)).object_fit(ObjectFit::Fill))
 }
 
 /// The picture for `key`. A file and an empty folder are drawn at once; a

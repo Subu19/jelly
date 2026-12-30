@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, ObjectFit,
-    SharedString, Size, Subscription, Window, div, img, prelude::*, px,
+    SharedString, Size, Subscription, Window, div, prelude::*, px,
 };
 use jelly_core::{
     desktop::Action,
@@ -272,12 +272,12 @@ impl PanelView {
             Picture::Icon(data) => {
                 icon(data, ICON_LARGE, if here { ink() } else { quiet() }).into_any_element()
             }
-            Picture::File(path) => img(path.clone()).size(px(32.0)).into_any_element(),
+            Picture::File(path) => ui::picture(path.clone()).size(px(32.0)).into_any_element(),
             Picture::Text(text) => div()
                 .text_size(px(letters))
                 .child(SharedString::from(text.clone()))
                 .into_any_element(),
-            Picture::Image(image) => img(image.clone())
+            Picture::Image(image) => ui::picture(image.clone())
                 .size(px(32.0))
                 .rounded(sp(S1))
                 .object_fit(ObjectFit::Cover)
@@ -382,7 +382,7 @@ impl PanelView {
                 let kind = kind.trim_start_matches("image/").to_uppercase();
                 let about = format!("{size}{kind} · {}", kilobytes(picture.bytes.len()));
                 let body = div().flex_1().min_h_0().flex().items_center().justify_center().child(
-                    img(picture.clone())
+                    ui::picture(picture.clone())
                         .size_full()
                         .rounded(px(nested(CARD_RADIUS, S3)))
                         .object_fit(ObjectFit::Contain),

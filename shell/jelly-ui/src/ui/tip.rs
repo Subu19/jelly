@@ -225,6 +225,7 @@ impl Render for TipView {
                 .text_size(tx(LABEL))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
+                .child(over_lenses())
                 .child(self.words.clone())
                 .children(self.key.clone().map(chip))
         });

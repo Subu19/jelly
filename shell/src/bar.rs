@@ -5,8 +5,7 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, ScrollEvent, SharedString, Size, Subscription, Window, div, img, prelude::*,
-    px,
+    MouseDownEvent, ScrollEvent, SharedString, Size, Subscription, Window, div, prelude::*, px,
 };
 use jelly_core::ipc::Panel;
 use jelly_core::{
@@ -402,7 +401,7 @@ fn picture(item: &Item, size: f32) -> AnyElement {
         Some(Icon::Pixels(image)) => image.clone().into(),
         _ => return glyph(),
     };
-    img(source).size(px(size)).flex_none().with_fallback(glyph).into_any_element()
+    ui::picture(source).size(px(size)).flex_none().with_fallback(glyph).into_any_element()
 }
 
 /// An app's menu, open in the tray's drop.

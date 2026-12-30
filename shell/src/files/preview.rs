@@ -17,8 +17,8 @@ use std::{
 
 use alhazen_core::demux::{self, Codec, StreamKind};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window, div, img, prelude::*,
-    px, relative, uniform_list,
+    AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px,
+    relative, uniform_list,
 };
 
 use super::{
@@ -403,7 +403,7 @@ impl FilesView {
             let thumb = pictured.then(|| self.want_thumb(entry.path_in(dir), cx)).flatten();
             let art = match thumb {
                 // Filling their squares, so the grid reads as one.
-                Some(thumb) => img(thumb)
+                Some(thumb) => ui::picture(thumb)
                     .size(px(size))
                     .object_fit(gpui::ObjectFit::Cover)
                     .rounded(px(NAME_RADIUS))
@@ -468,7 +468,7 @@ impl FilesView {
                     false => self.folder_grid(&path, items, *total, 56.0, cx).into_any_element(),
                 }
             }
-            (_, Some(thumb)) => img(thumb)
+            (_, Some(thumb)) => ui::picture(thumb)
                 .w_full()
                 // one-off: a picture's frame, not a control.
                 .h(px(180.0))
@@ -741,7 +741,7 @@ impl FilesView {
                 .min_h_0()
                 .overflow_scroll()
                 .child(
-                    img(path.clone())
+                    ui::picture(path.clone())
                         .w(relative(zoom))
                         .h(relative(zoom))
                         .object_fit(gpui::ObjectFit::Contain),
@@ -1541,6 +1541,8 @@ impl gpui::Render for DragView {
             },
         );
         let label = div()
+            .relative()
+            .child(ui::over_lenses())
             .flex()
             .items_center()
             .gap(sp(S2))
@@ -1562,10 +1564,10 @@ impl gpui::Render for DragView {
         // peeking out above and to the right.
         let under = self.cards.len() - 1;
         let side = DRAG_CARD + PEEK_OUT * under as f32;
-        let mut stack = div().relative().flex_none().size(px(side));
+        let mut stack = div().relative().flex_none().size(px(side)).child(ui::over_lenses());
         for (at, card) in self.cards.iter().enumerate().rev() {
             let art: AnyElement = match card {
-                DragCard::Thumb(thumb) => img(thumb.clone())
+                DragCard::Thumb(thumb) => ui::picture(thumb.clone())
                     .size_full()
                     .object_fit(gpui::ObjectFit::Cover)
                     .into_any_element(),

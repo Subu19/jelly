@@ -99,7 +99,9 @@ fn line(name: &str, states: Vec<(gpui::AnyElement, &str)>) -> impl IntoElement {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // For the test that holds drawn glass to the real one.
+        super::ui::cover(window, std::env::var_os("JELLY_TEST_DRAWN").is_some());
         let send = self.send.clone();
         let tone = if theme::tone() == Tone::Light { "Light" } else { "Dark" };
         let looks = ["Liquid", "Solid", "Minimal"];
@@ -125,8 +127,7 @@ impl Render for Gallery {
         };
         // Poured out of its own button: the menu hangs over it and carries its glyph.
         let again = menu.clone();
-        let menu_button =
-            Button::icon("menu", icons::DOTS, "More").floating().menu(move |_, _| menu());
+        let menu_button = Button::icon("menu", icons::DOTS, "More").menu(move |_, _| menu());
         // At the pointer, where a right-click was.
         let right_click = Button::new("right-click", "Right-click me").on_right_click(
             move |event, window, cx| {
@@ -416,7 +417,7 @@ impl Render for Gallery {
         // the tests click moves.
         let line = || div().flex().flex_wrap().items_center().gap(sp(S3));
         let small = line()
-            .child(Button::icon("lens", icons::PLUS, "Real glass").floating())
+            .child(Button::icon("lens", icons::PLUS, "Real glass"))
             .child(tabs("views", [(icons::GRID, "Icons"), (icons::CLOCK, "Recent")], 0))
             .child(Chip::new("Alt 2"))
             .child(IconTile::new(icons::BELL, color(HONEY)))

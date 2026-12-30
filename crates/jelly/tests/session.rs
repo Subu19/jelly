@@ -1834,6 +1834,23 @@ fn reel_is_an_app_like_any_other() {
     let glass = square.filter(|(x, y)| menu.at(*x, *y) != before.at(*x, *y)).count();
     assert!(glass > 4000, "its menu has no glass behind it: {glass} of 5000");
     s.press("escape");
+    // Once the menu is back in its button that is a bare glyph, lit by the
+    // pointer: never, on any frame, a disc of glass with nothing on it.
+    let button = (end - 22, y + h - 36);
+    let off = |now: &common::Picture, (dx, dy): (i32, i32)| {
+        let (x, y) = (button.0 + dx, button.1 + dy);
+        now.at(x, y).iter().zip(before.at(x, y)).map(|(a, b)| a.abs_diff(b)).max().unwrap()
+    };
+    let mut back = 0;
+    for _ in 0..12 {
+        let now = s.screenshot();
+        if off(&now, (0, -40)) == 0 {
+            back += 1;
+            let left = [(0, 17), (-17, 0), (-10, 8), (9, 9)].map(|at| off(&now, at));
+            assert!(left.iter().all(|off| *off < 40), "glass left on its button: {left:?}");
+        }
+    }
+    assert!(back > 2, "the menu went back in");
     std::thread::sleep(Duration::from_millis(600));
     // Playing on a workspace nobody looks at, it draws nothing.
     s.press("space");
@@ -1930,6 +1947,57 @@ fn any_app_can_have_glass_and_a_menu_that_pours_out_of_it() {
     settle(&mut s, &mut app);
     assert_eq!(app.data.glass_drawn, Some(0), "told that it has none now");
     assert!(!rim(&mut s, 300), "and none is drawn");
+}
+
+/// A menu is a part of the button it pours out of: its first frame and its
+/// last are the button as it was at rest, whether that is a round lens, a
+/// wide one, or no lens at all but what its app draws (a bare glyph).
+#[test]
+fn a_menu_starts_and_ends_as_its_button() {
+    for (shown, wide) in [(1.0, 40.0), (1.0, 120.0), (0.0, 40.0), (0.0, 120.0)] {
+        let config = "look = 'liquid'";
+        let Some(mut s) = Session::start_with(config, &["--manual-time"], &[]) else { return };
+        let mut app = App::connect(&s);
+        let win = app.window(&mut s, "stranger");
+        let glass = app.glass(win);
+        let button = app.region(&glass, [100.0, 100.0, wide, 40.0]);
+        button.set_shown(shown);
+        app.redraw(win);
+        idle(&mut [&mut app], Duration::from_millis(60));
+        s.step(2000);
+        idle(&mut [&mut app], Duration::from_millis(60));
+        let [x, y, ..] = s.window("stranger").rect.unwrap();
+        let off = |a: &common::Picture, b: &common::Picture| {
+            let row = |dy| (0..wide as i32 + 20).map(move |dx| (x + 90 + dx, y + 90 + dy));
+            let worst =
+                |(x, y)| a.at(x, y).iter().zip(b.at(x, y)).map(|(a, b)| a.abs_diff(b)).max();
+            (0..60).flat_map(row).filter_map(worst).max().unwrap()
+        };
+        let rest = s.screenshot();
+        let menu = app.popup(win, (160, 226, 1, 1), (200, 160));
+        app.glass(menu).pour_from(&button);
+        idle(&mut [&mut app], Duration::from_millis(60));
+        app.redraw(menu);
+        idle(&mut [&mut app], Duration::from_millis(60));
+        s.step(1);
+        let first = off(&s.screenshot(), &rest);
+        s.step(2000);
+        let out = off(&s.screenshot(), &rest);
+        app.close(menu);
+        idle(&mut [&mut app], Duration::from_millis(60));
+        let mut last = u8::MAX;
+        for _ in 0..150 {
+            s.step(8);
+            let now = off(&s.screenshot(), &rest);
+            if now == 0 {
+                break;
+            }
+            last = now;
+        }
+        let which = format!("lens {shown}, {wide} wide: {first} first, {out} out, {last} last");
+        eprintln!("{which}");
+        assert!(first <= 12 && out > 20 && last <= 12, "{which}");
+    }
 }
 
 #[test]
@@ -3000,7 +3068,7 @@ fn a_second_click_on_a_menus_button_closes_it() {
         // The title, whose menu hangs under it, and More at the right end,
         // whose menu pours out of it where the look is Liquid.
         let empty = (left + w / 2, top + h - 60);
-        for (name, at) in [("title", (left + 450, top + 45)), ("more", (left + w - 52, top + 45))] {
+        for (name, at) in [("title", (left + 405, top + 45)), ("more", (left + w - 52, top + 45))] {
             let click = |s: &mut Session, (x, y): (i32, i32), held: u64| {
                 s.pointer(x - 1, y);
                 s.pointer(x, y);
@@ -4132,6 +4200,49 @@ fn closed_parts_look_as_they_did() {
     }
     let _ = std::fs::remove_file(&wall);
     assert!(wrong.is_empty(), "not as saved (see {}):\n{}", out.display(), wrong.join("\n"));
+}
+
+/// A button is the same whether the compositor's lens lies on it or, where
+/// none can (a dialog, the island), the shell draws its glass: the same
+/// gallery both ways, compared button by button. The lens is the model.
+/// Needs a built `jelly-shell` in `JELLY_TEST_SHELL`; `dev/check glass`.
+#[test]
+fn drawn_glass_looks_like_the_real_one() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    // The round button and the plain one, with what is round them.
+    const BUTTONS: [(&str, [i32; 4]); 2] =
+        [("round", [114, 506, 52, 52]), ("words", [178, 506, 95, 52])];
+    for tone in ["dark", "light"] {
+        let shots = ["", "1"].map(|drawn| {
+            let mut env = vec![
+                ("JELLY_SHELL", shell.to_str().unwrap()),
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+                ("JELLY_TEST_GALLERY", "1"),
+            ];
+            env.extend((!drawn.is_empty()).then_some(("JELLY_TEST_DRAWN", drawn)));
+            let config = format!("look = 'liquid'\ntone = '{tone}'");
+            let mut s = Session::start_with(&config, &[], &env)?;
+            wait(&mut [], || s.windows().iter().any(|w| w.app_id == "jelly-gallery"));
+            std::thread::sleep(Duration::from_millis(1500));
+            Some(s.screenshot())
+        });
+        let [Some(real), Some(drawn)] = shots else { return };
+        for (name, [x, y, w, h]) in BUTTONS {
+            let off: Vec<u32> = (y..y + h)
+                .flat_map(|y| (x..x + w).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let (a, b) = (real.at(x, y), drawn.at(x, y));
+                    a.iter().zip(b).map(|(a, b)| u32::from(a.abs_diff(b))).max().unwrap()
+                })
+                .collect();
+            let mean = off.iter().sum::<u32>() as f32 / off.len() as f32;
+            let far = off.iter().filter(|off| **off > 30).count();
+            eprintln!("{tone} {name}: {mean:.2} off, {far} of {} far", off.len());
+            assert!(mean < 7.0 && far * 50 < off.len(), "{tone} {name}: {mean:.2} off, {far} far");
+        }
+    }
 }
 
 /// Pictures of every part in the shell's `ui`, and of the screens that use
@@ -6209,6 +6320,81 @@ fn pictures_of_the_panels() {
             let _ = bus.wait();
         }
     }
+}
+
+/// Files' preview of a folder of phone screenshots, taller than their
+/// squares: each keeps to its own. Its ⋯, the toolbar's and Open are one
+/// glass, and a menu leaves its button as it was. Needs `JELLY_TEST_SHELL`;
+/// `dev/check glass`.
+#[test]
+fn files_tall_pictures_keep_to_their_squares_and_its_buttons_are_one_glass() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let own = std::env::temp_dir().join(format!("jelly-files-tall-{}", std::process::id()));
+    std::fs::create_dir_all(&own).unwrap();
+    let xdg = own.to_str().unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("XDG_CACHE_HOME", xdg),
+        ("XDG_DATA_HOME", xdg),
+        ("XDG_STATE_HOME", xdg),
+    ];
+    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &env) else { return };
+    // The one folder there is, chosen by the first arrow.
+    let shots = s.dir.join("Shots");
+    std::fs::create_dir_all(&shots).unwrap();
+    for at in 0..12 {
+        let tall = image::RgbImage::from_pixel(90, 200, image::Rgb([255, 0, 255]));
+        tall.save(shots.join(format!("IMG_{at}.png"))).unwrap();
+    }
+    let started = Instant::now();
+    while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    s.press("right");
+    s.press("ctrl+i");
+    s.pointer(5, 890);
+    std::thread::sleep(Duration::from_millis(2500));
+    let rest = s.screenshot();
+    let _ = std::fs::remove_dir_all(&own);
+    let window = s.windows().into_iter().find(|w| w.app_id == "jelly-files").unwrap();
+    assert_eq!(window.rect, Some([250, 130, 1100, 680]), "where the places below are");
+    // Down the left of the first square: the picture, then nothing of it on
+    // its name and up to the square under it.
+    let pink = |y: i32| rest.at(1070, y)[0] > 200 && rest.at(1070, y)[1] < 60;
+    assert!((230..275).all(pink), "it fills its square");
+    assert!(!(282..309).any(pink), "and ends with it");
+    // The toolbar's ⋯, the preview's, and Open: the lens's light on the edge
+    // at the foot, brighter than the face over it.
+    let more = (1253, 685);
+    for (name, (x, y)) in [("toolbar", (1298, 174)), ("preview", more), ("open", (1109, 685))] {
+        let light = |y: i32| rest.at(x, y).iter().map(|v| i32::from(*v)).sum::<i32>() / 3;
+        let edge = (y + 16..y + 22).map(light).max().unwrap();
+        assert!(edge > light(y + 12) + 15, "{name}: {edge} over {}", light(y + 12));
+    }
+    // Its menu comes and goes, and the button is as it was.
+    s.pointer(more.0, more.1);
+    std::thread::sleep(Duration::from_millis(300));
+    s.button(LEFT, true);
+    s.button(LEFT, false);
+    std::thread::sleep(Duration::from_millis(900));
+    let off = |a: &common::Picture| {
+        let spots = (-26..26).flat_map(|dy| (-26..26).map(move |dx| (more.0 + dx, more.1 + dy)));
+        let worst = |(x, y)| a.at(x, y).iter().zip(rest.at(x, y)).map(|(a, b)| a.abs_diff(b)).max();
+        spots.filter_map(worst).max().unwrap()
+    };
+    assert!(off(&s.screenshot()) > 20, "its menu came out of it");
+    s.press("escape");
+    std::thread::sleep(Duration::from_millis(300));
+    s.pointer(5, 890);
+    std::thread::sleep(Duration::from_millis(1200));
+    let left = off(&s.screenshot());
+    assert!(left <= 12, "the button is not as it was: {left}");
 }
 
 /// What Files shows only for a while: a few tabs, and a job under way. An
