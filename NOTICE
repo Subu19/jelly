@@ -57,3 +57,10 @@ SOFTWARE.
 drop/engine is a copy of the core library of LocalSend
 (https://github.com/localsend/localsend), used under the Apache License 2.0,
 which is in drop/engine/LICENSE. Drop is not made or endorsed by LocalSend.
+
+----------------------------------------------------------------------------
+
+.claude/skills/impeccable and .claude/agents/impeccable-*.md are a copy of the
+Impeccable design skill (https://impeccable.style), used under the Apache
+License 2.0, a copy of which is in LICENSE-APACHE. They are tools for working
+on Jelly and are not part of what gets installed.
