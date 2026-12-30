@@ -246,6 +246,9 @@ pub const FLOATING: &[&str] = &[
     "heroic",
     "net.lutris.lutris",
     "com.heroicgameslauncher.hgl",
+    // The Android emulator keeps its phone's shape at any size it is told, and
+    // never says so.
+    "emulator",
     "float-me",
     "jelly-settings",
     "jelly-files",
@@ -1466,6 +1469,7 @@ mod tests {
             "jelly-files",
             "jelly-reel",
             "jelly-files-picker",
+            "Emulator",
         ]) {
             assert!(config.floats(id, "x"), "{id}");
         }

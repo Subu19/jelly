@@ -5086,6 +5086,29 @@ fn slow_reader_does_not_block() {
     assert_eq!(s.windows().len(), 2);
 }
 
+/// As the Android emulator: its tools open before the phone they belong to,
+/// and nothing says whose they are.
+#[test]
+fn an_emulators_tools_stand_beside_its_phone() {
+    let mut s = session!("");
+    let mut app = App::connect(&s);
+    for (title, size) in [("tools", (54, 506)), ("phone", (400, 800))] {
+        let window = app.prepare(title);
+        app.toplevel(window).set_app_id("Emulator".into());
+        app.set_own_size(window, size);
+        if title == "tools" {
+            app.toplevel(window).set_min_size(size.0, size.1);
+            app.toplevel(window).set_max_size(size.0, size.1);
+        }
+        app.show(&mut s, window, title);
+    }
+    s.rest(&mut [&mut app]);
+    let (tools, phone) = (s.window("tools"), s.window("phone"));
+    assert_eq!((phone.role.as_str(), phone.size), ("float", [400, 800]));
+    let ([x, y, ..], [left, top, w, _]) = (tools.rect.unwrap(), phone.rect.unwrap());
+    assert!(x >= left + w && x < left + w + 40 && y == top, "{x} {y}, phone {left} {top} {w}");
+}
+
 // X11
 
 fn fake_satellite(script: &str) -> (tempdir::Dir, String) {
