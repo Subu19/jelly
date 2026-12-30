@@ -14,6 +14,7 @@ use super::{
     Which,
     icons::{glyph as g, place_colour},
     model::{Kind, Line, Sort, Source, segments, size_text},
+    places::COLOURS,
 };
 use crate::{
     appimage::{self, Offer},
@@ -48,6 +49,8 @@ pub enum Act {
     CopyPath,
     Terminal,
     Props,
+    /// A folder's colour, one of `theme::PALETTE`, or its own again.
+    Colour(Option<usize>),
     Pin(PathBuf),
     Unpin(PathBuf),
     NewFolder,
@@ -197,6 +200,12 @@ impl FilesView {
                     }
                 }),
             )
+            // A click: the keys' ring goes until they move again.
+            .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
+                if std::mem::take(&mut view.keyed) {
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, |event, window, cx| {
                 ui::dismiss_popovers(event.position, window, cx)
             })
@@ -352,8 +361,11 @@ impl FilesView {
                             .chosen(storage)
                             .on_click(open)
                             .child(
-                                ui::Card::new()
-                                    .inset()
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(sp(S2))
+                                    .p(sp(S3))
                                     .child(
                                         div()
                                             .flex()
@@ -436,7 +448,8 @@ impl FilesView {
         pinned: bool,
         cx: &mut Context<Self>,
     ) -> ui::SidebarItem {
-        let colour = color(place_colour(glyph));
+        let given = self.prefs.colour(&path).and_then(|at| theme::PALETTE.get(at).copied());
+        let colour = color(given.unwrap_or_else(|| place_colour(glyph)));
         let (go, menu, drop, ext) = (path.clone(), path.clone(), path.clone(), path.clone());
         let (hint, dev) = (path.clone(), cx.has_active_drag().then(|| self.want_dev(&path, cx)));
         let mut row = ui::SidebarItem::new(id, glyph, colour, name)
@@ -1024,6 +1037,18 @@ impl FilesView {
         }
         last.push(item("Copy path", "Ctrl+Shift+C", Act::CopyPath).parted());
         last.push(item("Open terminal here", "F4", Act::Terminal));
+        let chosen = pane.chosen_entries();
+        let folders: Vec<_> = chosen.iter().filter(|(_, dir)| *dir).collect();
+        if !folders.is_empty() {
+            // Ticked where they all wear the same.
+            let worn = |colour| folders.iter().all(|(p, _)| self.prefs.colour(p) == colour);
+            let default = item("Default", "", Act::Colour(None)).ticked(worn(None));
+            let colours = COLOURS.iter().enumerate().map(|(at, name)| {
+                let line = item(*name, "", Act::Colour(Some(at))).ticked(worn(Some(at)));
+                if at == 0 { line.parted() } else { line }
+            });
+            rest.push(more("Colour", std::iter::once(default).chain(colours).collect()));
+        }
         rest.push(more("More", last));
         rest[0].parted = true;
         items.extend(rest);
@@ -1078,6 +1103,7 @@ impl FilesView {
             Act::CopyPath => self.copy_path(),
             Act::Terminal => self.terminal_here(),
             Act::Props => self.open_props(cx),
+            Act::Colour(colour) => self.paint(colour, cx),
             Act::Pin(path) => self.pin(path, cx),
             Act::Unpin(path) => self.unpin(&path, cx),
             Act::NewFolder => self.new_folder(false, cx),

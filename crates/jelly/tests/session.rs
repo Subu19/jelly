@@ -6096,7 +6096,8 @@ fn pictures_of_files() {
     let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
         return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
     };
-    let out = std::path::PathBuf::from("/tmp/jelly-files-pics");
+    let out = std::env::var_os("JELLY_FILES_OUT").unwrap_or("/tmp/jelly-files-pics".into());
+    let out = std::path::PathBuf::from(out);
     std::fs::create_dir_all(&out).unwrap();
     let days = |n: u64| SystemTime::now() - Duration::from_secs(n * 86_400 + 60);
     let touch = |path: &std::path::Path, n: u64| {
@@ -6190,6 +6191,27 @@ fn pictures_of_files() {
         };
         image::RgbImage::from_fn(600, 400, lake).save(down.join("lake.png")).unwrap();
         made.push((down.join("lake.png"), 1));
+        // Pictures in a folder, newer than what else it holds, and code.
+        let walls = down.join("Wallpapers");
+        for (at, [r, g, b]) in [[240, 150, 90], [90, 160, 110], [120, 100, 200]].iter().enumerate()
+        {
+            let hills = |x: u32, y: u32| {
+                let ridge = 200.0 + 60.0 * (x as f32 / 90.0 + at as f32).sin();
+                let near = y as f32 > ridge;
+                image::Rgb(if near { [*r, *g, *b] } else { [200, 215, 235] })
+            };
+            let path = walls.join(format!("hills-{at}.png"));
+            image::RgbImage::from_fn(480, 320, hills).save(&path).unwrap();
+        }
+        let code = "//! Says hello.\n\nuse std::env;\n\n/// The name given, else the world.\nfn name() -> String {\n    env::args().nth(1).unwrap_or_else(|| \"world\".to_string())\n}\n\nfn main() {\n    println!(\"hello, {}\", name());\n}\n";
+        std::fs::write(down.join("main.rs"), code).unwrap();
+        made.push((down.join("main.rs"), 3));
+        // The places everyone has, to be seen at home.
+        for name in ["Desktop", "Documents", "Music", "Pictures", "Videos", "Projects"] {
+            std::fs::create_dir_all(s.dir.join(name)).unwrap();
+        }
+        std::fs::copy(down.join("lake.png"), s.dir.join("Pictures/lake.png")).unwrap();
+        std::fs::write(s.dir.join("Documents/a.txt"), "a").unwrap();
         for (path, age) in &made {
             touch(path, *age);
         }
@@ -6198,8 +6220,11 @@ fn pictures_of_files() {
         let prefs = |view: &str, sort: &str| {
             let dir = &config_dir;
             std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("files.toml"), format!("view = '{view}'\nsort = '{sort}'\n"))
-                .unwrap();
+            let painted = [("PulseBoard", "Rose"), ("geist-font", "Mint")]
+                .map(|(name, colour)| format!("'{}' = '{colour}'\n", down.join(name).display()))
+                .concat();
+            let words = format!("view = '{view}'\nsort = '{sort}'\n[colours]\n{painted}");
+            std::fs::write(dir.join("files.toml"), words).unwrap();
         };
         let has = |s: &mut Session, app: &str| s.windows().iter().any(|w| w.app_id == app);
         let shoot = |s: &mut Session, what: &str| {
@@ -6336,6 +6361,62 @@ fn pictures_of_files() {
             }
             close(&mut s);
         }
+        // What the preview and Quick Look make of each sort of thing.
+        prefs("grid", "name");
+        open(&mut s);
+        let find = |s: &mut Session, keys: &[&str]| {
+            std::thread::sleep(Duration::from_millis(1500));
+            for key in keys {
+                s.press(key);
+            }
+        };
+        shoot(&mut s, "look-opened");
+        find(&mut s, &["shift+w", "a"]);
+        shoot(&mut s, "look-keys");
+        s.press("ctrl+i");
+        shoot(&mut s, "look-preview-folder");
+        for (keys, what) in [
+            (&["shift+r", "e"][..], "many"),
+            (&["shift+l", "a"][..], "picture"),
+            (&["m", "a"][..], "code"),
+            (&["s", "o"][..], "song"),
+        ] {
+            find(&mut s, keys);
+            shoot(&mut s, &format!("look-preview-{what}"));
+            if what != "song" {
+                // Sooner, a space is a letter of the name being typed.
+                std::thread::sleep(Duration::from_millis(1500));
+                s.press("space");
+                shoot(&mut s, &format!("look-quick-{what}"));
+                s.press("escape");
+            }
+        }
+        // Several chosen, then the menu of a folder's colour.
+        find(&mut s, &["shift+w", "a"]);
+        s.press("shift+down");
+        shoot(&mut s, "look-several");
+        s.press("escape");
+        s.press("ctrl+i");
+        s.press("ctrl+a");
+        shoot(&mut s, "look-all");
+        s.press("escape");
+        find(&mut s, &["shift+w", "a"]);
+        // Off where the menu opens: a line under it would take the keys' start.
+        s.pointer(1500, 500);
+        s.press("shift+f10");
+        shoot(&mut s, "look-menu");
+        for key in ["up", "up", "up", "right"] {
+            std::thread::sleep(Duration::from_millis(200));
+            s.press(key);
+        }
+        shoot(&mut s, "look-menu-colour");
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(200));
+        s.press("escape");
+        std::thread::sleep(Duration::from_millis(200));
+        s.press("backspace");
+        shoot(&mut s, "look-home");
+        close(&mut s);
         // The file chooser, asked as an app would: saving, then opening.
         let choosers = [
             ("save", vec!["SaveFile", "osssa{sv}", "/r/1", "org.example.Mail", "", "Save report"]),

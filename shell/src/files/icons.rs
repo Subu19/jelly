@@ -1,11 +1,19 @@
 //! Which of Jelly's pictures a file or folder wears, and in what colour;
 //! and the Phosphor glyphs of the window's buttons and places.
 
+use std::{
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
 use gpui::Div;
 use jelly_ui::art::{Kind as Shape, Rgb};
 
-use super::model::{Kind, extension};
-use crate::ui;
+use super::{
+    model::{Kind, extension},
+    places::Place,
+};
+use crate::{fileops::thumbs, ui};
 
 /// The MIME type a name's ending stands for, as far as the views need it:
 /// the icon to show and the apps that open it.
@@ -134,6 +142,118 @@ pub fn kind_colour(name: &str, kind: Kind) -> Rgb {
     }
 }
 
+/// A folder's colour and the glyph on its front: a place everyone has wears
+/// its sidebar's, any folder the colour the user gave it.
+pub fn wears(places: &[Place], given: Option<usize>, path: &Path) -> (Rgb, Option<&'static [u8]>) {
+    let place = places.iter().find(|p| p.path == path && p.icon != glyph::HOME);
+    let glyph = place.map(|p| p.icon);
+    let own = given.and_then(|at| crate::theme::PALETTE.get(at).copied());
+    (own.unwrap_or_else(|| glyph.map_or_else(|| folder_colour(""), place_colour)), glyph)
+}
+
+/// The most things in a folder whose dates are asked for, to find the newest.
+const DATED: usize = 4000;
+
+/// One thing in a folder that may look out of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub name: std::ffi::OsString,
+    pub dir: bool,
+    pub modified: Option<SystemTime>,
+}
+
+/// Which up to three things look out of a folder: the newest, hidden ones
+/// left out, nearest (the newest) last.
+pub fn look_out(mut held: Vec<Held>) -> Vec<Held> {
+    held.retain(|h| !h.name.as_encoded_bytes().starts_with(b"."));
+    held.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| b.name.cmp(&a.name)));
+    held.split_off(held.len().saturating_sub(3))
+}
+
+/// One of the things looking out, as read off the UI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peeking {
+    pub path: PathBuf,
+    pub dir: bool,
+    /// A picture or a film, which shows as itself once it has a thumbnail.
+    pub picture: bool,
+    pub thumb: Option<PathBuf>,
+    /// The one of the folder whose thumbnail is worth making.
+    pub make: bool,
+    pub colour: Rgb,
+}
+
+/// How many things a folder holds and, where `look`, which look out of it:
+/// one read for both. On a share only the count. Slow: off the UI thread.
+pub fn holds(dir: &Path, cache: &Path, large: bool, look: bool) -> Option<(usize, Vec<Peeking>)> {
+    let shown = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."));
+    if !look || remote(dir) {
+        return Some((shown.count(), Vec::new()));
+    }
+    let all: Vec<std::fs::DirEntry> = shown.collect();
+    let held = all.iter().take(DATED).map(|e| {
+        let meta = std::fs::metadata(e.path()).ok();
+        Held {
+            name: e.file_name(),
+            dir: meta.as_ref().is_some_and(|m| m.is_dir()),
+            modified: meta.and_then(|m| m.modified().ok()),
+        }
+    });
+    let mut peeks: Vec<Peeking> = look_out(held.collect())
+        .into_iter()
+        .map(|h| {
+            let path = dir.join(&h.name);
+            let name = h.name.to_string_lossy();
+            let kind = Kind::of(&name, h.dir);
+            let picture = matches!(kind, Kind::Image | Kind::Video);
+            let thumb = picture.then(|| kept(cache, &path, large)).flatten();
+            let colour = kind_colour(&name, kind);
+            Peeking { path, dir: h.dir, picture, thumb, make: false, colour }
+        })
+        .collect();
+    if let Some(newest) = peeks.iter_mut().rev().find(|p| p.picture) {
+        newest.make = newest.thumb.is_none();
+    }
+    Some((all.len(), peeks))
+}
+
+/// A picture's thumbnail already made and still true, of either size.
+fn kept(cache: &Path, source: &Path, large: bool) -> Option<PathBuf> {
+    let (uri, mtime) = (thumbs::uri(source), thumbs::mtime(source)?);
+    [large, !large]
+        .map(|large| thumbs::cache_path(cache, &uri, large))
+        .into_iter()
+        .find(|thumb| thumbs::fresh(thumb, &uri, mtime))
+}
+
+/// Whether a folder is on a share, where looking into every folder shown
+/// would be a trip each: NFS, SMB, CIFS, FUSE (sshfs, rclone), 9p, Ceph, AFS.
+// ponytail: FUSE takes local drives (ntfs-3g) with it; read mountinfo if that matters.
+pub fn remote(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return true };
+    // SAFETY: a struct of plain numbers, filled by the call below.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid C string and a struct of the right type to fill.
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0 {
+        return true;
+    }
+    matches!(
+        stat.f_type as u32,
+        0x6969
+            | 0x517B
+            | 0xFF53_4D42
+            | 0xFE53_4D42
+            | 0x6573_5546
+            | 0x0102_1997
+            | 0x00C3_6400
+            | 0x5346_414F
+    )
+}
+
 /// A folder's colour until the user gives it one: all alike, so that a
 /// colour means something once it is there.
 pub fn folder_colour(_name: &str) -> Rgb {
@@ -157,7 +277,7 @@ pub fn place_colour(glyph: &[u8]) -> Rgb {
 
 /// The window's glyphs: Phosphor, as the rest of the shell's icons.
 pub mod glyph {
-    pub use crate::theme::icons::{BACK, CLOSE, FILE, FIND, FOLDER, GRID, HOME, PAUSE, PLAY, PLUS};
+    pub use crate::theme::icons::{BACK, CLOSE, FIND, GRID, HOME, PAUSE, PLAY, PLUS};
     use jelly_ui::phosphor;
     phosphor! {
         DESKTOP = r#"<path d="M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24h72v16H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16H136V200h72a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40ZM48,56H208a8,8,0,0,1,8,8v80H40V64A8,8,0,0,1,48,56ZM208,184H48a8,8,0,0,1-8-8V160H216v16A8,8,0,0,1,208,184Z"/>"#; // desktop
@@ -182,6 +302,57 @@ pub mod glyph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_three_look_out_nearest_last_and_hidden_ones_do_not() {
+        let held = |name: &str, at: u64| Held {
+            name: name.into(),
+            dir: false,
+            modified: Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(at)),
+        };
+        let all = vec![held("old", 1), held(".new", 9), held("c", 4), held("a", 2), held("b", 3)];
+        let names: Vec<_> = look_out(all).into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(look_out(vec![held(".x", 1)]).is_empty());
+    }
+
+    #[test]
+    fn a_folder_is_counted_and_one_thumbnail_is_asked_for() {
+        let dir = crate::files::model::tests::scratch("holds");
+        let at = |name: &str, secs: u64| {
+            let file = std::fs::File::options().write(true).open(dir.join(name)).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        for (age, name) in ["a.png", "b.png", "c.txt", ".hidden"].into_iter().enumerate() {
+            std::fs::write(dir.join(name), "x").unwrap();
+            at(name, 100 + age as u64);
+        }
+        let cache = dir.join("none");
+        let (count, peeks) = holds(&dir, &cache, false, true).unwrap();
+        assert_eq!(count, 3);
+        let seen: Vec<_> = peeks
+            .iter()
+            .map(|p| (p.path.file_name().unwrap().to_str().unwrap(), p.picture, p.make))
+            .collect();
+        assert_eq!(seen, [("a.png", true, false), ("b.png", true, true), ("c.txt", false, false)]);
+        assert_eq!(holds(&dir, &cache, false, false).unwrap(), (3, Vec::new()));
+        assert!(holds(&dir.join("gone"), &cache, false, true).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn places_wear_their_colour_and_a_given_one_wins() {
+        use crate::theme::{MINT, ROSE, SKY};
+        let place = |path: &str, icon| Place { name: String::new(), path: path.into(), icon };
+        let places = [place("/h", glyph::HOME), place("/h/Downloads", glyph::DOWNLOADS)];
+        let of = |path: &str, given| wears(&places, given, Path::new(path));
+        assert_eq!(of("/h/Downloads", None), (ROSE, Some(glyph::DOWNLOADS)));
+        assert_eq!(of("/h/Downloads", Some(4)), (MINT, Some(glyph::DOWNLOADS)));
+        assert_eq!(of("/h", None), (SKY, None), "home is not a picture's place");
+        assert_eq!(of("/h/code", None), (SKY, None));
+        assert_eq!(of("/h/code", Some(99)), (SKY, None), "no such colour");
+    }
 
     #[test]
     fn a_file_wears_the_shape_and_colour_of_what_it_is() {

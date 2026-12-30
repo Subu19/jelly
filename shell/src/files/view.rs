@@ -13,7 +13,7 @@ use gpui::{
 use super::{
     DragView, Dragged, Field, FilesView, HEAD, MenuOn, ROW, Resize, View,
     chrome::line_view,
-    icons::{file_art, folder_art, glyph as g},
+    icons::{file_art, glyph as g},
     model::{
         Entry, Folder, Kind, Shelf, Shelves, columns_fit, columns_shown, count_text, day_word,
     },
@@ -21,8 +21,8 @@ use super::{
 };
 use crate::{
     theme::{
-        self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, LARGE, ROW_HIGHLIGHT_RADIUS, S1, S2, S3,
-        chosen, ink, quiet, sp, tx,
+        self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, ROW_HIGHLIGHT_RADIUS, S1, S2, S3, chosen,
+        ink, quiet, sp, tx,
     },
     ui,
 };
@@ -35,7 +35,14 @@ enum Part {
     Inside,
 }
 
-/// How a file's tile or row is pressed: a flush jelly over its tint, ringed
+/// Whether the keys' ring is on an item: the keys have moved the place
+/// since the last click, the item is where it is, and its tint does not
+/// already say so.
+fn ringed(keyed: bool, cursor: bool, selected: bool, many: bool) -> bool {
+    keyed && cursor && (!selected || many)
+}
+
+/// How a file's row is pressed: a flush jelly over its tint, ringed
 /// where the keys are, unless it is the one thing selected, which its tint
 /// tells already.
 fn lit_face(
@@ -150,35 +157,46 @@ impl FilesView {
         if !folder.order.is_empty() {
             return None;
         }
-        let (glyph, title, words) = if let Some(trouble) = &folder.trouble {
-            (g::FOLDER, "Can't open this folder".to_string(), trouble.clone())
+        use theme::{HONEY, SKY, SLATE};
+        // The folder that is empty, or one saying what is not there.
+        let own = || self.wears(&folder.dir);
+        let (art, title, words) = if let Some(trouble) = &folder.trouble {
+            ((SLATE, None), "Can't open this folder".to_string(), trouble.clone())
         } else if folder.reading {
             return Some(div().flex_1().into_any_element());
         } else if folder.searching {
-            (g::FIND, "Searching…".into(), "What is found shows here as it is found.".into())
+            (
+                (SKY, Some(g::FIND)),
+                "Searching…".into(),
+                "What is found shows here as it is found.".into(),
+            )
         } else if let Some(query) = &folder.search {
             (
-                g::FIND,
+                (SKY, Some(g::FIND)),
                 format!("No results for “{query}”"),
                 "Check the spelling, or search from a folder further up.".into(),
             )
         } else if !folder.filter.is_empty() {
             (
-                g::FIND,
+                (SKY, Some(g::FIND)),
                 format!("Nothing here is called “{}”", folder.filter),
                 "Press Enter to look in the folders inside too, or Esc to see everything.".into(),
             )
         } else if folder.trash() {
             (
-                g::TRASH,
+                (SLATE, Some(g::TRASH)),
                 "The trash is empty".into(),
                 "What you delete waits here until you empty it.".into(),
             )
         } else if folder.listed() {
-            (g::RECENT, "Nothing recent yet".into(), "Files you open show up here.".into())
+            (
+                (HONEY, Some(g::RECENT)),
+                "Nothing recent yet".into(),
+                "Files you open show up here.".into(),
+            )
         } else {
             (
-                g::FOLDER,
+                own(),
                 "This folder is empty".into(),
                 "Drop files here, or make a new folder with Ctrl+Shift+N.".into(),
             )
@@ -192,9 +210,7 @@ impl FilesView {
                 .justify_center()
                 .gap(sp(S2))
                 .pb(px(40.0))
-                .child(div().mb(sp(S2)).child(
-                    ui::IconTile::new(glyph, theme::color(theme::SLATE)).size(ui::Size::Large),
-                ))
+                .child(ui::folder_art(112.0, art.0, Vec::new(), art.1))
                 .child(
                     div()
                         .text_size(tx(HERO))
@@ -223,10 +239,16 @@ impl FilesView {
         size: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if entry.dir {
-            return folder_art(size, entry.shown(), Vec::new()).into_any_element();
-        }
         let path = entry.path_in(&dir);
+        if entry.dir {
+            let (colour, glyph) = self.wears(&path);
+            // Small, one glyph says it: nothing is read for what is not seen.
+            let inside = match size >= jelly_ui::art::SMALL {
+                true => self.inside(&path, cx),
+                false => Vec::new(),
+            };
+            return ui::folder_art(size, colour, inside, glyph).into_any_element();
+        }
         let media = crate::fileops::thumbs::media(&entry.name);
         let source = match entry.kind {
             _ if size < 32.0 => None,
@@ -320,7 +342,8 @@ impl FilesView {
                         Some(super::Thumb::Ready(thumb)) => Some(thumb.clone()),
                         _ => None,
                     });
-                    DragCard::of(path, dir, thumb)
+                    let wears = view.map_or((theme::SKY, None), |v| v.wears(path));
+                    DragCard::of(path, dir, thumb, wears)
                 },
                 held,
             );
@@ -388,8 +411,9 @@ impl FilesView {
         }
         let name = SharedString::from(entry.shown().to_string());
         if center {
+            // As wide as its words, so the pill behind it hugs them.
             div()
-                .w_full()
+                .max_w_full()
                 .text_center()
                 .line_height(px(17.0))
                 .line_clamp(2)
@@ -444,23 +468,53 @@ impl FilesView {
             let entry = p.folder.at(item).clone();
             let selected = p.sel.has(&entry.name);
             let cursor = item == p.folder.chosen && self.tabs[tab].active == pane;
-            let ring = cursor && (!selected || p.sel.len() > 1);
+            let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1);
+            let renaming =
+                matches!(&self.field, Some(Field::Rename(real, _)) if *real == entry.real);
             let picture = self.entry_art(&dir, &entry, icon, cx);
             let caption = self.caption(&dir, &entry, cx);
-            let face = div()
-                .relative()
+            // Selected: a quiet plate behind the picture and the accent
+            // behind the name alone. Hovered: the plate, fainter.
+            let plate = div()
+                .flex_none()
+                .size(px(icon + 12.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(CARD_RADIUS))
+                .map(|b| match selected {
+                    true => b.bg(theme::lit()),
+                    false => b.group_hover("tile", |s| s.bg(theme::lit().opacity(0.5))),
+                })
+                .child(picture);
+            let pill = selected && !renaming;
+            let name = div()
+                .max_w_full()
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(theme::NAME_RADIUS))
+                .when(pill, |b| b.bg(self.accent).text_color(theme::on_accent()))
+                .when(renaming, |b| b.w_full())
+                .child(self.name_view(&entry, true));
+            let shown = SharedString::from(entry.shown().to_string());
+            let tile = div()
+                .id(("item", item))
+                .group("tile")
+                .role(gpui::Role::ListBoxOption)
+                .aria_label(shown)
+                .aria_selected(selected)
                 .w(px(grid.cell_w - 12.0))
-                .h(px(grid.cell_h - 10.0))
+                .h(px(grid.cell_h - 6.0))
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(sp(S2))
-                .px(px(6.0))
+                .pt(sp(S1))
+                .rounded(px(CARD_RADIUS))
                 .text_size(tx(LABEL))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ink())
-                .child(picture)
-                .child(div().mt(px(6.0)).w_full().child(self.name_view(&entry, true)))
+                .child(ui::Group::new(ui::Corner::Card).focused(ring).child(plate))
+                .child(div().mt(px(3.0)).w_full().flex().justify_center().child(name))
                 .child(
                     div()
                         .w_full()
@@ -471,14 +525,6 @@ impl FilesView {
                         .text_color(quiet())
                         .child(caption),
                 );
-            // Selected: the accent, tinted; the sidebar's white pill says
-            // where one is.
-            let tile = div()
-                .id(("item", item))
-                .rounded(px(CARD_RADIUS))
-                .when(selected, |b| b.bg(chosen(self.accent)))
-                // one-off: a file's tile, which drags and takes drops.
-                .child(lit_face(("item", item), &entry, ui::Corner::Card, selected, ring, face));
             let tile = self.item_events(tile, pane, item, &entry, &dir, cx);
             row = row.child(
                 div()
@@ -509,13 +555,17 @@ impl FilesView {
             .pb(sp(S3))
             .child(
                 div()
-                    .text_size(tx(LARGE))
-                    .font_weight(FontWeight::BOLD)
+                    .text_size(tx(HERO))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ink())
                     .child(words),
             )
             .child(
-                div().pb(px(2.0)).text_size(tx(LABEL)).text_color(quiet()).child(count_text(count)),
+                div()
+                    .pb(px(1.0))
+                    .text_size(tx(CAPTION))
+                    .text_color(quiet())
+                    .child(count_text(count)),
             )
             .into_any_element()
     }
@@ -525,7 +575,7 @@ impl FilesView {
         if !entry.dir {
             return entry.size_text.clone();
         }
-        let count = self.want_count(entry.path_in(&dir), cx);
+        let count = self.want_holds(&entry.path_in(&dir), false, cx).count;
         count.map(count_text).unwrap_or_default().into()
     }
 
@@ -676,7 +726,7 @@ impl FilesView {
         let entry = p.folder.at(row).clone();
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
-        let ring = cursor && (!selected || p.sel.len() > 1);
+        let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1);
         let widths = self.prefs.widths;
         let shown = self.columns_shown();
         let accent = self.accent;
@@ -894,7 +944,7 @@ impl FilesView {
         let entry = p.folder.at(row).clone();
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
-        let ring = cursor && (!selected || p.sel.len() > 1);
+        let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1);
         let accent = self.accent;
         let picture = self.entry_art(&dir, &entry, 18.0, cx);
         let face = div()
@@ -933,5 +983,19 @@ impl FilesView {
             Some(p) if p.folder.dir == dragged.from && p.sel.has(&dragged.name) => p.chosen_paths(),
             _ => vec![dragged.path.clone()],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ring_shows_only_once_the_keys_have_moved_the_place() {
+        assert!(!ringed(false, true, false, false), "opened, or clicked");
+        assert!(ringed(true, true, false, false), "moved past it");
+        assert!(!ringed(true, false, false, false), "only where the keys are");
+        assert!(!ringed(true, true, true, false), "its tint says it");
+        assert!(ringed(true, true, true, true), "one of several");
     }
 }

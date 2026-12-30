@@ -227,7 +227,7 @@ fn within<T: Send + 'static>(
 
 /// The backends Reel has (hardware first, then native, then the `ffmpeg`
 /// command), found once: finding VA-API and NVDEC opens the GPU.
-fn registry() -> &'static Registry {
+pub(crate) fn registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     REGISTRY.get_or_init(Registry::with_defaults)
 }
