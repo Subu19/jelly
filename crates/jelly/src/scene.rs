@@ -38,7 +38,8 @@ use crate::{
     pane::{Material, Skin, glass, on_output, style},
     parts::{PillParts, Spot},
     popover::Popover,
-    state::{Jelly, KeyList, area},
+    regions,
+    state::{Jelly, KeyList, Lens, area},
 };
 
 const STRIP: [f32; 4] = [0.075, 0.120, 0.145, 1.0];
@@ -94,6 +95,10 @@ struct Painter<'a> {
     alone: bool,
     /// How much the glass of this output may cost.
     rung: Rung,
+    /// The look of glass on controls: none where the look does not bend light.
+    bends: Option<Skin>,
+    /// Where the pointer is on the desktop.
+    pointer: Option<Point<f64, Logical>>,
 }
 
 impl Painter<'_> {
@@ -134,6 +139,60 @@ impl Painter<'_> {
             let parts = self.surfaces(popup.wl_surface(), at, 1.0);
             self.scene.extend(parts.into_iter().map(Scene::from));
         }
+    }
+
+    /// The glass on the controls of a surface whose corner is at `from` on the
+    /// desktop, drawn `by` its size. Control glass goes in front of the
+    /// surface's picture, which is not in the scene yet; Panel glass is given
+    /// back, to go behind it.
+    fn lenses<'l>(
+        &mut self,
+        lenses: impl DoubleEndedIterator<Item = &'l Lens>,
+        from: [f32; 2],
+        by: Scale<f64>,
+        alpha: f32,
+        skip: impl Fn(Rect) -> bool,
+    ) -> Vec<Scene> {
+        let mut behind = Vec::new();
+        let Some(skin) = self.bends else { return behind };
+        let (sx, sy) = (by.x as f32, by.y as f32);
+        // The later lies on the earlier: a chosen pill's on its capsule's.
+        // The scene is front to back.
+        for lens in lenses.rev() {
+            let [x, y, w, h] = lens.rect;
+            let rect = Rect { x: from[0] + x * sx, y: from[1] + y * sy, w: w * sx, h: h * sy };
+            if skip(rect) {
+                continue;
+            }
+            let capsule = rect.w.min(rect.h) / 2.0;
+            let radius = lens.radius.map_or(capsule, |r| (r * sx.min(sy)).min(capsule));
+            // Held by a hand, a second drop follows it, fused on.
+            let pull = [lens.pull[0] * sx, lens.pull[1] * sy];
+            let shapes: Vec<_> = jelly_core::blob::pulled(backdrop_shape(rect, radius), pull)
+                .into_iter()
+                .map(|shape| on_output(shape, self.corner, self.scale as f32))
+                .collect();
+            let material = if lens.panel { Material::Panel } else { Material::Control };
+            let look = style(skin, material, self.scale as f32);
+            let opacity = alpha * lens.shown;
+            // Opacity leaves the shadow: fade it too.
+            let shadow = look.shadow * opacity;
+            // Lit where the pointer is, kept on the glass.
+            let glow = self.pointer.filter(|_| lens.glow > 0.0).map_or([0.0; 3], |at| {
+                let (at, box_) = (self.point(at).to_f64(), self.rect(rect));
+                let x = at.x.clamp(box_.loc.x, box_.loc.x + box_.size.w);
+                let y = at.y.clamp(box_.loc.y, box_.loc.y + box_.size.h);
+                [x as f32, y as f32, lens.glow]
+            });
+            let look = GlassStyle { opacity, shadow, glow, tilt: lens.tilt, ..look };
+            let neck = shapes.iter().map(|s| s.fuse).fold(0.0, f32::max);
+            let element = glass(self.shaders, lens.id.clone(), shapes, neck, look, self.rung);
+            match lens.panel {
+                true => behind.push(element.into()),
+                false => self.scene.push(element.into()),
+            }
+        }
+        behind
     }
 
     fn layers(&mut self, output: &Output, kind: Layer, alpha: impl Fn(&LayerSurface) -> f32) {
@@ -181,7 +240,21 @@ impl Painter<'_> {
                 let still = |part| Still::of_surface(part, at, self.scale);
                 self.kept = Some((at, parts.iter().filter_map(still).collect()));
             }
+            // The glass on its controls, as on a window's.
+            let mut behind = Vec::new();
+            if hangs.is_none() && self.bends.is_some() {
+                let size = [place.size.w, place.size.h].map(|v| v as f32);
+                let mut lenses =
+                    regions::on_surface(layer.wl_surface(), [0.0, 0.0, size[0], size[1]]);
+                // Some are only a place, for a menu to come out of.
+                lenses.retain(|lens| lens.shown > 0.0);
+                let from = self.corner + place.loc;
+                let from = [from.x as f32, from.y as f32];
+                behind =
+                    self.lenses(lenses.iter(), from, Scale::from(1.0), alpha(layer), |_| false);
+            }
             self.scene.extend(parts.into_iter().map(Scene::from));
+            self.scene.append(&mut behind);
         }
     }
 
@@ -296,6 +369,8 @@ impl Jelly {
         let mut p = Painter {
             alone: false,
             rung: self.rung(id),
+            bends: Some(self.skin()).filter(|skin| skin.look == Look::Liquid),
+            pointer: self.seat.get_pointer().map(|at| at.current_location()),
             keep,
             kept: None,
             pill: None,
@@ -586,7 +661,7 @@ impl Jelly {
                     false => self.lenses.get(&crate::ipc::names(&win.window).0),
                 };
                 let placed = match frosted {
-                    true => crate::regions::lenses(&win.window),
+                    true => regions::lenses(&win.window),
                     false => Vec::new(),
                 };
                 // Some are only a place, for a menu to come out of.
@@ -600,63 +675,16 @@ impl Jelly {
                 // Control glass lies over what the shell drew; a Panel behind
                 // it, so its words stay sharp. The scene is front to back.
                 let mut behind = Vec::new();
-                if frosted && s.above.is_none() {
-                    let (sx, sy) = (by.x as f32, by.y as f32);
-                    // The later lies on the earlier: a chosen pill's on its
-                    // capsule's. The scene is front to back.
-                    for lens in lenses.into_iter().flatten().chain(&placed).rev() {
-                        let [x, y, w, h] = lens.rect;
-                        let (x, y) = (x - geometry.x as f32, y - geometry.y as f32);
-                        let rect = Rect {
-                            x: s.rect.x + x * sx,
-                            y: s.rect.y + y * sy,
-                            w: w * sx,
-                            h: h * sy,
-                        };
-                        // A menu pouring out of it has it in its own glass.
-                        if self.popovers.iter().any(|pop| pop.stands_for(win.id, rect)) {
-                            continue;
-                        }
-                        let capsule = rect.w.min(rect.h) / 2.0;
-                        let radius = lens.radius.map_or(capsule, |r| (r * sx.min(sy)).min(capsule));
-                        // Held by a hand, a second drop follows it, fused on.
-                        let pull = [lens.pull[0] * sx, lens.pull[1] * sy];
-                        let shapes: Vec<_> =
-                            jelly_core::blob::pulled(backdrop_shape(rect, radius), pull)
-                                .into_iter()
-                                .map(|shape| on_output(shape, p.corner, p.scale as f32))
-                                .collect();
-                        let material = match lens.panel {
-                            true => Material::Panel,
-                            false => Material::Control,
-                        };
-                        let look = style(skin, material, p.scale as f32);
-                        let opacity = alpha * lens.shown;
-                        // Opacity leaves the shadow: fade it too.
-                        let shadow = look.shadow * opacity;
-                        // Lit where the pointer is, kept on the glass.
-                        let glow = match lens.glow > 0.0 {
-                            true => {
-                                let at = self.seat.get_pointer().map(|at| at.current_location());
-                                at.map_or([0.0; 3], |at| {
-                                    let at = p.point(at).to_f64();
-                                    let box_ = p.rect(rect);
-                                    let x = at.x.clamp(box_.loc.x, box_.loc.x + box_.size.w);
-                                    let y = at.y.clamp(box_.loc.y, box_.loc.y + box_.size.h);
-                                    [x as f32, y as f32, lens.glow]
-                                })
-                            }
-                            false => [0.0; 3],
-                        };
-                        let look = GlassStyle { opacity, shadow, glow, tilt: lens.tilt, ..look };
-                        let id = lens.id.clone();
-                        let neck = shapes.iter().map(|s| s.fuse).fold(0.0, f32::max);
-                        let element = glass(p.shaders, id, shapes, neck, look, p.rung);
-                        match lens.panel {
-                            true => behind.push(element.into()),
-                            false => p.scene.push(element.into()),
-                        }
-                    }
+                if s.above.is_none() {
+                    let from = [
+                        s.rect.x - geometry.x as f32 * by.x as f32,
+                        s.rect.y - geometry.y as f32 * by.y as f32,
+                    ];
+                    // A menu pouring out of it has it in its own glass.
+                    let poured =
+                        |rect| self.popovers.iter().any(|pop| pop.stands_for(win.id, rect));
+                    let lenses = lenses.into_iter().flatten().chain(&placed);
+                    behind = p.lenses(lenses, from, by, alpha, poured);
                 }
                 for part in parts {
                     if direct {

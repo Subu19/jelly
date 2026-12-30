@@ -2450,7 +2450,35 @@ fn a_press_lights_the_glass_where_it_fell() {
     assert!(lit.changed(&dark) > 500, "{}", lit.changed(&dark));
 }
 
-/// On a quick panel the same lens is a knob of kind 6.
+/// A quick panel's controls turn to the same glass as a window's, with the
+/// commit that carries their picture: a slider's bead was only see-through.
+#[test]
+fn a_panel_places_glass_on_its_own_controls() {
+    let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {
+        return;
+    };
+    let mut app = App::connect(&s);
+    let panel = app.exclusive_panel_named(jelly_core::ipc::PANEL);
+    app.set_color(panel, [30, 200, 30]);
+    app.set_layer_size(panel, (500, 160));
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.step(2000);
+    let plain = s.screenshot();
+    let glass = app.glass(panel);
+    let bead = app.region(&glass, [20.0, 20.0, 40.0, 26.0]);
+    app.redraw(panel);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.step(100);
+    let changed = s.screenshot().changed(&plain);
+    assert!((100..6000).contains(&changed), "{changed}");
+    bead.destroy();
+    app.redraw(panel);
+    idle(&mut [&mut app], Duration::from_millis(50));
+    s.step(100);
+    assert_eq!(s.screenshot().changed(&plain), 0, "gone with its region");
+}
+
+/// The same from a shell without the glass protocol: a knob of kind 6.
 #[test]
 fn a_live_lens_lies_on_a_panel_while_its_control_moves() {
     let Some(mut s) = Session::start_with("look = 'liquid'", &["--manual-time"], &[]) else {

@@ -108,7 +108,7 @@ One pull request each. The owner looks at each on the laptop before the next sta
 
 ### 7. The bar side
 - Goal: a switch in a quick panel is the same switch as in Settings. Quick panels, launcher, lock screen and notices use the same parts and tokens.
-- Slice: `shell/src/bar.rs`, the panel half of `controls.rs`, the launcher and lock files. Panels keep `Request::Knobs`; do not move them to `Lenses`.
+- Slice: `shell/src/bar.rs`, the panel half of `controls.rs`, the launcher and lock files. Panels place their glass with `jelly_glass_v1` like every window; `Request::Knobs` stays for a shell without it.
 
 ### 8. Feel
 - Goal: a knob stretches with its speed and settles, and a press lights the glass where it fell, as in rust-glass's `widgets/thumb.rs` and `widgets/press.rs`.
