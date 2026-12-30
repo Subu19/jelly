@@ -7266,3 +7266,249 @@ fn pictures_of_apps_at_widths() {
         }
     }
 }
+
+/// Pictures of the storage page in both tones, for a person to look at, saved
+/// to `/tmp/jelly-storage-pics/`: the page, the rows that free room, a folder
+/// gone into, a review, a first count under way, and narrow. Home is a
+/// scratch folder under `/var/tmp`, so nothing of the real one is read or
+/// touched. Needs a built `jelly-shell` in `JELLY_TEST_SHELL`:
+/// `JELLY_TEST_SHELL=… cargo test --test session pictures_of_storage -- --ignored`
+#[test]
+#[ignore]
+fn pictures_of_storage() {
+    use std::{os::fd::AsRawFd, path::Path};
+    /// The sidebar's Storage card, in the window as it opens.
+    const CARD: (i32, i32) = (368, 722);
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let out = std::path::PathBuf::from("/tmp/jelly-storage-pics");
+    std::fs::create_dir_all(&out).unwrap();
+    // Takes its room on the disk without writing it.
+    let large = |path: &Path, mb: i64| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(path).unwrap();
+        // SAFETY: an open file of this test, grown to a length.
+        let done = unsafe { libc::fallocate(file.as_raw_fd(), 0, 0, mb << 20) };
+        assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
+    };
+    let small = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let only = std::env::var("JELLY_PICS_TONE").ok();
+    let wanted = |tone: &&str| only.as_deref().is_none_or(|only| only == *tone);
+    for tone in ["dark", "light"].into_iter().filter(wanted) {
+        let wall =
+            std::env::temp_dir().join(format!("jelly-storage-{tone}-{}.png", std::process::id()));
+        let paint = |x: u32, y: u32| {
+            let (fx, fy) = (x as f32 / 1600.0, y as f32 / 900.0);
+            let rgb = match tone {
+                "light" => [170.0 + 60.0 * fx, 195.0 + 30.0 * fy, 225.0 - 40.0 * fx * fy],
+                _ => [20.0 + 40.0 * fx, 30.0 + 30.0 * fy, 60.0 + 50.0 * (1.0 - fx)],
+            };
+            image::Rgb(rgb.map(|v| v as u8))
+        };
+        image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+        let home = std::path::PathBuf::from(format!(
+            "/var/tmp/jelly-storage-home-{tone}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let at = |path: &str| home.join(path);
+        large(&at("Videos/Trip to the lakes/day one.mkv"), 720);
+        large(&at("Videos/Trip to the lakes/day two.mkv"), 640);
+        large(&at("Videos/recording.mp4"), 260);
+        large(&at("Pictures/2025/raw.nef"), 300);
+        large(&at("Pictures/2026/raw.nef"), 420);
+        large(&at("Pictures/scans.tif"), 90);
+        large(&at("Music/Albums/live.flac"), 380);
+        large(&at("Documents/archive.pdf"), 120);
+        large(&at("Downloads/distro.iso"), 560);
+        large(&at("Games/world/assets.pak"), 340);
+        large(&at("code/website/node_modules/dep/blob.js"), 210);
+        small(&at("code/website/package.json"), "{}");
+        large(&at("code/engine/target/debug/engine.o"), 430);
+        small(
+            &at("code/engine/target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55",
+        );
+        small(&at("code/engine/Cargo.toml"), "[package]");
+        large(&at(".cache/mozilla/firefox/entries"), 310);
+        large(&at(".cache/thumbnails/large/all"), 60);
+        large(&at(".cache/pip/wheels"), 140);
+        for n in 0..30 {
+            small(&at(&format!("Documents/notes/{n}.txt")), "a note");
+        }
+        // A copy of one song in two places, with something in it to hash.
+        let song = vec![7u8; 3 << 20];
+        for path in ["Music/song.mp3", "Downloads/song.mp3"] {
+            std::fs::write(at(path), &song).unwrap();
+        }
+        let trash = at(".local/share/Trash");
+        for (name, mb) in [("old project.zip", 180), ("video draft.mov", 240)] {
+            large(&trash.join("files").join(name), mb);
+            let info = format!(
+                "[Trash Info]\nPath={}\nDeletionDate=2026-12-01T10:00:00\n",
+                at("Documents").join(name).display().to_string().replace(' ', "%20")
+            );
+            small(&trash.join("info").join(format!("{name}.trashinfo")), &info);
+        }
+        let cache = at(".cache");
+        let data = at(".local/share");
+        let env = [
+            ("JELLY_SHELL", shell.to_str().unwrap()),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+            ("HOME", home.to_str().unwrap()),
+            ("XDG_CACHE_HOME", cache.to_str().unwrap()),
+            ("XDG_DATA_HOME", data.to_str().unwrap()),
+            ("XDG_STATE_HOME", data.to_str().unwrap()),
+        ];
+        let config = format!(
+            "look = 'liquid'\ntone = '{tone}'\nterminal = 'true'\nwallpaper = '{}'",
+            wall.display()
+        );
+        let shoot = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(900));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
+        let click = |s: &mut Session, (x, y): (i32, i32)| {
+            s.pointer(x, y);
+            std::thread::sleep(Duration::from_millis(150));
+            s.button(LEFT, true);
+            s.button(LEFT, false);
+        };
+        let files = |s: &mut Session| {
+            let started = Instant::now();
+            while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+                assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+                s.act("files");
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            std::thread::sleep(Duration::from_millis(900));
+        };
+        // A first count, held part way.
+        {
+            let mut held = env.to_vec();
+            held.push(("JELLY_TEST_STORAGE_HOLD", "9"));
+            let Some(mut s) = Session::start_with(&config, &[], &held) else { return };
+            files(&mut s);
+            click(&mut s, CARD);
+            std::thread::sleep(Duration::from_millis(1200));
+            shoot(&mut s, "first-count");
+        }
+        let _ = std::fs::remove_file(at(".cache/jelly/storage.json"));
+        let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+        files(&mut s);
+        click(&mut s, CARD);
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(at(".cache/jelly/storage.json").is_file(), "not saved\n{}", s.log());
+        shoot(&mut s, "page");
+        s.pointer(900, 326);
+        shoot(&mut s, "hover");
+        click(&mut s, (600, 570));
+        shoot(&mut s, "clicked");
+        s.press("backspace");
+        s.pointer(20, 880);
+        // Down off the map to the rows: the page follows.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        shoot(&mut s, "rows");
+        // Up to the map again, and into its first block.
+        for _ in 0..12 {
+            s.press("up");
+        }
+        s.press("return");
+        shoot(&mut s, "inside");
+        s.press("backspace");
+        // The rows again, the last of them; three up are the app caches.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        for _ in 0..3 {
+            s.press("up");
+        }
+        s.press("return");
+        shoot(&mut s, "review");
+        s.press("space");
+        s.press("down");
+        s.press("space");
+        shoot(&mut s, "review-chosen");
+        // The one button, up to the question; not agreed to.
+        s.press("return");
+        shoot(&mut s, "confirm");
+        // Agreed to: the two chosen are gone for good, and the saved count
+        // says so without another walk.
+        let counted_at = |home: &Path| {
+            let saved = std::fs::read_to_string(home.join(".cache/jelly/storage.json")).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&saved).unwrap();
+            (json["at"].as_i64().unwrap(), json["caches"].as_array().unwrap().len())
+        };
+        let (at_before, caches_before) = counted_at(&home);
+        s.press("return");
+        shoot(&mut s, "deleted");
+        assert!(!at(".cache/mozilla").exists(), "not deleted\n{}", s.log());
+        assert!(!at(".cache/pip").exists() && at(".cache/thumbnails").exists());
+        assert_eq!(counted_at(&home), (at_before, caches_before - 2));
+        s.press("backspace");
+        // A file of the user's own goes to the trash, and Ctrl+Z puts it back.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        s.press("up");
+        s.press("return");
+        s.press("space");
+        s.press("return");
+        std::thread::sleep(Duration::from_millis(900));
+        let film = at("Videos/Trip to the lakes/day one.mkv");
+        assert!(!film.exists() && at(".local/share/Trash/files/day one.mkv").exists());
+        s.press("ctrl+z");
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(film.exists(), "not put back\n{}", s.log());
+        s.press("backspace");
+        // Copies, only looked for when asked: the last row.
+        for _ in 0..12 {
+            s.press("down");
+        }
+        s.press("return");
+        std::thread::sleep(Duration::from_millis(600));
+        s.press("return");
+        s.press("ctrl+a");
+        shoot(&mut s, "copies");
+        s.press("backspace");
+        for _ in 0..12 {
+            s.press("up");
+        }
+        // Narrow: tiled beside another window, and the split moved until it is.
+        let width = |s: &mut Session| {
+            s.windows().iter().find(|w| w.app_id == "jelly-files").unwrap().rect.unwrap()[2]
+        };
+        if width(&mut s) < 1560 {
+            s.act("float");
+        }
+        let mut other = App::open(&mut s, "other");
+        s.act("focus left");
+        for _ in 0..40 {
+            idle(&mut [&mut other], Duration::from_millis(150));
+            if width(&mut s) <= 620 {
+                break;
+            }
+            s.act("resize left");
+        }
+        idle(&mut [&mut other], Duration::from_millis(1500));
+        shoot(&mut s, "narrow");
+        for _ in 0..12 {
+            s.press("down");
+        }
+        idle(&mut [&mut other], Duration::from_millis(300));
+        shoot(&mut s, "narrow-rows");
+        s.press("return");
+        idle(&mut [&mut other], Duration::from_millis(300));
+        shoot(&mut s, "narrow-review");
+        assert!(!s.log().contains("jelly-shell ended"), "{}", s.log());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

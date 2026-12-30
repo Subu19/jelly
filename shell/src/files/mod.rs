@@ -1153,7 +1153,7 @@ impl FilesView {
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // From the storage page, back to the folder under it.
         if self.storage_shown() {
-            return self.close_storage(window, cx);
+            return self.storage_back(window, cx);
         }
         let here = self.here();
         if let Some((dir, source)) = self.pane_mut().history.back(here) {
@@ -1437,7 +1437,7 @@ impl FilesView {
             self.reread_trash(cx);
         }
         // What a job did shows on the storage page: room freed or taken.
-        self.read_storage(false, cx);
+        self.storage_job(&info, cx);
         self.read_home_use(cx);
         cx.notify();
     }
@@ -1490,6 +1490,9 @@ impl FilesView {
     }
 
     fn confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.storage_confirmed(window, cx) {
+            return;
+        }
         match self.overlay.take() {
             Some(Overlay::Confirm(_, task)) => self.start(task, None, cx),
             Some(Overlay::Replace(_, paths)) => self.finish(paths, window, cx),
@@ -1921,7 +1924,7 @@ impl FilesView {
         // The storage page takes the keys it uses, and those of the window;
         // the folder under it takes none.
         if self.storage_shown() {
-            if self.storage_key(key, held.alt, window, cx) {
+            if self.storage_key(key, held, window, cx) {
                 cx.stop_propagation();
                 return cx.notify();
             }
