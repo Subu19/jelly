@@ -831,10 +831,11 @@ impl Jelly {
     // Glass
 
     pub fn is_shell(&self, layer: &LayerSurface) -> bool {
-        // A session under test has no shell: a test's pill or panel stands
+        // A session under test has no shell: a test's bar or panel stands
         // in for it.
         let name = layer.namespace();
-        if self.options.test && (name.starts_with(PILL) || name == PANEL) {
+        let stands_in = name.starts_with(PILL) || name.starts_with(WORKSPACES) || name == PANEL;
+        if self.options.test && stands_in {
             return true;
         }
         let client = layer.wl_surface().client();
@@ -847,13 +848,14 @@ impl Jelly {
         let client = window.toplevel().and_then(|t| t.wl_surface().client());
         let shell =
             client.as_ref().is_some_and(|c| c.get_data::<ClientState>().is_some_and(|d| d.shell));
-        // A session under test has no shell: its own windows stand in.
-        if shell || self.options.test && names(window).0.starts_with("jelly-") {
+        // A session under test has no shell: its own windows stand in. Reel is
+        // an app of its own, there as well.
+        let name = names(window).0;
+        if shell || self.options.test && name.starts_with("jelly-") && name != "jelly-reel" {
             return true;
         }
         // trust: the executable is the boundary, not the app id: a client that
-        // only claims `jelly-reel` gets nothing. Jelly's apps run the shell's
-        // own binary (`jelly-reel` is a link to it). Asked once, as it maps.
+        // only claims `jelly-files` gets nothing. Asked once, as it maps.
         let pid = client.and_then(|c| c.get_credentials(&self.dh).ok()).map(|c| c.pid as u32);
         pid.is_some_and(|pid| self.runs_shell_program(pid))
     }

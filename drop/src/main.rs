@@ -497,6 +497,8 @@ impl Drop {
     async fn heard(&mut self, heard: Heard) {
         match heard {
             Heard::Device(fingerprint) => self.send_waiting(&fingerprint).await,
+            // What is told next leaves out who has gone.
+            Heard::Looked => {}
             Heard::Question { id, from, files, text, answer } => {
                 if files.len() > FILES_MOST {
                     return answer.decline();
@@ -794,6 +796,10 @@ impl Drop {
                     if let Some(coming) = self.coming.take() {
                         self.stop_coming(coming, Some("Cancelled".into()));
                     }
+                    // Off, it hears no device come near, and soon ends.
+                    for later in std::mem::take(&mut self.waiting) {
+                        self.not_sent(later, "Drop was turned off".into());
+                    }
                 }
                 if (old.receive == Receive::Off) != (self.settings.receive == Receive::Off)
                     || old.name != self.settings.name
@@ -819,18 +825,23 @@ impl Drop {
             if err == NOT_NEAR {
                 return self.waiting.insert(at, later);
             }
-            let Parting { to, paths, text } = later.parting;
-            self.remember(Recent {
-                id: later.id,
-                with: later.with,
-                sending: true,
-                what: later.what,
-                to: Some(to),
-                paths,
-                text: Some(text).filter(|text| !text.is_empty()),
-                error: Some(err),
-            });
+            self.not_sent(later, err);
         }
+    }
+
+    /// What waited will not go: it is said, with what it takes to try again.
+    fn not_sent(&mut self, later: Later, err: String) {
+        let Parting { to, paths, text } = later.parting;
+        self.remember(Recent {
+            id: later.id,
+            with: later.with,
+            sending: true,
+            what: later.what,
+            to: Some(to),
+            paths,
+            text: Some(text).filter(|text| !text.is_empty()),
+            error: Some(err),
+        });
     }
 
     /// Gives the transfer's id: `waited`, if it already has one.
@@ -879,16 +890,20 @@ impl Drop {
             let (steps, step_id) = (events.clone(), name.clone());
             let pace = Arc::new(std::sync::Mutex::new(Pace::default()));
             let step = move |step| {
-                // Only the picture of it: a full queue may drop one.
-                let step = match step {
+                let id = step_id.clone();
+                match step {
+                    // Only the picture of it: a full queue may drop one.
                     Step::Sent(bytes) => {
                         let mut pace = pace.lock().unwrap_or_else(|err| err.into_inner());
                         let Some(bytes) = pace.add(bytes) else { return };
-                        Step::Sent(bytes)
+                        let _ = steps.try_send(Event::Step { id, step: Step::Sent(bytes) });
                     }
-                    step => step,
-                };
-                let _ = steps.try_send(Event::Step { id: step_id.clone(), step });
+                    // Without its session, the other side could not cancel it.
+                    step => {
+                        let steps = steps.clone();
+                        tokio::spawn(async move { steps.send(Event::Step { id, step }).await });
+                    }
+                }
             };
             let result = engine::send(me, near, parcel, stop, refused, step).await;
             let _ = events.send(Event::Sent { id: name, result }).await;
@@ -903,7 +918,8 @@ impl Drop {
     }
 
     fn told(&self) -> String {
-        let devices = self.net.as_ref().map(Net::devices).unwrap_or_default();
+        let trusted = |print: &str| self.settings.trusted(Some(print)).is_some();
+        let devices = self.net.as_ref().map(|net| net.devices(trusted)).unwrap_or_default();
         let devices = devices.iter().map(|near| DeviceTold {
             fingerprint: near.fingerprint().into(),
             name: shown(near.name(), 60),
@@ -1077,17 +1093,23 @@ async fn watch_network(to: mpsc::Sender<Event>) -> zbus::Result<()> {
         .build();
     let mut changes = zbus::MessageStream::for_match_rule(rule, &bus, None).await?;
     let mut moved = false;
+    // NetworkManager is there: when it then does not tell, careful.
+    let mut answers = false;
     loop {
-        let open = open_wifi(&bus).await.unwrap_or_else(|err| {
-            log::info!("Whether the Wi-Fi has a password is not told: {err}");
-            false
-        });
+        let open = match open_wifi(&bus).await {
+            Ok(open) => open,
+            Err(err) => {
+                log::info!("Whether the Wi-Fi has a password is not told: {err}");
+                answers
+            }
+        };
         if to.send(Event::Network { open, moved }).await.is_err() {
             return Ok(());
         }
         loop {
             let Some(change) = changes.next().await else { return Ok(()) };
             let change = change?;
+            answers = true;
             type Changed<'a> = (String, HashMap<String, zbus::zvariant::Value<'a>>, Vec<String>);
             let body = change.body();
             let Ok((_, changed, _)) = body.deserialize::<Changed>() else { continue };

@@ -6,8 +6,8 @@ use std::{
     fs, io,
     net::IpAddr,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
 };
 
 use bytes::Bytes;
@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use localsend::{
     crypto::cert::{fingerprint_from_cert_der, generate_self_signed},
     discovery::{
-        DEFAULT_DISCOVERY_TIMEOUT, DeviceChannel, DeviceIdentity, DiscoveredDevice,
+        DEFAULT_DISCOVERY_TIMEOUT, DeviceChannel, DeviceIdentity, DeviceLogEvent, DiscoveredDevice,
         DiscoveryConfig, DiscoveryEvent, DiscoveryHandle, HttpChannel, StatefulDevice,
     },
     http::{
@@ -209,6 +209,8 @@ pub enum Heard {
     },
     /// This device is near, or still is: its fingerprint.
     Device(String),
+    /// A look around is over: who did not answer it is no longer near.
+    Looked,
     /// Nothing is heard any more, until started again.
     Deaf(String),
 }
@@ -219,6 +221,9 @@ pub struct Net {
     server: Arc<ServerHandle>,
     stop_server: Option<oneshot::Sender<()>>,
     radar: Arc<DiscoveryHandle>,
+    /// When the last look around that has ended began.
+    looked: Arc<Mutex<Option<SystemTime>>>,
+    tell_looked: mpsc::Sender<()>,
     stop_radar: Option<oneshot::Sender<()>>,
 }
 
@@ -249,6 +254,7 @@ impl Net {
         .map_err(|err| format!("{err:#}"))?;
 
         let (found_tx, mut found) = mpsc::channel(16);
+        let (tell_looked, mut looks) = mpsc::channel(1);
         let (stop_radar, stopped) = oneshot::channel();
         let told = me.told();
         let radar = localsend::discovery::start(
@@ -307,6 +313,7 @@ impl Net {
                         }
                         DiscoveryEvent::MulticastFailed => Some(Heard::Deaf("No announcements are heard".into())),
                     },
+                    Some(()) = looks.recv() => Some(Heard::Looked),
                     else => return,
                 };
                 if let Some(heard) = heard
@@ -321,6 +328,8 @@ impl Net {
             server: Arc::new(server),
             stop_server: Some(stop_server),
             radar,
+            looked: Arc::default(),
+            tell_looked,
             stop_radar: Some(stop_radar),
         })
     }
@@ -343,18 +352,30 @@ impl Net {
     /// on every door of the local network.
     pub fn look(&self) {
         let (radar, port) = (self.radar.clone(), DEFAULT_PORT);
+        let (looked, tell) = (self.looked.clone(), self.tell_looked.clone());
         tokio::spawn(async move {
+            let began = SystemTime::now();
             let own = local_interface_addresses(&InterfaceFilter::default()).unwrap_or_default();
             if let Err(err) =
                 radar.discover_staged(Vec::new(), own, port, ProtocolType::Https, GRACE).await
             {
-                log::warn!("Looking for devices: {err}");
+                // It asked nobody, so nobody failed to answer.
+                return log::warn!("Looking for devices: {err}");
             }
+            *looked.lock().unwrap_or_else(|err| err.into_inner()) = Some(began);
+            let _ = tell.send(()).await;
         });
     }
 
-    pub fn devices(&self) -> Vec<Near> {
-        self.radar.devices().into_iter().map(Near).filter(Near::proven).take(DEVICES).collect()
+    /// Who is near: heard from since the last look around, those `first` is
+    /// true of before the others.
+    pub fn devices(&self, first: impl Fn(&str) -> bool) -> Vec<Near> {
+        let looked = *self.looked.lock().unwrap_or_else(|err| err.into_inner());
+        let here = |near: &Near| near.proven() && looked.is_none_or(|at| near.heard_since(at));
+        let mut near: Vec<Near> = self.radar.devices().into_iter().map(Near).filter(here).collect();
+        near.sort_by_key(|near| !first(near.fingerprint()));
+        near.truncate(DEVICES);
+        near
     }
 
     pub fn device(&self, fingerprint: &str) -> Option<Near> {
@@ -456,6 +477,13 @@ impl Near {
         let https = channel
             .is_some_and(|DeviceChannel::Http(channel)| channel.protocol == ProtocolType::Https);
         self.0.verified && https && self.fingerprint().len() <= 128
+    }
+
+    /// The engine never forgets a device, but keeps when each was heard.
+    fn heard_since(&self, at: SystemTime) -> bool {
+        self.0.logs.iter().rev().any(|log| {
+            log.timestamp >= at && !matches!(log.event, DeviceLogEvent::OutboundFailed { .. })
+        })
     }
 
     pub fn name(&self) -> &str {

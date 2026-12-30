@@ -1925,7 +1925,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // For the updater: a new shell that cannot even start is not installed.
     if args.first().is_some_and(|arg| arg == "--version") {
-        return println!("jelly-shell {}", env!("CARGO_PKG_VERSION"));
+        return println!("jelly-shell {}", env!("JELLY_VERSION"));
     }
     // `jelly-shell --install FILE`: the running shell offers to install it.
     if args.first().is_some_and(|arg| arg == "--install") {

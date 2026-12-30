@@ -24,7 +24,14 @@ class Drop:
         os.makedirs(self.down), os.makedirs(f"{self.home}/.config/jelly")
         with open(f"{self.home}/.config/jelly/drop.json", "w") as f:
             json.dump({"name": name, **settings}, f)
-        self.bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address"], stdout=subprocess.PIPE, text=True)
+        # No service folders: the session's own bus would start the installed Drop,
+        # with the user's settings, for one asked before ours has its name.
+        with open(f"{self.home}/bus.conf", "w") as f:
+            f.write("""<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><policy context="default">
+<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>""")
+        self.bus = subprocess.Popen(["dbus-daemon", f"--config-file={self.home}/bus.conf", "--nofork", "--print-address"], stdout=subprocess.PIPE, text=True)
         keep = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
         self.env = keep | {"HOME": self.home, "DBUS_SESSION_BUS_ADDRESS": self.bus.stdout.readline().strip(),
                            "JELLY_DROP_PORT": str(port), "RUST_LOG": "warn"}
@@ -234,6 +241,10 @@ try:
     assert not a.state()["waiting"]
     c.stop()
     step("what waited goes once the device is back, one after the other")
+    a.call("Look")
+    a.until(lambda s: "Dora" not in [d["name"] for d in s["devices"]], "Dora is gone")
+    assert "Berta" in [d["name"] for d in a.state()["devices"]], "Berta is still near"
+    step("one that left is no longer near after a look, one that stayed is")
 
     # Someone else says over plain HTTP that they are the trusted Dora.
     class Liar(http.server.BaseHTTPRequestHandler):
@@ -277,6 +288,12 @@ try:
     b.call("Set", "s", json.dumps(b.state()["settings"] | {"receive": "off"}))
     assert socket.socket().connect_ex(("127.0.0.1", b.port)) != 0, "the port is open"
     step("off closes the port")
+    a.call("SendLater", "sass", dora, 1, f"{src}/a.txt", "")
+    a.call("Set", "s", json.dumps(a.state()["settings"] | {"receive": "off"}))
+    off = a.state()
+    assert not off["waiting"] and off["recent"][0]["error"] == "Drop was turned off", off
+    assert off["recent"][0]["to"] == dora and off["recent"][0]["paths"] == [f"{src}/a.txt"], off
+    step("what waited when it was turned off is said not to have gone")
     a.stop(), b.stop()
     print("ok")
 finally:

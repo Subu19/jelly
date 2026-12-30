@@ -14,7 +14,7 @@ use jelly_core::{
     ipc::{Carried, Event as Told, PILL, WORKSPACES, picture_in},
 };
 use smithay::{
-    desktop::layer_map_for_output,
+    desktop::{LayerSurface, layer_map_for_output},
     input::dnd::{DndAction, Source, SourceMetadata},
     reexports::{
         calloop::{
@@ -191,7 +191,9 @@ impl Jelly {
         let screen = self.screen_at(at).filter(|screen| !self.hides_panels(screen.id))?;
         let on = at - screen.output.current_location().to_f64();
         let map = layer_map_for_output(&screen.output);
-        map.layers().filter(|layer| layer.namespace().starts_with(name)).find_map(|layer| {
+        // Any app may name its surface so: only the shell's own counts.
+        let ours = |l: &&LayerSurface| l.namespace().starts_with(name) && self.is_shell(l);
+        map.layers().filter(ours).find_map(|layer| {
             let place = map.layer_geometry(layer)?.to_f64();
             let inside = place.contains(on);
             inside.then(|| (screen.id, layer.wl_surface().clone(), on - place.loc))
@@ -237,11 +239,13 @@ impl Jelly {
         let picture = self.carry.what == Some(Carried::Picture);
         let text = || TEXTS.into_iter().find(|kind| offered.iter().any(|has| has == kind));
         let kind = if picture { picture_in(&offered) } else { text().map(|kind| (kind, "txt")) };
-        let (Some((kind, end)), Ok((from, to))) = (kind, std::io::pipe()) else { return };
+        // Once for each drag, also when it has nothing we can read.
+        self.carry.asked = true;
+        let Some((kind, end)) = kind else { return };
+        let Ok((from, to)) = std::io::pipe() else { return };
         source.send(kind, to.into());
         self.carry.turns += 1;
         let turn = self.carry.turns;
-        self.carry.asked = true;
         self.carry.caught.push(Caught { turn, held: None, on: None, file: None });
         // An app that dies half way ends its data as one that is done does.
         let app = self.pointer.grab_start_data().and_then(|start| start.focus);

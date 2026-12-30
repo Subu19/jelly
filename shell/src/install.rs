@@ -33,6 +33,8 @@ pub struct InstallView {
     model: Entity<Model>,
     file: PathBuf,
     offer: Offer,
+    /// An app of the same file name is installed: this one takes its place.
+    replaces: bool,
     name: String,
     stage: Stage,
     focus: FocusHandle,
@@ -60,7 +62,8 @@ impl InstallView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        InstallView { model, file, offer, name, stage: Stage::Ask, focus }
+        let replaces = offer == Offer::Install && appimage::Dirs::user().replaces(&file);
+        InstallView { model, file, offer, replaces, name, stage: Stage::Ask, focus }
     }
 
     /// The main button: what was asked, then what follows from it.
@@ -132,6 +135,13 @@ impl Render for InstallView {
         let name = &self.name;
         let install = self.offer == Offer::Install;
         let (title, said) = match &self.stage {
+            Stage::Ask if self.replaces => (
+                format!("Replace {name}?"),
+                "A file of this name is in Applications already. This one takes its place, and \
+                 the old one is gone. Installing or running it runs code from this file: only do \
+                 so if you trust where it came from."
+                    .to_string(),
+            ),
             Stage::Ask if install => (
                 format!("Install {name}?"),
                 "It moves to Applications and shows in the launcher. Installing or running it \
@@ -169,7 +179,7 @@ impl Render for InstallView {
                     ui::Button::new("once", "Run once")
                         .on_click(cx.listener(|view, _, window, cx| view.run_once(window, cx))),
                 )
-                .child(main("Install")),
+                .child(main(if self.replaces { "Replace" } else { "Install" })),
             Stage::Ask => buttons.child(button("no", "Cancel")).child(
                 ui::Button::danger("yes", "Uninstall")
                     .on_click(cx.listener(|view, _, window, cx| view.accept(window, cx))),

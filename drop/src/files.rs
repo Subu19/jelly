@@ -20,11 +20,11 @@ pub const STALL: Duration = Duration::from_secs(60);
 const SPARE: u64 = 200 << 20;
 const TRIES: usize = 10_000;
 
+/// A folder that is not there yet is made when it is needed: it has the room of
+/// the nearest one above it.
 pub fn has_room(folder: &Path, bytes: u64) -> bool {
-    match rustix::fs::statvfs(folder) {
-        Ok(fs) => fs.f_bavail.saturating_mul(fs.f_frsize) >= bytes.saturating_add(SPARE),
-        Err(_) => false,
-    }
+    let fs = folder.ancestors().find_map(|at| rustix::fs::statvfs(at).ok());
+    fs.is_some_and(|fs| fs.f_bavail.saturating_mul(fs.f_frsize) >= bytes.saturating_add(SPARE))
 }
 
 /// A folder that was not there before, so nothing in it can lead elsewhere.
@@ -201,6 +201,14 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), b"hello");
         assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"mine");
         assert_eq!(names(dir.path()), ["a (2).txt", "a.txt"]);
+    }
+
+    #[test]
+    fn a_folder_still_to_be_made_has_the_room_of_the_one_above() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = has_room(dir.path(), 0);
+        assert_eq!(has_room(&dir.path().join("new/deeper"), 0), there);
+        assert!(!has_room(&dir.path().join("new"), u64::MAX));
     }
 
     #[tokio::test]

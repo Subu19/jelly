@@ -55,6 +55,14 @@ impl Dirs {
         file.parent() == Some(&self.apps) && self.entry(file).exists()
     }
 
+    /// Whether installing this file takes the place of another.
+    pub fn replaces(&self, file: &Path) -> bool {
+        file.file_name().is_some_and(|name| {
+            let to = self.apps.join(name);
+            to != file && to.exists()
+        })
+    }
+
     /// The file a launcher entry of this id was made for.
     pub fn file_of(&self, id: &str) -> Option<PathBuf> {
         if !id.starts_with(PREFIX) {
@@ -76,9 +84,19 @@ impl Dirs {
         let say = |error: std::io::Error| format!("Could not install it: {error}");
         fs::create_dir_all(&self.apps).map_err(say)?;
         if file != to {
-            // A rename does not cross disks.
+            // A rename does not cross disks. Copied beside its place first: an
+            // app installed there stays whole until the new one is.
             if fs::rename(file, &to).is_err() {
-                copy(file, &to, &|done| at(done / 2)).map_err(say)?;
+                let mut half = std::ffi::OsString::from(".");
+                half.push(name);
+                half.push(".part");
+                let half = self.apps.join(half);
+                let copied =
+                    copy(file, &half, &|done| at(done / 2)).and_then(|()| fs::rename(&half, &to));
+                if let Err(error) = copied {
+                    let _ = fs::remove_file(&half);
+                    return Err(say(error));
+                }
                 fs::remove_file(file).map_err(say)?;
             }
         }
@@ -303,9 +321,44 @@ mod tests {
         assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o111, 0o111);
         assert_eq!(dirs.file_of("jelly-appimage-My-App.desktop"), Some(to.clone()));
         assert_eq!(dirs.file_of("other.desktop"), None);
+        // Another of its name takes its place, and says so first.
+        assert!(!dirs.replaces(&to));
+        fs::write(&file, b"\x7fELF\x02\x01\x01\0AI\x01newer").unwrap();
+        assert!(dirs.replaces(&file));
+        dirs.install(&file, &|_| {}).unwrap();
+        assert!(fs::read(&to).unwrap().ends_with(b"newer"));
         dirs.forget(&to).unwrap();
         assert!(!dirs.installed(&to));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// From another disk it is copied. Skipped where there is only one.
+    #[test]
+    fn a_copy_that_fails_leaves_the_installed_app_whole() {
+        use std::os::unix::fs::MetadataExt;
+        let id = std::process::id();
+        let root = std::env::current_dir().unwrap().join(format!("target/appimage-{id}"));
+        let other = Path::new("/dev/shm").join(format!("jelly-appimage-{id}"));
+        let dirs = Dirs { apps: root.join("Applications"), data: root.join("data") };
+        fs::create_dir_all(&dirs.apps).unwrap();
+        let disk = |path: &Path| fs::metadata(path).map(|about| about.dev()).ok();
+        if fs::create_dir_all(&other).is_ok() && disk(&other) != disk(&root) {
+            let (file, to) = (other.join("App.AppImage"), dirs.apps.join("App.AppImage"));
+            fs::write(&to, "the old one").unwrap();
+            fs::write(&file, b"\x7fELF\x02\x01\x01\0AI\x01newer").unwrap();
+            // Something in the way of the copy.
+            let half = dirs.apps.join(".App.AppImage.part");
+            fs::create_dir(&half).unwrap();
+            assert!(dirs.install(&file, &|_| {}).is_err());
+            assert_eq!(fs::read(&to).unwrap(), b"the old one");
+            assert!(file.exists());
+            fs::remove_dir(&half).unwrap();
+            dirs.install(&file, &|_| {}).unwrap();
+            assert!(fs::read(&to).unwrap().ends_with(b"newer"));
+            assert!(!half.exists() && !file.exists());
+        }
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&other);
     }
 
     #[test]

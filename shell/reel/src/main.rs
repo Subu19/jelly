@@ -28,7 +28,8 @@ use std::{
 use alhazen_core::{Player, PlayerEvent, PlayerState, PlayerStats, subtitle::SubtitleTrack};
 use futures::{StreamExt, channel::oneshot};
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, RenderImage, SharedString, Subscription, Task, Window,
+    Context, FocusHandle, KeyDownEvent, RenderImage, ScrollHandle, SharedString, Subscription,
+    Task, Window,
 };
 
 pub use self::resume::Left;
@@ -220,6 +221,8 @@ pub struct ReelView {
     recent: Vec<Recent>,
     /// The one of them the keys are on, once an arrow was pressed.
     pick: Option<usize>,
+    /// How far they are scrolled: the keys bring theirs into view.
+    recent_scroll: ScrollHandle,
     /// Looks for `recent` so far: an answer to an earlier one is stale.
     gathers: u64,
     /// Playlist headers being read.
@@ -379,6 +382,7 @@ impl ReelView {
             left,
             recent: Vec::new(),
             pick: None,
+            recent_scroll: ScrollHandle::new(),
             gathers: 0,
             probing: false,
             full: false,
@@ -545,7 +549,12 @@ impl ReelView {
         if from_start {
             let total = self.recent.iter().find(|r| r.played.path == path);
             let total = total.and_then(|recent| recent.played.total);
-            self.left.note(&path, Duration::ZERO, total);
+            // Now, not only at the end: too near its start then, nothing is
+            // new to note, and it would open at the old place next time.
+            if self.left.note(&path, Duration::ZERO, total) {
+                let left = self.left.clone();
+                cx.background_executor().spawn(async move { left.save() }).detach();
+            }
         }
         self.open(vec![path], true, window, cx);
     }
@@ -1387,6 +1396,10 @@ impl ReelView {
                 let moved = layout::step(self.pick, key, cols, self.recent.len());
                 if moved != self.pick {
                     self.pick = moved;
+                    if let Some(at) = moved {
+                        // The page's head comes before them.
+                        self.recent_scroll.scroll_to_item(at + 1);
+                    }
                     window.focus(&self.focus, cx);
                     cx.notify();
                 }
