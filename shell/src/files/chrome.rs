@@ -4,16 +4,16 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Context, Div, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, WeakEntity, Window, div,
-    prelude::*, px,
+    AnyElement, App, Context, Div, DragMoveEvent, ExternalPaths, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, WeakEntity,
+    Window, div, prelude::*, px,
 };
 
 use super::{
     Band, Dragged, Field, FilesView, HEAD, INSET, MenuOn, Overlay, PREVIEW, PinDrag, Then, View,
     Which,
     icons::{glyph as g, place_colour},
-    model::{Kind, Line, Sort, Source, folder_name, segments, size_text},
+    model::{Kind, Line, Sort, Sorts, Source, When, folder_name, segments, size_text},
     places::COLOURS,
 };
 use crate::{
@@ -185,6 +185,7 @@ impl FilesView {
             .px(px(super::gutter(window)))
             .pt(sp(S3))
             .child(self.toolbar(cx))
+            .children(self.chips(cx))
             .children((self.tabs.len() > 1).then(|| self.tab_strip(cx)))
             .children(self.trash_bar(cx))
             .child(content)
@@ -200,8 +201,20 @@ impl FilesView {
         // has no use for it.
         ui::tab_keys(root, &self.focus, window, cx)
             .font_family(crate::theme::font())
+            // A drag of files over a folder is heard by the folder first
+            // (`hold_over`); here last, where none of them had it.
+            .on_drag_move(cx.listener(|view, event: &DragMoveEvent<Dragged>, _, cx| {
+                view.drag_moved(event.bounds.contains(&event.event.position), cx);
+            }))
+            .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                view.drag_moved(event.bounds.contains(&event.event.position), cx);
+            }))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 view.pointer = event.position;
+                view.files_drag = false;
+                if !std::mem::take(&mut view.hovered) && view.hover.take().is_some() {
+                    cx.notify();
+                }
                 if view.band.is_some() {
                     view.band_to(event.position, cx);
                 }
@@ -210,6 +223,7 @@ impl FilesView {
                 MouseButton::Left,
                 cx.listener(|view, _: &MouseUpEvent, _, cx| {
                     view.pressed_item = false;
+                    view.hover = None;
                     if view.band.take().is_some() {
                         cx.notify();
                     }
@@ -220,7 +234,7 @@ impl FilesView {
             )
             // A click: the keys' ring goes until they move again.
             .capture_any_mouse_down(cx.listener(|view, _, _, cx| {
-                if std::mem::take(&mut view.keyed) {
+                if std::mem::take(&mut view.keyed) | view.chip.take().is_some() {
                     cx.notify();
                 }
             }))
@@ -250,6 +264,47 @@ impl FilesView {
             .child(main)
             .children(overlay)
             .child(self.lenses())
+    }
+
+    fn drag_moved(&mut self, inside: bool, cx: &mut Context<Self>) {
+        self.files_drag = inside;
+        if !inside && self.hover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Under the toolbar while something is looked for: what kind, and from
+    /// when. One of each is on.
+    fn chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.finding() || self.storage_shown() {
+            return None;
+        }
+        let narrow = self.pane().folder.narrow;
+        let chip = |at: usize, words: &'static str, on: bool| {
+            ui::Button::new(("chip", at), words)
+                .size(ui::Size::Small)
+                .chosen(on)
+                .focused(self.chip == Some(at))
+                .on_click(cx.listener(move |view, _, _, cx| view.choose_chip(at, cx)))
+        };
+        let kinds = Sorts::ALL.iter().enumerate();
+        let kinds = kinds.map(|(at, kind)| chip(at, kind.word(), narrow.kind == *kind));
+        let times = When::ALL
+            .iter()
+            .enumerate()
+            .map(|(at, when)| chip(Sorts::ALL.len() + at, when.word(), narrow.when == *when));
+        let group = || div().flex().flex_wrap().gap(sp(S1));
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .gap_x(sp(S4))
+                .gap_y(sp(S1))
+                .child(group().children(kinds))
+                .child(group().children(times))
+                .into_any_element(),
+        )
     }
 
     /// Over what is in the trash: the two things done there.
@@ -470,8 +525,17 @@ impl FilesView {
         let colour = color(given.unwrap_or_else(|| place_colour(glyph)));
         let (go, menu, drop, ext) = (path.clone(), path.clone(), path.clone(), path.clone());
         let (hint, dev) = (path.clone(), cx.has_active_drag().then(|| self.want_dev(&path, cx)));
+        let active = self.tabs[self.tab].active;
+        let over = path.clone();
+        // ponytail: a sidebar item tells no drag's move of its own, so one
+        // lies over it; not in the narrow rail, which shows no ends.
+        let hold = div().absolute().inset_0().on_mouse_move(
+            cx.listener(move |view, _, window, cx| view.hold_over(&over, active, window, cx)),
+        );
         let mut row = ui::SidebarItem::new(id, glyph, colour, name)
             .chosen(on)
+            .focused(self.springing(&path))
+            .end(hold)
             .on_click(cx.listener(move |view, _, window, cx| view.go(go.clone(), None, window, cx)))
             .on_right_click(cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                 let (on, at) = (MenuOn::Place(menu.clone(), pinned), ui::Hang::At(event.position));
@@ -506,10 +570,7 @@ impl FilesView {
         let storage = self.storage_shown();
         let pane = self.pane();
         let (back, forward) = (pane.history.can_back() || storage, pane.history.can_forward());
-        let folder = &pane.folder;
-        let finding = matches!(self.field, Some(Field::Search(_)))
-            || folder.search.is_some()
-            || !folder.filter.is_empty();
+        let finding = self.finding();
         let view = match self.prefs.view {
             View::Grid => 0,
             View::List => 1,
@@ -598,6 +659,7 @@ impl FilesView {
             _ => folder_name(&folder.dir, &self.dirs.home),
         };
         let fixed = folder.label().is_none() && !storage;
+        let folder_up = folder.dir.parent().map(Path::to_path_buf);
         let folder_name = SharedString::from(name.clone());
         let words = div()
             .relative()
@@ -622,8 +684,27 @@ impl FilesView {
             }
             false => words.into_any_element(),
         };
+        // A drag held on the name goes up a level.
+        let up = folder_up.filter(|_| fixed);
+        let springing = up.as_deref().is_some_and(|up| self.springing(up));
+        let active = self.tabs[self.tab].active;
         // Shrinks with the toolbar, so a long name is cut short.
-        div().flex_1().min_w_0().flex().child(div().min_w_0().child(title)).into_any_element()
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .child(
+                div()
+                    .id("way-up")
+                    .min_w_0()
+                    .when_some(up, |b, up| {
+                        b.on_mouse_move(cx.listener(move |view, _, window, cx| {
+                            view.hold_over(&up, active, window, cx)
+                        }))
+                    })
+                    .child(ui::Group::new(ui::Corner::Row).focused(springing).child(title)),
+            )
+            .into_any_element()
     }
 
     fn search_box(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -640,11 +721,13 @@ impl FilesView {
         } else {
             None
         };
+        // With the keys on a chip, the field does not have them.
+        let here = typing && self.chip.is_none();
         let field = ui::Field::search("search", "Search")
             .value(now)
             .selected(selected)
-            .caret(at)
-            .focused(typing)
+            .caret(at.filter(|_| here))
+            .focused(here)
             .on_click(cx.listener(|view, _, _, cx| view.start_search(cx)));
         let field = match hint {
             Some(hint) => {

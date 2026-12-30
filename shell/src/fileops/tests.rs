@@ -909,6 +909,59 @@ fn a_broken_locked_or_stopped_archive_says_why_and_leaves_nothing() {
 }
 
 #[test]
+fn many_renames_swap_and_one_undo_puts_them_all_back() {
+    let sandbox = Sandbox::new("rename-many");
+    sandbox.write("d/a", b"A");
+    sandbox.write("d/b", b"B");
+    sandbox.write("d/folder/c", b"C");
+    let engine = sandbox.engine();
+    let pair = |from: &str, to: &str| (sandbox.at(from), sandbox.at(to));
+    // A swap, and a folder renamed after what is in it.
+    let pairs = vec![pair("d/folder/c", "d/folder/e"), pair("d/a", "d/b"), pair("d/b", "d/a")];
+    let pairs = [pairs, vec![pair("d/folder", "d/kept")]].concat();
+    let info = wait(&engine, engine.start(Task::RenameMany(pairs)));
+    assert_eq!(info.state, State::Done);
+    assert_eq!(info.failures, []);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"B");
+    assert_eq!(fs::read(sandbox.at("d/b")).unwrap(), b"A");
+    assert_eq!(sandbox.names("d"), ["a", "b", "kept"]);
+    assert_eq!(sandbox.names("d/kept"), ["e"]);
+    assert_eq!(engine.undo_label().unwrap(), "Rename of 4 items");
+    let info = wait(&engine, engine.undo().unwrap());
+    assert_eq!(info.failures, []);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"A");
+    assert_eq!(sandbox.names("d"), ["a", "b", "folder"]);
+    assert_eq!(sandbox.names("d/folder"), ["c"]);
+    assert_eq!(engine.undo_label(), None, "one step was the whole of it");
+    let info = wait(&engine, engine.redo().unwrap());
+    assert_eq!(info.failures, []);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"B");
+}
+
+#[test]
+fn many_renames_never_overwrite_and_undo_restores_what_did_move() {
+    let sandbox = Sandbox::new("rename-part");
+    sandbox.write("d/a", b"A");
+    sandbox.write("d/b", b"B");
+    sandbox.write("d/in-the-way", b"keep");
+    let engine = sandbox.engine();
+    let pair = |from: &str, to: &str| (sandbox.at(from), sandbox.at(to));
+    let task = Task::RenameMany(vec![pair("d/a", "d/b"), pair("d/b", "d/in-the-way")]);
+    let info = wait(&engine, engine.start(task));
+    // b could not move, so a, which wanted its name, stays too.
+    assert_eq!(info.failures.len(), 2, "{:?}", info.failures);
+    assert_eq!(sandbox.names("d"), ["a", "b", "in-the-way"]);
+    assert_eq!(fs::read(sandbox.at("d/in-the-way")).unwrap(), b"keep");
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"A");
+    let task = Task::RenameMany(vec![pair("d/a", "d/a2"), pair("d/b", "d/in-the-way")]);
+    let info = wait(&engine, engine.start(task));
+    assert_eq!(info.failures.len(), 1);
+    assert_eq!(sandbox.names("d"), ["a2", "b", "in-the-way"]);
+    wait(&engine, engine.undo().unwrap());
+    assert_eq!(sandbox.names("d"), ["a", "b", "in-the-way"]);
+}
+
+#[test]
 fn how_far_a_job_is_is_never_a_guess() {
     let mut info = JobInfo {
         id: 1,

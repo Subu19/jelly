@@ -2,12 +2,15 @@
 //! date), a details list or columns. Each builds only the lines on screen:
 //! the grid is a `list` of rows and headings, the others `uniform_list`s.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, DragMoveEvent, ExternalDragPayload, ExternalPaths,
     FileDragPaths, FontWeight, MouseButton, MouseDownEvent, ScrollDelta, ScrollEvent, SharedString,
-    Stateful, UniformListScrollHandle, div, img, list, prelude::*, px, uniform_list,
+    Stateful, UniformListScrollHandle, Window, div, img, list, prelude::*, px, uniform_list,
 };
 
 use super::{
@@ -15,7 +18,8 @@ use super::{
     chrome::line_view,
     icons::{file_art, glyph as g},
     model::{
-        Entry, Folder, Kind, Shelf, Shelves, columns_fit, columns_shown, count_text, day_word,
+        Entry, Folder, Kind, Narrow, Shelf, Shelves, columns_fit, columns_shown, count_text,
+        day_word,
     },
     preview::DragCard,
 };
@@ -33,6 +37,18 @@ enum Part {
     Main,
     Above,
     Inside,
+}
+
+/// How long a drag rests on a folder before it opens.
+const SPRING: Duration = Duration::from_millis(700);
+
+/// A drag resting on a folder, and the one-shot that will open it. Dropped,
+/// and its timer with it, when the drag leaves or drops.
+pub(super) struct Hover {
+    into: PathBuf,
+    /// The pane it opens in.
+    pane: usize,
+    _open: gpui::Task<()>,
 }
 
 /// Whether the keys' ring is on an item: the keys have moved the place
@@ -73,7 +89,7 @@ impl FilesView {
         let fixed = folder.search.is_none() && !folder.listed();
         let accent = self.accent;
         let dev = pane.dev;
-        let note = self.empty_note(folder);
+        let note = self.empty_note(folder, cx);
         let storage = self.storage.as_ref().is_some_and(|s| s.pane == id);
         let body: AnyElement = match note {
             _ if storage => self.storage_view(cx),
@@ -151,9 +167,60 @@ impl FilesView {
         .into_any_element()
     }
 
+    /// A drag of files is over the folder `into`: after a moment it opens
+    /// in `pane`, so the drag can go on inside.
+    pub(super) fn hold_over(
+        &mut self,
+        into: &Path,
+        pane: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.files_drag {
+            return;
+        }
+        self.hovered = true;
+        if self.hover.as_ref().is_some_and(|h| h.into == into) {
+            return;
+        }
+        let Some(shown) = self.tabs[self.tab].panes.get(pane).map(|p| &p.folder) else { return };
+        // Not where the drag already is, nor into what it carries.
+        let there = !shown.listed() && shown.search.is_none() && shown.dir == into;
+        if there || self.carried.iter().any(|held| into.starts_with(held)) {
+            if self.hover.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+        let into = into.to_path_buf();
+        let open = cx.spawn_in(window, async move |view, cx| {
+            // cost: a one-shot deadline, only while a drag rests on a folder;
+            // dropped as it leaves or drops.
+            cx.background_executor().timer(SPRING).await;
+            let _ = view.update_in(cx, |view, window, cx| view.spring_open(window, cx));
+        });
+        self.hover = Some(Hover { into, pane, _open: open });
+        cx.notify();
+    }
+
+    fn spring_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hover) = self.hover.take() else { return };
+        // Gone from the window, the drag is no longer ours.
+        if cx.has_active_drag() {
+            self.focus_pane(hover.pane);
+            self.go(hover.into, None, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether this folder is about to open under a drag.
+    pub(super) fn springing(&self, into: &Path) -> bool {
+        self.hover.as_ref().is_some_and(|h| h.into == into)
+    }
+
     /// Never a blank pane: reading, a problem, empty, or nothing found,
     /// each saying what to do.
-    fn empty_note(&self, folder: &Folder) -> Option<AnyElement> {
+    fn empty_note(&self, folder: &Folder, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !folder.order.is_empty() {
             return None;
         }
@@ -164,6 +231,16 @@ impl FilesView {
             ((SLATE, None), "Can't open this folder".to_string(), trouble.clone())
         } else if folder.reading {
             return Some(div().flex_1().into_any_element());
+        } else if folder.narrowed > 0 {
+            let hidden = match folder.narrowed {
+                1 => "1 item is".to_string(),
+                n => format!("{n} items are"),
+            };
+            (
+                (SKY, Some(g::FIND)),
+                format!("Hidden by {}", folder.narrow.words()),
+                format!("{hidden} left out. Show any kind and any time to see everything."),
+            )
         } else if folder.searching {
             (
                 (SKY, Some(g::FIND)),
@@ -201,6 +278,11 @@ impl FilesView {
                 "Drop files here, or make a new folder with Ctrl+Shift+N.".into(),
             )
         };
+        let widen =
+            (folder.narrowed > 0 && !folder.reading && folder.trouble.is_none()).then(|| {
+                ui::Button::new("show-everything", "Show everything")
+                    .on_click(cx.listener(|view, _, _, cx| view.narrow(Narrow::default(), cx)))
+            });
         Some(
             div()
                 .flex_1()
@@ -226,6 +308,7 @@ impl FilesView {
                         .text_color(quiet())
                         .child(words),
                 )
+                .children(widen)
                 .into_any_element(),
         )
     }
@@ -299,9 +382,9 @@ impl FilesView {
             from: dir.to_path_buf(),
         };
         let weak = cx.entity().downgrade();
-        let weak2 = weak.clone();
+        let (weak2, weak3) = (weak.clone(), weak.clone());
         let into = entry.path_in(&dir);
-        let (ext, folder_dev) = (into.clone(), entry.dev);
+        let (ext, folder_dev, over) = (into.clone(), entry.dev, into.clone());
         el.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |view, event: &MouseDownEvent, _, cx| {
@@ -331,6 +414,11 @@ impl FilesView {
             }),
         )
         .on_drag(dragged, move |dragged, held, _, cx| {
+            // What it carries is settled now, before any folder springs open.
+            let _ = weak3.update(cx, |view, _| {
+                view.carried.clear();
+                view.carried = view.drag_paths(dragged);
+            });
             let view = weak.upgrade();
             let view = view.as_ref().map(|v| v.read(cx));
             let paths = view.map(|v| v.drag_paths(dragged)).unwrap_or_default();
@@ -364,7 +452,10 @@ impl FilesView {
         })
         .when(entry.dir, |el| {
             let hint = into.clone();
-            el.drag_over::<Dragged>(move |s, dragged, window, _| {
+            el.on_mouse_move(
+                cx.listener(move |view, _, window, cx| view.hold_over(&over, pane, window, cx)),
+            )
+            .drag_over::<Dragged>(move |s, dragged, window, _| {
                 dragged.over(&hint, Some(folder_dev), window);
                 s.bg(theme::drop_tint_item(accent))
             })
@@ -468,7 +559,8 @@ impl FilesView {
             let entry = p.folder.at(item).clone();
             let selected = p.sel.has(&entry.name);
             let cursor = item == p.folder.chosen && self.tabs[tab].active == pane;
-            let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1);
+            let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1)
+                || self.springing(&entry.path_in(&dir));
             let renaming =
                 matches!(&self.field, Some(Field::Rename(real, _)) if *real == entry.real);
             let picture = self.entry_art(&dir, &entry, icon, cx);
@@ -726,7 +818,8 @@ impl FilesView {
         let entry = p.folder.at(row).clone();
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
-        let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1);
+        let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1)
+            || self.springing(&entry.path_in(&dir));
         let widths = self.prefs.widths;
         let shown = self.columns_shown();
         let accent = self.accent;
@@ -905,6 +998,7 @@ impl FilesView {
                     .child(SharedString::from(entry.shown().to_string())),
             )
             .when(is_dir, |b| b.child(theme::icon(g::FORWARD, 12.0, quiet())));
+        let (over, springing) = (path.clone(), self.springing(&path));
         // one-off: a folder or file in a column beside the one in use.
         let press = ui::Pressable::flush(id, SharedString::from(entry.shown().to_string()))
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -919,11 +1013,17 @@ impl FilesView {
                     }
                 }
             }))
+            .focused(springing)
             .child(face);
         div()
             .w_full()
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .when(here, |b| b.bg(chosen(accent)))
+            .when(is_dir, |b| {
+                b.on_mouse_move(
+                    cx.listener(move |view, _, window, cx| view.hold_over(&over, pane, window, cx)),
+                )
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.pressed_item = true))
             .child(press)
             .into_any_element()
@@ -944,7 +1044,8 @@ impl FilesView {
         let entry = p.folder.at(row).clone();
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
-        let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1);
+        let ring = ringed(self.keyed, cursor, selected, p.sel.len() > 1)
+            || self.springing(&entry.path_in(&dir));
         let accent = self.accent;
         let picture = self.entry_art(&dir, &entry, 18.0, cx);
         let face = div()
@@ -978,6 +1079,9 @@ impl FilesView {
     /// What a drag carries: the selection, if the dragged item is in it,
     /// else that item alone.
     pub(super) fn drag_paths(&self, dragged: &Dragged) -> Vec<PathBuf> {
+        if self.carried.contains(&dragged.path) {
+            return self.carried.clone();
+        }
         let pane = self.tabs.iter().flat_map(|t| t.panes.iter()).find(|p| p.id == dragged.pane);
         match pane {
             Some(p) if p.folder.dir == dragged.from && p.sel.has(&dragged.name) => p.chosen_paths(),

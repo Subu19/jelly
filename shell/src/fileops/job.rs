@@ -54,6 +54,9 @@ pub enum Task {
         path: PathBuf,
         name: OsString,
     },
+    /// Many at once, each from and to, in one folder each. See
+    /// `rename::pairs` for their order.
+    RenameMany(Vec<(PathBuf, PathBuf)>),
     /// Back where they were deleted from.
     Restore(Vec<TrashItem>),
     /// Deletes these from the trash for good.
@@ -103,6 +106,7 @@ impl Task {
             Task::Rename { path, name } => {
                 format!("Renaming {} to “{}”", what(std::slice::from_ref(path)), name.display())
             }
+            Task::RenameMany(pairs) => format!("Renaming {}", items(pairs.len())),
             Task::Restore(found) => format!("Putting back {}", items(found.len())),
             Task::Forget(found) => format!("Deleting {} from the trash", items(found.len())),
             Task::EmptyTrash => "Emptying the trash".into(),
@@ -125,6 +129,7 @@ impl Task {
             Task::NewFolder { .. }
                 | Task::NewFile { .. }
                 | Task::Rename { .. }
+                | Task::RenameMany(_)
                 | Task::Size(_)
                 | Task::Mount(_)
                 | Task::Unmount(_)

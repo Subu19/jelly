@@ -18,18 +18,19 @@ use std::{
 use alhazen_core::demux::{self, Codec, StreamKind};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window, div, img, prelude::*,
-    px, relative,
+    px, relative, uniform_list,
 };
 
 use super::{
-    FilesView, MenuOn, Overlay, Peek,
+    FilesView, Many, MenuOn, Overlay, Peek, Slot,
     icons::{glyph as g, mime},
     model::{self, Entry, Kind, count_text, date_text, size_text},
+    rename::{self, How},
 };
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
-    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, NAME_RADIUS, PANEL_RADIUS, S1, S2, S3, S4, ink,
-    nested, quiet, sp, tx, well,
+    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, NAME_RADIUS, PANEL_RADIUS, S1, S2, S3, S4,
+    alarm, ink, nested, quiet, sp, tx, well,
 };
 use crate::ui;
 
@@ -633,6 +634,7 @@ impl FilesView {
             Overlay::Failures(title, failures) => self.failures_view(title, failures, cx),
             Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
             Overlay::Replace(words, _) => self.confirm_view(words, "Replace", cx),
+            Overlay::Rename(many) => self.rename_view(many, cx),
         })
     }
 
@@ -646,6 +648,7 @@ impl FilesView {
             Overlay::Clash(..) => fitted(480.0),
             Overlay::Failures(..) => fitted(520.0),
             Overlay::Confirm(..) | Overlay::Replace(..) => fitted(420.0),
+            Overlay::Rename(_) => fitted(520.0),
         })
     }
 
@@ -1047,6 +1050,136 @@ impl FilesView {
             .into_any_element()
     }
 
+    /// Renaming many: how, what is typed, and each old name beside its new
+    /// one, the ones that may not be marked.
+    fn rename_view(&self, many: &Many, cx: &mut Context<Self>) -> AnyElement {
+        let at = many.at;
+        let field = |cx: &mut Context<Self>, slot: Slot, ask: &'static str| {
+            let line = &many.lines[slot.line().unwrap_or(0)];
+            let here = at == slot;
+            ui::Field::text(ask, ask)
+                .value(line.text.clone())
+                .selected(here.then(|| line.selected()).flatten())
+                .caret(here.then_some(line.cursor))
+                .focused(here)
+                .on_click(rename_click(slot, cx))
+        };
+        let how = match many.rule.how {
+            How::Replace => 0,
+            How::Add => 1,
+            How::Number => 2,
+        };
+        let how = ui::choice("rename-how", ["Replace text", "Add text", "Number"], how)
+            .focused(at == Slot::How)
+            .on_change(rename_change(cx, |many, to| {
+                many.at = Slot::How;
+                many.how([How::Replace, How::Add, How::Number][to.min(2)]);
+            }));
+        let typed = match many.rule.how {
+            How::Replace => div()
+                .flex()
+                .flex_col()
+                .gap(sp(S2))
+                .child(field(cx, Slot::Find, "Find"))
+                .child(field(cx, Slot::With, "Replace with")),
+            How::Add => div()
+                .flex()
+                .items_center()
+                .gap(sp(S2))
+                .child(div().flex_1().min_w_0().child(field(cx, Slot::Add, "Text to add")))
+                .child(
+                    ui::choice("rename-side", ["Before", "After"], !many.rule.before as usize)
+                        .focused(at == Slot::Side)
+                        .on_change(rename_change(cx, |many, to| {
+                            (many.at, many.rule.before) = (Slot::Side, to == 0);
+                            many.plan();
+                        })),
+                ),
+            How::Number => div()
+                .flex()
+                .items_center()
+                .gap(sp(S2))
+                .child(div().flex_1().min_w_0().child(field(cx, Slot::Name, "Name")))
+                .child(div().text_size(tx(LABEL)).text_color(quiet()).child("Start at"))
+                .child(div().w(px(96.0)).flex_none().child(field(cx, Slot::Start, "1"))),
+        };
+        // A number keeps each ending: there is nothing to ask.
+        let endings = (many.rule.how != How::Number).then(|| {
+            let toggle = cx.listener(|view: &mut Self, on: &bool, _, cx| {
+                if let Some(Overlay::Rename(many)) = &mut view.overlay {
+                    (many.at, many.rule.endings) = (Slot::Endings, *on);
+                    many.plan();
+                    cx.notify();
+                }
+            });
+            div()
+                .flex()
+                .items_center()
+                .text_size(tx(LABEL))
+                .child(div().flex_1().child("Change endings too"))
+                .child(
+                    ui::switch("rename-endings", many.rule.endings)
+                        .name("Change endings too")
+                        .focused(at == Slot::Endings)
+                        .on_toggle(toggle),
+                )
+        });
+        let rows = many.rows.clone();
+        let height = rows.len().min(RENAME_ROWS) as f32 * RENAME_ROW;
+        let list = uniform_list("rename-rows", rows.len(), move |range, _, _| {
+            range.map(|n| renamed_row(&rows[n])).collect::<Vec<_>>()
+        })
+        .h(px(height));
+        let wrong = many.rows.iter().filter(|row| row.problem.is_some()).count();
+        let changing = many.rows.iter().filter(|row| row.changes()).count();
+        let (says, warn) = match (wrong, changing) {
+            (0, 0) => ("Nothing changes yet".to_string(), false),
+            (0, n) => (format!("{n} of {} change", many.rows.len()), false),
+            (1, _) => ("1 name can't be used".to_string(), true),
+            (n, _) => (format!("{n} names can't be used"), true),
+        };
+        let no = ui::Button::new("rename-no", "Cancel").focused(at == Slot::Cancel).on_click(
+            cx.listener(|view, _, _, cx| {
+                view.overlay = None;
+                cx.notify();
+            }),
+        );
+        let yes = ui::Button::primary("rename-yes", "Rename")
+            .focused(at == Slot::Go)
+            .disabled(many.ready().is_none())
+            .on_click(cx.listener(|view, _, _, cx| view.apply_rename(cx)));
+        self.card()
+            .w(px(self.fitted(520.0)))
+            .p(px(20.0))
+            .gap(sp(S3))
+            .child(
+                div()
+                    .text_size(tx(HERO))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("Rename {}", count_text(many.items.len()))),
+            )
+            .child(div().flex().child(how))
+            .child(typed)
+            .children(endings)
+            .child(ui::Card::new().child(div().p(sp(S2)).child(list)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(sp(S2))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(tx(CAPTION))
+                            .text_color(if warn { alarm() } else { quiet() })
+                            .child(says),
+                    )
+                    .child(no)
+                    .child(yes),
+            )
+            .into_any_element()
+    }
+
     fn confirm_view(&self, words: &str, verb: &str, cx: &mut Context<Self>) -> AnyElement {
         let no = ui::Button::new("confirm-no", "Cancel").on_click(cx.listener(|view, _, _, cx| {
             view.overlay = None;
@@ -1071,6 +1204,63 @@ impl FilesView {
             .child(div().flex().justify_end().gap(sp(S2)).child(no).child(yes))
             .into_any_element()
     }
+}
+
+/// The height of a line of the rename list, and how many show at once.
+const RENAME_ROW: f32 = 26.0;
+const RENAME_ROWS: usize = 7;
+
+fn renamed_row(row: &rename::Row) -> Div {
+    let words = |name: &std::ffi::OsStr| SharedString::from(name.to_string_lossy().into_owned());
+    let half = || div().flex_1().min_w_0().truncate();
+    let new = match row.changes() {
+        true => ink(),
+        false => quiet(),
+    };
+    div()
+        .w_full()
+        .h(px(RENAME_ROW))
+        .flex()
+        .items_center()
+        .gap(sp(S2))
+        .px(sp(S1))
+        .text_size(tx(LABEL))
+        .child(half().text_color(quiet()).child(words(row.old())))
+        .child(div().flex_none().text_color(quiet()).child("→"))
+        .child(
+            half()
+                .text_color(if row.problem.is_some() { alarm() } else { new })
+                .child(words(&row.new)),
+        )
+        .children(row.problem.map(|problem| {
+            div().flex_none().text_size(tx(CAPTION)).text_color(alarm()).child(problem.words())
+        }))
+}
+
+/// A click that puts the keys on a part of the rename dialog.
+fn rename_click(
+    slot: Slot,
+    cx: &mut Context<FilesView>,
+) -> Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)> {
+    Box::new(cx.listener(move |view, _, _, cx| {
+        if let Some(Overlay::Rename(many)) = &mut view.overlay {
+            many.at = slot;
+            cx.notify();
+        }
+    }))
+}
+
+/// A choice made in it.
+fn rename_change(
+    cx: &mut Context<FilesView>,
+    what: fn(&mut Many, usize),
+) -> Box<dyn Fn(&usize, &mut Window, &mut gpui::App)> {
+    Box::new(cx.listener(move |view, to: &usize, _, cx| {
+        if let Some(Overlay::Rename(many)) = &mut view.overlay {
+            what(many, *to);
+            cx.notify();
+        }
+    }))
 }
 
 /// Facts, a line each: its name at one edge, what it is at the other.
