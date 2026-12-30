@@ -37,6 +37,10 @@ pub struct Popover {
     /// The button is a live lens already: this takes its place at once,
     /// and gives it back at once, with nothing to see.
     mouth: Option<Pane>,
+    /// The button is a live lens. If not, its look is drawn by its window (a
+    /// bare glyph, a drawn capsule) and shows under this glass, which comes
+    /// and goes with the menu: it never ends as a disc the button is not.
+    lens: bool,
     /// What it opened from, which it goes back into.
     anchor: Rect,
     /// Its parent window's app id and corner on the desktop, to know where
@@ -122,6 +126,13 @@ fn neck(t: f32) -> f32 {
     (FUSE * (t / 0.2).clamp(0.0, 1.0)).max(0.01)
 }
 
+/// How much of a menu's glass shows, `t` of the way out of a button its window
+/// draws: none in the button, all once it is a quarter out.
+fn over_drawn(t: f32) -> f32 {
+    let t = (t / 0.25).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// How much of a menu's words shows on glass reaching over `glass` when the
 /// menu lies at `menu`: none before the glass is under all of them, so they
 /// never lie beside it.
@@ -142,8 +153,25 @@ impl Popover {
     pub fn faces(&self) -> impl Iterator<Item = (Rect, f32)> {
         let menu = self.pane.place();
         let shown = words(self.pane.shape(), menu) * self.pane.opacity();
-        let button = self.mouth.as_ref().map(|mouth| (self.anchor, mouth.opacity()));
+        // In the button its own glyph shows, through glass still clear: twice
+        // over it would be bolder than it is at rest.
+        let twin = |mouth: &Pane| mouth.opacity() * over_drawn(self.out());
+        let button = self.mouth.as_ref().map(|mouth| (self.anchor, twin(mouth)));
         [(menu, shown)].into_iter().chain(button)
+    }
+
+    /// How far its menu is out of its button, 0 to 1.
+    fn out(&self) -> f32 {
+        if !self.pane.shown() {
+            return 0.0;
+        }
+        let [w, h] = self.pane.shape().half;
+        grown([2.0 * w, 2.0 * h], self.anchor, self.pane.place())
+    }
+
+    /// How much of the glass over its button shows.
+    fn over_button(&self, mouth: &Pane) -> f32 {
+        mouth.opacity() * if self.lens { 1.0 } else { over_drawn(self.out()) }
     }
 
     /// Its glass stands in for the live lens of `window` at `lens` (on the desktop),
@@ -182,13 +210,13 @@ impl Popover {
         scale: f32,
     ) -> Option<GlassElement> {
         let Some(mouth) = self.mouth.as_ref() else {
-            return self.pane.glass(shaders, look, rung, corner, scale);
+            // It hangs beside its button, or from the pointer: over a button
+            // it is gone before it is as small as that.
+            let shown = over_drawn(self.out());
+            return self.pane.glass_of(shaders, look, rung, corner, scale, shown);
         };
         let menu = Some(&self.pane).filter(|pane| pane.shown());
-        let t = menu.map_or(0.0, |pane| {
-            let [w, h] = pane.shape().half;
-            grown([2.0 * w, 2.0 * h], self.anchor, pane.place())
-        });
+        let t = self.out();
         // Two shapes in one place swell by a quarter of their fuse: the menu
         // reaches for the button only as far as it has left it, so the
         // button is its own size when the menu starts and when it is back.
@@ -199,9 +227,12 @@ impl Popover {
         if shapes.is_empty() {
             return None;
         }
-        let opacity = mouth.opacity();
-        let style =
-            style(look, Material::Control, scale).mix(style(look, Material::Panel, scale), t);
+        let opacity = self.over_button(mouth);
+        // Just as the button's own lens is drawn (`Painter::lenses`): the
+        // first frame and the last are the button at rest.
+        let button =
+            style(look, Material::Control, scale).over_words([self.anchor.w, self.anchor.h]);
+        let style = button.mix(style(look, Material::Panel, scale), t);
         // The shader fades everything by `opacity` but the shadow.
         let style = GlassStyle { opacity, shadow: style.shadow * opacity, ..style };
         Some(glass(shaders, self.id.clone(), shapes, FUSE * scale, style, rung))
@@ -278,6 +309,16 @@ impl Jelly {
                     }
                     Some(_) => {}
                     None => {
+                        let named = self.lenses.get(&app).into_iter().flatten();
+                        let laid = crate::regions::lenses(&win.window);
+                        let lens = named.chain(&laid).any(|lens| {
+                            let [x, y, w, h] = lens.rect;
+                            let [x, y] = on_desktop(Rect { x, y, w, h }, at, corner).center();
+                            !lens.panel
+                                && lens.shown > 0.0
+                                && (from.x..=from.x + from.w).contains(&x)
+                                && (from.y..=from.y + from.h).contains(&y)
+                        });
                         let mut pane = Pane::new();
                         pane.start_from(from, anchor_radius(from), jelly);
                         pane.set(Some(to), POPOVER_RADIUS, jelly);
@@ -300,6 +341,7 @@ impl Jelly {
                             pane,
                             id: Id::new(),
                             mouth,
+                            lens,
                             anchor: from,
                             app: app.clone(),
                             origin,
@@ -433,5 +475,6 @@ mod tests {
         assert_eq!(grown([220.0, 300.0], button, menu), 1.0);
         assert!(neck(0.0) < 0.1, "in the button it does not swell it");
         assert_eq!(neck(0.5), FUSE);
+        assert_eq!((over_drawn(0.0), over_drawn(0.3)), (0.0, 1.0), "gone in a drawn button");
     }
 }

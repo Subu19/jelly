@@ -182,6 +182,67 @@ pub(super) fn clip([x, y, w, h]: [f32; 4], [sx, sy, sw, sh]: [f32; 4]) -> Option
     Some([left, top, right - left, bottom - top])
 }
 
+thread_local! {
+    /// What a window drew over its own controls, by window: a tooltip, what
+    /// is dragged.
+    static OVER: std::cell::RefCell<Vec<(u64, [f32; 4])>> = Default::default();
+}
+
+/// Use for: in what a window draws over its controls for a moment (a tooltip,
+/// a drag's picture), `.relative()` or `.absolute()`: a lens lies above all a
+/// window draws, so those under it are put out meanwhile.
+pub fn over_lenses() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |bounds, _, window, _| {
+            let id = window.window_handle().window_id().as_u64();
+            let (at, size) = (bounds.origin, bounds.size);
+            let rect = [at.x, at.y, size.width, size.height].map(f32::from);
+            OVER.with_borrow_mut(|over| over.push((id, rect)));
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Two pieces of a window that lie over one another.
+pub(super) fn meet(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// Takes the lenses under what the last frame drew over them out of this
+/// one. That is painted after the lenses, so it is a frame behind: once it
+/// is gone, one more frame brings them back.
+fn put_out(id: u64, window: &Window, cx: &mut App) {
+    let over = OVER.with_borrow_mut(|over| {
+        let (mine, rest) = std::mem::take(over).into_iter().partition(|(of, _)| *of == id);
+        *over = rest;
+        mine
+    });
+    let over: Vec<(u64, [f32; 4])> = over;
+    if over.is_empty() {
+        return;
+    }
+    LIVE.with_borrow_mut(|live| {
+        live.retain(|(of, l)| {
+            // Panel glass lies behind the picture: only a control's covers it.
+            let behind = l[6] != f32::from(Material::Control as u8);
+            *of != id
+                || behind
+                || !over.iter().any(|(_, over)| meet([l[0], l[1], l[2], l[3]], *over))
+        });
+    });
+    let handle = window.window_handle();
+    cx.defer(move |cx| {
+        let still = OVER.with_borrow(|over| over.iter().any(|(of, _)| *of == id));
+        if !still {
+            let _ = handle.update(cx, |_, window, _| window.refresh());
+        }
+    });
+}
+
 /// The lenses of window `id` this frame, if they differ from what it sent
 /// last; its first frame always sends, to clear what an earlier one left.
 /// Also says whether this is the window's first frame.
@@ -223,6 +284,7 @@ pub fn lenses(send: impl Fn(Vec<Lens>) + 'static) -> impl IntoElement {
                 LIVE.with_borrow_mut(|live| live.retain(|(of, _)| *of != id));
                 return window.request_animation_frame();
             }
+            put_out(id, window, cx);
             let (now, first) = lenses_to_send(id);
             match now {
                 Some(now) if door == Knock::Open => door::lay(window, &now, cx),

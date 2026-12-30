@@ -10,7 +10,7 @@ use std::{
 use gpui::{
     Bounds, Context, Entity, FocusHandle, Hsla, Image, ImageFormat, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, SharedString,
-    Subscription, Window, canvas, div, fill, img, point, prelude::*, px, rgb, size,
+    Subscription, Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
 use jelly_core::{geom::Rect, ipc::Request, spring::Tuning};
 
@@ -672,7 +672,7 @@ impl Render for ShotView {
                 }),
             )
             .child(
-                img(shot.picture.clone())
+                ui::picture(shot.picture.clone())
                     .absolute()
                     .left_0()
                     .top_0()

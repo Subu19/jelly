@@ -13,7 +13,7 @@ use std::{
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     MouseMoveEvent, ObjectFit, Pixels, Role, ScrollHandle, SharedString, Size, Subscription,
-    Window, canvas, div, img, point, prelude::*, px, relative,
+    Window, canvas, div, point, prelude::*, px, relative,
 };
 use jelly_core::{
     config::is_video,
@@ -1783,7 +1783,7 @@ impl ControlView {
             }
             Line::Label(text) => heading(text, None).into_any_element(),
             Line::Code(text) => {
-                let code = nearby::code(text).map(|code| gpui::img(code).size(px(CODE)));
+                let code = nearby::code(text).map(|code| ui::picture(code).size(px(CODE)));
                 div().py(sp(S3)).flex().justify_center().children(code).into_any_element()
             }
             Line::Slider { icon: glyph, level, to, ends } => {
@@ -2129,7 +2129,7 @@ impl ControlView {
                 // Ours is drawn by Jelly: its colours, roughly.
                 .bg(if picture.is_none() { theme::sketch_wall() } else { well() })
                 .when_some(thumb, |tile, thumb| {
-                    tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
+                    tile.child(ui::picture(thumb).size_full().object_fit(ObjectFit::Cover))
                 });
             let picture = picture.clone();
             // one-off: a wallpaper to choose.
@@ -2377,7 +2377,7 @@ impl ControlView {
                 .overflow_hidden()
                 .bg(theme::sketch_wall())
                 .when_some(thumb.clone(), |p, thumb| {
-                    p.child(img(thumb).absolute().size_full().object_fit(ObjectFit::Cover))
+                    p.child(ui::picture(thumb).absolute().size_full().object_fit(ObjectFit::Cover))
                 })
                 .child(
                     div()
@@ -2733,7 +2733,9 @@ impl ControlView {
                     .overflow_hidden()
                     .bg(theme::sketch_wall())
                     .when_some(thumb, |p, thumb| {
-                        p.child(img(thumb).absolute().size_full().object_fit(ObjectFit::Cover))
+                        p.child(
+                            ui::picture(thumb).absolute().size_full().object_fit(ObjectFit::Cover),
+                        )
                     })
                     .child(
                         div()

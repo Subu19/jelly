@@ -5,7 +5,7 @@
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ExternalPaths, FontWeight, IntoElement, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollEvent,
-    SharedString, Stateful, Window, WindowBackgroundAppearance, canvas, div, img, prelude::*, px,
+    SharedString, Stateful, Window, WindowBackgroundAppearance, canvas, div, prelude::*, px,
     relative,
 };
 
@@ -278,7 +278,8 @@ impl ReelView {
                 let png = include_bytes!("../../../dist/icons/hicolor/128x128/apps/jelly-reel.png");
                 Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.to_vec()))
             });
-            let picture = img(PICTURE.clone()).size(px(EMPTY_ICON)).object_fit(ObjectFit::Contain);
+            let picture =
+                ui::picture(PICTURE.clone()).size(px(EMPTY_ICON)).object_fit(ObjectFit::Contain);
             let open = ui::Button::primary("open", "Open…")
                 .on_click(cx.listener(|view, _, window, cx| view.choose(window, cx)));
             return div()
@@ -337,7 +338,7 @@ impl ReelView {
             let size = window.viewport_size();
             let cover = layout::cover(f32::from(size.width), f32::from(size.height));
             let picture = match film.cover.clone() {
-                Some(art) => img(art)
+                Some(art) => ui::picture(art)
                     .size(px(cover))
                     .object_fit(ObjectFit::Cover)
                     .rounded(px(CARD_RADIUS))
@@ -375,7 +376,7 @@ impl ReelView {
                 .absolute()
                 .size_full()
                 .bg(theme::shot::shade(1.0))
-                .child(img(picture).size_full().object_fit(fit))
+                .child(ui::picture(picture).size_full().object_fit(fit))
         });
         let opening = film
             .picture
@@ -648,8 +649,9 @@ impl ReelView {
         let frame = div().w(px(across)).h(px(tall)).rounded(px(inner)).overflow_hidden();
         let frame = match picture {
             // GPUI cuts what is in a box square: the picture rounds itself.
-            Some(picture) => frame
-                .child(img(picture).size_full().rounded(px(inner)).object_fit(ObjectFit::Contain)),
+            Some(picture) => frame.child(
+                ui::picture(picture).size_full().rounded(px(inner)).object_fit(ObjectFit::Contain),
+            ),
             None => frame.bg(theme::well()),
         };
         let card =
@@ -816,7 +818,7 @@ impl ReelView {
             let played = &recent.played;
             let picture = match recent.picture.clone() {
                 Some(picture) => {
-                    img(picture).size_full().object_fit(ObjectFit::Cover).into_any_element()
+                    ui::picture(picture).size_full().object_fit(ObjectFit::Cover).into_any_element()
                 }
                 None => {
                     let (glyph, colour) = match recent.music {

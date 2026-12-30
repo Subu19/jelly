@@ -7,7 +7,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use futures::channel::oneshot;
 use gpui::{
     Context, Entity, FocusHandle, KeyDownEvent, ObjectFit, RenderImage, SharedString, Subscription,
-    Task, Window, div, img, prelude::*, px,
+    Task, Window, div, prelude::*, px,
 };
 use jelly_core::ipc::{CastTarget, Request, thumbnail_dir};
 
@@ -296,18 +296,21 @@ impl ShareView {
                     .items_center()
                     .justify_center()
                     .map(|shot| match picture {
-                        Some(picture) => {
-                            shot.child(img(picture).size_full().object_fit(ObjectFit::Contain))
-                        }
+                        Some(picture) => shot
+                            .child(ui::picture(picture).size_full().object_fit(ObjectFit::Contain)),
                         None => shot.child(icon(icons::PICTURE, 2.0 * ICON_SMALL, quiet())),
                     }),
             );
         // The chosen one is ringed in the accent, like the keys' place.
         let shot = ui::Group::new(ui::Corner::Card).focused(here).child(shot);
         let badge = match &choice.icon {
-            Some(path) => img(path.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
+            Some(path) => {
+                ui::picture(path.clone()).size(px(ICON_SMALL)).flex_none().into_any_element()
+            }
             None => match &choice.own {
-                Some(own) => img(own.clone()).size(px(ICON_SMALL)).flex_none().into_any_element(),
+                Some(own) => {
+                    ui::picture(own.clone()).size(px(ICON_SMALL)).flex_none().into_any_element()
+                }
                 None => {
                     let glyph = if matches!(choice.target, CastTarget::Monitor(_)) {
                         icons::PICTURE
@@ -518,7 +521,9 @@ impl ConsentView {
 fn face(name: &SharedString, picture: Option<PathBuf>) -> gpui::AnyElement {
     const FACE: f32 = 40.0;
     match picture {
-        Some(path) => img(path).size(px(FACE)).rounded_full().flex_none().into_any_element(),
+        Some(path) => {
+            ui::picture(path).size(px(FACE)).rounded_full().flex_none().into_any_element()
+        }
         None => div()
             .size(px(FACE))
             .flex_none()
@@ -675,9 +680,13 @@ impl Render for OpenWithView {
         for (at, row) in self.rows.iter().enumerate() {
             let here = at == self.chosen;
             let badge = match &row.icon {
-                Some(path) => img(path.clone()).size(px(32.0)).flex_none().into_any_element(),
+                Some(path) => {
+                    ui::picture(path.clone()).size(px(32.0)).flex_none().into_any_element()
+                }
                 None => match &row.own {
-                    Some(own) => img(own.clone()).size(px(32.0)).flex_none().into_any_element(),
+                    Some(own) => {
+                        ui::picture(own.clone()).size(px(32.0)).flex_none().into_any_element()
+                    }
                     None => icon(icons::WINDOW, ICON_LARGE, quiet()).into_any_element(),
                 },
             };

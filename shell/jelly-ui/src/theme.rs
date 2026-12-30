@@ -115,22 +115,34 @@ pub fn unlit() -> Hsla {
 // The drawn imitation of glass, `ui::glass`.
 
 pub fn glass_fill() -> Hsla {
-    by_tone(white(0.11), white(0.5))
+    glass_fill_lit(0.0)
 }
 
-/// Glass under the pointer: a little more light in it.
-pub fn glass_lit() -> Hsla {
-    by_tone(white(0.18), white(0.72))
+/// [`glass_fill`] with `more` light: under the pointer, or pressed.
+pub fn glass_fill_lit(more: f32) -> Hsla {
+    by_tone(white(0.12 + more), white(0.74 + more))
 }
 
+/// Edge and shadow of the compositor's lens (`Material::Control`), measured
+/// from it: light all round the edge, most at the foot, where it shines in.
+/// The lens is the model: change it there first, then these to match. The
+/// session test `drawn_glass_looks_like_the_real_one` holds them together.
 pub fn glass_shadows() -> Vec<BoxShadow> {
-    let (top, bottom, inner, drop) =
-        if light() { (0.55, 0.1, 0.08, 0.12) } else { (0.26, 0.0, 0.03, 0.28) };
+    let shade =
+        |y: f32, blur: f32, colour| BoxShadow::new(px(0.0), px(y), colour).blur_radius(px(blur));
+    if light() {
+        return vec![
+            shade(0.0, 0.0, black(0.05)).spread_radius(px(1.0)).inset(),
+            shade(4.0, 9.0, black(0.07)).inset(),
+            shade(3.0, 8.0, black(0.11)),
+        ];
+    }
     vec![
-        BoxShadow::new(px(0.0), px(1.5), white(top)).inset(),
-        BoxShadow::new(px(0.0), px(-1.0), white(bottom)).inset(),
-        BoxShadow::new(px(0.0), px(0.0), white(inner)).blur_radius(px(12.0)).inset(),
-        BoxShadow::new(px(0.0), px(4.0), black(drop)).blur_radius(px(14.0)),
+        shade(0.0, 0.0, white(0.05)).spread_radius(px(1.0)).inset(),
+        shade(1.0, 0.0, white(0.06)).inset(),
+        BoxShadow::new(px(-0.7), px(-1.0), white(0.13)).inset(),
+        BoxShadow::new(px(-2.0), px(-3.0), white(0.15)).blur_radius(px(7.0)).inset(),
+        shade(3.0, 8.0, black(0.14)),
     ]
 }
 
@@ -192,15 +204,23 @@ pub fn pill_moving() -> f32 {
     if light() { 0.6 } else { 0.25 }
 }
 
+/// The edge of a white knob or bead: on a white card its shadow alone does
+/// not show it.
+fn knob_edge() -> BoxShadow {
+    BoxShadow::new(px(0.0), px(0.0), black(if light() { 0.24 } else { 0.0 }))
+        .spread_radius(px(0.75))
+}
+
 pub fn knob_shadows() -> Vec<BoxShadow> {
     vec![
+        knob_edge(),
         BoxShadow::new(px(0.0), px(2.0), black(0.2)).blur_radius(px(5.0)),
         BoxShadow::new(px(0.0), px(1.0), pure_white()).inset(),
     ]
 }
 
 pub fn bead_shadows() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.0), px(2.0), black(0.2)).blur_radius(px(6.0))]
+    vec![knob_edge(), BoxShadow::new(px(0.0), px(2.0), black(0.2)).blur_radius(px(6.0))]
 }
 
 /// The shadow of a chosen pill, and of a sheet of paper.

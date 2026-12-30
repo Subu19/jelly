@@ -530,7 +530,7 @@ fn thing_card(at: usize, thing: &Thing, entity: &Entity<Model>) -> AnyElement {
             .into_any_element()
     };
     let face = match thing.look.thumb.as_deref().filter(|_| !gone) {
-        Some(thumb) => gpui::img(Path::to_path_buf(thumb))
+        Some(thumb) => ui::picture(Path::to_path_buf(thumb))
             .size_full()
             .rounded(px(CARD_RADIUS))
             .object_fit(gpui::ObjectFit::Cover)

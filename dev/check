@@ -3,6 +3,7 @@
 #
 #   dev/check                 what the files changed since origin/main need
 #   dev/check session <name>  one session test of the compositor
+#   dev/check glass           one glass everywhere: buttons, menus, pictures
 #   dev/check full            everything, with clippy: once per landing
 #   dev/check selftest        checks the sleep and look rules themselves
 #   dev/check sweep           every such line in the whole tree
@@ -69,6 +70,20 @@ raw_presses() {
     '
 }
 
+# docs/design.md, "One glass": a screen shows a picture with `ui::picture`,
+# which keeps to its box, and never makes glass or chooses which kind.
+own_glass() {
+    awk '
+        /^\+\+\+ / { file = substr($0, 7); next }
+        /^\+/ && $0 !~ /^\+[ \t]*\/\// \
+            && ($0 ~ /(^|[^A-Za-z0-9_.])img\(/ \
+                || $0 ~ /(glass_fill|glass_fill_lit|glass_shadows|lens_fill|panel_rim)\(/) \
+            && file ~ /^shell\/(reel\/)?src\/.*\.rs$/ {
+            print file ": " substr($0, 2)
+        }
+    '
+}
+
 # Law 4: what is pressed, and how tall, round or large its words are, comes
 # from jelly-ui's closed parts. `// one-off: <why>`, on the line or in the
 # comment just above, lets one through; with LIST=1 those are printed too.
@@ -124,6 +139,14 @@ shell/src/files/a.rs:     BoxShadow::new(x, y, c)"
 shell/src/bar.rs:     .rounded(px(9.0))
 shell/src/bar.rs:     .h(px(5.0)) // one-off:"
     [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
+    out=$(printf '%s\n' '+++ b/shell/jelly-ui/src/ui/art.rs' '+    img(source)' \
+        '+++ b/shell/src/bar.rs' '+    // img(x) in words' '+    ui::picture(a)' \
+        '+    .child(img(thumb))' '+    gpui::img(thumb)' '-    img(thumb)' \
+        '+    .shadow(theme::glass_shadows())' | own_glass)
+    want="shell/src/bar.rs:     .child(img(thumb))
+shell/src/bar.rs:     gpui::img(thumb)
+shell/src/bar.rs:     .shadow(theme::glass_shadows())"
+    [ "$out" = "$want" ] || { echo "selftest failed: $out" >&2; exit 1; }
     echo "ok"
     exit 0
     ;;
@@ -139,12 +162,22 @@ sweep)
         done | tee "${TMPDIR:-/tmp}/jelly-sweep.$$" | unexplained
     typed_looks <"${TMPDIR:-/tmp}/jelly-sweep.$$"
     raw_presses <"${TMPDIR:-/tmp}/jelly-sweep.$$"
+    own_glass <"${TMPDIR:-/tmp}/jelly-sweep.$$"
     LIST=1 hand_made <"${TMPDIR:-/tmp}/jelly-sweep.$$"
     rm -f "${TMPDIR:-/tmp}/jelly-sweep.$$"
     exit 0
     ;;
 session)
     run cargo test --locked -p jelly --test session -- "${2:?which test}"
+    exit 0
+    ;;
+glass)
+    # What it looks like, on the programs as built from this tree.
+    in_shell cargo build --locked --bins
+    export JELLY_TEST_SHELL="$PWD/shell/target/debug/jelly-shell"
+    export JELLY_TEST_REEL="$PWD/shell/target/debug/jelly-reel"
+    run cargo test --locked -p jelly --test session -- \
+        drawn_glass_looks a_menu_starts_and_ends files_tall_pictures reel_is_an_app
     exit 0
     ;;
 full)
@@ -160,7 +193,7 @@ full)
     ;;
 "") ;;
 *)
-    sed -n '2,10p' "$0"
+    sed -n '2,14p' "$0"
     exit 1
     ;;
 esac
@@ -183,6 +216,14 @@ fi
 bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | raw_presses)
 if [ -n "$bad" ]; then
     echo "A pressed look made outside jelly-ui: use ui::Pressable (CLAUDE.md, law 4):" >&2
+    echo "$bad" >&2
+    exit 1
+fi
+
+bad=$({ git diff -U0 "$base"...HEAD; git diff -U0 HEAD; } | own_glass)
+if [ -n "$bad" ]; then
+    echo "A screen's own glass, or GPUI's img: use the parts of jelly-ui, ui::picture for a" >&2
+    echo "picture (docs/design.md, One glass):" >&2
     echo "$bad" >&2
     exit 1
 fi
@@ -235,5 +276,8 @@ if has '^drop/'; then
     in_drop cargo fmt --check
     in_drop cargo test --locked
     echo "Drop changed: also run drop/tests/two.py on a release build."
+fi
+if has '^(shell/jelly-ui/|crates/jelly-glass/|crates/jelly/src/(pane|popover|regions)\.rs)'; then
+    dev/check glass
 fi
 echo "dev/check: passed"

@@ -177,7 +177,7 @@ impl Choice {
             .text_color(ink())
             .role(Role::ComboBox)
             .aria_label(shown.clone())
-            .child(Jelly::new(&self.id, Look::Capsule, None))
+            .child(Jelly::new(&self.id, Look::Glass, None))
             .child(place.keep())
             .child(capsule_face(shown.clone()))
             // A press anywhere else in the window closes its popover.
@@ -215,6 +215,11 @@ impl RenderOnce for Choice {
         let words = matches!(self.items.first(), Some(Item::Words(_)));
         if words && (self.popped || self.items.len() > 3) {
             return self.pop_up(window, cx);
+        }
+        // Nothing to choose: the words alone, not a pill in a capsule.
+        if let [Item::Words(only)] = &self.items[..] {
+            let only = only.clone();
+            return div().text_size(tx(LABEL)).text_color(quiet()).child(only).into_any_element();
         }
         let n = self.items.len().max(1);
         let chosen = self.chosen.min(n - 1);

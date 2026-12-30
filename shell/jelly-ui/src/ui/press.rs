@@ -37,12 +37,11 @@ impl Jelly {
 /// What a pressed thing's fill is made of.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
-    /// A round button's glass.
-    Round,
-    /// The same, as a real lens the compositor lays on it at rest.
-    Lens,
-    /// A capsule's glass, and the accent.
-    Capsule,
+    /// A button's glass, round or a capsule: the compositor's real lens in
+    /// every window that has [`lenses`], drawn to look the same elsewhere.
+    /// No part and no screen chooses between the two.
+    Glass,
+    /// The one main action's fill.
     Accent,
     /// Nothing at rest; lit under the pointer, more under a press: a bare
     /// glyph, a segment, the bar's items.
@@ -53,6 +52,9 @@ pub enum Look {
     /// fades lit and pressed.
     Flush,
 }
+
+/// How much shows of what cannot be used now.
+pub(super) const DISABLED: f32 = 0.4;
 
 /// Where a jelly is and whether it is held, kept between frames.
 #[derive(Clone, Copy, Default)]
@@ -104,14 +106,14 @@ impl RenderOnce for Jelly {
         // after the pointer, held back as by a rubber band. As insets, so it
         // fits anything of any size.
         let [gx, gy] = match self.look {
-            Look::Round | Look::Lens | Look::Capsule | Look::Accent => f.grow,
+            Look::Glass | Look::Accent => f.grow,
             Look::Bare | Look::Fill(_) | Look::Flush => [0.0; 2],
         };
         // A glass button's own body is drawn out after the pointer: the side
         // toward it reaches out, the far side stays, and it thins a little
         // across, as one smooth shape.
         let [px_, py_] = match self.look {
-            Look::Round | Look::Lens | Look::Capsule | Look::Accent => f.drawn,
+            Look::Glass | Look::Accent => f.drawn,
             _ => [0.0; 2],
         };
         // The swell alone: the pull is the reach below, not a widening.
@@ -122,7 +124,8 @@ impl RenderOnce for Jelly {
             }
         };
         let (out_x, out_y) = (gx / 2.0 - py_.abs() * 0.07, gy / 2.0 - px_.abs() * 0.07);
-        let glass = theme::glass_fill().blend(theme::glass_lit().opacity(shine));
+        // Lit under the pointer, more under a press: as much on either glass.
+        let more = 0.08 * shine + (0.14 - 0.08 * shine) * amount;
         let (fill, shadows) = match self.look {
             Look::Accent => {
                 let accent = theme::accent();
@@ -130,9 +133,7 @@ impl RenderOnce for Jelly {
                     [false, true].map(|held| theme::accent_fill(accent, held, shine));
                 (mix(rest, down, amount), theme::accent_shadows(accent))
             }
-            Look::Round | Look::Lens | Look::Capsule => {
-                (mix(glass, pressed(), amount), theme::glass_shadows())
-            }
+            Look::Glass => (theme::glass_fill_lit(more), theme::glass_shadows()),
             Look::Fill(own) => (lit_over(own, shine, amount), Vec::new()),
             Look::Bare | Look::Flush => {
                 (lit_over(gpui::transparent_black(), shine, amount), Vec::new())
@@ -140,9 +141,9 @@ impl RenderOnce for Jelly {
         };
         // Under a real lens only a faint fill, lit by the pointer: the lens
         // has its own rim and shadow.
-        let lens = self.look == Look::Lens && lenses_here(window);
+        let lens = self.look == Look::Glass && lenses_here(window);
         let (fill, shadows) = match lens {
-            true => (theme::lens_fill(0.08 * shine + (0.14 - 0.08 * shine) * amount), Vec::new()),
+            true => (theme::lens_fill(more), Vec::new()),
             false => (fill, shadows),
         };
         let glass = div()
@@ -160,7 +161,9 @@ impl RenderOnce for Jelly {
         // Inside the fill, so the lens swells with it.
         let press = [amount, f.bend];
         let glass = glass.when(lens, |glass| {
-            glass.child(pressed_spot(1.0, None, Material::Control, press, [0.0; 2]))
+            // GPUI fades what cannot be used; the lens is not GPUI's.
+            let shown = if self.still { DISABLED } else { 1.0 };
+            glass.child(pressed_spot(shown, None, Material::Control, press, [0.0; 2]))
         });
         let (keep, track) = (touch.clone(), touch);
         // Its whole shape, measured to tell hover and press, as GPUI's own
@@ -418,7 +421,7 @@ impl RenderOnce for Pressable {
             .child(div().relative().size_full().children(self.content))
             .when(self.focused, |el| el.child(ring(radius.unwrap_or(theme::CONTROL / 2.0))));
         if self.disabled {
-            return el.opacity(0.4);
+            return el.opacity(DISABLED);
         }
         let el = match self.click {
             Some(click) => {

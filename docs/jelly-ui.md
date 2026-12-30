@@ -145,8 +145,9 @@ What it found first: Tab does nothing in `hello`, the gallery or Reel. A part sh
 ## How it stays consistent
 
 1. **The type system**: a closed part cannot be bent.
-2. **`dev/check`**: outside `jelly-ui`, an added `.cursor_pointer()`, or a number typed into a radius, text size or height, is refused. `// one-off: <why>` lets one through, and `dev/check sweep` lists them all.
-3. **Pictures**: `closed_parts_look_as_they_did` draws every closed part (`jelly_ui::parts`) in each tone and look and compares it with the pictures in `crates/jelly/tests/pictures/`, with a small tolerance. `JELLY_PICTURES=save` saves them again. A change to a part shows its picture in the pull request. The pictures belong to the build laptop: another GPU draws slightly differently.
+2. **`dev/check`**: outside `jelly-ui`, an added `.cursor_pointer()`, or a number typed into a radius, text size or height, is refused. `// one-off: <why>` lets one through, and `dev/check sweep` lists them all. In the shell and the apps it also refuses GPUI's `img(` and the theme's glass tokens: a screen neither makes glass nor chooses which kind.
+3. **One glass**: `dev/check glass` compares the glass the parts draw with the compositor's, a menu's first and last frame with its button, and the real Files and Reel. The rules are in [design.md](design.md), "One glass". `dev/check` runs it by itself for any change to `jelly-ui`, `pane.rs`, `popover.rs` or `jelly-glass`.
+4. **Pictures**: `closed_parts_look_as_they_did` draws every closed part (`jelly_ui::parts`) in each tone and look and compares it with the pictures in `crates/jelly/tests/pictures/`, with a small tolerance. `JELLY_PICTURES=save` saves them again. A change to a part shows its picture in the pull request. The pictures belong to the build laptop: another GPU draws slightly differently.
 
 ## The steps
 

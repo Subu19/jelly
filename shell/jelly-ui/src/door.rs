@@ -209,7 +209,13 @@ pub(crate) fn knock(window: &Window, cx: &mut App) -> Knock {
     });
     if let Some(drawn) = drawn {
         // Every one of them is told: no `||` that stops at the first.
-        let changed = [ui::set_lenses(drawn), ui::set_floats(drawn), ui::set_popover_glass(drawn)];
+        let changed = [
+            ui::set_lenses(drawn),
+            ui::set_floats(drawn),
+            ui::set_popover_glass(drawn),
+            // Out of its button in every app, not only the shell's windows.
+            ui::set_popover_pours(drawn),
+        ];
         if changed.contains(&true) {
             cx.refresh_windows();
         }

@@ -359,11 +359,27 @@ impl Pane {
         corner: Point<i32, Logical>,
         scale: f32,
     ) -> Option<GlassElement> {
-        if !self.shown() {
+        self.glass_of(shaders, look, rung, corner, scale, 1.0)
+    }
+
+    /// Only `shown` of it (0 to 1), its shadow too.
+    pub fn glass_of(
+        &self,
+        shaders: &Shaders,
+        look: Skin,
+        rung: Rung,
+        corner: Point<i32, Logical>,
+        scale: f32,
+        shown: f32,
+    ) -> Option<GlassElement> {
+        if !self.shown() || shown <= 0.0 {
             return None;
         }
         let shape = on_output(self.blob.shape(), corner, scale);
-        let style = GlassStyle { opacity: self.show.get(), ..style(look, Material::Panel, scale) };
+        let style = style(look, Material::Panel, scale);
+        // The shader fades everything by `opacity` but the shadow.
+        let shadow = style.shadow * shown;
+        let style = GlassStyle { opacity: self.show.get() * shown, shadow, ..style };
         Some(glass(shaders, self.id.clone(), vec![shape], 0.0, style, rung))
     }
 }

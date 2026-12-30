@@ -19,6 +19,14 @@ fn lenses_go_out_while_controls_move_and_clear_once_they_settle() {
 }
 
 #[test]
+fn a_lens_goes_out_under_a_tooltip_and_not_beside_it() {
+    let tip = [100.0, 50.0, 80.0, 28.0];
+    assert!(meet([150.0, 40.0, 40.0, 40.0], tip));
+    assert!(!meet([150.0, 0.0, 40.0, 40.0], tip), "above it");
+    assert!(!meet([180.0, 50.0, 40.0, 40.0], tip), "touching its end");
+}
+
+#[test]
 fn a_covered_window_sends_no_lens() {
     let push = || LIVE.with_borrow_mut(|live| live.push((9, [1.0; 11])));
     lenses_to_send(9);
@@ -206,13 +214,12 @@ fn a_password_shows_only_how_long_it_is() {
 #[test]
 fn a_button_brings_glass_only_where_there_is_none() {
     let icon = || Button::icon("a", icons::PLUS, "Add");
-    assert!(icon().look() == Look::Round && icon().floating().look() == Look::Lens);
+    assert!(icon().look() == Look::Glass);
     assert!(icon().on_glass().look() == Look::Bare);
-    assert!(icon().floating().on_glass().look() == Look::Bare, "never glass on glass");
     let word = || Button::new("b", "Later");
-    assert!(word().look() == Look::Capsule);
+    assert!(word().look() == Look::Glass, "the same glass, whatever is on it");
     assert!(matches!(word().on_glass().look(), Look::Fill(_)));
     assert!(matches!(word().size(Size::Small).look(), Look::Fill(_)));
     assert!(Button::primary("c", "Save").look() == Look::Accent);
-    assert!(Button::danger("d", "Forget").look() == Look::Capsule, "never a red fill");
+    assert!(Button::danger("d", "Forget").look() == Look::Glass, "never a red fill");
 }

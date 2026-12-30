@@ -238,10 +238,12 @@ impl GlassStyle {
 
     /// The same for a piece `size` large: one much wider than tall lies over
     /// a line of words or a row's icon, and bends only its rim, or their
-    /// tops and feet show again at its edges.
+    /// tops and feet show again at its edges. So does a small round button,
+    /// whose rim would reach its glyph.
     pub fn over_words(self, [w, h]: [f32; 2]) -> Self {
         let long = (w / h.max(1.0) - 2.0).clamp(0.0, 1.0);
-        let by = 1.0 - 0.72 * long;
+        let small = ((w.min(h) - 16.0) / 24.0).clamp(0.0, 1.0);
+        let by = (1.0 - 0.72 * long) * small;
         GlassStyle { refraction: self.refraction * by, depth: self.depth * by, ..self }
     }
 
@@ -304,6 +306,8 @@ mod tests {
         assert_eq!(glass.over_words([40.0, 40.0]).refraction, 14.0, "a round button");
         assert_eq!(glass.over_words([80.0, 40.0]).refraction, 14.0);
         let row = glass.over_words([216.0, 38.0]);
+        // A small button's glyph ends 7 px from its rim.
+        assert!(glass.over_words([28.0, 28.0]).refraction <= 7.0);
         // A sidebar's icon tile begins 6 px in.
         assert!(row.refraction < 6.0 && row.depth < 6.0, "{} {}", row.refraction, row.depth);
         assert!(row.refraction > 0.0, "still glass");

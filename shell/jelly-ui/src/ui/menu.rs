@@ -150,9 +150,9 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
             let tall = lines + f32::from(bounds.size.height) + POPOVER_GAP;
             let high = f32::from(window.viewport_size().height);
             let span = [f32::from(bounds.top()), f32::from(bounds.bottom())];
-            let up = room(window).is_some_and(|[above, below]| {
-                jelly_core::geom::menu_goes_up(above, below, high, span, tall)
-            });
+            // Not told, as in an app of its own: only the window's is known.
+            let [above, below] = room(window).unwrap_or_default();
+            let up = jelly_core::geom::menu_goes_up(above, below, high, span, tall);
             let mouth = Some((bounds.size, face, up));
             match up {
                 true => (

@@ -27,7 +27,7 @@ Break one only with the owner's word, and say so in the pull request.
 2. **Never block the two hot threads**: the compositor's main loop and the shell's UI thread. Processes, D-Bus, files and pictures go to a thread.
 3. **Events, not polling.** A sleep loop or repeating timer carries a `// cost:` comment: why no event exists, how often it wakes, when it stops. `dev/check` refuses one without.
 4. **Reuse before you write.** Parts come from `shell/jelly-ui/src/ui/`, colours and sizes from its `theme.rs`, motion from `Spring` (`jelly-core`), glass from the four materials in `pane::style`. A new part, token, IPC message, thread, config key or dependency is listed under "New things" in the pull request, with why what exists did not fit.
-5. **Looks follow [docs/design.md](docs/design.md).** Do not decide a look per screen.
+5. **Looks follow [docs/design.md](docs/design.md).** Do not decide a look per screen. A mismatch on one screen is fixed in the shared part, for all of them.
 6. **Old and new work together.** A new IPC field gets `#[serde(default)]`: the shell reloads without the compositor.
 7. **Fail soft.** A missing service leaves its control out. No `unwrap` on anything the outside world decides. A compositor crash costs the user their session.
 8. **Finished, or said to be a slice.** Empty state, error state, keyboard, both tones, two monitors. Not done: say exactly what is missing.
