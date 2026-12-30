@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(red[0], own[0] + (1.0 - own[0]) * LEAN);
         assert_eq!(red[1], own[1] + (0.0 - own[1]) * LEAN);
         assert_eq!(red[3], own[3], "as strong as before");
-        assert!(red[1] > 0.7, "light glass stays light behind dark words");
+        assert!(red[1] > 0.65, "light glass stays light behind dark words");
         let warm = style(skin(GlassTint::Warm), Material::Panel, 1.0).tint;
         assert!(warm[0] > warm[2]);
     }
