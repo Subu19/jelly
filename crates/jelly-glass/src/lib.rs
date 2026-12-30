@@ -236,6 +236,15 @@ impl GlassStyle {
         }
     }
 
+    /// The same for a piece `size` large: one much wider than tall lies over
+    /// a line of words or a row's icon, and bends only its rim, or their
+    /// tops and feet show again at its edges.
+    pub fn over_words(self, [w, h]: [f32; 2]) -> Self {
+        let long = (w / h.max(1.0) - 2.0).clamp(0.0, 1.0);
+        let by = 1.0 - 0.72 * long;
+        GlassStyle { refraction: self.refraction * by, depth: self.depth * by, ..self }
+    }
+
     /// The same look on an output with this scale.
     pub fn scaled(self, by: f32) -> Self {
         GlassStyle {
@@ -282,5 +291,21 @@ impl GlassStyle {
             glow: [0.0; 3],
             tilt: 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_piece_bends_only_its_rim() {
+        let glass = GlassStyle { refraction: 14.0, depth: 9.0, ..GlassStyle::blur(0.0) };
+        assert_eq!(glass.over_words([40.0, 40.0]).refraction, 14.0, "a round button");
+        assert_eq!(glass.over_words([80.0, 40.0]).refraction, 14.0);
+        let row = glass.over_words([216.0, 38.0]);
+        // A sidebar's icon tile begins 6 px in.
+        assert!(row.refraction < 6.0 && row.depth < 6.0, "{} {}", row.refraction, row.depth);
+        assert!(row.refraction > 0.0, "still glass");
     }
 }

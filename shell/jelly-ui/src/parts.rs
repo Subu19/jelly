@@ -303,7 +303,7 @@ impl Render for Parts {
                         .child(
                             Field::text("end", "Command")
                                 .value("notes.txt")
-                                .selected(Some(5))
+                                .selected(Some(0..5))
                                 .focused(true)
                                 .end(Chip::new("Enter")),
                         )

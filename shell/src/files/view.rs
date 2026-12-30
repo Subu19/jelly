@@ -22,7 +22,7 @@ use super::{
 use crate::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, LARGE, ROW_HIGHLIGHT_RADIUS, S1, S2, S3,
-        accent_text, chosen, ink, quiet, sp, tx,
+        chosen, ink, quiet, sp, tx,
     },
     ui,
 };
@@ -35,22 +35,23 @@ enum Part {
     Inside,
 }
 
-/// How a file's tile or row is pressed: a flush jelly, ringed where the keys
-/// are. A selected one only keeps its tint.
+/// How a file's tile or row is pressed: a flush jelly over its tint, ringed
+/// where the keys are, unless it is the one thing selected, which its tint
+/// tells already.
 fn lit_face(
     id: impl Into<gpui::ElementId>,
     entry: &Entry,
     corner: ui::Corner,
     selected: bool,
-    cursor: bool,
+    ring: bool,
     face: Div,
 ) -> AnyElement {
-    if selected {
-        return face.into_any_element();
-    }
     ui::Pressable::flush(id, SharedString::from(entry.shown().to_string()))
+        .option()
         .corner(corner)
-        .focused(cursor)
+        .chosen(selected)
+        .unraised()
+        .focused(ring)
         .child(face)
         .into_any_element()
 }
@@ -127,7 +128,12 @@ impl FilesView {
             }
         }))
         .when(fixed, |b| {
-            b.on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
+            let hint = into.clone();
+            b.drag_over::<Dragged>(move |s, dragged, window, _| {
+                dragged.over(&hint, Some(dev), window);
+                s
+            })
+            .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                 let paths = view.drag_paths(dragged);
                 view.drop_paths(paths, Some(dragged.dev), into.clone(), Some(dev), window, cx);
             }))
@@ -334,31 +340,35 @@ impl FilesView {
             Some(ExternalDragPayload::Files(FileDragPaths::new(dirs)))
         })
         .when(entry.dir, |el| {
-            el.drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint_item(accent)))
-                .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint_item(accent)))
-                .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
-                    cx.stop_propagation();
-                    let paths = view.drag_paths(dragged);
-                    view.drop_paths(
-                        paths,
-                        Some(dragged.dev),
-                        into.clone(),
-                        Some(folder_dev),
-                        window,
-                        cx,
-                    );
-                }))
-                .on_drop(cx.listener(move |view, paths: &ExternalPaths, window, cx| {
-                    cx.stop_propagation();
-                    view.drop_paths(
-                        paths.paths().to_vec(),
-                        None,
-                        ext.clone(),
-                        Some(folder_dev),
-                        window,
-                        cx,
-                    );
-                }))
+            let hint = into.clone();
+            el.drag_over::<Dragged>(move |s, dragged, window, _| {
+                dragged.over(&hint, Some(folder_dev), window);
+                s.bg(theme::drop_tint_item(accent))
+            })
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint_item(accent)))
+            .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
+                cx.stop_propagation();
+                let paths = view.drag_paths(dragged);
+                view.drop_paths(
+                    paths,
+                    Some(dragged.dev),
+                    into.clone(),
+                    Some(folder_dev),
+                    window,
+                    cx,
+                );
+            }))
+            .on_drop(cx.listener(move |view, paths: &ExternalPaths, window, cx| {
+                cx.stop_propagation();
+                view.drop_paths(
+                    paths.paths().to_vec(),
+                    None,
+                    ext.clone(),
+                    Some(folder_dev),
+                    window,
+                    cx,
+                );
+            }))
         })
     }
 
@@ -434,8 +444,9 @@ impl FilesView {
             let entry = p.folder.at(item).clone();
             let selected = p.sel.has(&entry.name);
             let cursor = item == p.folder.chosen && self.tabs[tab].active == pane;
+            let ring = cursor && (!selected || p.sel.len() > 1);
             let picture = self.entry_art(&dir, &entry, icon, cx);
-            let (caption, accented) = self.caption(&dir, &entry, cx);
+            let caption = self.caption(&dir, &entry, cx);
             let face = div()
                 .relative()
                 .w(px(grid.cell_w - 12.0))
@@ -457,7 +468,7 @@ impl FilesView {
                         .truncate()
                         .text_size(tx(CAPTION))
                         .font_weight(FontWeight::NORMAL)
-                        .text_color(if accented { accent_text(self.accent) } else { quiet() })
+                        .text_color(quiet())
                         .child(caption),
                 );
             // Selected: the accent, tinted; the sidebar's white pill says
@@ -467,7 +478,7 @@ impl FilesView {
                 .rounded(px(CARD_RADIUS))
                 .when(selected, |b| b.bg(chosen(self.accent)))
                 // one-off: a file's tile, which drags and takes drops.
-                .child(lit_face(("item", item), &entry, ui::Corner::Card, selected, cursor, face));
+                .child(lit_face(("item", item), &entry, ui::Corner::Card, selected, ring, face));
             let tile = self.item_events(tile, pane, item, &entry, &dir, cx);
             row = row.child(
                 div()
@@ -509,21 +520,13 @@ impl FilesView {
             .into_any_element()
     }
 
-    /// The quiet line under an item: what a folder holds (in the accent),
-    /// a file's size.
-    fn caption(
-        &mut self,
-        dir: &Path,
-        entry: &Entry,
-        cx: &mut Context<Self>,
-    ) -> (SharedString, bool) {
+    /// The quiet line under an item: what a folder holds, a file's size.
+    fn caption(&mut self, dir: &Path, entry: &Entry, cx: &mut Context<Self>) -> SharedString {
         if !entry.dir {
-            return (entry.size_text.clone(), false);
+            return entry.size_text.clone();
         }
-        match self.want_count(entry.path_in(&dir), cx) {
-            Some(count) => (count_text(count).into(), true),
-            None => (SharedString::default(), true),
-        }
+        let count = self.want_count(entry.path_in(&dir), cx);
+        count.map(count_text).unwrap_or_default().into()
     }
 
     // The details list.
@@ -673,15 +676,13 @@ impl FilesView {
         let entry = p.folder.at(row).clone();
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
+        let ring = cursor && (!selected || p.sel.len() > 1);
         let widths = self.prefs.widths;
         let shown = self.columns_shown();
         let accent = self.accent;
         let many = p.folder.search.is_some() || p.folder.listed();
         let picture = self.entry_art(&dir, &entry, 22.0, cx);
-        let size = match entry.dir {
-            true => self.caption(&dir, &entry, cx).0,
-            false => entry.size_text.clone(),
-        };
+        let size = self.caption(&dir, &entry, cx);
         let small = |w: f32| {
             div()
                 .w(px(w))
@@ -729,7 +730,7 @@ impl FilesView {
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .when(selected, |b| b.bg(chosen(accent)))
             // one-off: a file's row, which drags and takes drops.
-            .child(lit_face(("row", row), &entry, ui::Corner::Row, selected, cursor, face));
+            .child(lit_face(("row", row), &entry, ui::Corner::Row, selected, ring, face));
         self.item_events(el, pane, row, &entry, &dir, cx).into_any_element()
     }
 
@@ -893,6 +894,7 @@ impl FilesView {
         let entry = p.folder.at(row).clone();
         let selected = p.sel.has(&entry.name);
         let cursor = row == p.folder.chosen && self.tabs[tab].active == pane;
+        let ring = cursor && (!selected || p.sel.len() > 1);
         let accent = self.accent;
         let picture = self.entry_art(&dir, &entry, 18.0, cx);
         let face = div()
@@ -913,7 +915,7 @@ impl FilesView {
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .when(selected, |b| b.bg(chosen(accent)))
             // one-off: a file's row, which drags and takes drops.
-            .child(lit_face(("row", row), &entry, ui::Corner::Row, selected, cursor, face));
+            .child(lit_face(("row", row), &entry, ui::Corner::Row, selected, ring, face));
         self.item_events(el, pane, row, &entry, &dir, cx).into_any_element()
     }
 

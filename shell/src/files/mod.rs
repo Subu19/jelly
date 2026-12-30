@@ -207,22 +207,27 @@ enum MenuOn {
     Files,
     Empty,
     Place(PathBuf, bool),
-    OpenWith,
-    Sort,
     Trash,
-    /// A file chooser's filters, and one of its app's questions.
     /// The toolbar's "…": everything not worth a button of its own.
     More,
     /// The folders on the way here, from the title.
     Way,
 }
 
-/// The menu last opened: what it is for, where it hangs, and its popover,
-/// gone once it closes.
-struct Menu {
-    hang: crate::ui::Hang,
-    on: MenuOn,
-    pop: crate::ui::Open,
+/// A word in the status bar.
+struct Note {
+    words: String,
+    /// Something went wrong: it stays until it is read and dismissed.
+    warn: bool,
+    /// It tells of a job of this window that can be undone, and offers to.
+    undo: bool,
+    at: Instant,
+}
+
+impl Note {
+    fn shown(&self) -> bool {
+        self.warn || self.at.elapsed().as_secs() < if self.undo { 20 } else { 8 }
+    }
 }
 
 /// A rubber band being drawn over a pane: its corners in the content's own
@@ -281,7 +286,7 @@ pub struct FilesView {
     /// A file chooser waits for something from a device near.
     from_near: Option<gpui::Task<()>>,
     /// A file chooser's name to save under.
-    name: pick::Name,
+    name: Line,
     engine: Engine,
     drives: Vec<Drive>,
     prefs: Prefs,
@@ -301,9 +306,11 @@ pub struct FilesView {
     /// The dialog under the island.
     under: Option<crate::under::Under>,
     title_place: crate::ui::Place,
+    more_place: crate::ui::Place,
     window_size: gpui::Size<Pixels>,
     handle: Option<gpui::AnyWindowHandle>,
-    menu: Option<Menu>,
+    /// The menu last opened, gone once it closes.
+    menu: Option<crate::ui::Open>,
     band: Option<Band>,
     /// An item was pressed, so the press is not the start of a band.
     pressed_item: bool,
@@ -311,13 +318,16 @@ pub struct FilesView {
     ahead: (String, Instant),
     /// Jobs not finished, oldest first, as the engine last told.
     jobs: Vec<JobInfo>,
-    then: HashMap<JobId, Then>,
+    /// The jobs this window started, and what follows each.
+    then: HashMap<JobId, Option<Then>>,
     /// Paths cut onto the clipboard and still there, shown faded, and
     /// which change of the clipboard that was.
     cut: HashSet<PathBuf>,
     clip_seen: u64,
-    /// A word in the status bar for a while, and whether it is a warning.
-    note: Option<(String, bool, Instant)>,
+    note: Option<Note>,
+    /// The filesystems the sidebar's folders are on, looked up once
+    /// something is dragged; `None` until known.
+    devs: HashMap<PathBuf, Option<u64>>,
     thumbs: HashMap<PathBuf, Thumb>,
     thumb_queue: Vec<PathBuf>,
     thumbs_running: usize,
@@ -418,7 +428,7 @@ impl FilesView {
             mode: Mode::Browse,
             answer: None,
             from_near: None,
-            name: pick::Name::default(),
+            name: Line::default(),
             engine,
             drives: Vec::new(),
             tabs: Vec::new(),
@@ -429,6 +439,7 @@ impl FilesView {
             poured: None,
             under: None,
             title_place: Default::default(),
+            more_place: Default::default(),
             window_size: Default::default(),
             handle: None,
             menu: None,
@@ -440,6 +451,7 @@ impl FilesView {
             cut: HashSet::new(),
             clip_seen: u64::MAX,
             note: None,
+            devs: HashMap::new(),
             thumbs: HashMap::new(),
             thumb_queue: Vec::new(),
             thumbs_running: 0,
@@ -734,6 +746,30 @@ impl FilesView {
         None
     }
 
+    /// The filesystem a folder is on, once known: looked up in the
+    /// background, for what a drop on it would do.
+    fn want_dev(&mut self, path: &Path, cx: &mut Context<Self>) -> Option<u64> {
+        if let Some(dev) = self.devs.get(path) {
+            return *dev;
+        }
+        self.devs.insert(path.to_path_buf(), None);
+        let path = path.to_path_buf();
+        cx.spawn(async move |view, cx| {
+            let of = path.clone();
+            let work = cx.background_executor().spawn(async move {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(of).map(|m| m.dev()).ok()
+            });
+            let dev = work.await;
+            let _ = view.update(cx, |view, cx| {
+                view.devs.insert(path, dev);
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
+
     fn rearrange_all(&mut self, cx: &mut Context<Self>) {
         let (sort, rev, hidden) = (self.prefs.sort, self.prefs.rev, self.prefs.hidden);
         let mut jobs = Vec::new();
@@ -774,12 +810,17 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = self.pane_mut();
-        let here = pane.folder.dir.clone();
-        if here != dir || pane.folder.source != source {
-            pane.history.visit(here);
+        let here = self.here();
+        if here != (dir.clone(), source.clone()) {
+            self.pane_mut().history.visit(here);
         }
         self.jump_to(dir, source, keep, window, cx);
+    }
+
+    /// Where the active pane is, as its history keeps it.
+    fn here(&self) -> model::Spot {
+        let folder = &self.pane().folder;
+        (folder.dir.clone(), folder.source.clone())
     }
 
     /// Goes without touching history: what back and forward use.
@@ -974,16 +1015,16 @@ impl FilesView {
         if self.storage_shown() {
             return self.close_storage(window, cx);
         }
-        let here = self.pane().folder.dir.clone();
-        if let Some(to) = self.pane_mut().history.back(here) {
-            self.jump_to(to, Source::Dir, None, window, cx);
+        let here = self.here();
+        if let Some((dir, source)) = self.pane_mut().history.back(here) {
+            self.jump_to(dir, source, None, window, cx);
         }
     }
 
     fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let here = self.pane().folder.dir.clone();
-        if let Some(to) = self.pane_mut().history.forward(here) {
-            self.jump_to(to, Source::Dir, None, window, cx);
+        let here = self.here();
+        if let Some((dir, source)) = self.pane_mut().history.forward(here) {
+            self.jump_to(dir, source, None, window, cx);
         }
     }
 
@@ -1159,9 +1200,7 @@ impl FilesView {
 
     fn start(&mut self, task: Task, then: Option<Then>, cx: &mut Context<Self>) {
         let job = self.engine.start(task);
-        if let Some(then) = then {
-            self.then.insert(job, then);
-        }
+        self.then.insert(job, then);
         cx.notify();
     }
 
@@ -1188,7 +1227,11 @@ impl FilesView {
         if matches!(self.overlay, Some(Overlay::Clash(job, ..)) if job == info.id) {
             self.overlay = None;
         }
-        let then = self.then.remove(&info.id);
+        // Undo undoes the last job: what a note offers to is no longer it.
+        if let Some(note) = &mut self.note {
+            note.undo = false;
+        }
+        let mine = self.then.remove(&info.id);
         match &info.state {
             State::Failed(why) => self.say(why.clone(), true),
             State::Cancelled => self.say(format!("Stopped: {}", info.task.title()), false),
@@ -1205,7 +1248,7 @@ impl FilesView {
             }
             _ => {
                 let made = info.made.first().cloned();
-                match (then, made) {
+                match (mine.flatten(), made) {
                     (Some(Then::Choose { rename }), Some(made)) => {
                         let name = made.file_name().unwrap_or_default().to_string_lossy();
                         self.after = Some((name.into_owned(), rename));
@@ -1215,6 +1258,9 @@ impl FilesView {
                 }
                 if let Some(words) = done_words(&info.task) {
                     self.say(words, false);
+                    if let Some(note) = &mut self.note {
+                        note.undo = mine.is_some() && can_undo(&info.task);
+                    }
                 }
             }
         }
@@ -1304,15 +1350,11 @@ impl FilesView {
         self.choose(row, false, false, cx);
         if rename {
             self.start_rename(cx);
-            // A new one's name is typed over; Enter on nothing keeps it.
-            if let Some(Field::Rename(_, line)) = &mut self.field {
-                *line = Line::default();
-            }
         }
     }
 
     fn say(&mut self, words: String, warn: bool) {
-        self.note = Some((words, warn, Instant::now()));
+        self.note = Some(Note { words, warn, undo: false, at: Instant::now() });
     }
 
     /// Delete: to the trash. Shift+Delete, or Delete in the trash: gone for
@@ -1369,13 +1411,15 @@ impl FilesView {
     }
 
     /// What the clipboard holds now. A cut moves only while it is still
-    /// there; whatever replaced it is what gets pasted.
-    fn paste(&mut self, cx: &mut Context<Self>) {
+    /// there; whatever replaced it is what gets pasted. Into the folder
+    /// shown, or the one given.
+    fn paste(&mut self, into: Option<PathBuf>, cx: &mut Context<Self>) {
         let folder = &self.pane().folder;
-        if folder.listed() || folder.search.is_some() {
-            return;
-        }
-        let into = folder.dir.clone();
+        let into = match into {
+            Some(into) => into,
+            None if folder.listed() || folder.search.is_some() => return,
+            None => folder.dir.clone(),
+        };
         let Some(Copy::Files(files)) = self.keeper.now() else {
             return self.say("No files to paste".into(), false);
         };
@@ -1500,10 +1544,7 @@ impl FilesView {
             return;
         }
         let name = entry.real.clone();
-        let mut line = Line::new(entry.shown());
-        // The name without its ending is what one usually changes.
-        let stem = line.text.rfind('.').filter(|&at| at > 0 && !entry.dir);
-        line.cursor = stem.map_or(line.text.chars().count(), |at| line.text[..at].chars().count());
+        let line = Line::named(entry.shown(), entry.dir);
         self.field = Some(Field::Rename(name, line));
         cx.notify();
     }
@@ -1669,7 +1710,25 @@ impl FilesView {
             return cx.stop_propagation();
         }
         if self.field.is_some() {
-            return self.field_key(key, ctrl, typed, window, cx);
+            return self.field_key(key, ctrl, held.shift, typed, window, cx);
+        }
+        // The keys' ring under a dialog stays where it is.
+        if self.overlay.is_some() && key == "tab" {
+            return cx.stop_propagation();
+        }
+        // On a control: Enter, Space, Tab and Esc are the ring's, arrows go
+        // to the next one, and any other key is the folder's again.
+        if ui::ringed(window, cx) {
+            match key {
+                "tab" if !ctrl => return,
+                "enter" | "space" | "escape" if plain => return,
+                "down" | "right" if plain => window.focus_next(cx),
+                "up" | "left" if plain => window.focus_prev(cx),
+                _ => window.focus(&self.focus, cx),
+            }
+            if plain && matches!(key, "down" | "right" | "up" | "left") {
+                return cx.stop_propagation();
+            }
         }
         if let Some(overlay) = &self.overlay {
             match overlay {
@@ -1722,6 +1781,23 @@ impl FilesView {
         let step = |dx: isize, dy: isize| shelves.step(at, dx, dy);
         let moves =
             |letter: &str| typed == Some(letter) && letter_moves(letter, shift, ahead_going);
+        // Moving: Shift takes along what is between, Ctrl moves the ring
+        // alone, for Ctrl+Space to add what it is on.
+        let to = match key {
+            "down" => Some(step(0, 1)),
+            "up" => Some(step(0, -1)),
+            "left" if grid => Some(step(-1, 0)),
+            "right" if grid => Some(step(1, 0)),
+            "pagedown" => Some(at + PAGE * cols),
+            "pageup" => Some(at.saturating_sub(PAGE * cols)),
+            "home" => Some(0),
+            "end" => Some(count.saturating_sub(1)),
+            _ => None,
+        };
+        if let Some(to) = to.filter(|_| !held.alt && !held.platform) {
+            self.choose(to, shift, ctrl, cx);
+            return cx.stop_propagation();
+        }
         match key {
             // The window, tabs and panes.
             "t" if ctrl => self.new_tab(self.pane().folder.dir.clone(), window, cx),
@@ -1732,10 +1808,10 @@ impl FilesView {
                 self.went(window, cx);
             }
             // Saving: Tab goes back to the name.
-            "tab" if !ctrl && self.asked().is_some_and(|ask| ask.save.is_some()) => {
+            "tab" if !ctrl && !shift && self.asked().is_some_and(|ask| ask.save.is_some()) => {
                 self.field = Some(Field::Name);
             }
-            "tab" if !ctrl && self.tabs[self.tab].panes.len() == 2 => {
+            "tab" if !ctrl && !shift && self.tabs[self.tab].panes.len() == 2 => {
                 let tab = &mut self.tabs[self.tab];
                 tab.active = 1 - tab.active;
                 self.went(window, cx);
@@ -1766,32 +1842,35 @@ impl FilesView {
             "c" if ctrl && shift => self.copy_path(),
             "c" if ctrl => self.clip(false, cx),
             "x" if ctrl => self.clip(true, cx),
-            "v" if ctrl => self.paste(cx),
+            "v" if ctrl => self.paste(None, cx),
             "z" if ctrl => self.undo(shift, cx),
             "y" if ctrl => self.undo(true, cx),
             "f2" => self.start_rename(cx),
             "delete" => self.trash(shift, cx),
             "f4" => self.terminal_here(),
-            "f10" if shift => self.open_menu(MenuOn::Files, None, window, cx),
-            "menu" => self.open_menu(MenuOn::Files, None, window, cx),
+            "menu" | "f10" if key == "menu" || shift => {
+                let any = self.pane().folder.entry().is_some();
+                let on = if any { MenuOn::Files } else { MenuOn::Empty };
+                self.open_menu(on, None, window, cx)
+            }
+            "f10" => {
+                let over = self.more_place.over(icons::glyph::DOTS);
+                self.open_menu(MenuOn::More, Some(over), window, cx)
+            }
+            "space" if ctrl && count > 0 => {
+                let pane = self.pane_mut();
+                pane.sel.toggle(at, &pane.folder.at(at).name);
+            }
             "enter" if held.alt => self.open_props(cx),
             "up" if held.alt => self.up(window, cx),
             "left" if held.alt => self.back(window, cx),
             "right" if held.alt => self.forward(window, cx),
             _ if !plain && !(shift && !ctrl && !held.alt) => return,
             // Moving.
-            "down" => self.choose(step(0, 1), shift, false, cx),
-            "up" => self.choose(step(0, -1), shift, false, cx),
-            "left" if grid => self.choose(step(-1, 0), shift, false, cx),
-            "right" if grid => self.choose(step(1, 0), shift, false, cx),
             "j" if moves("j") => self.choose(step(0, 1), false, false, cx),
             "k" if moves("k") => self.choose(step(0, -1), false, false, cx),
             "h" if moves("h") && grid => self.choose(step(-1, 0), false, false, cx),
             "l" if moves("l") && grid => self.choose(step(1, 0), false, false, cx),
-            "pagedown" => self.choose(at + PAGE * cols, shift, false, cx),
-            "pageup" => self.choose(at.saturating_sub(PAGE * cols), shift, false, cx),
-            "home" => self.choose(0, shift, false, cx),
-            "end" => self.choose(count.saturating_sub(1), shift, false, cx),
             "enter" => self.open(window, cx),
             "right" => self.open_folder_only(window, cx),
             "l" if moves("l") => self.open_folder_only(window, cx),
@@ -1806,6 +1885,7 @@ impl FilesView {
             "escape" if self.asked().is_some() => return self.pick_cancel(window),
             "escape" => {
                 self.ahead.0.clear();
+                self.note = self.note.take().filter(|note| !note.warn);
                 self.pane_mut().sel.clear();
             }
             _ => match typed {
@@ -1863,34 +1943,42 @@ impl FilesView {
         &mut self,
         key: &str,
         ctrl: bool,
+        shift: bool,
         typed: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
         let Some(field) = &mut self.field else { return };
+        let path = matches!(field, Field::Path(_));
         let line = match field {
             Field::Path(line) | Field::Search(line) | Field::Rename(_, line) => line,
-            Field::Name => return self.name_key(key, ctrl, typed, window, cx),
+            Field::Name => &mut self.name,
         };
-        let edited = if line.key(key, ctrl) {
-            true
-        } else if let Some(typed) =
-            typed.filter(|_| key != "enter" && key != "escape" && key != "tab")
-        {
-            line.insert(typed);
-            true
-        } else {
-            false
-        };
+        let edited =
+            if line.key(key, ctrl, shift) || (ctrl && clip_line(&self.keeper, line, key, path)) {
+                true
+            } else if let Some(typed) =
+                typed.filter(|_| key != "enter" && key != "escape" && key != "tab")
+            {
+                line.insert(typed);
+                true
+            } else {
+                false
+            };
         if edited {
             if let Some(Field::Search(line)) = &self.field {
                 let text = line.text.clone();
-                if self.pane().folder.search.is_none() {
+                // Moving in it or copying from it changes nothing.
+                let folder = &self.pane().folder;
+                if folder.search.is_none() && folder.filter != text {
                     self.set_filter(text, cx);
                 }
             }
             return cx.notify();
+        }
+        if matches!(self.field, Some(Field::Name)) {
+            return self.name_key(key, ctrl, window, cx);
         }
         match (key, self.field.take()) {
             ("escape", Some(Field::Search(_))) => self.end_search(cx),
@@ -1909,9 +1997,8 @@ impl FilesView {
                 self.field = Some(Field::Path(line));
                 self.complete_path(cx);
             }
-            ("down", Some(Field::Search(line))) => {
+            ("down" | "tab", Some(Field::Search(_))) => {
                 // Down leaves the field for the results, keeping them.
-                let _ = line;
                 window.focus(&self.focus, cx);
             }
             (_, field) => self.field = field,
@@ -1944,7 +2031,7 @@ impl FilesView {
                     if let (Some(name), true) =
                         (name, view.asked().is_some_and(|a| a.save.is_some()))
                     {
-                        view.name = pick::Name::new(&name);
+                        view.name = Line::named(name, false);
                     }
                 }
                 Err(error) => {
@@ -2183,6 +2270,32 @@ fn job_dir_dev(job: &model::Job) -> Option<u64> {
     job.dir().and_then(|dir| std::fs::metadata(dir).ok()).map(|m| m.dev())
 }
 
+/// Ctrl+C, X and V in a line being typed (`path`: in the path field); says
+/// whether it was one of them.
+fn clip_line(keeper: &Keeper, line: &mut Line, key: &str, path: bool) -> bool {
+    match key {
+        "c" | "x" => {
+            if let Some(text) = line.selected_text() {
+                keeper.keep(Copy::Text(text.to_string()));
+                if key == "x" {
+                    line.insert("");
+                }
+            }
+        }
+        "v" => match keeper.now() {
+            Some(Copy::Text(text)) => line.paste(&text, path),
+            // Files are pasted as where they are.
+            Some(Copy::Files(files)) => {
+                let paths: Vec<_> = files.paths.iter().map(|p| p.to_string_lossy()).collect();
+                line.paste(&paths.join(" "), path);
+            }
+            _ => {}
+        },
+        _ => return false,
+    }
+    true
+}
+
 /// Ctrl copies and Shift moves; with neither, a drop moves within one
 /// filesystem and copies across, and what comes from another app copies.
 pub fn drop_copies(ctrl: bool, shift: bool, from: Option<u64>, into: u64) -> bool {
@@ -2227,6 +2340,8 @@ fn touched(task: &Task) -> Vec<PathBuf> {
             sources.iter().filter_map(parent).chain([into.clone()]).collect()
         }
         Task::Trash(paths) | Task::Delete(paths) => paths.iter().filter_map(parent).collect(),
+        Task::Compress(paths) => paths.first().and_then(parent).into_iter().collect(),
+        Task::Extract(path) => parent(path).into_iter().collect(),
         Task::NewFolder { inside, .. } | Task::NewFile { inside, .. } => vec![inside.clone()],
         Task::Rename { path, .. } | Task::RemoveEmpty(path) => parent(path).into_iter().collect(),
         Task::Restore(items) => items.iter().filter_map(|i| parent(&i.original)).collect(),
@@ -2240,6 +2355,19 @@ fn touched(task: &Task) -> Vec<PathBuf> {
     dirs
 }
 
+/// Whether the status bar offers to undo a job: one whose result may be out
+/// of sight. What it made or named here shows for itself.
+fn can_undo(task: &Task) -> bool {
+    matches!(
+        task,
+        Task::Copy { .. }
+            | Task::Move { .. }
+            | Task::Trash(_)
+            | Task::Compress(_)
+            | Task::Extract(_)
+    )
+}
+
 /// What the status bar says when a job is done; small ones say nothing,
 /// what they made shows for itself.
 fn done_words(task: &Task) -> Option<String> {
@@ -2247,10 +2375,14 @@ fn done_words(task: &Task) -> Option<String> {
     Some(match task {
         Task::Copy { sources, .. } => format!("Copied {}", n(sources.len())),
         Task::Move { sources, .. } => format!("Moved {}", n(sources.len())),
-        Task::Trash(paths) => format!("Moved {} to the trash · Ctrl+Z puts back", n(paths.len())),
+        Task::Trash(paths) => format!("Moved {} to the trash", n(paths.len())),
         Task::Delete(paths) => format!("Deleted {} for good", n(paths.len())),
         Task::Restore(items) => format!("Put back {}", n(items.len())),
         Task::Forget(items) => format!("Deleted {} for good", n(items.len())),
+        Task::Compress(paths) => format!("Compressed {}", n(paths.len())),
+        Task::Extract(path) => {
+            format!("Extracted “{}”", path.file_name().unwrap_or_default().to_string_lossy())
+        }
         Task::EmptyTrash => "The trash is empty".into(),
         Task::Unmount(_) | Task::Eject(_) => "Safe to remove".into(),
         Task::Relocate(_) | Task::CopyTo(_) | Task::RemoveEmpty(_) => "Done".into(),

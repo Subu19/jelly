@@ -18,6 +18,8 @@ pub enum Done {
     Renamed(PathBuf, PathBuf),
     /// A new folder (`true`) or file.
     Made(PathBuf, bool),
+    /// What a compressing or extracting made, and the job that did it.
+    Packed(Box<Task>, PathBuf),
 }
 
 fn count(n: usize) -> String {
@@ -29,7 +31,7 @@ impl Done {
         match self {
             Done::Copied(pairs) | Done::Moved(pairs) => pairs.is_empty(),
             Done::Trashed(found) => found.is_empty(),
-            Done::Renamed(..) | Done::Made(..) => false,
+            Done::Renamed(..) | Done::Made(..) | Done::Packed(..) => false,
         }
     }
 
@@ -40,8 +42,10 @@ impl Done {
             Done::Moved(pairs) => format!("Move of {}", count(pairs.len())),
             Done::Trashed(found) => format!("Trash of {}", count(found.len())),
             Done::Renamed(..) => "Rename".into(),
-            Done::Made(_, true) => "New Folder".into(),
-            Done::Made(_, false) => "New File".into(),
+            Done::Made(_, true) => "New folder".into(),
+            Done::Made(_, false) => "New file".into(),
+            Done::Packed(task, _) if matches!(**task, Task::Extract(_)) => "Extract".into(),
+            Done::Packed(..) => "Compress".into(),
         }
     }
 
@@ -59,11 +63,13 @@ impl Done {
                 name: from.file_name().unwrap_or_default().to_os_string(),
             },
             Done::Made(path, _) => Task::RemoveEmpty(path.clone()),
+            Done::Packed(_, made) => Task::Trash(vec![made.clone()]),
         }
     }
 
     pub fn redo(&self) -> Task {
         match self {
+            Done::Packed(task, _) => (**task).clone(),
             Done::Copied(pairs) => Task::CopyTo(pairs.clone()),
             Done::Moved(pairs) => Task::Relocate(pairs.clone()),
             Done::Trashed(found) => Task::Trash(found.iter().map(|f| f.original.clone()).collect()),
@@ -156,8 +162,11 @@ mod tests {
         assert_eq!(renamed.undo(), Task::Rename { path: "/a/new".into(), name: "old".into() });
         assert_eq!(renamed.redo(), Task::Rename { path: "/a/old".into(), name: "new".into() });
         assert_eq!(
-            Done::Made("/a/New Folder".into(), true).redo(),
-            Task::NewFolder { inside: "/a".into(), name: "New Folder".into() }
+            Done::Made("/a/New folder".into(), true).redo(),
+            Task::NewFolder { inside: "/a".into(), name: "New folder".into() }
         );
+        let packed = Done::Packed(Box::new(Task::Extract("/a/x.zip".into())), "/a/x".into());
+        assert_eq!(packed.undo(), Task::Trash(vec!["/a/x".into()]), "never the archive");
+        assert_eq!(packed.redo(), Task::Extract("/a/x.zip".into()));
     }
 }

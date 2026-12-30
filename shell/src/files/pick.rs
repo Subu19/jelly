@@ -280,57 +280,6 @@ pub fn replace_words(paths: &[PathBuf], there: usize) -> String {
     }
 }
 
-/// The name being saved under. Fresh, the part before the ending is as if
-/// selected: the first letter typed replaces it, keeping `.txt`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Name {
-    pub line: Line,
-    pub fresh: bool,
-}
-
-impl Name {
-    pub fn new(text: &str) -> Name {
-        let mut line = Line::new(text);
-        line.cursor = stem_end(text);
-        Name { line, fresh: true }
-    }
-
-    /// Chars before the ending; a dotfile is all name.
-    pub fn stem(&self) -> usize {
-        stem_end(&self.line.text)
-    }
-
-    pub fn insert(&mut self, typed: &str) {
-        if std::mem::take(&mut self.fresh) {
-            self.drop_stem();
-        }
-        self.line.insert(typed);
-    }
-
-    /// An editing key; says whether it was one.
-    pub fn key(&mut self, key: &str, control: bool) -> bool {
-        if self.fresh && matches!(key, "backspace" | "delete") {
-            self.fresh = false;
-            self.drop_stem();
-            return true;
-        }
-        let done = self.line.key(key, control);
-        self.fresh &= !done;
-        done
-    }
-
-    fn drop_stem(&mut self) {
-        let stem = self.stem();
-        let rest: String = self.line.text.chars().skip(stem).collect();
-        self.line = Line { text: rest, cursor: 0 };
-    }
-}
-
-fn stem_end(text: &str) -> usize {
-    let dot = text.rfind('.').filter(|&at| at > 0);
-    dot.map_or(text.chars().count(), |at| text[..at].chars().count())
-}
-
 /// The folder an app was in last, from the list kept of them.
 pub fn remembered(text: &str, app: &str) -> Option<PathBuf> {
     let list: serde_json::Value = serde_json::from_str(text).ok()?;
@@ -365,7 +314,7 @@ impl FilesView {
         self.pane_mut().folder.only = only;
         self.go(start, None, window, cx);
         if let Some(name) = name {
-            (self.name, self.field) = (Name::new(&name), Some(Field::Name));
+            (self.name, self.field) = (Line::named(name, false), Some(Field::Name));
         }
     }
 
@@ -429,7 +378,7 @@ impl FilesView {
         };
         // A stat or two of what is chosen, off the UI thread: a folder on
         // the network can take its time.
-        let (ask, here, name) = (ask.clone(), pane.folder.dir.clone(), self.name.line.text.clone());
+        let (ask, here, name) = (ask.clone(), pane.folder.dir.clone(), self.name.text.clone());
         let decided = cx.background_executor().spawn(async move {
             let stat = |p: &Path| std::fs::metadata(p).ok().map(|m| m.is_dir());
             let decided = accept(&ask, &here, &chosen, &name, button, stat);
@@ -515,31 +464,25 @@ impl FilesView {
         let saving = self.asked().is_some_and(|ask| ask.save.is_some());
         let file = self.pane().folder.entry().filter(|e| !e.dir).map(|e| e.shown().to_string());
         if let (true, Some(file)) = (saving, file) {
-            self.name = Name::new(&file);
+            self.name = Line::named(file, false);
         }
     }
 
-    /// Keys while the name is typed.
+    /// Keys while the name is typed, but those that edit it.
     pub(super) fn name_key(
         &mut self,
         key: &str,
         ctrl: bool,
-        typed: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.name.key(key, ctrl) {
-        } else if let Some(typed) = typed.filter(|_| !matches!(key, "enter" | "escape" | "tab")) {
-            self.name.insert(typed);
-        } else {
-            match key {
-                "enter" => return self.pick_accept(true, window, cx),
-                "escape" => return self.pick_cancel(window),
-                // Down or Tab: to the folder, the name kept.
-                "tab" | "down" => self.field = None,
-                "l" if ctrl => self.start_path(cx),
-                _ => return,
-            }
+        match key {
+            "enter" => return self.pick_accept(true, window, cx),
+            "escape" => return self.pick_cancel(window),
+            // Down or Tab: to the folder, the name kept.
+            "tab" | "down" => self.field = None,
+            "l" if ctrl => self.start_path(cx),
+            _ => return,
         }
         cx.notify();
     }
@@ -553,11 +496,10 @@ impl FilesView {
             let typing = matches!(self.field, Some(Field::Name));
             bar =
                 bar.child(div().flex_none().text_size(tx(LABEL)).text_color(quiet()).child("Name"));
-            let fresh = self.name.fresh;
             let field = crate::ui::Field::text("pick-name", "File name")
-                .value(self.name.line.text.clone())
-                .selected(fresh.then(|| self.name.stem()))
-                .caret((typing && !fresh).then_some(self.name.line.cursor))
+                .value(self.name.text.clone())
+                .selected(self.name.selected())
+                .caret(typing.then_some(self.name.cursor))
                 .focused(typing)
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.field = Some(Field::Name);
@@ -589,12 +531,13 @@ impl FilesView {
         for (at, choice) in ask.choices.iter().enumerate() {
             let id: SharedString = format!("pick-choice-{at}").into();
             if choice.options.is_empty() {
-                let tick = if choice.ticked() { "☑" } else { "☐" };
-                let words = format!("{tick}  {}", choice.label);
-                bar = bar
-                    .child(crate::ui::Button::new(id, words).on_click(
+                let named = choice.label.clone();
+                let words = div().flex_none().text_size(tx(LABEL)).text_color(quiet());
+                bar = bar.child(words.child(named.clone())).child(
+                    crate::ui::switch(id, choice.ticked()).name(named).on_toggle(
                         cx.listener(move |view, _, _, cx| view.set_choice(at, None, cx)),
-                    ));
+                    ),
+                );
                 continue;
             }
             let labels = choice.options.iter().map(|o| SharedString::from(o.1.clone()));
@@ -769,24 +712,6 @@ mod tests {
             replace_words(&[here.join("old.txt")], 1),
             "“old.txt” is already there. Replace it?"
         );
-    }
-
-    #[test]
-    fn a_fresh_name_is_typed_over_but_keeps_its_ending() {
-        let mut name = Name::new("report.final.pdf");
-        assert_eq!((name.stem(), name.line.cursor), (12, 12));
-        name.insert("x");
-        assert_eq!(name.line.text, "x.pdf");
-        name.insert("y");
-        assert_eq!(name.line.text, "xy.pdf", "only the first letter replaces");
-        let mut name = Name::new("notes.txt");
-        assert!(name.key("backspace", false));
-        assert_eq!((name.line.text.as_str(), name.fresh), (".txt", false));
-        let mut name = Name::new("notes.txt");
-        assert!(name.key("end", false));
-        name.insert("s");
-        assert_eq!(name.line.text, "notes.txts", "moved first: typed where the caret is");
-        assert_eq!(Name::new(".bashrc").stem(), 7, "a dotfile is all name");
     }
 
     #[test]
