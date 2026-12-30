@@ -84,16 +84,17 @@ fn cut([x, y, w, h]: [f32; 4], room: [f32; 4]) -> Option<[f32; 4]> {
 /// may be larger, and nothing of that is drawn.
 pub fn lenses(window: &Window) -> Vec<Lens> {
     let Some(surface) = window.wl_surface() else { return Vec::new() };
-    let mut lenses = with_states(&surface, |states| {
+    let room = window.geometry();
+    let room = [room.loc.x, room.loc.y, room.size.w, room.size.h].map(|v| v as f32);
+    on_surface(&surface, room)
+}
+
+/// The glass of the picture `surface` shows now, cut to `room` on it.
+pub fn on_surface(surface: &WlSurface, room: [f32; 4]) -> Vec<Lens> {
+    let mut lenses = with_states(surface, |states| {
         let mut state = states.cached_state.get::<Regions>();
         state.current().lenses.iter().filter(|l| l.rect[2] > 0.0).cloned().collect::<Vec<_>>()
     });
-    if lenses.is_empty() {
-        return lenses;
-    }
-    // Already within what the surface covers.
-    let room = window.geometry();
-    let room = [room.loc.x, room.loc.y, room.size.w, room.size.h].map(|v| v as f32);
     lenses.retain_mut(|lens| {
         let Some(rect) = cut(lens.rect, room) else { return false };
         lens.rect = rect;
