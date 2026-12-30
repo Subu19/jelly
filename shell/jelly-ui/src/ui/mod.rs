@@ -40,6 +40,8 @@ mod dial;
 mod dialog;
 mod drag;
 mod field;
+#[path = "../film.rs"]
+mod film;
 mod glass;
 mod keys;
 mod lens;
@@ -66,6 +68,7 @@ pub use dial::*;
 pub use dialog::*;
 use drag::*;
 pub use field::*;
+pub use film::*;
 pub use glass::*;
 pub use keys::{ringed, tab_keys};
 pub use lens::*;

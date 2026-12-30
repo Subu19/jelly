@@ -2980,6 +2980,7 @@ dependencies = [
  "serde_json",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
  "wayland-scanner",
  "zbus 5.19.0",
 ]

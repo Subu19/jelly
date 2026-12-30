@@ -9,9 +9,14 @@
     with the next wl_surface.commit, together with the picture.
 
     The version only grows. A request is never removed or changed within v1.
+
+    Since version 3, panel glass lies right below the surface it is on and
+    above any subsurface stacked below that one (wl_subsurface.place_below):
+    a film shown so, under a window's controls, is bent and frosted by their
+    glass. Before it, panel glass lay behind the whole surface tree.
   </description>
 
-  <interface name="jelly_glass_manager_v1" version="2">
+  <interface name="jelly_glass_manager_v1" version="3">
     <request name="destroy" type="destructor">
       <description summary="glass made with it stays"/>
     </request>
@@ -34,7 +39,7 @@
     </event>
   </interface>
 
-  <interface name="jelly_glass_v1" version="2">
+  <interface name="jelly_glass_v1" version="3">
     <request name="destroy" type="destructor">
       <description summary="takes all the surface's glass away"/>
     </request>
@@ -67,14 +72,14 @@
     </event>
   </interface>
 
-  <interface name="jelly_glass_region_v1" version="2">
+  <interface name="jelly_glass_region_v1" version="3">
     <enum name="error">
       <entry name="invalid_size" value="0" summary="a size that is not positive"/>
     </enum>
 
     <enum name="material">
       <entry name="control" value="0" summary="clear, over what the app drew"/>
-      <entry name="panel" value="1" summary="frosted, behind what the app drew"/>
+      <entry name="panel" value="1" summary="frosted, behind what the surface drew, over subsurfaces below it"/>
     </enum>
 
     <request name="destroy" type="destructor"/>

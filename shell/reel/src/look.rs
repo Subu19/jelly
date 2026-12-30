@@ -1,30 +1,39 @@
-//! What Reel draws: the stage (the picture, music's cover, the subtitles,
-//! or what shows instead), the bar under it, the playlist beside it, and
-//! its menus. All from Jelly's parts.
+//! What Reel draws: the film, which fills the window from under it (or
+//! music's cover, or what shows instead), and over it the subtitles, the
+//! title, the controls, the playlist and its menus. All from Jelly's parts.
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ExternalPaths, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, SharedString, Stateful, Window, div, img,
-    prelude::*, px,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollEvent,
+    SharedString, Stateful, Window, WindowBackgroundAppearance, canvas, div, img, prelude::*, px,
+    relative,
 };
 
 use super::{
-    Act, ReelView, engine,
-    layout::{self, LEVEL},
+    Act, Film, ReelView, VOLUME_STEP, engine,
+    layout::{self, Fit, LEVEL},
     playlist::Repeat,
+    preview,
 };
 use std::sync::{Arc, LazyLock};
 
 use jelly_ui::{
     theme::{
         self, BODY, CAPTION, CARD_RADIUS, HERO, HONEY, ICON_SMALL, LABEL, NAME_RADIUS, S1, S2, S3,
-        S4, S5, SLATE, TILE_RADIUS, color, icon, icons, ink, quiet, sp, tabular, tx,
+        S4, S5, SIDEBAR_RADIUS, SLATE, TILE_RADIUS, color, icon, icons, ink, quiet, sp, tabular,
+        tx,
     },
     ui,
 };
 
 /// The Reel icon on the empty stage.
 const EMPTY_ICON: f32 = 128.0;
+/// How wide the picture over the seek line is.
+const PREVIEW: f32 = 176.0;
+/// How far a slider's bead keeps from the ends of its line.
+const BEAD: f32 = 11.0;
+/// How far the wheel turns for one step of volume.
+const NOTCH: f32 = 20.0;
 
 /// The menus Reel opens.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,6 +67,7 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
             ("Louder or softer", "↑ ↓"),
             ("Mute", "M"),
             ("Full screen", "F"),
+            ("Fill the window, or all of the picture", "Z"),
             ("Leave full screen", "Esc"),
             ("Captions", "C"),
             ("Save the picture", "S"),
@@ -90,6 +100,8 @@ struct Line {
     keys: SharedString,
     on: bool,
     chosen: bool,
+    /// It begins a group.
+    parted: bool,
     act: Act,
 }
 
@@ -115,12 +127,12 @@ impl ReelView {
             return;
         }
         let view = cx.entity().downgrade();
-        let items = lines.into_iter().map(|Line { words, keys, on, chosen, act }| {
+        let items = lines.into_iter().map(|Line { words, keys, on, chosen, parted, act }| {
             let view = view.clone();
             let chose = move |window: &mut Window, cx: &mut App| {
                 let _ = view.update(cx, |view, cx| view.act(act.clone(), window, cx));
             };
-            ui::MenuItem::new(words, chose).key(keys).ticked(chosen).disabled(!on)
+            ui::MenuItem::new(words, chose).key(keys).ticked(chosen).disabled(!on).parted(parted)
         });
         self.menu = Some(ui::Menu::new(items).open(hang.clone(), window, cx));
         self.hang = Some(hang);
@@ -134,12 +146,14 @@ impl ReelView {
             keys: keys.to_string().into(),
             on: true,
             chosen: false,
+            parted: false,
             act,
         };
         // Lines that only say something, and a menu's title.
         let said =
             |words: &str, value: String| Line { on: false, ..line(words, &value, Act::Nothing) };
         let title = |words: &str| said(words, String::new());
+        let first = |line: Line| Line { parted: true, ..line };
         match menu {
             Menu::More => {
                 let subtitles = film.is_some_and(|film| film.subtitles.is_some());
@@ -156,16 +170,19 @@ impl ReelView {
                 let other =
                     if subtitles { "Choose other subtitles…" } else { "Choose subtitles…" };
                 let still = paused && picture;
+                let fill = if self.fill { "Show the whole picture" } else { "Fill the window" };
+                // The film, how it plays, its picture, and the window.
                 vec![
                     line("Open…", "Ctrl+O", Act::Open),
                     line(other, "", Act::Subtitles),
-                    line("Speed…", "[ ]", Act::SpeedMenu),
+                    first(line("Speed…", "[ ]", Act::SpeedMenu)),
                     line("Loop…", looping, Act::RepeatMenu),
                     line(mute, mute_keys, Act::Mute),
+                    first(Line { on: picture, ..line(fill, "Z", Act::Fill) }),
                     Line { on: still, ..line("Back one frame", ",", Act::FrameBack) },
                     Line { on: still, ..line("On one frame", ".", Act::FrameOn) },
-                    line(side, "L", Act::Side),
                     Line { on: picture, ..line("Save the picture", "S", Act::Snapshot) },
+                    first(line(side, "L", Act::Side)),
                     line("Info", "I", Act::Info),
                     line("Keys…", "?", Act::Keys),
                 ]
@@ -238,7 +255,7 @@ impl ReelView {
 
     /// The picture, or what shows instead: the error, the file being
     /// opened, music's cover, or how to start.
-    fn stage(&self, radius: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn stage(&self, lift: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let words = |glyph, text: SharedString| {
             div()
                 .flex()
@@ -335,7 +352,7 @@ impl ReelView {
                 .items_center()
                 .gap(sp(S3))
                 .px(sp(S5))
-                .pb(px(pane_height() + f32::from(sp(S3))))
+                .pb(px(lift))
                 .max_w_full()
                 .text_center()
                 .child(picture)
@@ -349,208 +366,243 @@ impl ReelView {
                 .children(artist)
                 .into_any_element();
         }
-        match film.picture.clone() {
-            // The stage clips to a rectangle only: the picture rounds its own
-            // corners, on the part `Contain` leaves showing.
-            Some(picture) => img(picture)
+        // The film itself lies under the window; where it cannot, the window
+        // draws each picture.
+        let under = self.under.as_ref().filter(|under| under.usable());
+        let drawn = film.picture.clone().filter(|_| under.is_none()).map(|picture| {
+            let fit = if self.fill { ObjectFit::Cover } else { ObjectFit::Contain };
+            div()
+                .absolute()
                 .size_full()
-                .object_fit(ObjectFit::Contain)
-                .rounded(px(radius))
-                .into_any_element(),
-            None => {
-                words(icons::PICTURE, format!("Opening {}", film.name).into()).into_any_element()
-            }
-        }
+                .bg(theme::shot::shade(1.0))
+                .child(img(picture).size_full().object_fit(fit))
+        });
+        let opening = film
+            .picture
+            .is_none()
+            .then(|| words(icons::PICTURE, format!("Opening {}", film.name).into()));
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(
+                under.map(|under| div().absolute().size_full().child(ui::film(under, self.fill))),
+            )
+            .children(drawn)
+            .children(opening)
+            .into_any_element()
     }
 
     /// The subtitles showing now, over the bottom of the picture, above the
     /// controls while they show: light words on a dark shade, readable on
     /// any picture, in either tone.
-    fn captions(&self, lifted: bool) -> Option<Div> {
+    fn captions(&self, bottom: f32, right: f32) -> Option<Div> {
         let film = self.film.as_ref().filter(|film| self.captions && film.picture.is_some())?;
-        let track = film.subtitles.as_ref()?;
-        let at = film.shown.unwrap_or(film.at);
-        let text: Vec<String> = track
-            .active_at(at)
-            .map(|cue| engine::cue_text(&cue.text))
-            .filter(|t| !t.is_empty())
-            .collect();
+        let text = film.words();
         if text.is_empty() {
             return None;
         }
-        let bottom = match lifted {
-            true => f32::from(sp(S3)) * 2.0 + pane_height(),
-            false => f32::from(sp(S5)),
-        };
         Some(
-            div().absolute().left_0().right_0().bottom(px(bottom)).flex().justify_center().child(
-                div()
-                    .max_w(gpui::relative(0.8))
-                    .px(sp(S2))
-                    .py(sp(S1))
-                    .rounded(px(NAME_RADIUS))
-                    .bg(theme::shot::shade(1.0))
-                    .text_color(theme::on_dark())
-                    .text_size(tx(HERO))
-                    .text_center()
-                    .child(text.join("\n")),
-            ),
+            div()
+                .absolute()
+                .left_0()
+                .right(px(right))
+                .bottom(px(bottom))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .max_w(gpui::relative(0.8))
+                        .px(sp(S2))
+                        .py(sp(S1))
+                        .rounded(px(NAME_RADIUS))
+                        .bg(theme::shot::shade(1.0))
+                        .text_color(theme::on_dark())
+                        .text_size(tx(HERO))
+                        .text_center()
+                        .child(text.join("\n")),
+                ),
         )
     }
 
-    /// The controls, a pane of glass floating over the bottom of the
-    /// picture: where it is with the time gone and left; then play, the
-    /// films before and after, and, as far as there is room for them, the
-    /// speed, captions, volume, playlist, full screen and the rest. Every
-    /// one says what it is when the pointer rests on it.
+    /// The controls: one composition on a pane of glass over the bottom of
+    /// the picture, `wide` across. Previous, play and next, the time gone,
+    /// the line, the time left, and as far as there is room the volume,
+    /// captions, speed (only when not the usual one), playlist, full screen
+    /// and the rest, in one row; a narrow pane gives the line a row of its
+    /// own. Bare glyphs: the pane is the only glass.
     fn controls(
         &self,
-        room: f32,
+        wide: f32,
+        fit: Fit,
+        shown: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let film = self.film.as_ref().filter(|film| film.failed.is_none())?;
-        let fit = layout::fit(room);
         let playing = film.wants_to_play();
         let time = |words: String, right: bool| {
             let time = div()
                 .flex_none()
-                .min_w(px(44.0))
+                .min_w(px(layout::TIME))
                 .text_size(tx(LABEL))
                 .font_features(tabular())
                 .text_color(ink());
-            if right { time.text_right().child(words) } else { time.child(words) }
+            // Each against the seek line it tells of.
+            if right { time.child(words) } else { time.text_right().child(words) }
         };
-        let left = engine::clock(film.at);
+        let left = time(engine::clock(film.at), false);
         let remaining = match film.total {
             Some(total) => format!("−{}", engine::clock(total.saturating_sub(film.at))),
             None => "–".to_string(),
         };
+        let remaining = time(remaining, true);
         let seek =
             ui::slider("seek", engine::fraction(film.at, film.total)).name("Position").on_change(
                 cx.listener(|view, at: &f32, window, cx| view.seek_fraction(*at, window, cx)),
             );
-        let seek = div().flex_1().min_w_0().child(seek);
+        let line = self.line.clone();
+        let seek = div()
+            .id("line")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .capture_any_mouse_down(cx.listener(|view, event: &MouseDownEvent, _, _| {
+                view.scrubbing = event.button == MouseButton::Left;
+            }))
+            .child(
+                canvas(move |bounds, _, _| line.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(seek);
 
         let (play_icon, play_name) =
             if playing { (icons::PAUSE, "Pause") } else { (icons::PLAY, "Play") };
         let play = ui::Button::icon("play", play_icon, play_name)
+            .on_glass()
             .key("Space")
             .on_click(cx.listener(|view, _, window, cx| view.toggle(window, cx)));
         // One with nowhere to go fades, as Files' back and forward do.
         let previous = ui::Button::icon("previous", icons::PREVIOUS, "Previous")
+            .on_glass()
             .key("P")
             .disabled(!self.can_previous())
             .on_click(cx.listener(|view, _, window, cx| view.previous(window, cx)));
         let next = ui::Button::icon("next", icons::NEXT, "Next")
+            .on_glass()
             .key("N")
             .disabled(!self.can_next())
             .on_click(cx.listener(|view, _, window, cx| view.next(true, window, cx)));
 
-        let nearest = (0..engine::SPEEDS.len())
-            .min_by(|a, b| {
-                let gap = |at: &usize| (engine::SPEEDS[*at] - self.speed).abs();
-                gap(a).total_cmp(&gap(b))
-            })
-            .unwrap_or(0);
-        let speed = ui::Tipped::new("speed", "Speed").key("[ ]").child(
-            ui::choice("speed-choice", engine::SPEEDS.map(engine::speed_text), nearest).on_change(
-                cx.listener(|view, at: &usize, _, cx| {
-                    if let Some(speed) = engine::SPEEDS.get(*at) {
-                        view.set_speed(*speed, cx);
-                    }
-                }),
-            ),
-        );
-
-        let has = film.subtitles.is_some();
-        let words = if has { "Captions" } else { "No captions found" };
-        let captions_place = self.captions_place.clone();
-        let shut = captions_place.clone();
-        let captions = ui::Button::icon("captions", icons::CAPTIONS, words)
-            .place(&self.captions_place)
-            .chosen(has && self.captions)
-            .on_click(cx.listener(move |view, _, window, cx| match view.has_captions() {
-                true => view.toggle_captions(cx),
-                false => view.open_menu(Menu::Captions, shut.over(icons::CAPTIONS), window, cx),
-            }))
-            .on_right_click(cx.listener(move |view, _, window, cx| {
-                view.open_menu(Menu::Captions, captions_place.over(icons::CAPTIONS), window, cx)
-            }));
-        // Without any it fades, and still offers to choose a file.
-        let captions = match has {
-            true => div().child(captions.key("C")),
-            false => div().opacity(0.4).child(captions),
-        };
-
         let (mute_icon, mute_name) =
             if self.muted { (icons::MUTED, "Unmute") } else { (icons::SPEAKER, "Mute") };
         let mute = ui::Button::icon("mute", mute_icon, mute_name)
+            .on_glass()
             .key("M")
             .on_click(cx.listener(|view, _, window, cx| view.toggle_mute(window, cx)));
-        let level = ui::slider("volume", self.volume)
-            .name("Volume")
-            .on_change(cx.listener(|view, at: &f32, _, cx| view.set_volume(*at, cx)));
-        let level = ui::Tipped::new("volume-zone", "Volume").key("↑ ↓").child(level);
-        let level = div().w(px(LEVEL)).mr(sp(S2)).child(level);
+        // The slider comes beside its glyph, on the side away from the row's
+        // end, so the glyph stays under the pointer.
+        let level = fit.volume.then(|| {
+            let level = ui::slider("volume", self.volume)
+                .name("Volume")
+                .on_change(cx.listener(|view, at: &f32, _, cx| view.set_volume(*at, cx)));
+            let level = ui::Tipped::new("volume-zone", "Volume").key("↑ ↓").child(level);
+            div().w(px(LEVEL)).child(level)
+        });
+        let volume = fit.mute.then(|| {
+            div()
+                .id("volume-hover")
+                .flex()
+                .items_center()
+                .gap(sp(S2))
+                .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                    view.volume_over = *over;
+                    cx.notify();
+                }))
+                .children(level)
+                .child(mute)
+        });
+
+        let captions_place = self.captions_place.clone();
+        let captions = fit.captions.then(|| {
+            ui::Button::icon("captions", icons::CAPTIONS, "Captions")
+                .on_glass()
+                .key("C")
+                .place(&self.captions_place)
+                .chosen(self.captions)
+                .on_click(cx.listener(|view, _, _, cx| view.toggle_captions(cx)))
+                .on_right_click(cx.listener(move |view, _, window, cx| {
+                    let hang = captions_place.over(icons::CAPTIONS);
+                    view.open_menu(Menu::Captions, hang, window, cx)
+                }))
+        });
+        let speed_place = self.speed_place.clone();
+        let speed = fit.speed.then(|| {
+            ui::Button::new("speed", engine::speed_text(self.speed))
+                .size(ui::Size::Small)
+                .on_glass()
+                .tip("Speed")
+                .key("[ ]")
+                .place(&self.speed_place)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_menu(Menu::Speed, speed_place.under(), window, cx)
+                }))
+        });
 
         let side_on = self.side_wanted();
         let side_name = if side_on { "Hide the playlist" } else { "Show the playlist" };
-        let side = ui::Button::icon("side", icons::LIST, side_name)
-            .key("L")
-            .chosen(side_on)
-            .on_click(cx.listener(|view, _, window, cx| view.toggle_side(window, cx)));
+        let side = fit.playlist.then(|| {
+            ui::Button::icon("side", icons::LIST, side_name)
+                .on_glass()
+                .key("L")
+                .chosen(side_on)
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_side(window, cx)))
+        });
         let (full_icon, full_name) = match self.full {
             true => (icons::CONTRACT, "Leave full screen"),
             false => (icons::EXPAND, "Full screen"),
         };
         let full = ui::Button::icon("full", full_icon, full_name)
+            .on_glass()
             .key("F")
             .on_click(|_, window, _| window.toggle_fullscreen());
         let more_place = self.more.clone();
-        let more = ui::Button::icon("more", icons::DOTS, "More").place(&self.more).on_click(
-            cx.listener(move |view, _, window, cx| {
+        let more = ui::Button::icon("more", icons::DOTS, "More")
+            .on_glass()
+            .place(&self.more)
+            .on_click(cx.listener(move |view, _, window, cx| {
                 view.open_menu(Menu::More, more_place.over(icons::DOTS), window, cx)
-            }),
-        );
+            }));
 
-        let top = div()
-            .flex()
-            .items_center()
-            .gap(sp(S3))
-            .px(sp(S2))
-            .child(time(left, false))
-            .child(seek)
-            .child(time(remaining, true));
-        let bottom = div()
-            .flex()
-            .items_center()
-            .gap(sp(S1))
-            .child(previous)
-            .child(play)
-            .child(next)
-            .child(div().flex_1())
-            .when(fit.speed, |row| row.child(speed))
-            .when(fit.captions, |row| row.child(captions))
-            .when(fit.mute, |row| row.child(mute))
-            .when(fit.mute && fit.volume, |row| row.child(level))
-            .when(fit.playlist, |row| row.child(side))
+        let row = || div().flex().items_center().gap(sp(S3));
+        let buttons = row().h(px(theme::CONTROL)).child(previous).child(play).child(next);
+        let (line, buttons) = match fit.two {
+            true => {
+                let line = row().h(px(theme::SMALL)).child(left).child(seek).child(remaining);
+                (Some(line), buttons.child(div().flex_1()))
+            }
+            false => (None, buttons.child(left).child(seek).child(remaining)),
+        };
+        let buttons = buttons
+            .children(volume)
+            .children(captions)
+            .children(speed)
+            .children(side)
             .child(full)
             .child(more);
+        let pane = div().id("controls").relative();
         Some(
-            // Panel glass that bends the picture behind it (the sidebar's
-            // material: dark enough for white text). Solid and Minimal keep
-            // the flat fill.
-            ui::float(div().id("controls"), Some(TILE_RADIUS), ui::Material::Panel, window)
+            ui::film_pane(pane, Some(TILE_RADIUS), shown, self.under.as_ref(), window)
                 .when(!ui::liquid(), |pane| pane.bg(theme::float_fill().opacity(0.92)))
-                .absolute()
-                .left(sp(S3))
-                .right(sp(S3))
-                .bottom(sp(S3))
+                .w(px(wide))
                 .flex()
                 .flex_col()
                 .gap(sp(S1))
-                .p(sp(S2))
+                .px(sp(S3))
+                .py(sp(S1))
                 .text_color(ink())
                 .on_hover(cx.listener(|view, over: &bool, window, cx| {
                     view.over_bar = *over;
@@ -558,9 +610,89 @@ impl ReelView {
                         view.stirred(window, cx);
                     }
                 }))
-                .child(top)
-                .child(bottom),
+                // A press on the pane is not a press on the film.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(line)
+                .child(buttons),
         )
+    }
+
+    /// A small capsule of glass with `words`, over the film.
+    fn capsule(&self, words: SharedString, shown: f32, window: &Window) -> Div {
+        ui::film_pane(div().relative(), None, shown, self.under.as_ref(), window)
+            .when(!ui::liquid(), |pane| pane.bg(theme::float_fill().opacity(0.92)))
+            .flex()
+            .items_center()
+            .h(px(theme::SMALL))
+            .min_w_0()
+            .px(sp(S3))
+            .text_size(tx(LABEL))
+            .text_color(ink())
+            .child(div().min_w_0().truncate().child(words))
+    }
+
+    /// The picture and time of where the pointer is on the seek line, above
+    /// the controls, kept within `room`.
+    fn preview(&self, room: f32, bottom: f32, window: &Window) -> Option<Div> {
+        let (at, x) = self.pointed?;
+        let (preview, _) = self.preview.as_ref()?;
+        let film = self.film.as_ref()?;
+        let place = preview::place(at, film.total);
+        let picture = preview.get(place).or_else(|| preview.last());
+        let (w, h) = film.size.unwrap_or((16, 9));
+        // The film's own shape, no side of it longer than [`PREVIEW`].
+        let scale = PREVIEW / w.max(h).max(1) as f32;
+        let (across, tall) = (w as f32 * scale, h as f32 * scale);
+        let wide = across + 2.0 * f32::from(sp(S1));
+        let edge = f32::from(sp(S3));
+        let left = (x - wide / 2.0).clamp(edge, (room - wide - edge).max(edge));
+        let inner = theme::nested(CARD_RADIUS, S1);
+        let frame = div().w(px(across)).h(px(tall)).rounded(px(inner)).overflow_hidden();
+        let frame = match picture {
+            // GPUI cuts what is in a box square: the picture rounds itself.
+            Some(picture) => frame
+                .child(img(picture).size_full().rounded(px(inner)).object_fit(ObjectFit::Contain)),
+            None => frame.bg(theme::well()),
+        };
+        let card =
+            ui::film_pane(div().relative(), Some(CARD_RADIUS), 1.0, self.under.as_ref(), window)
+                .when(!ui::liquid(), |pane| pane.bg(theme::float_fill().opacity(0.92)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(sp(S1))
+                .p(sp(S1))
+                .child(frame)
+                .child(
+                    div()
+                        .text_size(tx(LABEL))
+                        .font_features(tabular())
+                        .text_color(ink())
+                        .child(engine::clock(at)),
+                );
+        Some(div().absolute().left(px(left)).bottom(px(bottom)).child(card))
+    }
+
+    /// The pointer moved: the controls come back, and on the seek line it
+    /// asks for that place's picture.
+    fn pointer_moved(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.line.get();
+        let over = !self.calm && line.contains(&event.position);
+        self.stirred(window, cx);
+        let held = event.pressed_button == Some(MouseButton::Left);
+        if over || self.scrubbing && held {
+            let x = f32::from(event.position.x);
+            let long = (f32::from(line.size.width) - 2.0 * BEAD).max(1.0);
+            let at = ((x - f32::from(line.left()) - BEAD) / long).clamp(0.0, 1.0);
+            self.point_at(at, x, window, cx);
+        } else if event.pressed_button.is_none() && self.preview.is_some() {
+            self.close_preview(cx);
+        }
     }
 
     /// The keys, in a card over the picture: grouped, each as a chip.
@@ -855,33 +987,18 @@ impl ReelView {
             .overflow_y_scroll()
             .child(ui::List::new(rows))
     }
-
-    /// A word of news over the top of the picture.
-    fn news(&self) -> Option<Div> {
-        let words = self.news.clone()?;
-        Some(div().absolute().top(sp(S3)).left_0().right_0().flex().justify_center().child(
-            ui::Card::new().child(
-                div().px(sp(S3)).py(sp(S1)).text_size(tx(LABEL)).text_color(ink()).child(words),
-            ),
-        ))
-    }
 }
 
-/// How wide the films played before have to lie in: the window less its
-/// padding and the page's.
+/// How wide the films played before have to lie in: the window less the
+/// page's padding.
 pub(super) fn page_room(window: &Window) -> f32 {
-    f32::from(window.viewport_size().width) - 2.0 * f32::from(sp(S1)) - 2.0 * f32::from(sp(S5))
-}
-
-/// How tall the controls are: two rows in their padding.
-fn pane_height() -> f32 {
-    2.0 * f32::from(sp(S2)) + theme::SMALL + f32::from(sp(S1)) + theme::CONTROL
+    f32::from(window.viewport_size().width) - 2.0 * f32::from(sp(S5))
 }
 
 impl Render for ReelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Frames are made the size they are shown.
-        let size = super::largest(window);
+        let size = self.largest(window);
         if let Some(engine) = self.film.as_mut().and_then(|film| film.engine.as_mut())
             && engine.largest != size
         {
@@ -893,23 +1010,91 @@ impl Render for ReelView {
             self.full = full;
             self.calm_later(window, cx);
         }
-        // Full screen: the picture edge to edge with square corners, as the
-        // screen's; in a window it sits in the window as a card does.
-        let radius = if full { 0.0 } else { CARD_RADIUS };
+        // A film is under the window: the window is see-through over it.
+        let video = self.film.as_ref().is_some_and(Film::pictured);
+        if !video && self.under.as_ref().is_some_and(ui::Film::shown) {
+            self.under.iter().for_each(ui::Film::clear);
+        }
+        let under = self.under.as_ref().filter(|under| video && under.shown());
+        self.under_drawn = under.is_some();
+        if self.see_through != self.under_drawn {
+            self.see_through = self.under_drawn;
+            window.set_background_appearance(match self.see_through {
+                true => WindowBackgroundAppearance::Transparent,
+                false => WindowBackgroundAppearance::Blurred,
+            });
+        }
+        // On a Jelly that cannot lay glass over the film, all is flat. And
+        // the keys card lies over the pane, while a lens lies above all the
+        // window draws.
+        let flat = under.is_some_and(|under| !under.glass_between());
+        ui::cover(window, self.keys || flat);
+
         let side = self.side_wanted() && !full;
         // A narrow window has the playlist under the picture, not beside it.
-        let under = side && ui::narrow(window);
-        // What the controls have to lie in: the window less its padding, the
-        // playlist, the pane's margin and its padding.
-        let room = f32::from(window.viewport_size().width)
-            - if full { 0.0 } else { 2.0 * f32::from(sp(S1)) }
-            - if side && !under { ui::SIDEBAR_WIDTH + f32::from(sp(S1)) } else { 0.0 }
-            - 2.0 * f32::from(sp(S3))
-            - 2.0 * f32::from(sp(S2));
-        // The keys card lies over the pane, and a lens lies above all it draws.
-        ui::cover(window, self.keys);
-        let controls = self.controls(room, window, cx).filter(|_| !self.calm);
-        let lifted = controls.is_some();
+        let queued = side && ui::narrow(window);
+        // Beside a film it floats over it; else it has a place of its own.
+        let floating = side && !queued && video;
+        let room = f32::from(window.viewport_size().width);
+        let taken = match side && !queued {
+            true => ui::SIDEBAR_WIDTH + f32::from(sp(S3)),
+            false => 0.0,
+        };
+        let right = if floating { taken } else { 0.0 };
+        let edge = f32::from(sp(S3));
+        // The pane in the middle of what the playlist leaves.
+        let across = (room - taken - 2.0 * edge).clamp(0.0, layout::PANE);
+        let asked = self.volume_over && window.is_window_hovered()
+            || self.volume_told.is_some()
+            || ui::ringed(window, cx);
+        let captioned = self.film.as_ref().is_some_and(|film| film.subtitles.is_some());
+        let fit = layout::fit(across, captioned, (self.speed - 1.0).abs() > 1e-6, asked);
+        let (shown, rise) = ui::appear("come", !self.calm, window, cx);
+        let lifted = shown > 0.0 && self.film.as_ref().is_some_and(|film| film.failed.is_none());
+        let tall = layout::pane_height(fit.two);
+        let over_pane = edge + tall + f32::from(sp(S2));
+
+        let controls = lifted.then(|| self.controls(across, fit, shown, window, cx)).flatten();
+        let controls = controls.map(|pane| {
+            div()
+                .absolute()
+                .left_0()
+                .right(px(right))
+                .bottom(px(edge - rise))
+                .flex()
+                .justify_center()
+                .child(pane)
+        });
+        let title =
+            self.film.as_ref().filter(|film| video && film.picture.is_some() && shown > 0.0);
+        let title = title.map(|film| {
+            div()
+                .absolute()
+                .left(px(edge))
+                .right(px(right + edge))
+                .top(px(edge + rise))
+                .flex()
+                .child(self.capsule(film.name.clone(), shown, window).max_w(relative(0.6)))
+        });
+        let top = match title.is_some() {
+            true => edge + theme::SMALL + f32::from(sp(S2)),
+            false => edge,
+        };
+        let news = self.news.clone().map(|words| {
+            let capsule = self.capsule(words, 1.0, window);
+            div()
+                .absolute()
+                .top(px(top))
+                .left_0()
+                .right(px(right))
+                .flex()
+                .justify_center()
+                .child(capsule)
+        });
+        let preview = controls.is_some().then(|| self.preview(room - right, over_pane, window));
+        let captions =
+            self.captions(if lifted && !self.calm { over_pane } else { f32::from(sp(S5)) }, right);
+
         let stage = div()
             .id("stage")
             .absolute()
@@ -917,20 +1102,30 @@ impl Render for ReelView {
             .flex()
             .items_center()
             .justify_center()
-            // Twice on the picture: the whole screen, or back.
-            .on_click(cx.listener(|view, event: &ClickEvent, window, _| {
-                if event.click_count() > 1 && (view.film.is_some() || window.is_fullscreen()) {
+            // Once on a film: pause or play. Twice: the whole screen, or back,
+            // with the film playing on as it was.
+            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                if view.film.as_ref().is_some_and(Film::pictured) {
+                    view.toggle(window, cx);
+                }
+                let twice = event.click_count().is_multiple_of(2);
+                if twice && (view.film.is_some() || window.is_fullscreen()) {
                     window.toggle_fullscreen();
                 }
             }))
-            .child(self.stage(radius, window, cx));
+            .on_scroll(cx.listener(|view, event: &ScrollEvent, window, cx| {
+                if view.film.as_ref().is_some_and(|film| film.failed.is_none()) {
+                    let by = f32::from(event.delta.pixel_delta(px(NOTCH)).y) / NOTCH;
+                    view.wheel(by * VOLUME_STEP, window, cx);
+                }
+            }))
+            .child(self.stage(over_pane, window, cx));
         // Lit while files are dragged over the window.
         let accent = theme::accent();
         let landing = div()
             .id("landing")
             .absolute()
             .size_full()
-            .rounded(px(radius))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(theme::drop_tint(accent)));
         // The picture is the window's: everything else lies over it.
         let main = div()
@@ -938,30 +1133,57 @@ impl Render for ReelView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .rounded(px(radius))
             .overflow_hidden()
             .child(stage)
             .child(landing)
-            .children(self.captions(lifted))
-            .children(self.news())
+            .children(captions)
+            .children(title)
+            .children(news)
             .children(controls)
+            .children(preview.flatten())
             .children(self.keys(cx));
-        let playlist = match (side, under) {
+        let playlist = match (side, queued) {
             (false, _) => None,
-            (true, true) => Some(self.queue(cx).into_any_element()),
-            (true, false) => Some(self.sidebar(cx).into_any_element()),
+            // Not in a box of its own: its height is a share of the window's.
+            (true, true) => Some(self.queue(cx).p(sp(S1)).into_any_element()),
+            (true, false) if !floating => {
+                Some(div().flex_none().flex().p(sp(S1)).child(self.sidebar(cx)).into_any_element())
+            }
+            // It comes and goes with the controls.
+            (true, false) => (shown > 0.5).then(|| {
+                div()
+                    .id("floating")
+                    .absolute()
+                    .top(px(edge))
+                    .right(px(edge))
+                    .bottom(px(edge))
+                    .flex()
+                    .when(flat, |side| side.rounded(px(SIDEBAR_RADIUS)).bg(theme::float_fill()))
+                    .on_hover(cx.listener(|view, over: &bool, window, cx| {
+                        view.over_side = *over;
+                        if !over {
+                            view.stirred(window, cx);
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.sidebar(cx))
+                    .into_any_element()
+            }),
         };
         ui::tab_keys(div(), &self.focus, window, cx)
             .size_full()
+            .relative()
             .flex()
-            .when(under, |root| root.flex_col())
-            .gap(sp(S1))
-            .when(!full, |root| root.p(sp(S1)))
+            .when(queued, |root| root.flex_col())
             .font_family(jelly_ui::theme::font())
             .text_size(tx(BODY))
             .on_key_down(cx.listener(Self::on_key))
-            .on_mouse_move(
-                cx.listener(|view, _: &MouseMoveEvent, window, cx| view.stirred(window, cx)),
+            .on_mouse_move(cx.listener(Self::pointer_moved))
+            // Gone from the window: no move says so.
+            .on_mouse_exit(cx.listener(|view, _: &MouseExitEvent, _, cx| view.close_preview(cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _: &MouseUpEvent, _, _| view.scrubbing = false),
             )
             .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
                 view.dropped(paths.paths().to_vec(), window, cx)
