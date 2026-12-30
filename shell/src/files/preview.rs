@@ -1521,8 +1521,10 @@ impl DragView {
 }
 
 impl gpui::Render for DragView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if self.words.is_empty() {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // GPUI draws a drag in every window it draws meanwhile, the bar's
+        // pills too: only the one the pointer is on shows it.
+        if self.words.is_empty() || !window.is_window_hovered() {
             return div();
         }
         let how = self.over.get();

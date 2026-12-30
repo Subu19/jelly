@@ -280,8 +280,10 @@ impl FilesView {
         };
         let widen =
             (folder.narrowed > 0 && !folder.reading && folder.trouble.is_none()).then(|| {
-                ui::Button::new("show-everything", "Show everything")
-                    .on_click(cx.listener(|view, _, _, cx| view.narrow(Narrow::default(), cx)))
+                let all = ui::Button::new("show-everything", "Show everything");
+                div().mt(sp(S2)).child(
+                    all.on_click(cx.listener(|view, _, _, cx| view.narrow(Narrow::default(), cx))),
+                )
             });
         Some(
             div()
