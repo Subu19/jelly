@@ -6091,6 +6091,8 @@ fn pictures_of_the_panels() {
 #[ignore]
 fn pictures_of_files() {
     use std::time::SystemTime;
+    /// Where the sidebar's Trash is, with the places a new home has.
+    const TRASH: (i32, i32) = (340, 355);
     let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
         return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
     };
@@ -6101,7 +6103,10 @@ fn pictures_of_files() {
         let file = std::fs::File::open(path).unwrap();
         file.set_modified(days(n)).unwrap();
     };
-    for tone in ["light", "dark"] {
+    // One tone alone, to take both at once.
+    let only = std::env::var("JELLY_PICS_TONE").ok();
+    let wanted = |tone: &&str| only.as_deref().is_none_or(|only| only == *tone);
+    for tone in ["light", "dark"].into_iter().filter(wanted) {
         // A soft wallpaper, as the mockups have: light sky or a deep blue.
         let wall =
             std::env::temp_dir().join(format!("jelly-files-{tone}-{}.png", std::process::id()));
@@ -6238,6 +6243,20 @@ fn pictures_of_files() {
                 shoot(&mut s, "files-date-down");
             }
             if what == "name" {
+                // Dragged over a folder, then over the sidebar's Trash, and let
+                // go where it was.
+                s.pointer(598, 625);
+                s.button(LEFT, true);
+                for (at, what) in [((1078, 275), "drag"), (TRASH, "drag-trash")] {
+                    for by in [8, 4, 0] {
+                        s.pointer(at.0 - by, at.1);
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                    shoot(&mut s, &format!("files-{what}"));
+                }
+                s.pointer(1000, 700);
+                s.pointer(1002, 700);
+                s.button(LEFT, false);
                 // An item chosen with the pointer, and the toolbar's "…".
                 for (x, y) in [(758, 290), (1298, 174)] {
                     s.pointer(x, y);
@@ -6248,6 +6267,8 @@ fn pictures_of_files() {
                 }
                 shoot(&mut s, "files-more");
                 s.press("escape");
+                // The menu goes first: a key sent with it is still its own.
+                std::thread::sleep(Duration::from_millis(150));
                 s.press("ctrl+i");
                 shoot(&mut s, "files-preview");
                 s.press("ctrl+i");
@@ -6259,6 +6280,35 @@ fn pictures_of_files() {
                     shoot(&mut s, &format!("files-{what}"));
                     s.press("escape");
                 }
+                // What the keys do to a file: its menu, a new name, several
+                // chosen one by one, the ring on a control, and gone.
+                let pause = || std::thread::sleep(Duration::from_millis(200));
+                s.press("shift+f10");
+                shoot(&mut s, "files-menu");
+                s.press("escape");
+                pause();
+                s.press("f2");
+                shoot(&mut s, "files-rename");
+                s.press("escape");
+                for key in ["ctrl+left", "ctrl+left", "ctrl+space"] {
+                    s.press(key);
+                }
+                shoot(&mut s, "files-chosen");
+                s.press("shift+tab");
+                shoot(&mut s, "files-ring");
+                s.press("escape");
+                s.press("delete");
+                shoot(&mut s, "files-deleted");
+                // The first move after a menu only ends its grab.
+                s.pointer(TRASH.0 + 1, TRASH.1);
+                s.pointer(TRASH.0, TRASH.1);
+                pause();
+                s.button(LEFT, true);
+                s.button(LEFT, false);
+                shoot(&mut s, "files-trash");
+                s.press("alt+left");
+                s.press("ctrl+z");
+                pause();
                 s.press("ctrl+l");
                 shoot(&mut s, "files-path");
                 s.press("escape");

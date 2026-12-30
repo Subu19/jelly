@@ -16,15 +16,18 @@ use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
     fs::{self, Metadata},
-    io,
+    io::{self, BufRead, BufReader},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::MetadataExt,
+        process::CommandExt,
     },
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError},
     },
     time::{Duration, Instant},
 };
@@ -110,6 +113,37 @@ pub(crate) fn free_name(target: &Path, dir: bool) -> PathBuf {
         .expect("a free number")
 }
 
+/// An archive's name without its ending: "photos" of "photos.tar.gz".
+fn archive_stem(name: &OsStr) -> OsString {
+    let (_, _, ending) = split(name.as_bytes(), false);
+    OsStr::from_bytes(&name.as_bytes()[..name.len() - ending.len()]).to_os_string()
+}
+
+/// What went wrong, from a line bsdtar said; `None` when it only names the
+/// file it came to ("x name", "a name").
+fn trouble(line: &str) -> Option<String> {
+    if line.contains("Enter passphrase") || line.contains("Passphrase required") {
+        return Some("It is locked with a password".into());
+    }
+    match line.strip_prefix("bsdtar: ") {
+        // It says what before that.
+        Some("Error exit delayed from previous errors") => None,
+        Some(why) => Some(why.to_string()),
+        // "x name: why", which a name with ": " in it looks like too: only
+        // read once bsdtar has failed.
+        None => line.split_once(": ").map(|(_, why)| why.to_string()),
+    }
+}
+
+/// How far into `archive` the process `pid` has read.
+fn read_so_far(pid: u32, archive: &Path) -> Option<u64> {
+    let open = fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten();
+    let fd = open.into_iter().find(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == archive))?;
+    let name = fd.file_name();
+    let info = fs::read_to_string(format!("/proc/{pid}/fdinfo/{}", name.display())).ok()?;
+    info.lines().find_map(|line| line.strip_prefix("pos:"))?.trim().parse().ok()
+}
+
 /// Is `target` inside the folder `source`, or the folder itself?
 fn inside(target: &Path, source: &Path) -> bool {
     let canon = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -183,6 +217,7 @@ pub(super) struct Work<'a> {
     trashed: Vec<TrashItem>,
     renamed: Option<(PathBuf, PathBuf)>,
     made: Option<(PathBuf, bool)>,
+    packed: Option<PathBuf>,
 }
 
 impl<'a> Work<'a> {
@@ -201,6 +236,7 @@ impl<'a> Work<'a> {
             trashed: Vec::new(),
             renamed: None,
             made: None,
+            packed: None,
         }
     }
 
@@ -217,6 +253,9 @@ impl<'a> Work<'a> {
             Task::NewFolder { .. } | Task::NewFile { .. } => {
                 let (path, dir) = self.made.take()?;
                 Done::Made(path, dir)
+            }
+            task @ (Task::Compress(_) | Task::Extract(_)) => {
+                Done::Packed(Box::new(task.clone()), self.packed.take()?)
             }
             _ => return None,
         };
@@ -339,6 +378,8 @@ impl<'a> Work<'a> {
             Task::NewFile { inside, name } => self.make(&inside, &name, false)?,
             Task::Rename { path, name } => self.rename(&path, &name),
             Task::RemoveEmpty(path) => self.remove_empty(&path),
+            Task::Compress(paths) => self.compress(&unique(&paths))?,
+            Task::Extract(path) => self.extract(&path)?,
             Task::Mount(id) => {
                 let point = drives::mount(&id).map_err(Stop::Fatal)?;
                 self.job.set(|info| info.made.push(point));
@@ -776,6 +817,167 @@ impl<'a> Work<'a> {
             Ok(()) => synced.or_else(|error| self.fail(to, error)),
         };
         failed.map(|()| false)
+    }
+
+    // ---- archives ----
+
+    /// Into one zip beside them, named after the one thing in it.
+    fn compress(&mut self, paths: &[PathBuf]) -> Result<(), Stop> {
+        let Some(folder) = paths.first().and_then(|path| path.parent()) else { return Ok(()) };
+        let mut name = match paths {
+            [one] => {
+                let name = one.file_name().unwrap_or_default();
+                match one.is_dir() {
+                    true => name.to_os_string(),
+                    false => archive_stem(name),
+                }
+            }
+            _ => "Archive".into(),
+        };
+        name.push(".zip");
+        let target = folder.join(name);
+        self.counting(paths.iter().map(|p| (p.clone(), true)).collect(), false, None);
+        let temp = temporary(&target);
+        let mut tar = Command::new("bsdtar");
+        tar.args(["--format", "zip", "-cvf"]).arg(&temp).arg("-C").arg(folder).arg("--");
+        for path in paths {
+            let Some(name) = path.file_name() else { continue };
+            // "@name" would mean what is in the archive of that name.
+            match name.as_bytes().starts_with(b"@") {
+                true => tar.arg(Path::new(".").join(name)),
+                false => tar.arg(name),
+            };
+        }
+        let done = self.tar(tar, None).and_then(|()| self.settle(&temp, target, false));
+        self.pack(&temp, done)
+    }
+
+    /// Into a folder of its name beside it; what holds a single thing gives
+    /// just that, not a folder in a folder.
+    fn extract(&mut self, archive: &Path) -> Result<(), Stop> {
+        let target = archive.with_file_name(archive_stem(archive.file_name().unwrap_or_default()));
+        let size = fs::metadata(archive).map_err(|error| Stop::Fatal(say(&error)))?.len();
+        self.job.set(|info| (info.total_bytes, info.counted) = (size, true));
+        let temp = temporary(&target);
+        fs::create_dir(&temp).map_err(|error| Stop::Fatal(say(&error)))?;
+        let mut tar = Command::new("bsdtar");
+        tar.arg("-xvf").arg(archive).arg("-C").arg(&temp);
+        let done = self.tar(tar, Some(archive)).and_then(|()| {
+            let mut inside = fs::read_dir(&temp).into_iter().flatten().flatten();
+            if let (Some(only), None) = (inside.next(), inside.next()) {
+                let dir = only.file_type().is_ok_and(|kind| kind.is_dir());
+                let target = archive.with_file_name(only.file_name());
+                // One that may not be moved out stays in a folder of its own.
+                if let Ok(made) = self.settle(&only.path(), target, dir) {
+                    let _ = fs::remove_dir(&temp);
+                    return Ok(made);
+                }
+            }
+            self.settle(&temp, target, true)
+        });
+        self.pack(&temp, done)
+    }
+
+    /// Keeps what was made for undo and the view, or takes away the half.
+    fn pack(&mut self, temp: &Path, done: Result<PathBuf, Stop>) -> Result<(), Stop> {
+        match done {
+            Ok(made) => {
+                self.packed = Some(made.clone());
+                self.job.set(|info| info.made.push(made));
+                Ok(())
+            }
+            Err(stop) => {
+                let _ = remove_tree(temp);
+                Err(stop)
+            }
+        }
+    }
+
+    /// Renames to `target`, or to the first numbered name that is free.
+    fn settle(&self, temp: &Path, target: PathBuf, dir: bool) -> Result<PathBuf, Stop> {
+        let mut to = target.clone();
+        loop {
+            match rename_new(temp, &to) {
+                Ok(()) => return Ok(to),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    to = free_name(&target, dir);
+                }
+                Err(error) => return Err(Stop::Fatal(say(&error))),
+            }
+        }
+    }
+
+    /// Runs bsdtar to its end, pausing and stopping it with the job. It says
+    /// each file it comes to; how far it has read `archive` is how far it is.
+    fn tar(&mut self, mut tar: Command, archive: Option<&Path>) -> Result<(), Stop> {
+        // Names as they are, and errors we can read, in any language.
+        tar.env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).stdout(Stdio::null());
+        // SAFETY: setsid is async-signal-safe. Without a terminal, bsdtar
+        // cannot wait there for a password.
+        unsafe {
+            tar.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            })
+        };
+        let mut child = match tar.stderr(Stdio::piped()).spawn() {
+            Ok(child) => child,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(Stop::Fatal("Archives need bsdtar (libarchive), not installed".into()));
+            }
+            Err(error) => return Err(Stop::Fatal(say(&error))),
+        };
+        let pid = child.id();
+        let (tell, lines) = mpsc::channel();
+        if let Some(said) = child.stderr.take() {
+            std::thread::spawn(move || {
+                for line in BufReader::new(said).split(b'\n').map_while(Result::ok) {
+                    if tell.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        let signal = |signal| {
+            // SAFETY: our own child, not waited for yet, so the pid is its.
+            unsafe { libc::kill(pid as i32, signal) };
+        };
+        let mut why = None;
+        loop {
+            // cost: ten wakes a second at most while bsdtar runs, to stop or
+            // pause it inside one large file, and to say how far it is.
+            match lines.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => match trouble(&line) {
+                    Some(trouble) => why = why.or(Some(trouble)),
+                    None if archive.is_none() => self.done(1, 0),
+                    None => {}
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let due = self.last.elapsed() >= Duration::from_millis(100);
+            if let Some(at) = archive.filter(|_| due).and_then(|from| read_so_far(pid, from)) {
+                self.job
+                    .set(|info| info.done_bytes = info.done_bytes.max(at.min(info.total_bytes)));
+            }
+            let paused = lock(&self.job.ctl).paused;
+            if paused {
+                signal(libc::SIGSTOP);
+            }
+            let go_on = self.check();
+            if paused {
+                signal(libc::SIGCONT);
+            }
+            if let Err(stop) = go_on {
+                signal(libc::SIGKILL);
+                let _ = child.wait();
+                return Err(stop);
+            }
+        }
+        match child.wait() {
+            Ok(status) if status.success() => Ok(()),
+            _ => Err(Stop::Fatal(why.unwrap_or_else(|| "It could not be read to its end".into()))),
+        }
     }
 
     // ---- deleting and the rest ----

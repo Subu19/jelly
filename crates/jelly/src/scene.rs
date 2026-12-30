@@ -174,6 +174,10 @@ impl Painter<'_> {
                 .collect();
             let material = if lens.panel { Material::Panel } else { Material::Control };
             let look = style(skin, material, self.scale as f32);
+            let look = match lens.panel {
+                true => look,
+                false => look.over_words([lens.rect[2], lens.rect[3]]),
+            };
             let opacity = alpha * lens.shown;
             // Opacity leaves the shadow: fade it too.
             let shadow = look.shadow * opacity;

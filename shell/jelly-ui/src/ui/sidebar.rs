@@ -404,6 +404,17 @@ impl SidebarItem {
         self.wires.push(takes(Rc::new(f)));
         self
     }
+
+    /// Told while a `T` is dragged over it, to say what letting go would do.
+    pub fn on_over<T: 'static>(mut self, f: impl Fn(&T, &Window) + 'static) -> Self {
+        self.wires.push(Box::new(move |el| {
+            el.drag_over::<T>(move |style, dragged, window, _| {
+                f(dragged, window);
+                style
+            })
+        }));
+        self
+    }
 }
 
 impl RenderOnce for SidebarItem {

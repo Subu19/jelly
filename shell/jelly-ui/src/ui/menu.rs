@@ -93,7 +93,7 @@ pub(super) fn popover(
     let items = picks.into_iter().enumerate().map(|(at, pick)| {
         let chose = chose.clone();
         let act: Act = Rc::new(move |window, cx| chose(&at, window, cx));
-        MenuItem { pick, act: Some(act), more: None }
+        MenuItem { pick, act: Some(act), more: None, parted: false }
     });
     hung(hang, width, items.collect(), window, cx)
 }
@@ -101,9 +101,13 @@ pub(super) fn popover(
 /// What a line does once chosen, in the window its menu hangs from.
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// How tall `n` lines are with the surface's edge round them.
-fn lines_tall(n: usize) -> f32 {
-    n.max(1) as f32 * POP_LINE + 2.0 * f32::from(sp(S1))
+/// The room a thin line between two groups of a menu takes.
+const PART: f32 = 9.0;
+
+/// How tall `items` are with the surface's edge round them.
+fn lines_tall(items: &[MenuItem]) -> f32 {
+    let parts = items.iter().filter(|item| item.parted).count();
+    items.len().max(1) as f32 * POP_LINE + parts as f32 * PART + 2.0 * f32::from(sp(S1))
 }
 
 /// Opens a menu of `items` at `hang`, as [`popover`] says.
@@ -135,7 +139,7 @@ fn hung(hang: Hang, width: f32, items: Vec<MenuItem>, window: &Window, cx: &mut 
         hang => hang,
     };
     use PopupGravity::{BottomLeft as Leftward, BottomRight as Rightward};
-    let lines = lines_tall(items.len());
+    let lines = lines_tall(&items);
     // Near a screen's edge it flips, then slides, then shortens and scrolls.
     let any = Fit::FLIP_X | Fit::FLIP_Y | Fit::SLIDE_X | Fit::SLIDE_Y | Fit::RESIZE_Y;
     let (anchor_rect, anchor, gravity, gap, fit, tall, mouth) = match hang {
@@ -349,7 +353,7 @@ impl Popover {
             .as_ref()
             .map_or(0.0, |(size, ..)| f32::from(size.height) + jelly_core::theme::POPOVER_GAP);
         let wide = window.viewport_size().width;
-        window.resize(gpui::size(wide, px(lines_tall(self.items.len()) + button)));
+        window.resize(gpui::size(wide, px(lines_tall(&self.items) + button)));
     }
 }
 
@@ -397,7 +401,11 @@ impl Render for Popover {
                     cx.notify();
                 }))
             });
-            surface = surface.child(line);
+            let rule = item.parted.then(|| {
+                let rule = div().w_full().h(px(1.0)).bg(theme::rule());
+                div().flex_none().h(px(PART)).px(sp(S3)).flex().items_center().child(rule)
+            });
+            surface = surface.children(rule).child(line);
         }
         // The button again, on its glass; a click on it or beside it closes.
         // Not the press: the window under it would be handed the release.
@@ -535,6 +543,7 @@ pub struct MenuItem {
     /// None on the line that leads back.
     act: Option<Act>,
     more: Option<Menu>,
+    parted: bool,
 }
 
 impl MenuItem {
@@ -543,16 +552,16 @@ impl MenuItem {
         words: impl Into<SharedString>,
         act: impl Fn(&mut Window, &mut App) + 'static,
     ) -> MenuItem {
-        MenuItem { pick: line(words.into()), act: Some(Rc::new(act)), more: None }
+        MenuItem { pick: line(words.into()), act: Some(Rc::new(act)), more: None, parted: false }
     }
 
     /// Leads to more lines, in the same place, with a way back.
     pub fn more(words: impl Into<SharedString>, menu: Menu) -> MenuItem {
-        MenuItem { pick: line(words.into()), act: None, more: Some(menu) }
+        MenuItem { pick: line(words.into()), act: None, more: Some(menu), parted: false }
     }
 
     fn back(words: SharedString) -> MenuItem {
-        MenuItem { pick: line(words), act: None, more: None }
+        MenuItem { pick: line(words), act: None, more: None, parted: false }
     }
 
     /// The keys that do the same.
@@ -564,6 +573,12 @@ impl MenuItem {
     /// The one in use: a tick.
     pub fn ticked(mut self, on: bool) -> Self {
         self.pick.chosen = on;
+        self
+    }
+
+    /// It begins a group: a thin line over it.
+    pub fn parted(mut self, on: bool) -> Self {
+        self.parted = on;
         self
     }
 

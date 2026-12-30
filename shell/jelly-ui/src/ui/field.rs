@@ -106,21 +106,24 @@ pub fn field_words(text: &str, placeholder: &str, at: Option<usize>, tall: f32) 
     }
 }
 
-/// `text` with its first `letters` selected, brighter while it has the keys.
-fn selected_words(text: &str, letters: usize, keys: bool) -> Div {
-    let at = text.char_indices().nth(letters).map_or(text.len(), |(at, _)| at);
+/// Use for: the words in a field with some selected, from one letter to
+/// before another; brighter while it has the keys. No caret shows meanwhile.
+pub fn selected_words(text: &str, letters: std::ops::Range<usize>, keys: bool) -> Div {
+    let byte = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(at, _)| at);
+    let (from, to) = (byte(letters.start), byte(letters.end));
     let selected = div()
         .rounded(px(theme::BAR_RADIUS))
         .bg(theme::selection(theme::accent(), keys))
-        .child(SharedString::from(text[..at].to_string()));
+        .child(SharedString::from(text[from..to].to_string()));
     div()
         .flex()
         .items_center()
         .overflow_hidden()
         .whitespace_nowrap()
         .text_color(ink())
+        .child(SharedString::from(text[..from].to_string()))
         .child(selected)
-        .child(SharedString::from(text[at..].to_string()))
+        .child(SharedString::from(text[to..].to_string()))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -140,7 +143,7 @@ pub struct Field {
     value: SharedString,
     glyph: Option<&'static [u8]>,
     caret: Option<usize>,
-    selected: Option<usize>,
+    selected: Option<std::ops::Range<usize>>,
     end: Vec<AnyElement>,
     focused: bool,
     size: Size,
@@ -191,9 +194,9 @@ impl Field {
         self
     }
 
-    /// The first `letters` are selected, so typing replaces them: a new
-    /// name's stem. No caret shows meanwhile.
-    pub fn selected(mut self, letters: Option<usize>) -> Self {
+    /// These letters are selected, so typing replaces them: a new name's
+    /// stem. No caret shows meanwhile.
+    pub fn selected(mut self, letters: Option<std::ops::Range<usize>>) -> Self {
         self.selected = letters;
         self
     }

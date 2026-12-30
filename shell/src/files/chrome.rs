@@ -5,14 +5,15 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, Context, Div, ExternalPaths, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, Window, div, prelude::*, px,
+    MouseUpEvent, NavigationDirection, Pixels, Point, SharedString, WeakEntity, Window, div,
+    prelude::*, px,
 };
 
 use super::{
-    Band, Dragged, Field, FilesView, HEAD, INSET, Menu, MenuOn, Overlay, PREVIEW, PinDrag, View,
+    Band, Dragged, Field, FilesView, HEAD, INSET, MenuOn, Overlay, PREVIEW, PinDrag, Then, View,
     Which,
     icons::{folder_colour, glyph as g},
-    model::{Kind, Line, Sort, Source, free_name, quote, segments, size_text},
+    model::{Kind, Line, Sort, Source, segments, size_text},
 };
 use crate::{
     appimage::{self, Offer},
@@ -29,8 +30,9 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Open,
-    OpenWith,
     OpenApp(usize),
+    /// Nothing itself: its line leads to more.
+    More,
     Look,
     NewTab(PathBuf),
     Cut,
@@ -40,6 +42,7 @@ pub enum Act {
     /// To a phone or a computer near.
     Send,
     Paste,
+    PasteInto(PathBuf),
     Rename,
     Trash,
     CopyPath,
@@ -50,7 +53,6 @@ pub enum Act {
     NewFolder,
     NewFile,
     Sort(Sort),
-    SortMenu,
     Reverse,
     Hidden,
     View(View),
@@ -65,7 +67,6 @@ pub enum Act {
     /// From a list (recent, found) to the folder it is in.
     ShowInFolder,
     Storage,
-    Back,
     Undo,
     Redo,
     Restore,
@@ -87,14 +88,54 @@ pub struct Item {
     pub act: Act,
     pub on: bool,
     pub ticked: bool,
+    /// It begins a group.
+    parted: bool,
+    /// It leads to these instead of doing something.
+    more: Vec<Item>,
 }
 
 fn item(words: impl Into<SharedString>, keys: &'static str, act: Act) -> Item {
-    Item { words: words.into(), keys, act, on: true, ticked: false }
+    let words = words.into();
+    Item { words, keys, act, on: true, ticked: false, parted: false, more: Vec::new() }
 }
 
-/// A typed line with its caret.
+/// A line that leads to more.
+fn more(words: &'static str, more: Vec<Item>) -> Item {
+    Item { more, ..item(words, "", Act::More) }
+}
+
+impl Item {
+    fn on(self, on: bool) -> Item {
+        Item { on, ..self }
+    }
+
+    fn ticked(self, ticked: bool) -> Item {
+        Item { ticked, ..self }
+    }
+
+    fn parted(self) -> Item {
+        Item { parted: true, ..self }
+    }
+
+    fn line(self, files: &WeakEntity<FilesView>) -> ui::MenuItem {
+        let line = if self.more.is_empty() {
+            let (files, act) = (files.clone(), self.act);
+            ui::MenuItem::new(self.words, move |window, cx| {
+                let _ = files.update(cx, |view, cx| view.run(act.clone(), window, cx));
+            })
+        } else {
+            let more = self.more.into_iter().map(|item| item.line(files));
+            ui::MenuItem::more(self.words, ui::Menu::new(more))
+        };
+        line.key(self.keys).ticked(self.ticked).disabled(!self.on).parted(self.parted)
+    }
+}
+
+/// A typed line with its caret, or what is selected in it.
 pub fn line_view(line: &Line) -> Div {
+    if let Some(selected) = line.selected() {
+        return ui::selected_words(&line.text, selected, true).text_color(ink());
+    }
     ui::field_words(&line.text, "", Some(line.cursor), 16.0)
 }
 
@@ -124,14 +165,20 @@ impl FilesView {
             .pt(sp(S3))
             .child(self.toolbar(cx))
             .children((self.tabs.len() > 1).then(|| self.tab_strip(window, cx)))
+            .children(self.trash_bar(cx))
             .child(content)
             .child(self.status(window, cx))
             .children(self.pick_bar(cx));
         let overlay = self.overlay_view(window, cx);
-        div()
+        // Typing, and a question, take the keys from the control they were on.
+        if (self.field.is_some() || self.overlay.is_some()) && ui::ringed(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        let root = div().on_key_down(cx.listener(Self::on_key));
+        // After its own keys: Tab goes round the controls when the folder
+        // has no use for it.
+        ui::tab_keys(root, &self.focus, window, cx)
             .font_family(crate::theme::font())
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
                 view.pointer = event.position;
                 if view.band.is_some() {
@@ -176,6 +223,29 @@ impl FilesView {
             .child(main)
             .children(overlay)
             .child(self.lenses())
+    }
+
+    /// Over what is in the trash: the two things done there.
+    fn trash_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let folder = &self.pane().folder;
+        if !folder.trash() || folder.entries.is_empty() || self.storage_shown() {
+            return None;
+        }
+        let words = "What you delete waits here until you empty the trash.";
+        let back = ui::Button::new("put-back", "Put back")
+            .disabled(folder.order.is_empty())
+            .on_click(cx.listener(|view, _, _, cx| view.restore(cx)));
+        let empty = ui::Button::danger("empty-trash", "Empty trash…")
+            .on_click(cx.listener(|view, _, _, cx| view.empty_trash(cx)));
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(tx(LABEL))
+            .text_color(quiet())
+            .child(words);
+        let bar = div().flex_none().flex().items_center().gap(sp(S2)).px(sp(S2));
+        Some(bar.child(words).child(back).child(empty).into_any_element())
     }
 
     /// Where its controls that are real glass go.
@@ -228,6 +298,7 @@ impl FilesView {
                     let paths = view.drag_paths(dragged);
                     view.start(Task::Trash(paths), None, cx);
                 }))
+                .on_over(|_: &Dragged, _| super::preview::over("Move to trash"))
                 .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                     // Drop's question thrown away: no.
                     if let Some(id) = nearby::marked(paths.paths()) {
@@ -248,6 +319,7 @@ impl FilesView {
                     .on_drop(cx.listener(move |view, dragged: &Dragged, _, cx| {
                         nearby::send(to.clone(), view.drag_paths(dragged), cx);
                     }))
+                    .on_over(|_: &Dragged, _| super::preview::over("Send"))
                     .on_drop(move |paths: &ExternalPaths, _, cx| {
                         nearby::send(too.clone(), paths.paths().to_vec(), cx);
                     });
@@ -342,7 +414,7 @@ impl FilesView {
                         ui::SidebarItem::new(("drive", at), g::DRIVE, color(SLATE), name)
                             .faded(true)
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                view.start(Task::Mount(id.clone()), Some(super::Then::Go), cx)
+                                view.start(Task::Mount(id.clone()), Some(Then::Go), cx)
                             })),
                     );
                 }
@@ -355,7 +427,7 @@ impl FilesView {
     /// colour; a pin can be dragged onto another to reorder.
     #[allow(clippy::too_many_arguments)]
     fn place(
-        &self,
+        &mut self,
         id: impl Into<gpui::ElementId>,
         glyph: &'static [u8],
         name: SharedString,
@@ -369,6 +441,7 @@ impl FilesView {
             false => folder_colour(&path.file_name().unwrap_or_default().to_string_lossy()),
         };
         let (go, menu, drop, ext) = (path.clone(), path.clone(), path.clone(), path.clone());
+        let (hint, dev) = (path.clone(), cx.has_active_drag().then(|| self.want_dev(&path, cx)));
         let mut row = ui::SidebarItem::new(id, glyph, colour, name)
             .chosen(on)
             .on_click(cx.listener(move |view, _, window, cx| view.go(go.clone(), None, window, cx)))
@@ -380,6 +453,9 @@ impl FilesView {
                 let paths = view.drag_paths(dragged);
                 view.drop_paths(paths, Some(dragged.dev), drop.clone(), None, window, cx);
             }))
+            .on_over(move |dragged: &Dragged, window| {
+                dragged.over(&hint, dev.flatten(), window);
+            })
             .on_drop(cx.listener(move |view, paths: &ExternalPaths, window, cx| {
                 view.drop_paths(paths.paths().to_vec(), None, ext.clone(), None, window, cx);
             }));
@@ -411,7 +487,7 @@ impl FilesView {
             View::List => 1,
             View::Columns => 2,
         };
-        let more = ui::Place::default();
+        let more = self.more_place.clone();
         // Glass buttons, as the ⋯ beside them; one with nowhere to go fades.
         let step = |id: &'static str, glyph, on: bool, name: &'static str| {
             ui::Button::icon(id, glyph, name).floating().disabled(!on)
@@ -480,6 +556,7 @@ impl FilesView {
         if let Some(Field::Path(line)) = &self.field {
             let field = ui::Field::text("path", "Path")
                 .value(line.text.clone())
+                .selected(line.selected())
                 .caret(Some(line.cursor))
                 .focused(true);
             return div().flex_1().min_w_0().child(field).into_any_element();
@@ -523,9 +600,9 @@ impl FilesView {
 
     fn search_box(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = &self.pane().folder;
-        let (at, now) = match &self.field {
-            Some(Field::Search(line)) => (Some(line.cursor), line.text.clone()),
-            _ => (None, folder.search.clone().unwrap_or_else(|| folder.filter.clone())),
+        let (at, now, selected) = match &self.field {
+            Some(Field::Search(line)) => (Some(line.cursor), line.text.clone(), line.selected()),
+            _ => (None, folder.search.clone().unwrap_or_else(|| folder.filter.clone()), None),
         };
         let typing = at.is_some();
         let hint = if folder.searching {
@@ -537,6 +614,7 @@ impl FilesView {
         };
         let field = ui::Field::search("search", "Search")
             .value(now)
+            .selected(selected)
             .caret(at)
             .focused(typing)
             .on_click(cx.listener(|view, _, _, cx| view.start_search(cx)));
@@ -552,6 +630,9 @@ impl FilesView {
     fn tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = self.accent;
         let capsule = div().relative().flex_1().min_w_0().flex().gap(sp(S1)).p(px(2.0));
+        // As tall as the controls over it: its lens needs room to bend beside
+        // the words, not through them.
+        let tall = theme::CONTROL;
         let mut strip = ui::float(capsule, None, ui::Material::Control, window);
         for at in 0..self.tabs.len() {
             let tab = &self.tabs[at];
@@ -561,7 +642,8 @@ impl FilesView {
             } else {
                 folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
             };
-            let into = folder.dir.clone();
+            let (into, dev) = (folder.dir.clone(), tab.panes[tab.active].dev);
+            let hint = (!folder.listed()).then(|| into.clone());
             let on = at == self.tab;
             // The chosen one rides its pill; the others are drops of jelly.
             let close = ui::Button::icon(("close-tab", at), g::CLOSE, "Close tab")
@@ -575,7 +657,7 @@ impl FilesView {
                 .flex()
                 .items_center()
                 .gap(sp(S2))
-                .min_h(px(theme::SMALL - 4.0))
+                .h(px(tall - 4.0))
                 .pl(px(S3 + 2.0))
                 .pr(sp(S1))
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
@@ -593,7 +675,12 @@ impl FilesView {
                 .aria_selected(on)
                 // one-off: a tab takes drops and holds its own close button.
                 .child(ui::Pressable::bare(("tab-face", at), name).chosen(on).child(face))
-                .drag_over::<Dragged>(move |s, _, _, _| s.bg(theme::drop_tint(accent)))
+                .drag_over::<Dragged>(move |s, dragged, window, _| {
+                    if let Some(into) = &hint {
+                        dragged.over(into, Some(dev), window);
+                    }
+                    s.bg(theme::drop_tint(accent))
+                })
                 .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
                     let paths = view.drag_paths(dragged);
                     view.drop_paths(paths, Some(dragged.dev), into.clone(), None, window, cx);
@@ -605,7 +692,7 @@ impl FilesView {
             strip = strip.child(tab);
         }
         let new = ui::Button::icon("new-tab", g::PLUS, "New tab").size(ui::Size::Small).floating();
-        div().flex().flex_none().items_center().gap(sp(S1)).h(px(34.0)).child(strip).child(
+        div().flex().flex_none().items_center().gap(sp(S1)).h(px(tall)).child(strip).child(
             new.on_click(
                 cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
             ),
@@ -697,11 +784,27 @@ impl FilesView {
                 );
         } else if let Some(trouble) = &folder.trouble {
             right = right.child(div().truncate().text_color(alarm()).child(trouble.clone()));
-        } else if let Some((words, warn, at)) = &self.note
-            && at.elapsed().as_secs() < 8
-        {
-            let note = div().truncate().when(*warn, |b| b.text_color(alarm()));
-            right = right.child(note.child(words.clone()));
+        } else if let Some(note) = self.note.as_ref().filter(|note| note.shown()) {
+            let words = div().min_w_0().truncate().text_size(tx(LABEL)).text_color(ink());
+            let words = words.when(note.warn, |b| b.text_color(alarm()));
+            right = right.child(words.child(note.words.clone()));
+            if note.undo && self.engine.undo_label().is_some() {
+                let undo = ui::Button::new("note-undo", "Undo").size(ui::Size::Small).key("Ctrl+Z");
+                right = right.child(undo.on_click(cx.listener(|view, _, _, cx| {
+                    view.note = None;
+                    view.undo(false, cx);
+                    cx.notify();
+                })));
+            }
+            if note.warn {
+                let close = ui::Button::icon("note-dismiss", g::CLOSE, "Dismiss");
+                right = right.child(close.size(ui::Size::Small).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.note = None;
+                        cx.notify();
+                    },
+                )));
+            }
         } else if folder.reading {
             right = right.child("Reading…");
         }
@@ -721,8 +824,7 @@ impl FilesView {
 
     // Menus.
 
-    /// A menu as a popover hanging from `hang`; from where the last one
-    /// hung when None (a step into "Open with…"), else at the pointer.
+    /// A menu as a popover hanging from `hang`, else at the pointer.
     pub(super) fn open_menu(
         &mut self,
         on: MenuOn,
@@ -730,173 +832,112 @@ impl FilesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The menu open now stays where it hangs; one gone hangs nowhere.
-        let open = self.menu.as_ref().filter(|m| m.pop.is_open(cx)).map(|m| m.hang.clone());
-        let hang = hang.or(open).unwrap_or(ui::Hang::At(self.pointer));
+        let hang = hang.unwrap_or(ui::Hang::At(self.pointer));
         let items = self.menu_items(&on);
         if items.is_empty() {
             return self.close_menu(cx);
         }
         let files = cx.entity().downgrade();
-        let lines = items.into_iter().map(|it| {
-            let (files, act) = (files.clone(), it.act);
-            ui::MenuItem::new(it.words, move |window, cx| {
-                let _ = files.update(cx, |view, cx| view.run(act.clone(), window, cx));
-            })
-            .key(it.keys)
-            .ticked(it.ticked)
-            .disabled(!it.on)
-        });
-        let pop = ui::Menu::new(lines).open(hang.clone(), window, cx);
-        self.menu = Some(Menu { hang, on, pop });
+        let lines = items.into_iter().map(|item| item.line(&files));
+        self.menu = Some(ui::Menu::new(lines).open(hang, window, cx));
         cx.notify();
     }
 
+    /// What can be done, in groups: what is done with it, the clipboard, its
+    /// name and place, the rest a step further, and what it is.
     fn menu_items(&self, on: &MenuOn) -> Vec<Item> {
         let pane = self.pane();
         let folder = &pane.folder;
         let fixed = folder.search.is_none() && !folder.listed() && !self.storage_shown();
-        let path = folder.path();
-        let hidden = if self.prefs.hidden { "Hide hidden files" } else { "Show hidden files" };
-        let paste = Item { on: self.can_paste() && fixed, ..item("Paste", "Ctrl+V", Act::Paste) };
-        let trash = folder.trash();
+        let hidden = || item("Hidden files", "Ctrl+H", Act::Hidden).ticked(self.prefs.hidden);
+        let terminal = || item("Open terminal here", "F4", Act::Terminal);
         let undo = |label: Option<String>, words: &str, keys, act| match label {
             Some(label) => item(format!("{words} {label}"), keys, act),
-            None => Item { on: false, ..item(words.to_string(), keys, act) },
+            None => item(words.to_string(), keys, act).on(false),
+        };
+        let undos = || {
+            [
+                undo(self.engine.undo_label(), "Undo", "Ctrl+Z", Act::Undo).parted(),
+                undo(self.engine.redo_label(), "Redo", "Ctrl+Shift+Z", Act::Redo),
+            ]
+        };
+        let views = || {
+            [
+                ("Icons", "Ctrl+1", View::Grid),
+                ("List", "Ctrl+2", View::List),
+                ("Columns", "Ctrl+3", View::Columns),
+            ]
+            .map(|(words, keys, view)| {
+                item(words, keys, Act::View(view)).ticked(self.prefs.view == view)
+            })
+        };
+        let sorts = || {
+            let by = [
+                ("Name", Sort::Name),
+                ("Size", Sort::Size),
+                ("Modified", Sort::Date),
+                ("Kind", Sort::Kind),
+            ];
+            let mut by: Vec<Item> = by
+                .map(|(words, sort)| {
+                    item(words, "", Act::Sort(sort)).ticked(self.prefs.sort == sort)
+                })
+                .into();
+            by.push(item("Reverse order", "", Act::Reverse).ticked(self.prefs.rev).parted());
+            more("Sort by", by)
         };
         match on {
-            MenuOn::Files if trash => vec![
+            MenuOn::Files if folder.trash() => vec![
                 item("Put back", "", Act::Restore),
-                item("Delete for good", "Del", Act::Forget),
                 item("Copy", "Ctrl+C", Act::Copy),
-                item("Properties", "Alt+Enter", Act::Props),
+                item("Delete for good", "Del", Act::Forget),
+                item("Properties", "Alt+Enter", Act::Props).parted(),
             ],
-            MenuOn::Empty if trash => vec![
-                Item { on: !folder.entries.is_empty(), ..item("Empty trash", "", Act::EmptyTrash) },
-                item("Sort by…", "", Act::SortMenu),
+            MenuOn::Empty if folder.trash() => vec![
+                item("Empty trash", "", Act::EmptyTrash).on(!folder.entries.is_empty()),
+                sorts().parted(),
             ],
             MenuOn::Trash => {
                 vec![item("Open", "", Act::OpenTrash), item("Empty trash", "", Act::EmptyTrash)]
             }
-            MenuOn::Files => {
-                let Some(entry) = folder.entry() else { return Vec::new() };
-                let path = path.unwrap_or_default();
-                let one = pane.sel.len() <= 1;
-                let mut items = vec![item("Open", "Enter", Act::Open)];
-                if entry.dir {
-                    items.push(item("Open in new tab", "", Act::NewTab(path.clone())));
-                    items.push(item("Pin to sidebar", "", Act::Pin(path.clone())));
-                } else {
-                    items.push(item("Open with…", "", Act::OpenWith));
-                    items.push(item("Quick Look", "Space", Act::Look));
-                }
-                if !fixed {
-                    items.push(item("Show in folder", "", Act::ShowInFolder));
-                }
-                let wall = crate::held::picture(&path) || jelly_core::config::is_video(&path);
-                if !entry.dir && one && wall && self.mode == super::Mode::Browse {
-                    items.push(item("Set as wallpaper", "", Act::Wallpaper));
-                }
-                if !entry.dir && one && appimage::named(&path) && self.mode == super::Mode::Browse {
-                    items.push(match appimage::Dirs::user().installed(&path) {
-                        true => item("Uninstall…", "", Act::AppImage(Offer::Uninstall)),
-                        false => item("Install…", "", Act::AppImage(Offer::Install)),
-                    });
-                }
-                items.push(item("Cut", "Ctrl+X", Act::Cut));
-                items.push(item("Copy", "Ctrl+C", Act::Copy));
-                items.push(Item { on: fixed, ..item("Duplicate", "Ctrl+D", Act::Duplicate) });
-                items.push(item("Hold in the island", "", Act::Hold));
-                items.push(item("Send to a device…", "", Act::Send));
-                if entry.dir {
-                    items.push(paste);
-                }
-                items.push(Item { on: !folder.listed(), ..item("Rename", "F2", Act::Rename) });
-                items.push(Item {
-                    on: !folder.listed(),
-                    ..item("Move to trash", "Del", Act::Trash)
-                });
-                items.push(item("Copy path", "Ctrl+Shift+C", Act::CopyPath));
-                items.push(item("Open terminal here", "F4", Act::Terminal));
-                if self.archiver {
-                    if entry.kind == Kind::Archive {
-                        items.push(Item { on: fixed, ..item("Extract here", "", Act::Extract) });
-                    }
-                    items.push(Item { on: fixed, ..item("Compress to zip", "", Act::Compress) });
-                }
-                items.push(item("Properties", "Alt+Enter", Act::Props));
+            MenuOn::Files => self.file_menu(fixed),
+            MenuOn::Empty => {
+                let mut items = vec![
+                    item("New folder", "Ctrl+Shift+N", Act::NewFolder).on(fixed),
+                    item("New file", "", Act::NewFile).on(fixed),
+                    item("Paste", "Ctrl+V", Act::Paste).on(self.can_paste() && fixed),
+                ];
+                items.extend(undos());
+                items.extend([sorts().parted(), more("View", views().into()), hidden()]);
+                items.push(terminal().parted());
                 items
-            }
-            MenuOn::Empty => vec![
-                Item { on: fixed, ..item("New folder", "Ctrl+Shift+N", Act::NewFolder) },
-                Item { on: fixed, ..item("New file", "", Act::NewFile) },
-                paste,
-                undo(self.engine.undo_label(), "Undo", "Ctrl+Z", Act::Undo),
-                undo(self.engine.redo_label(), "Redo", "Ctrl+Shift+Z", Act::Redo),
-                item("Sort by…", "", Act::SortMenu),
-                item("Grid", "Ctrl+1", Act::View(View::Grid)),
-                item("List", "Ctrl+2", Act::View(View::List)),
-                item("Columns", "Ctrl+3", Act::View(View::Columns)),
-                item(hidden, "Ctrl+H", Act::Hidden),
-                item("Open terminal here", "F4", Act::Terminal),
-            ],
-            MenuOn::Sort => {
-                let mark = |sort: Sort, words: &str| {
-                    let on = self.prefs.sort == sort;
-                    let arrow = match (on, self.prefs.rev) {
-                        (false, _) => "",
-                        (true, false) => "  ↓",
-                        (true, true) => "  ↑",
-                    };
-                    item(format!("{words}{arrow}"), "", Act::Sort(sort))
-                };
-                vec![
-                    mark(Sort::Name, "Name"),
-                    mark(Sort::Size, "Size"),
-                    mark(Sort::Date, "Modified"),
-                    mark(Sort::Kind, "Kind"),
-                    item("Reverse", "", Act::Reverse),
-                    item(hidden, "Ctrl+H", Act::Hidden),
-                ]
             }
             MenuOn::More => {
                 let split = self.tabs[self.tab].panes.len() == 2;
-                let preview = if self.prefs.preview { "Hide preview" } else { "Show preview" };
                 let grid = self.prefs.view == View::Grid;
                 let room = self.room;
-                // Narrow, the views wait here instead of beside it.
-                let mut items: Vec<Item> = match room.views {
-                    true => Vec::new(),
-                    false => [("Icons", "Ctrl+1", View::Grid), ("List", "Ctrl+2", View::List)]
-                        .into_iter()
-                        .chain([("Columns", "Ctrl+3", View::Columns)])
-                        .map(|(words, keys, view)| Item {
-                            ticked: self.prefs.view == view,
-                            ..item(words, keys, Act::View(view))
-                        })
-                        .collect(),
-                };
-                items.extend([
-                    Item { on: fixed, ..item("New folder", "Ctrl+Shift+N", Act::NewFolder) },
-                    Item { on: fixed, ..item("New file", "", Act::NewFile) },
+                let mut view: Vec<Item> = views().into();
+                view.extend([
+                    item("Preview", "Ctrl+I", Act::Preview)
+                        .ticked(self.prefs.preview)
+                        .on(room.preview)
+                        .parted(),
+                    item("Split in two", "F3", Act::Split).ticked(split).on(split || room.split),
+                    hidden(),
+                    item("Bigger icons", "Ctrl +", Act::Zoom(true)).on(grid).parted(),
+                    item("Smaller icons", "Ctrl −", Act::Zoom(false)).on(grid),
+                ]);
+                let mut items = vec![
+                    item("New folder", "Ctrl+Shift+N", Act::NewFolder).on(fixed),
+                    item("New file", "", Act::NewFile).on(fixed),
                     item("New tab", "Ctrl+T", Act::NewTab(folder.dir.clone())),
-                    Item {
-                        on: split || room.split,
-                        ..item(
-                            if split { "Close the split" } else { "Split in two" },
-                            "F3",
-                            Act::Split,
-                        )
-                    },
-                    item("Sort by…", "", Act::SortMenu),
-                    item(hidden, "Ctrl+H", Act::Hidden),
-                    Item { on: room.preview, ..item(preview, "Ctrl+I", Act::Preview) },
-                    Item { on: grid, ..item("Bigger icons", "Ctrl +", Act::Zoom(true)) },
-                    Item { on: grid, ..item("Smaller icons", "Ctrl −", Act::Zoom(false)) },
-                    undo(self.engine.undo_label(), "Undo", "Ctrl+Z", Act::Undo),
-                    undo(self.engine.redo_label(), "Redo", "Ctrl+Shift+Z", Act::Redo),
-                    item("Open terminal here", "F4", Act::Terminal),
-                    Item { on: self.asked().is_none(), ..item("Storage", "", Act::Storage) },
+                    sorts().parted(),
+                    more("View", view),
+                ];
+                items.extend(undos());
+                items.extend([
+                    terminal().parted(),
+                    item("Storage", "", Act::Storage).on(self.asked().is_none()),
                     item("Keys", "?", Act::Keys),
                 ]);
                 items
@@ -913,55 +954,102 @@ impl FilesView {
                 items
             }
             MenuOn::Place(path, pinned) => vec![
-                item("Open", "", Act::Open),
+                item("Open", "", Act::Go(path.clone())),
                 item("Open in new tab", "", Act::NewTab(path.clone())),
-                if *pinned {
-                    item("Remove from sidebar", "", Act::Unpin(path.clone()))
-                } else {
-                    item("Pin to sidebar", "", Act::Pin(path.clone()))
+                match pinned {
+                    true => item("Remove from sidebar", "", Act::Unpin(path.clone())),
+                    false => item("Pin to sidebar", "", Act::Pin(path.clone())),
                 },
             ],
-            MenuOn::OpenWith => {
-                let apps = path.map(|p| self.apps_for(&p)).unwrap_or_default();
-                let mut items = vec![item("‹ Back", "", Act::Back)];
-                if apps.is_empty() {
-                    items.push(Item {
-                        on: false,
-                        ..item("No app says it opens this", "", Act::Back)
-                    });
-                }
-                for (at, app) in apps.into_iter().enumerate() {
-                    items.push(item(app.name, "", Act::OpenApp(at)));
-                }
-                items
-            }
         }
+    }
+
+    /// The menu of what is chosen.
+    fn file_menu(&self, fixed: bool) -> Vec<Item> {
+        let pane = self.pane();
+        let folder = &pane.folder;
+        let Some(entry) = folder.entry() else { return Vec::new() };
+        let path = folder.path().unwrap_or_default();
+        let one = pane.sel.len() <= 1;
+        let browsing = self.mode == super::Mode::Browse;
+        let own = !folder.listed();
+        let mut items = vec![item("Open", "Enter", Act::Open)];
+        if entry.dir {
+            items.push(item("Open in new tab", "", Act::NewTab(path.clone())));
+        } else {
+            let apps = self.apps_for(&path).into_iter().enumerate();
+            let mut apps: Vec<Item> =
+                apps.map(|(at, app)| item(app.name, "", Act::OpenApp(at))).collect();
+            if apps.is_empty() {
+                apps.push(item("No app says it opens this", "", Act::More).on(false));
+            }
+            items.push(more("Open with", apps));
+        }
+        items.push(item("Quick Look", "Space", Act::Look));
+        if !fixed {
+            items.push(item("Show in folder", "", Act::ShowInFolder));
+        }
+        if !entry.dir && one && appimage::named(&path) && browsing {
+            items.push(match appimage::Dirs::user().installed(&path) {
+                true => item("Uninstall…", "", Act::AppImage(Offer::Uninstall)),
+                false => item("Install…", "", Act::AppImage(Offer::Install)),
+            });
+        }
+        items.push(item("Cut", "Ctrl+X", Act::Cut).parted());
+        items.push(item("Copy", "Ctrl+C", Act::Copy));
+        if entry.dir && one {
+            let paste = item("Paste into folder", "", Act::PasteInto(path.clone()));
+            items.push(paste.on(self.can_paste()));
+        }
+        items.push(item("Duplicate", "Ctrl+D", Act::Duplicate).on(fixed));
+        items.push(item("Rename", "F2", Act::Rename).on(own).parted());
+        items.push(item("Move to trash", "Del", Act::Trash).on(own));
+        let mut rest = Vec::new();
+        if self.archiver {
+            if entry.kind == Kind::Archive && one {
+                rest.push(item("Extract here", "", Act::Extract).on(fixed));
+            }
+            rest.push(item("Compress to zip", "", Act::Compress).on(fixed));
+        }
+        if entry.dir && one {
+            rest.push(match self.prefs.pins.contains(&path) {
+                true => item("Remove from sidebar", "", Act::Unpin(path.clone())),
+                false => item("Pin to sidebar", "", Act::Pin(path.clone())),
+            });
+        }
+        let mut last = vec![
+            item("Hold in the island", "", Act::Hold),
+            item("Send to a device…", "", Act::Send),
+        ];
+        let wall = crate::held::picture(&path) || jelly_core::config::is_video(&path);
+        if !entry.dir && one && wall && browsing {
+            last.push(item("Set as wallpaper", "", Act::Wallpaper));
+        }
+        last.push(item("Copy path", "Ctrl+Shift+C", Act::CopyPath).parted());
+        last.push(item("Open terminal here", "F4", Act::Terminal));
+        rest.push(more("More", last));
+        rest[0].parted = true;
+        items.extend(rest);
+        items.push(item("Properties", "Alt+Enter", Act::Props).parted());
+        items
     }
 
     /// A key while a menu is open goes to its popover, when the popover
     /// did not take the keyboard itself. True while one is open.
     pub(super) fn menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        self.menu.as_ref().is_some_and(|menu| menu.pop.key(key, cx))
+        self.menu.as_ref().is_some_and(|menu| menu.key(key, cx))
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut App) {
         if let Some(menu) = self.menu.take() {
-            menu.pop.close(cx);
+            menu.close(cx);
         }
     }
 
     fn run(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
-        // The popover is gone by now; what it was for stays.
-        let on = self.menu.as_ref().map(|m| m.on.clone());
         match act {
-            Act::Open => match on {
-                Some(MenuOn::Place(path, _)) => self.go(path, None, window, cx),
-                _ => self.open(window, cx),
-            },
-            // A step into a menu opens the next where it hung.
-            Act::OpenWith => self.open_menu(MenuOn::OpenWith, None, window, cx),
-            Act::Back => self.open_menu(MenuOn::Files, None, window, cx),
-            Act::SortMenu => self.open_menu(MenuOn::Sort, None, window, cx),
+            Act::Open => self.open(window, cx),
+            Act::More => {}
             Act::OpenApp(at) => {
                 let paths = self.pane().chosen_paths();
                 let app = paths.first().and_then(|p| self.apps_for(p).into_iter().nth(at));
@@ -980,7 +1068,8 @@ impl FilesView {
             Act::Copy => self.clip(false, cx),
             Act::Hold => crate::held::hold(self.pane().chosen_paths(), cx),
             Act::Send => nearby::send_to(self.pane().chosen_paths(), cx),
-            Act::Paste => self.paste(cx),
+            Act::Paste => self.paste(None, cx),
+            Act::PasteInto(path) => self.paste(Some(path), cx),
             Act::Rename => self.start_rename(cx),
             Act::Trash => self.trash(false, cx),
             Act::Undo => self.undo(false, cx),
@@ -996,12 +1085,21 @@ impl FilesView {
             Act::Unpin(path) => self.unpin(&path, cx),
             Act::NewFolder => self.new_folder(false, cx),
             Act::NewFile => self.new_folder(true, cx),
+            Act::Sort(sort) if sort == self.prefs.sort => {}
             Act::Sort(sort) => self.set_sort(sort, cx),
             Act::Reverse => self.set_sort(self.prefs.sort, cx),
             Act::Hidden => self.toggle_hidden(cx),
             Act::View(view) => self.set_view(view, cx),
-            Act::Compress => self.compress(),
-            Act::Extract => self.extract(),
+            // What it makes is chosen once it is there.
+            Act::Compress => {
+                let task = Task::Compress(self.pane().chosen_paths());
+                self.start(task, Some(Then::Choose { rename: false }), cx);
+            }
+            Act::Extract => {
+                if let Some(path) = self.pane().folder.path() {
+                    self.start(Task::Extract(path), Some(Then::Choose { rename: false }), cx);
+                }
+            }
             Act::Duplicate => self.duplicate(cx),
             Act::Wallpaper => {
                 if let Some(path) = self.pane().chosen_paths().into_iter().next() {
@@ -1031,46 +1129,6 @@ impl FilesView {
             Act::Keys => self.overlay = Some(Overlay::Keys),
         }
         cx.notify();
-    }
-
-    /// The selection into one zip beside it, by `bsdtar`, which the
-    /// launcher runs; the new file shows up through the folder's watch.
-    fn compress(&mut self) {
-        let pane = self.pane();
-        let paths = pane.chosen_paths();
-        let Some(first) = paths.first() else { return };
-        let stem = match paths.len() {
-            1 => first.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            _ => "Archive".into(),
-        };
-        let names: std::collections::HashSet<&str> =
-            pane.folder.entries.iter().map(|e| e.name.as_str()).collect();
-        let zip = free_name(&format!("{stem}.zip"), |n| names.contains(n));
-        let parts: Vec<String> =
-            paths.iter().filter_map(|p| p.file_name()).map(|n| quote(Path::new(n))).collect();
-        let command = format!(
-            "cd {} && bsdtar -a -cf {} -- {}",
-            quote(&pane.folder.dir),
-            quote(Path::new(&zip)),
-            parts.join(" ")
-        );
-        self.requests.act(jelly_core::desktop::Action::Spawn(command));
-        self.say(format!("Compressing into {zip}"), false);
-    }
-
-    /// An archive into a folder of its name beside it.
-    fn extract(&mut self) {
-        let pane = self.pane();
-        let (Some(path), Some(entry)) = (pane.folder.path(), pane.folder.entry()) else { return };
-        let name = entry.shown().to_string();
-        let stem = name.split('.').next().filter(|s| !s.is_empty()).unwrap_or("Extracted");
-        let names: std::collections::HashSet<&str> =
-            pane.folder.entries.iter().map(|e| e.name.as_str()).collect();
-        let into = pane.folder.dir.join(free_name(stem, |n| names.contains(n)));
-        let command =
-            format!("mkdir -p {} && bsdtar -xf {} -C {}", quote(&into), quote(&path), quote(&into));
-        self.requests.act(jelly_core::desktop::Action::Spawn(command));
-        self.say(format!("Extracting {name}"), false);
     }
 
     // The rubber band.

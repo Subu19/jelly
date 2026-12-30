@@ -10,6 +10,7 @@ pub use jelly_ui::files::size_text;
 use std::{
     cmp::Ordering,
     collections::{HashSet, VecDeque},
+    ops::Range,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
@@ -377,29 +378,32 @@ pub fn complete(start: &str, folders: &[String]) -> Option<String> {
     Some(if shared.chars().count() >= start.chars().count() { shared } else { start.into() })
 }
 
+/// Somewhere to be: a folder, or a list such as the trash.
+pub type Spot = (PathBuf, Source);
+
 /// Back and forward, like a browser: going somewhere new forgets forward.
 #[derive(Clone, Debug, Default)]
 pub struct History {
-    back: Vec<PathBuf>,
-    forward: Vec<PathBuf>,
+    back: Vec<Spot>,
+    forward: Vec<Spot>,
 }
 
 impl History {
     /// Leaving `from` for somewhere new.
-    pub fn visit(&mut self, from: PathBuf) {
+    pub fn visit(&mut self, from: Spot) {
         if self.back.last() != Some(&from) {
             self.back.push(from);
         }
         self.forward.clear();
     }
 
-    pub fn back(&mut self, here: PathBuf) -> Option<PathBuf> {
+    pub fn back(&mut self, here: Spot) -> Option<Spot> {
         let to = self.back.pop()?;
         self.forward.push(here);
         Some(to)
     }
 
-    pub fn forward(&mut self, here: PathBuf) -> Option<PathBuf> {
+    pub fn forward(&mut self, here: Spot) -> Option<Spot> {
         let to = self.forward.pop()?;
         self.back.push(here);
         Some(to)
@@ -718,56 +722,115 @@ pub struct Line {
     pub text: String,
     /// In chars.
     pub cursor: usize,
+    /// Where a selection began; it reaches to the cursor.
+    anchor: Option<usize>,
 }
 
 impl Line {
     pub fn new(text: impl Into<String>) -> Line {
         let text = text.into();
-        Line { cursor: text.chars().count(), text }
+        Line { cursor: text.chars().count(), text, anchor: None }
+    }
+
+    /// A name to change: all before its ending is selected, so the first
+    /// letter typed replaces it and `.txt` stays. A folder, or a dotfile, is
+    /// all name.
+    pub fn named(text: impl Into<String>, dir: bool) -> Line {
+        let line = Line::new(text);
+        let dot = line.text.rfind('.').filter(|&at| at > 0 && !dir);
+        let stem = dot.map_or(line.cursor, |at| line.text[..at].chars().count());
+        Line { cursor: stem, anchor: Some(0), ..line }
+    }
+
+    /// The letters selected, when any are.
+    pub fn selected(&self) -> Option<Range<usize>> {
+        let from = self.anchor?;
+        (from != self.cursor).then(|| from.min(self.cursor)..from.max(self.cursor))
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selected().map(|range| &self.text[self.byte(range.start)..self.byte(range.end)])
+    }
+
+    fn select_all(&mut self) {
+        (self.anchor, self.cursor) = (Some(0), self.text.chars().count());
     }
 
     fn byte(&self, at: usize) -> usize {
         self.text.char_indices().nth(at).map_or(self.text.len(), |(at, _)| at)
     }
 
+    fn remove(&mut self, range: Range<usize>) {
+        let bytes = self.byte(range.start)..self.byte(range.end);
+        self.text.replace_range(bytes, "");
+        (self.cursor, self.anchor) = (range.start, None);
+    }
+
+    /// Typed in place of what is selected.
     pub fn insert(&mut self, typed: &str) {
+        if let Some(range) = self.selected() {
+            self.remove(range);
+        }
         let at = self.byte(self.cursor);
         self.text.insert_str(at, typed);
-        self.cursor += typed.chars().count();
+        (self.cursor, self.anchor) = (self.cursor + typed.chars().count(), None);
+    }
+
+    /// Pasted: one line, whatever it was. A whole path takes the place of
+    /// the path there (`path`).
+    pub fn paste(&mut self, text: &str, path: bool) {
+        let text: Vec<&str> =
+            text.split(char::is_control).filter(|part| !part.is_empty()).collect();
+        let text = text.join(" ");
+        let text = text.trim();
+        if path && text.starts_with(['/', '~']) {
+            self.select_all();
+        }
+        if !text.is_empty() {
+            self.insert(text);
+        }
     }
 
     /// Takes an editing key; says whether it was one.
-    pub fn key(&mut self, key: &str, control: bool) -> bool {
+    pub fn key(&mut self, key: &str, control: bool, shift: bool) -> bool {
         let count = self.text.chars().count();
-        match key {
-            "left" if control => self.cursor = self.word_start(),
-            "left" => self.cursor = self.cursor.saturating_sub(1),
-            "right" => self.cursor = (self.cursor + 1).min(count),
-            "home" => self.cursor = 0,
-            "end" => self.cursor = count,
-            "backspace" if control => {
-                let start = self.word_start();
-                let (from, to) = (self.byte(start), self.byte(self.cursor));
-                self.text.replace_range(from..to, "");
-                self.cursor = start;
+        let selected = self.selected();
+        let to = match (key, &selected) {
+            ("left", _) if control => self.word_start(),
+            ("right", _) if control => self.word_end(),
+            // An arrow lets go of a selection at that end of it.
+            ("left", Some(range)) if !shift => range.start,
+            ("right", Some(range)) if !shift => range.end,
+            ("left", _) => self.cursor.saturating_sub(1),
+            ("right", _) => (self.cursor + 1).min(count),
+            ("home", _) => 0,
+            ("end", _) => count,
+            ("a", _) if control => {
+                self.select_all();
+                return true;
             }
-            "backspace" if self.cursor > 0 => {
-                let (from, to) = (self.byte(self.cursor - 1), self.byte(self.cursor));
-                self.text.replace_range(from..to, "");
-                self.cursor -= 1;
+            ("backspace" | "delete", Some(range)) => {
+                self.remove(range.clone());
+                return true;
             }
-            "delete" if self.cursor < count => {
-                let (from, to) = (self.byte(self.cursor), self.byte(self.cursor + 1));
-                self.text.replace_range(from..to, "");
+            ("backspace", _) => {
+                let start = if control { self.word_start() } else { self.cursor.saturating_sub(1) };
+                self.remove(start..self.cursor);
+                return true;
             }
-            "backspace" | "delete" => {}
-            "u" if control => {
-                let to = self.byte(self.cursor);
-                self.text.replace_range(..to, "");
-                self.cursor = 0;
+            ("delete", _) => {
+                let end = if control { self.word_end() } else { (self.cursor + 1).min(count) };
+                self.remove(self.cursor..end);
+                return true;
+            }
+            ("u", _) if control => {
+                self.remove(0..self.cursor);
+                return true;
             }
             _ => return false,
-        }
+        };
+        self.anchor = shift.then(|| self.anchor.unwrap_or(self.cursor));
+        self.cursor = to;
         true
     }
 
@@ -781,6 +844,16 @@ impl Line {
             at -= 1;
         }
         at
+    }
+
+    fn word_end(&self) -> usize {
+        let rest = self.text.chars().skip(self.cursor);
+        let mut in_word = false;
+        let left = rest.take_while(|c| {
+            in_word |= c.is_alphanumeric();
+            !in_word || c.is_alphanumeric()
+        });
+        self.cursor + left.count()
     }
 }
 
@@ -1170,18 +1243,6 @@ pub fn count_text(count: usize) -> String {
     }
 }
 
-/// A name not yet in the folder: `New folder`, then `New folder 2`, ...
-pub fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
-    let (stem, ext) = match base.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
-        _ => (base, String::new()),
-    };
-    (1..)
-        .map(|n| if n == 1 { base.to_string() } else { format!("{stem} {n}{ext}") })
-        .find(|name| !taken(name))
-        .unwrap_or_default()
-}
-
 /// The time a kept-alive answer, such as the type-ahead, lasts.
 pub const AHEAD: Duration = Duration::from_millis(1000);
 
@@ -1318,7 +1379,7 @@ pub mod tests {
 
     #[test]
     fn history_goes_back_and_forward_and_a_new_way_forgets_forward() {
-        let p = |s: &str| PathBuf::from(s);
+        let p = |s: &str| (PathBuf::from(s), Source::Dir);
         let mut h = History::default();
         h.visit(p("/a"));
         h.visit(p("/b"));
@@ -1330,6 +1391,10 @@ pub mod tests {
         h.visit(p("/b"));
         assert!(!h.can_forward(), "somewhere new forgets forward");
         assert_eq!(h.back(p("/d")), Some(p("/b")));
+        // The trash is gone back to as the trash, not as the folder "/".
+        let trash = (PathBuf::from("/"), Source::Trash);
+        h.visit(trash.clone());
+        assert_eq!(h.back(p("/")), Some(trash));
     }
 
     #[test]
@@ -1488,25 +1553,61 @@ pub mod tests {
     #[test]
     fn a_line_edits_like_any_field() {
         let mut l = Line::new("hello wörld");
-        assert!(l.key("backspace", false));
+        assert!(l.key("backspace", false, false));
         assert_eq!(l.text, "hello wörl");
-        assert!(l.key("left", true));
+        assert!(l.key("left", true, false));
         assert_eq!(l.cursor, 6, "a word back");
         l.insert("big ");
         assert_eq!(l.text, "hello big wörl");
-        assert!(l.key("backspace", true));
+        assert!(l.key("backspace", true, false));
         assert_eq!(l.text, "hello wörl");
-        assert!(l.key("home", false) && l.key("delete", false));
+        assert!(l.key("home", false, false) && l.key("delete", false, false));
         assert_eq!(l.text, "ello wörl");
-        assert!(!l.key("x", false), "letters are typed, not keys");
+        assert!(l.key("right", true, false));
+        assert_eq!(l.cursor, 4, "to the end of the word");
+        assert!(l.key("delete", true, false));
+        assert_eq!(l.text, "ello", "and the next word gone");
+        assert!(!l.key("x", false, false), "letters are typed, not keys");
     }
 
     #[test]
-    fn new_names_never_take_one_in_use() {
-        let taken = ["New folder", "New folder 2", "a.txt"];
-        assert_eq!(free_name("New folder", |n| taken.contains(&n)), "New folder 3");
-        assert_eq!(free_name("a.txt", |n| taken.contains(&n)), "a 2.txt");
-        assert_eq!(free_name("b", |n| taken.contains(&n)), "b");
+    fn a_line_selects_and_what_is_typed_or_pasted_takes_its_place() {
+        let mut l = Line::new("one twö");
+        assert!(l.key("left", true, true));
+        assert_eq!(l.selected_text(), Some("twö"));
+        l.insert("2");
+        assert_eq!((l.text.as_str(), l.selected()), ("one 2", None));
+        assert!(l.key("home", false, true) && l.key("right", false, true));
+        assert_eq!(l.selected_text(), Some("ne 2"), "it shrinks from where the cursor is");
+        assert!(l.key("left", false, false));
+        assert_eq!((l.cursor, l.selected()), (1, None), "an arrow lets go at its end");
+        assert!(l.key("a", true, false) && l.key("delete", false, false));
+        assert_eq!(l.text, "");
+        l.paste("  a\tb\r\nc\n", false);
+        assert_eq!(l.text, "a b c", "one line, whatever was copied");
+        let mut path = Line::new("/home/u/");
+        path.paste("Docs", true);
+        assert_eq!(path.text, "/home/u/Docs");
+        path.paste("/etc\n", true);
+        assert_eq!(path.text, "/etc", "a whole path takes the old one's place");
+    }
+
+    #[test]
+    fn a_name_is_typed_over_but_keeps_its_ending() {
+        let mut name = Line::named("report.final.pdf", false);
+        assert_eq!(name.selected_text(), Some("report.final"));
+        name.insert("x");
+        name.insert("y");
+        assert_eq!(name.text, "xy.pdf", "only the first letter replaces");
+        let mut name = Line::named("notes.txt", false);
+        assert!(name.key("backspace", false, false));
+        assert_eq!(name.text, ".txt");
+        let mut name = Line::named("notes.txt", false);
+        assert!(name.key("end", false, false));
+        name.insert("s");
+        assert_eq!(name.text, "notes.txts", "moved first: typed where the caret is");
+        assert_eq!(Line::named(".bashrc", false).selected(), Some(0..7), "a dotfile is all name");
+        assert_eq!(Line::named("v1.2", true).selected(), Some(0..4), "and so is a folder");
     }
 
     #[test]

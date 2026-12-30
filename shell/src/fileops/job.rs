@@ -70,6 +70,11 @@ pub enum Task {
     CopyTo(Vec<(PathBuf, PathBuf)>),
     /// Undoes a new folder or file, only while it is still empty.
     RemoveEmpty(PathBuf),
+    /// Things of one folder into a zip beside them.
+    Compress(Vec<PathBuf>),
+    /// An archive's things beside it: the one thing in it, or a folder of
+    /// its name with them all.
+    Extract(PathBuf),
 }
 
 fn items(n: usize) -> String {
@@ -108,6 +113,8 @@ impl Task {
             Task::Relocate(pairs) => format!("Moving back {}", items(pairs.len())),
             Task::CopyTo(pairs) => format!("Copying {}", items(pairs.len())),
             Task::RemoveEmpty(path) => format!("Removing {}", what(std::slice::from_ref(path))),
+            Task::Compress(paths) => format!("Compressing {}", what(paths)),
+            Task::Extract(path) => format!("Extracting {}", what(std::slice::from_ref(path))),
         }
     }
 
@@ -130,7 +137,10 @@ impl Task {
     fn place(&self) -> Option<PathBuf> {
         match self {
             Task::Copy { into, .. } | Task::Move { into, .. } => Some(into.clone()),
-            Task::Trash(paths) | Task::Delete(paths) => paths.first().cloned(),
+            Task::Trash(paths) | Task::Delete(paths) | Task::Compress(paths) => {
+                paths.first().cloned()
+            }
+            Task::Extract(path) => Some(path.clone()),
             Task::Restore(found) | Task::Forget(found) => found.first().map(|f| f.file.clone()),
             Task::Relocate(pairs) | Task::CopyTo(pairs) => pairs.first().map(|(_, to)| to.clone()),
             _ => None,

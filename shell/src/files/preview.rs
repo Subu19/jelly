@@ -3,9 +3,11 @@
 //! comes off the UI thread.
 
 use std::{
+    cell::Cell,
     io::Read,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -88,16 +90,29 @@ pub struct Meta {
     pub owner: String,
 }
 
-/// `rwxr-x---` from a mode.
-pub fn mode_text(mode: u32) -> String {
-    let mut out = String::new();
-    for shift in [6, 3, 0] {
+/// Who can do what with it, from its mode, in words: a line for its owner,
+/// its group and everyone else, those two as one where they may do the same.
+pub fn who_can(mode: u32, dir: bool, owner: &str) -> String {
+    let can = |shift: u32| {
         let bits = (mode >> shift) & 7;
-        out.push(if bits & 4 != 0 { 'r' } else { '-' });
-        out.push(if bits & 2 != 0 { 'w' } else { '-' });
-        out.push(if bits & 1 != 0 { 'x' } else { '-' });
+        // Running is a program's; a folder's bit goes with opening it.
+        let able: Vec<&str> = [(4, "open"), (2, "change"), (1, "run")]
+            .into_iter()
+            .filter(|(bit, word)| bits & bit != 0 && !(dir && *word == "run"))
+            .map(|(_, word)| word)
+            .collect();
+        match able[..] {
+            [] => "cannot open it".to_string(),
+            [one] => format!("can only {one} it"),
+            [one, two] => format!("can {one} and {two} it"),
+            _ => "can open, change and run it".to_string(),
+        }
+    };
+    let (own, group, rest) = (can(6), can(3), can(0));
+    match group == rest {
+        true => format!("{owner} {own}\nEveryone else {rest}"),
+        false => format!("{owner} {own}\nIts group {group}\nEveryone else {rest}"),
     }
-    out
 }
 
 /// Bytes and files below a folder, counted as they come; stops when told.
@@ -420,7 +435,9 @@ impl FilesView {
         Some(match self.overlay.as_ref()? {
             Overlay::Look => self.look_view(cx)?,
             Overlay::Props(_) => self.props_view(cx),
-            Overlay::Keys => keys_view(self.fitted(720.0)),
+            Overlay::Keys => {
+                keys_view(self.fitted(720.0), f32::from(self.window_size.height) * 0.8)
+            }
             Overlay::Clash(_, clash, all) => self.clash_view(clash.clone(), *all, cx),
             Overlay::Failures(title, failures) => self.failures_view(title, failures, cx),
             Overlay::Confirm(words, _) => self.confirm_view(words, "Delete", cx),
@@ -564,13 +581,11 @@ impl FilesView {
                     .into_any_element()
             }
         };
-        let open = ui::Button::icon("look-open", g::FORWARD, "Open").on_click(cx.listener(
-            |view, _, _, cx| {
-                view.overlay = None;
-                view.in_window(cx, |view, window, cx| view.open(window, cx));
-                cx.notify();
-            },
-        ));
+        let open = ui::Button::new("look-open", "Open").on_click(cx.listener(|view, _, _, cx| {
+            view.overlay = None;
+            view.in_window(cx, |view, window, cx| view.open(window, cx));
+            cx.notify();
+        }));
         let close = ui::Button::icon("look-close", g::CLOSE, "Close").on_click(cx.listener(
             |view, _, _, cx| {
                 view.overlay = None;
@@ -651,10 +666,7 @@ impl FilesView {
                     .child(row("Modified", when(meta.modified)))
                     .child(row("Opened", when(meta.accessed)))
                     .child(row("Created", when(meta.created)))
-                    .child(row(
-                        "Permissions",
-                        format!("{}  ·  {}", mode_text(meta.mode), meta.owner),
-                    ));
+                    .child(row("Permissions", who_can(meta.mode, meta.dir, &meta.owner)));
                 if !meta.dir {
                     let app = props.default_app.clone().unwrap_or_else(|| "—".into());
                     rows = rows.child(row("Opens with", app));
@@ -855,65 +867,137 @@ impl FilesView {
     }
 }
 
-/// `?`: every key, so nothing needs the mouse.
-fn keys_view(width: f32) -> AnyElement {
-    const KEYS: [(&str, &str); 35] = [
-        ("Enter", "open"),
-        ("Space", "Quick Look"),
-        ("arrows, h j k l", "move (letters type ahead)"),
-        ("Shift + arrows", "select a range"),
-        ("Ctrl+A", "select all"),
-        ("Backspace, Alt+↑", "up a folder"),
-        ("Alt+← / Alt+→", "back / forward"),
-        ("Ctrl+L", "type a path, Tab completes"),
-        ("Ctrl+F, /", "search; Enter: subfolders"),
-        ("Esc", "end the search, clear"),
-        ("Ctrl+1 / 2 / 3", "grid / list / columns"),
-        ("Ctrl + / Ctrl −", "bigger / smaller icons"),
-        ("Ctrl+H", "hidden files"),
-        ("Ctrl+I", "preview pane"),
-        ("Alt+Enter", "properties"),
-        ("F2", "rename"),
-        ("Delete, Shift+Delete", "to the trash, delete for good"),
-        ("Ctrl+C / X / V", "copy / cut / paste"),
-        ("Ctrl+Shift+C", "copy path"),
-        ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
-        ("Ctrl+Shift+N", "new folder"),
-        ("Ctrl+D", "duplicate"),
-        ("Ctrl+T / Ctrl+W", "new tab / close tab"),
-        ("Ctrl+Tab", "next tab"),
-        ("F3", "split in two"),
-        ("Tab", "the other pane"),
-        ("F5 / F6 in a split", "copy / move to the other pane"),
-        ("F5, Ctrl+R", "read again"),
-        ("F4", "terminal here"),
-        ("Menu, Shift+F10", "the menu"),
-        ("Ctrl+N", "new window"),
-        ("~", "home"),
-        ("Drag + Ctrl", "copy"),
-        ("Drag + Shift", "move"),
-        ("?", "these keys"),
+/// `?`: every key, by what it is for, so nothing needs the mouse. `most` is
+/// how tall it gets before it scrolls.
+fn keys_view(width: f32, most: f32) -> AnyElement {
+    type Keys = &'static [(&'static str, &'static str)];
+    const LEFT: &[(&str, Keys)] = &[
+        (
+            "Going places",
+            &[
+                ("Enter", "open"),
+                ("Space", "Quick Look"),
+                ("Backspace, Alt+↑", "up a folder"),
+                ("Alt+← / Alt+→", "back / forward"),
+                ("~", "home"),
+                ("Ctrl+L", "type a path, Tab completes"),
+                ("Ctrl+F, /", "search, Enter for subfolders"),
+                ("Esc", "end the search, clear"),
+            ],
+        ),
+        (
+            "Choosing",
+            &[
+                ("Arrows, h j k l", "move, or type a name"),
+                ("Shift + arrows", "select what is between"),
+                ("Ctrl + arrows", "move without selecting"),
+                ("Ctrl+Space", "add or take out one"),
+                ("Ctrl+A", "select all"),
+            ],
+        ),
+        (
+            "Controls",
+            &[
+                ("Tab, Shift+Tab", "to the buttons and places"),
+                ("F10", "the ⋯ menu"),
+                ("Menu, Shift+F10", "the menu of what is chosen"),
+            ],
+        ),
     ];
-    let mut grid = div().flex().flex_wrap().gap_y(px(6.0));
-    for (keys, what) in KEYS {
-        grid = grid.child(
-            div()
-                .w(relative(if width < 600.0 { 1.0 } else { 0.5 }))
-                .flex()
-                .gap(px(10.0))
-                .text_size(tx(LABEL))
-                .child(div().w(px(150.0)).flex_none().text_color(ink()).child(keys))
-                .child(div().flex_1().text_color(quiet()).child(what)),
-        );
-    }
+    const RIGHT: &[(&str, Keys)] = &[
+        (
+            "Files",
+            &[
+                ("Ctrl+C / X / V", "copy / cut / paste"),
+                ("Ctrl+D", "duplicate"),
+                ("F2", "rename"),
+                ("Delete", "to the trash"),
+                ("Shift+Delete", "delete for good"),
+                ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
+                ("Ctrl+Shift+N", "new folder"),
+                ("Ctrl+Shift+C", "copy the path"),
+                ("Alt+Enter", "properties"),
+                ("F4", "terminal here"),
+                ("Drag + Ctrl / Shift", "copy / move"),
+            ],
+        ),
+        (
+            "The window",
+            &[
+                ("Ctrl+1 / 2 / 3", "icons / list / columns"),
+                ("Ctrl + / Ctrl −", "bigger / smaller icons"),
+                ("Ctrl+H / Ctrl+I", "hidden files / preview"),
+                ("Ctrl+T / Ctrl+W", "new tab / close tab"),
+                ("Ctrl+Tab", "next tab"),
+                ("F3", "split in two, Tab to the other"),
+                ("F5 / F6 in a split", "copy / move to the other"),
+                ("Ctrl+R", "read again"),
+            ],
+        ),
+    ];
+    let column = |groups: &[(&'static str, Keys)]| {
+        div().flex_1().min_w_0().flex().flex_col().gap(sp(S3)).children(groups.iter().map(
+            |(name, keys)| {
+                let title = div().text_size(tx(LABEL)).font_weight(gpui::FontWeight::SEMIBOLD);
+                let title = title.text_color(ink()).child(*name);
+                let lines = keys.iter().map(|(keys, what)| {
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .text_size(tx(LABEL))
+                        .child(div().w(px(142.0)).flex_none().text_color(ink()).child(*keys))
+                        .child(div().flex_1().min_w_0().text_color(quiet()).child(*what))
+                });
+                div().flex().flex_col().gap(px(4.0)).child(title).children(lines)
+            },
+        ))
+    };
+    let narrow = width < 600.0;
+    let groups = div()
+        .id("keys-list")
+        .max_h(px(most))
+        .overflow_y_scroll()
+        .flex()
+        .gap(sp(S4))
+        .when(narrow, |b| b.flex_col())
+        .child(column(LEFT))
+        .child(column(RIGHT));
     ui::dialog_card()
         .id("keys")
         .w(px(width))
         .p(px(22.0))
         .gap(px(14.0))
         .child(div().text_size(tx(HERO)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keys"))
-        .child(grid)
+        .child(groups)
         .into_any_element()
+}
+
+thread_local! {
+    /// What letting go of a drag would do where it is now, told by what it
+    /// is over as that is drawn, the innermost last.
+    static OVER: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+pub(super) fn over(words: &'static str) {
+    OVER.set(words);
+}
+
+impl super::Dragged {
+    /// It is over the folder `into`, on the filesystem `dev` where that is
+    /// known: whether it would be copied or moved there, or neither.
+    pub(super) fn over(&self, into: &Path, dev: Option<u64>, window: &Window) {
+        let held = window.modifiers();
+        over(match dev {
+            _ if into == self.from || into == self.path => "",
+            Some(dev) if super::drop_copies(held.control, held.shift, Some(self.dev), dev) => {
+                "Copy"
+            }
+            Some(_) => "Move",
+            None if held.control => "Copy",
+            None if held.shift => "Move",
+            None => "",
+        });
+    }
 }
 
 /// What follows the pointer while dragging: the files as a stack of cards,
@@ -926,6 +1010,8 @@ pub struct DragView {
     count: usize,
     /// Where the pointer took hold, from the corner of what was dragged.
     held: gpui::Point<gpui::Pixels>,
+    /// What letting go would do, as the last frame found.
+    over: Rc<Cell<&'static str>>,
 }
 
 /// One card of the stack.
@@ -973,12 +1059,12 @@ impl DragView {
             _ => count_text(paths.len()),
         };
         let cards = paths.iter().take(STACK).map(|p| card(p)).collect();
-        DragView { words: words.into(), cards, count: paths.len(), held }
+        DragView { words: words.into(), cards, count: paths.len(), held, over: Rc::default() }
     }
 
     pub fn pin(path: &Path) -> DragView {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        DragView { words: name.into(), cards: Vec::new(), count: 1, held: Default::default() }
+        DragView { words: name.into(), count: 1, ..DragView::none() }
     }
 
     pub fn none() -> DragView {
@@ -987,23 +1073,29 @@ impl DragView {
             cards: Vec::new(),
             count: 0,
             held: Default::default(),
+            over: Rc::default(),
         }
     }
 }
 
 impl gpui::Render for DragView {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if self.words.is_empty() {
             return div();
         }
-        let held = window.modifiers();
-        let how = if held.control {
-            "Copy"
-        } else if held.shift {
-            "Move"
-        } else {
-            ""
-        };
+        let how = self.over.get();
+        // Drawn after all it could be over, which has told by then: one more
+        // frame when that is something new.
+        let shown = self.over.clone();
+        let hear = gpui::canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let now = OVER.take();
+                if shown.replace(now) != now {
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            },
+        );
         let label = div()
             .flex()
             .items_center()
@@ -1017,7 +1109,8 @@ impl gpui::Render for DragView {
             .text_size(tx(LABEL))
             .text_color(ink())
             .child(div().min_w_0().truncate().child(self.words.clone()))
-            .when(!how.is_empty(), |b| b.child(div().flex_none().text_color(quiet()).child(how)));
+            .when(!how.is_empty(), |b| b.child(div().flex_none().text_color(quiet()).child(how)))
+            .child(hear.absolute().size_0());
         if self.cards.is_empty() {
             return div().child(label);
         }
@@ -1134,8 +1227,12 @@ mod tests {
     }
 
     #[test]
-    fn modes_read_like_ls_and_folders_are_counted() {
-        assert_eq!(mode_text(0o754), "rwxr-xr--");
+    fn permissions_are_words_and_folders_are_counted() {
+        let words = who_can(0o754, false, "ann");
+        let all = "ann can open, change and run it\nIts group can open and run it";
+        assert_eq!(words, format!("{all}\nEveryone else can only open it"));
+        let words = who_can(0o700, true, "ann");
+        assert_eq!(words, "ann can open and change it\nEveryone else cannot open it");
         let dir = scratch("count");
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::write(dir.join("a/one"), "12345").unwrap();

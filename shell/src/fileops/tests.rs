@@ -822,3 +822,88 @@ fn on_this_machine() {
     }
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// Archives need bsdtar, which a build machine may be without.
+fn no_bsdtar() -> bool {
+    std::process::Command::new("bsdtar").arg("--version").output().is_err()
+}
+
+#[test]
+fn an_archive_goes_there_and_back_and_can_be_undone() {
+    if no_bsdtar() {
+        return eprintln!("skipped: no bsdtar");
+    }
+    let sandbox = Sandbox::new("archives");
+    sandbox.write("in/jelly-0.9/one.txt", b"one");
+    sandbox.write("in/@odd: näme.txt", b"odd");
+    let engine = sandbox.engine();
+    // A folder keeps its whole name.
+    let id = engine.start(Task::Compress(vec![sandbox.at("in/jelly-0.9")]));
+    let info = wait(&engine, id);
+    assert_eq!(info.state, State::Done, "{info:?}");
+    assert_eq!(info.made, [sandbox.at("in/jelly-0.9.zip")]);
+    assert_eq!(engine.undo_label().as_deref(), Some("Compress"));
+    // One thing in it: just that, beside the one of its name.
+    let id = engine.start(Task::Extract(sandbox.at("in/jelly-0.9.zip")));
+    let info = wait(&engine, id);
+    assert_eq!(info.made, [sandbox.at("in/jelly-0.9 (2)")], "{info:?}");
+    assert_eq!(fs::read(sandbox.at("in/jelly-0.9 (2)/one.txt")).unwrap(), b"one");
+    // Several things: a folder of the archive's name.
+    let id = engine
+        .start(Task::Compress(vec![sandbox.at("in/jelly-0.9"), sandbox.at("in/@odd: näme.txt")]));
+    let info = wait(&engine, id);
+    assert_eq!(info.made, [sandbox.at("in/Archive.zip")], "{info:?}");
+    let id = engine.start(Task::Extract(sandbox.at("in/Archive.zip")));
+    assert_eq!(wait(&engine, id).made, [sandbox.at("in/Archive")]);
+    assert_eq!(sandbox.names("in/Archive"), ["@odd: näme.txt", "jelly-0.9"]);
+    // Undone, only what it made goes to the trash; redone, it is back.
+    let undone = engine.undo().unwrap();
+    assert!(wait(&engine, undone).failures.is_empty());
+    assert!(!sandbox.at("in/Archive").exists() && sandbox.at("in/Archive.zip").exists());
+    let again = engine.redo().unwrap();
+    assert_eq!(wait(&engine, again).made, [sandbox.at("in/Archive")]);
+    no_parts(&sandbox.at("in"));
+}
+
+#[test]
+fn a_broken_locked_or_stopped_archive_says_why_and_leaves_nothing() {
+    if no_bsdtar() {
+        return eprintln!("skipped: no bsdtar");
+    }
+    let sandbox = Sandbox::new("bad-archives");
+    let engine = sandbox.engine();
+    let failed = |path: PathBuf| match wait(&engine, engine.start(Task::Extract(path))).state {
+        State::Failed(why) => why,
+        state => panic!("{state:?}"),
+    };
+    let why = failed(sandbox.write("in/junk.zip", b"not an archive at all"));
+    assert!(why.contains("Unrecognized archive format"), "{why}");
+    let secret = sandbox.write("in/secret.txt", b"hush");
+    let locked = std::process::Command::new("bsdtar")
+        .args(["--format", "zip", "--options", "zip:encryption=traditional"])
+        .args(["--passphrase", "x", "-cf"])
+        .arg(sandbox.at("in/locked.zip"))
+        .arg("-C")
+        .arg(secret.parent().unwrap())
+        .arg("secret.txt")
+        .status();
+    if locked.is_ok_and(|status| status.success()) {
+        assert_eq!(failed(sandbox.at("in/locked.zip")), "It is locked with a password");
+    }
+    // Stopped while paused inside it: nothing half made stays.
+    let mut noise = vec![0u8; 60 << 20];
+    let mut x = 7u32;
+    for byte in &mut noise {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        *byte = (x >> 24) as u8;
+    }
+    let big = sandbox.write("in/big.bin", &noise);
+    let id = engine.start(Task::Compress(vec![big]));
+    engine.pause(id, true);
+    wait_for(&engine, id, |info| info.state == State::Paused);
+    engine.cancel(id);
+    assert_eq!(wait(&engine, id).state, State::Cancelled);
+    assert_eq!(engine.undo_label(), None);
+    let names = sandbox.names("in");
+    assert!(!names.iter().any(|n| n.ends_with(".part") || n == "big.zip"), "{names:?}");
+}
