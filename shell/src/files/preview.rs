@@ -1218,6 +1218,7 @@ fn renamed_row(row: &rename::Row) -> Div {
         false => quiet(),
     };
     div()
+        .w_full()
         .h(px(RENAME_ROW))
         .flex()
         .items_center()

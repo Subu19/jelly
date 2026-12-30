@@ -6454,7 +6454,7 @@ fn pictures_of_files() {
         prefs("grid", "name");
         open(&mut s);
         std::thread::sleep(Duration::from_millis(600));
-        for key in ["ctrl+f", "o", "return"] {
+        for key in ["ctrl+f", "a", "return"] {
             s.press(key);
         }
         shoot(&mut s, "find-chips");

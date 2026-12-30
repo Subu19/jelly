@@ -1296,6 +1296,9 @@ impl Folder {
         self.end_search();
         self.stop = Arc::default();
         self.searched += 1;
+        // A filter or a read still on its way would bring the folder back
+        // among what is found.
+        (self.asked, self.reading) = (self.asked + 1, false);
         (self.entries, self.order, self.chosen) = (Arc::default(), Vec::new(), 0);
         (self.search, self.searching, self.filter) = (Some(query.clone()), true, String::new());
         Search {
@@ -1893,7 +1896,9 @@ pub mod tests {
             ..entry(name, dir, 1, 0)
         };
         let mut folder = Folder::new("/x".into());
+        let late = folder.job(true, None);
         folder.search("o".into());
+        assert!(!folder.done(late.run()), "what was asked before the search is dropped");
         let batch = vec![
             aged("photos", true, 0),
             aged("boat.jpg", false, 0),
