@@ -1672,28 +1672,27 @@ fn the_shells_own_menus_have_glass_behind_them() {
     assert_eq!(s.screenshot().at(middle.0, middle.1), before.at(middle.0, middle.1), "gone");
 }
 
-/// Reel, a program of its own that the compositor does not know: it plays,
-/// opens its menu, and stops drawing once it cannot be seen. Needs a built
-/// `jelly-reel` in `JELLY_TEST_REEL` and `ffmpeg`; skipped without them.
-/// `JELLY_SHOTS` keeps its pictures.
-#[test]
-fn reel_is_an_app_like_any_other() {
-    let Some(reel) = std::env::var_os("JELLY_TEST_REEL") else {
-        return eprintln!("skipped: JELLY_TEST_REEL names no jelly-reel");
-    };
-    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &[]) else { return };
-    let film = s.dir.join("film.mp4");
+/// A film made by `ffmpeg` from the lavfi source `what`, in the session's
+/// folder; none where there is no `ffmpeg`.
+fn film(s: &Session, name: &str, what: &str) -> Option<std::path::PathBuf> {
+    let film = s.dir.join(name);
     let made = std::process::Command::new("ffmpeg")
-        .args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24"])
+        .args(["-loglevel", "error", "-f", "lavfi", "-i", what])
         .args(["-t", "60", "-pix_fmt", "yuv420p"])
         .arg(&film)
         .status();
     if !made.is_ok_and(|made| made.success()) {
-        return eprintln!("skipped: no ffmpeg to make a film with");
+        eprintln!("skipped: no ffmpeg to make a film with");
+        return None;
     }
-    let mut child = std::process::Command::new(reel)
+    Some(film)
+}
+
+/// Reel started on `file` in the session, once its window is up.
+fn reel(s: &mut Session, program: &std::ffi::OsStr, file: &std::path::Path) -> std::process::Child {
+    let child = std::process::Command::new(program)
         .args(std::env::var("JELLY_TEST_REEL_ARG").ok())
-        .arg(&film)
+        .arg(file)
         .env("WAYLAND_DISPLAY", &s.display)
         .env("XDG_RUNTIME_DIR", &s.dir)
         .env("HOME", &s.dir)
@@ -1704,12 +1703,116 @@ fn reel_is_an_app_like_any_other() {
         .spawn()
         .unwrap();
     wait(&mut [], || s.windows().iter().any(|w| w.app_id == "jelly-reel"));
-    let window = |s: &mut Session| {
-        s.windows().into_iter().find(|w| w.app_id == "jelly-reel").expect("Reel's window")
+    child
+}
+
+fn reels_window(s: &mut Session) -> jelly_core::ipc::WindowInfo {
+    s.windows().into_iter().find(|w| w.app_id == "jelly-reel").expect("Reel's window")
+}
+
+/// Whether the picture on screen changes by itself: the film is playing.
+/// Window commits do not say so, a film's frames are a surface's of their own.
+fn moving(s: &mut Session) -> bool {
+    let before = s.screenshot();
+    std::thread::sleep(Duration::from_millis(300));
+    s.screenshot().changed(&before) > 2000
+}
+
+/// A film of upright stripes, red and blue, 16 pixels each: what is bent,
+/// frosted or covered over it shows.
+const STRIPES: &str = "nullsrc=size=960x540:rate=24,format=rgb24,\
+    geq=r='255*mod(floor(X/16)\\,2)':g=0:b='255*(1-mod(floor(X/16)\\,2))'";
+
+/// The film fills Reel's window to its edges, the window in its shape, and
+/// the controls are glass over it: what lies under them is the film, bent
+/// and frosted. Needs what [`reel_is_an_app_like_any_other`] does.
+#[test]
+fn reels_film_lies_under_its_controls_glass() {
+    let Some(program) = std::env::var_os("JELLY_TEST_REEL") else {
+        return eprintln!("skipped: JELLY_TEST_REEL names no jelly-reel");
     };
+    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &[]) else { return };
+    let Some(film) = film(&s, "stripes.mp4", STRIPES) else { return };
+    let mut child = reel(&mut s, &program, &film);
+    // The window takes the film's shape.
+    wait(&mut [], || {
+        let [.., w, h] = reels_window(&mut s).rect.unwrap();
+        (w * 9 - h * 16).abs() < 32 && reels_window(&mut s).frames > 30
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    let [x, y, w, h] = reels_window(&mut s).rect.unwrap();
+    // Held still, the controls stay.
+    s.pointer(x + w / 2, y + h / 2);
+    s.press("space");
+    std::thread::sleep(Duration::from_millis(900));
+    s.pointer(x + w / 2 + 5, y + h / 2);
+    std::thread::sleep(Duration::from_millis(900));
+    let shot = s.screenshot();
+    // Red or blue as the film is, and nothing else over or through it.
+    let raw = |p: [u8; 3]| p[1] < 60 && (p[0] > 190 && p[2] < 70 || p[2] > 190 && p[0] < 70);
+    // No padding, no corner of its own, no bars: the film is at every edge.
+    let edge = |along: &mut dyn Iterator<Item = (i32, i32)>| {
+        let all: Vec<_> = along.map(|(x, y)| shot.at(x, y)).collect();
+        let seen = all.iter().filter(|p| raw(**p)).count();
+        assert!(seen * 10 > all.len() * 8, "{seen} of {} are film: {:?}", all.len(), &all[..8]);
+    };
+    edge(&mut (y + h / 4..y + h / 2).map(|y| (x + 1, y)));
+    edge(&mut (y + h / 4..y + h / 2).map(|y| (x + w - 2, y)));
+    edge(&mut (x + w / 2..x + w - 40).map(|x| (x, y + 1)));
+    edge(&mut (x + 40..x + w - 40).map(|x| (x, y + h / 4)));
+    // The pane: at most 860 across, 12 from the bottom, 48 tall.
+    let wide = (w - 24).min(860);
+    let (left, top) = (x + (w - wide) / 2, y + h - 12 - 48);
+    let row = |at: i32| (left + 30..left + wide - 30).map(move |x| (x, at));
+    let under: Vec<_> = row(top + 4).map(|(x, y)| shot.at(x, y)).collect();
+    let above: Vec<_> = row(top - 40).map(|(x, y)| shot.at(x, y)).collect();
+    let count = |all: &[[u8; 3]]| all.iter().filter(|p| raw(**p)).count();
+    assert!(count(&above) * 10 > under.len() * 8, "raw film above the pane");
+    assert!(count(&under) * 10 < under.len(), "not raw film under it: {}", count(&under));
+    // Still the film's colours and no other: not what is behind the window,
+    // nor a fill of the pane's own.
+    let mean = |at: usize| under.iter().map(|p| u32::from(p[at])).sum::<u32>() / under.len() as u32;
+    let (red, green, blue) = (mean(0), mean(1), mean(2));
+    assert!(red > green + 20 && blue > green + 20, "frosted film: {red} {green} {blue}");
+    // Bent: at the pane's two ends the film is seen from further in, so
+    // stripes lie where they do not above it.
+    let moved = (2..10)
+        .flat_map(|n| [left + n, left + wide - 1 - n])
+        .filter(|x| {
+            let (bent, raw) = (shot.at(*x, top + 24), shot.at(*x, top - 40));
+            (bent[0] > bent[2]) != (raw[0] > raw[2])
+        })
+        .count();
+    assert!(moved >= 4, "bent at its ends: {moved} of 16");
+    // Frosted: the stripes' swing is far less than the film's.
+    let swing = |all: &[[u8; 3]]| {
+        let reds = all.iter().map(|p| i32::from(p[0]));
+        reds.clone().max().unwrap() - reds.min().unwrap()
+    };
+    assert!(swing(&under) * 2 < swing(&above), "{} of {}", swing(&under), swing(&above));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// Reel, a program of its own that the compositor does not know: it plays,
+/// opens its menu, and stops drawing once it cannot be seen. Needs a built
+/// `jelly-reel` in `JELLY_TEST_REEL` and `ffmpeg`; skipped without them.
+/// `JELLY_SHOTS` keeps its pictures.
+#[test]
+fn reel_is_an_app_like_any_other() {
+    let Some(reel_program) = std::env::var_os("JELLY_TEST_REEL") else {
+        return eprintln!("skipped: JELLY_TEST_REEL names no jelly-reel");
+    };
+    let Some(mut s) = Session::start_with("look = 'liquid'", &[], &[]) else { return };
+    let Some(film) = film(&s, "film.mp4", "testsrc2=size=960x540:rate=24") else { return };
+    let mut child = reel(&mut s, &reel_program, &film);
+    let window = reels_window;
     assert_eq!(window(&mut s).role, "float");
     let frames = |s: &mut Session| window(s).frames;
     wait(&mut [], || frames(&mut s) > 30);
+    // The controls, once their coming is over, would be still: the film is not.
+    std::thread::sleep(Duration::from_millis(1000));
+    wait(&mut [], || moving(&mut s));
     // The controls, with the film held still.
     let [x, y, w, h] = window(&mut s).rect.unwrap();
     s.pointer(x + w / 2, y + h / 2);
@@ -1718,21 +1821,23 @@ fn reel_is_an_app_like_any_other() {
     s.pointer(x + w / 2 + 5, y + h / 2);
     std::thread::sleep(Duration::from_millis(500));
     let before = s.screenshot();
-    // "More", the last of the controls.
-    s.pointer(x + w - 48, y + h - 48);
+    // "More", the last of the controls, at the pane's end.
+    let [x, y, w, h] = window(&mut s).rect.unwrap();
+    let end = x + (w + (w - 24).min(860)) / 2;
+    s.pointer(end - 22, y + h - 36);
     s.button(0x110, true);
     s.button(0x110, false);
     std::thread::sleep(Duration::from_millis(900));
     let menu = s.screenshot();
     // Its lines alone would leave most of the film as it was.
-    let square = (0..50).flat_map(|n| (0..100).map(move |m| (x + w - 60 + n, y + h - 300 + m)));
+    let square = (0..50).flat_map(|n| (0..100).map(move |m| (end - 60 + n, y + h - 300 + m)));
     let glass = square.filter(|(x, y)| menu.at(*x, *y) != before.at(*x, *y)).count();
     assert!(glass > 4000, "its menu has no glass behind it: {glass} of 5000");
     s.press("escape");
+    std::thread::sleep(Duration::from_millis(600));
     // Playing on a workspace nobody looks at, it draws nothing.
     s.press("space");
-    let was = frames(&mut s);
-    wait(&mut [], || frames(&mut s) > was + 10);
+    wait(&mut [], || moving(&mut s));
     s.act("workspace 2");
     std::thread::sleep(Duration::from_millis(1000));
     // Decoding would take far more of the processor than this.
@@ -1747,7 +1852,8 @@ fn reel_is_an_app_like_any_other() {
     let spent = busy(child.id()) - spent;
     assert!(spent <= 3, "nor decoded: {spent} ticks of the processor in a second");
     s.act("workspace 1");
-    wait(&mut [], || frames(&mut s) > hidden + 10);
+    std::thread::sleep(Duration::from_millis(1000));
+    wait(&mut [], || moving(&mut s));
     child.kill().unwrap();
     child.wait().unwrap();
 }

@@ -9,6 +9,10 @@
 //! stream, no timer. The last picture stays on screen, and the film opens
 //! again from where it was. Music is heard, not seen: it plays on hidden,
 //! with nothing drawn and no clock read.
+//!
+//! A film is not drawn by the window: it is a surface of its own under it
+//! ([`jelly_ui::ui::Film`]), so the controls are glass that bends it, and a
+//! new frame redraws nothing of the window.
 
 mod app;
 mod bus;
@@ -17,10 +21,13 @@ mod layout;
 mod look;
 mod mpris;
 mod playlist;
+mod preview;
 mod resume;
 
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
@@ -28,8 +35,8 @@ use std::{
 use alhazen_core::{Player, PlayerEvent, PlayerState, PlayerStats, subtitle::SubtitleTrack};
 use futures::{StreamExt, channel::oneshot};
 use gpui::{
-    Context, FocusHandle, KeyDownEvent, RenderImage, ScrollHandle, SharedString, Subscription,
-    Task, Window,
+    Bounds, Context, FocusHandle, KeyDownEvent, Pixels, RenderImage, ScrollHandle, SharedString,
+    Subscription, Task, Window, px, size,
 };
 
 pub use self::resume::Left;
@@ -50,7 +57,7 @@ fn main() {
 }
 
 pub const APP_ID: &str = "jelly-reel";
-/// It opens this size: a 16:9 film with its bar under it.
+/// It opens this size, then takes the shape of the film it opens.
 pub const SIZE: (f32, f32) = (960.0, 600.0);
 /// One press of the up or down arrow.
 const VOLUME_STEP: f32 = 0.05;
@@ -145,6 +152,19 @@ impl Film {
         }
     }
 
+    /// The subtitles' words at the picture on screen.
+    fn words(&self) -> Vec<String> {
+        let Some(track) = &self.subtitles else { return Vec::new() };
+        let at = self.shown.unwrap_or(self.at);
+        let words = track.active_at(at).map(|cue| engine::cue_text(&cue.text));
+        words.filter(|words| !words.is_empty()).collect()
+    }
+
+    /// A film with a picture to show: not music, nor one that failed.
+    fn pictured(&self) -> bool {
+        !self.heard_only && self.failed.is_none()
+    }
+
     /// Playing as the user wants it, whether or not the engine runs now.
     fn wants_to_play(&self) -> bool {
         self.playing && !self.ended && self.failed.is_none()
@@ -181,6 +201,8 @@ enum Act {
     Mute,
     FrameBack,
     FrameOn,
+    /// Fill the window with the picture, or show all of it.
+    Fill,
     /// A film played before: where it was left, or from its start.
     Play(PathBuf),
     FromStart(PathBuf),
@@ -233,6 +255,8 @@ pub struct ReelView {
     calm: bool,
     /// The pointer is on the controls: they stay.
     over_bar: bool,
+    /// The pointer is on the playlist floating over a film: it stays too.
+    over_side: bool,
     /// The keys card shows.
     keys: bool,
     stirred: Instant,
@@ -243,18 +267,47 @@ pub struct ReelView {
     hang: Option<ui::Hang>,
     more: ui::Place,
     captions_place: ui::Place,
+    speed_place: ui::Place,
+    /// The surface under the window a film is shown on; none off Wayland.
+    under: Option<ui::Film>,
+    /// The window as last drawn had the film under it.
+    under_drawn: bool,
+    /// The window's background is see-through, for a film under it.
+    see_through: bool,
+    /// The picture fills the window, cut to it, instead of showing all.
+    fill: bool,
+    /// The size last asked for the window: it is still free to take a
+    /// film's shape while it is that size.
+    asked: (f32, f32),
+    /// The small picture over the seek line, while the pointer is on it.
+    preview: Option<(preview::Preview, Task<()>)>,
+    /// Where on the line the pointer is: the time there, and how far across
+    /// the window.
+    pointed: Option<(Duration, f32)>,
+    /// The seek line's place, as last drawn.
+    line: Rc<Cell<Bounds<Pixels>>>,
+    /// The line is being dragged.
+    scrubbing: bool,
+    /// The pointer is on the volume, or a key just changed it: its slider
+    /// shows.
+    volume_over: bool,
+    volume_told: Option<Task<()>>,
     /// GPUI says what is drawn is presented (not minimised or suspended).
     visible: bool,
     focus: FocusHandle,
     _visibility: Subscription,
 }
 
-/// The engine's largest frame for this window: its size in device pixels.
-fn largest(window: &Window) -> (u32, u32) {
+/// The engine's largest frame for this window: its size in device pixels,
+/// or, `fill`ing it with a film `aspect` wide to 1 tall, large enough to.
+fn largest(window: &Window, fill: Option<f32>) -> (u32, u32) {
     let size = window.viewport_size();
     let scale = window.scale_factor();
-    let edge = |length: gpui::Pixels| (f32::from(length) * scale).ceil().max(1.0) as u32;
-    (edge(size.width), edge(size.height))
+    let (mut w, mut h) = (f32::from(size.width) * scale, f32::from(size.height) * scale);
+    if let Some(aspect) = fill {
+        (w, h) = (w.max(h * aspect), h.max(w / aspect));
+    }
+    (w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32)
 }
 
 /// Closes a film's engine, keeping where it was. The player ends on a
@@ -278,6 +331,7 @@ fn frames(
     id: u64,
     mut shown: Option<Duration>,
     heard_only: bool,
+    under: Option<ui::Film>,
     window: &Window,
     cx: &mut Context<ReelView>,
 ) -> Task<()> {
@@ -291,11 +345,16 @@ fn frames(
             // where it can be seen. Dropped when it pauses, ends or is hidden.
             cx.background_executor().timer(wait).await;
             let weak = player.clone();
+            let under = under.clone();
             let (grabbed, at) = cx
                 .background_executor()
                 .spawn(async move {
                     let at = weak.upgrade().map(|player| player.position());
                     let grabbed = if heard_only { None } else { engine::grab(&weak, shown) };
+                    // Straight to the screen: the window is not redrawn.
+                    if let (Some(under), Some((_, picture))) = (&under, &grabbed) {
+                        under.frame(picture);
+                    }
                     (grabbed, at)
                 })
                 .await;
@@ -388,6 +447,7 @@ impl ReelView {
             full: false,
             calm: false,
             over_bar: false,
+            over_side: false,
             keys: false,
             stirred: Instant::now(),
             calming: None,
@@ -397,6 +457,18 @@ impl ReelView {
             hang: None,
             more: ui::Place::default(),
             captions_place: ui::Place::default(),
+            speed_place: ui::Place::default(),
+            under: ui::Film::new(window),
+            under_drawn: false,
+            see_through: false,
+            fill: false,
+            asked: SIZE,
+            preview: None,
+            pointed: None,
+            line: Rc::default(),
+            scrubbing: false,
+            volume_over: false,
+            volume_told: None,
             visible: window.is_visible(),
             focus,
             _visibility: visibility,
@@ -471,6 +543,10 @@ impl ReelView {
 
     /// The film on screen goes, its pictures leaving the GPU.
     fn drop_film(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_preview(cx);
+        if let Some(under) = &self.under {
+            under.clear();
+        }
         if let Some(mut old) = self.film.take() {
             shut(&mut old);
             for picture in [old.picture, old.cover].into_iter().flatten() {
@@ -606,7 +682,93 @@ impl ReelView {
     fn set_visible(&mut self, visible: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
+            if !visible {
+                self.close_preview(cx);
+            }
             self.settle(window, cx);
+        }
+    }
+
+    /// A floating window takes the shape of the film just opened. One whose
+    /// size is no longer the one Reel asked for was given it by the desktop
+    /// (tiled, full screen) or the user, and keeps it.
+    // shortcut: a floating window the user only moved still counts as free.
+    fn take_shape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let film = self.film.as_ref().filter(|film| film.pictured());
+        let Some((w, h)) = film.and_then(|film| film.size).filter(|(w, h)| *w > 0 && *h > 0) else {
+            return;
+        };
+        let now = window.viewport_size();
+        let (wide, tall) = (f32::from(now.width), f32::from(now.height));
+        let free = (wide - self.asked.0).abs() < 1.0 && (tall - self.asked.1).abs() < 1.0;
+        let Some(screen) = window.display(cx).map(|screen| screen.bounds().size) else { return };
+        if window.is_fullscreen() || !free {
+            return;
+        }
+        let screen = (f32::from(screen.width), f32::from(screen.height));
+        // From the size it opens at, not the last film's: a portrait film does
+        // not leave the next one small.
+        let to = layout::shape(w as f32 / h as f32, SIZE, screen);
+        if to != self.asked {
+            self.asked = to;
+            window.resize(size(px(to.0), px(to.1)));
+        }
+    }
+
+    /// The largest frame the engine should make now.
+    fn largest(&self, window: &Window) -> (u32, u32) {
+        let size = self.film.as_ref().and_then(|film| film.size);
+        let aspect = size.filter(|_| self.fill).map(|(w, h)| w as f32 / h.max(1) as f32);
+        largest(window, aspect)
+    }
+
+    /// The pointer is at `fraction` of the seek line, `x` across the window:
+    /// its time shows, with the picture there once it is made.
+    fn point_at(&mut self, fraction: f32, x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let film = self.film.as_ref().filter(|film| film.pictured());
+        let Some((path, total)) = film.and_then(|film| Some((film.path.clone(), film.total?)))
+        else {
+            return;
+        };
+        if self.preview.is_none()
+            && let Some((preview, mut pictures)) = preview::Preview::open(&path)
+        {
+            let task = cx.spawn_in(window, async move |view, cx| {
+                while let Some((at, picture)) = pictures.next().await {
+                    let kept = view.update(cx, |view, cx| {
+                        if let Some((preview, _)) = view.preview.as_mut() {
+                            if let Some(old) = preview.keep(at, picture) {
+                                cx.drop_image(old, None);
+                            }
+                            cx.notify();
+                        }
+                    });
+                    if kept.is_err() {
+                        break;
+                    }
+                }
+            });
+            self.preview = Some((preview, task));
+        }
+        let at = engine::at_fraction(fraction, total);
+        if let Some((preview, _)) = self.preview.as_mut() {
+            preview.at(preview::place(at, Some(total)));
+        }
+        if self.pointed != Some((at, x)) {
+            self.pointed = Some((at, x));
+            cx.notify();
+        }
+    }
+
+    /// The pointer left the seek line: the preview's decoder closes.
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.scrubbing = false;
+        let pointed = self.pointed.take();
+        if let Some((preview, _)) = self.preview.take() {
+            preview.pictures().for_each(|picture| cx.drop_image(picture, None));
+        }
+        if pointed.is_some() {
+            cx.notify();
         }
     }
 
@@ -632,7 +794,7 @@ impl ReelView {
             self.opens += 1;
             let ticket = self.opens;
             film.opening = Some(ticket);
-            let (path, size) = (film.path.clone(), largest(window));
+            let (path, size) = (film.path.clone(), largest(window, None));
             // Back to where it was, for a film opened again.
             let start = film.pending.take().unwrap_or(film.at);
             cx.spawn_in(window, async move |view, cx| {
@@ -666,8 +828,10 @@ impl ReelView {
             let look = run && seen;
             if look && engine.frames.is_none() {
                 let player = Arc::downgrade(&engine.player);
+                let under = self.under.clone().filter(|under| under.usable());
+                let (shown, heard_only) = (film.shown, film.heard_only);
                 engine.frames =
-                    Some(frames(player, engine.id, film.shown, film.heard_only, window, cx));
+                    Some(frames(player, engine.id, shown, heard_only, under, window, cx));
             } else if !look {
                 engine.frames = None;
             }
@@ -749,7 +913,7 @@ impl ReelView {
                 film.engine = Some(Engine {
                     id: ticket,
                     player,
-                    largest: largest(window),
+                    largest: largest(window, None),
                     running: false,
                     // `open` sought to `start`; its picture is not there yet.
                     seeking: !start.is_zero(),
@@ -758,6 +922,7 @@ impl ReelView {
                 });
             }
         }
+        self.take_shape(window, cx);
         self.settle(window, cx);
     }
 
@@ -834,17 +999,26 @@ impl ReelView {
         cx: &mut Context<Self>,
     ) {
         let Some((pts, picture)) = grabbed else { return };
+        // A film under the window is on screen already: the window redraws
+        // only until it knows that, and for other words in the captions.
+        let under = self.under.as_ref().filter(|under| under.usable());
+        let known = under.is_some() && self.under_drawn;
         let Some(film) = self.film_of(id) else { return };
+        let words = film.words();
         let old = film.picture.replace(picture);
         film.shown = Some(pts);
+        let spoke = words != film.words();
         if let Some(old) = old {
             cx.drop_image(old, Some(&mut *window));
         }
-        cx.notify();
+        if !known || spoke {
+            cx.notify();
+        }
     }
 
     /// One look of [`frames`]: a new picture, and where the film is. Redraws
-    /// only for a new picture or a new second on the clock. False: stop.
+    /// only for what of the window changes with it: with the controls away
+    /// and the film under the window, nothing. False: stop.
     fn ticked(
         &mut self,
         id: u64,
@@ -869,7 +1043,9 @@ impl ReelView {
         }
         if grabbed.is_some() {
             self.framed(id, grabbed, window, cx);
-        } else if moved {
+        }
+        // The clock is on the controls.
+        if moved && !self.calm {
             cx.notify();
         }
         if done {
@@ -922,6 +1098,11 @@ impl ReelView {
     fn seek_fraction(&mut self, fraction: f32, window: &mut Window, cx: &mut Context<Self>) {
         // A bar being dragged is the user still at it.
         self.stirred = Instant::now();
+        if self.scrubbing {
+            let line = self.line.get();
+            let x = f32::from(line.left()) + fraction * f32::from(line.size.width);
+            self.point_at(fraction, x, window, cx);
+        }
         let total = self.film.as_ref().and_then(|film| film.total);
         if let Some(total) = total {
             self.seek(engine::at_fraction(fraction, total), window, cx);
@@ -1205,7 +1386,10 @@ impl ReelView {
                     // Also while the keys' ring is on one of them.
                     let ringed = ui::ringed(window, cx);
                     let menu = view.menu.as_ref().is_some_and(|menu| menu.is_open(cx));
-                    (view.stirred.elapsed(), view.over_bar || view.keys || menu || ringed)
+                    // GPUI keeps the last place of a pointer that left, and
+                    // calls what was there hovered.
+                    let over = window.is_window_hovered() && (view.over_bar || view.over_side);
+                    (view.stirred.elapsed(), over || view.keys || menu || ringed)
                 });
                 let Ok((still, held)) = looked else { return };
                 if layout::goes(still, held) {
@@ -1220,6 +1404,10 @@ impl ReelView {
             let _ = view.update(cx, |view, cx| {
                 view.calming = None;
                 view.calm = true;
+                // What was under the pointer is gone with the controls.
+                view.volume_told = None;
+                view.volume_over = false;
+                view.close_preview(cx);
                 cx.notify();
             });
         }));
@@ -1299,6 +1487,7 @@ impl ReelView {
             Act::Mute => self.toggle_mute(window, cx),
             Act::FrameBack => self.step(false, window, cx),
             Act::FrameOn => self.step(true, window, cx),
+            Act::Fill => self.toggle_fill(cx),
             Act::Play(path) => self.replay(path, false, window, cx),
             Act::FromStart(path) => self.replay(path, true, window, cx),
             Act::Forget(path) => self.forget(&path, window, cx),
@@ -1306,9 +1495,86 @@ impl ReelView {
         }
     }
 
+    fn toggle_fill(&mut self, cx: &mut Context<Self>) {
+        self.fill = !self.fill;
+        cx.notify();
+    }
+
+    /// A key changed the volume: its slider shows for a moment.
+    fn tell_volume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.volume_told = Some(cx.spawn_in(window, async move |view, cx| {
+            // cost: a one-shot deadline: the slider goes after 2 s.
+            cx.background_executor().timer(NEWS_FOR).await;
+            let _ = view.update(cx, |view, cx| {
+                view.volume_told = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The wheel on the film: `by` of the volume up or down.
+    fn wheel(&mut self, by: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_volume(self.volume + by, cx);
+        match self.calm {
+            true => {
+                let words = format!("Volume {}%", (self.volume * 100.0).round());
+                self.say(words.into(), window, cx);
+            }
+            false => self.tell_volume(window, cx),
+        }
+    }
+
+    /// With the controls away, a key says what it changed.
+    fn notice(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(film) = self.film.as_ref() else { return };
+        let words = match key {
+            "m" if self.muted => "Muted".to_string(),
+            "m" => "Sound on".to_string(),
+            "up" | "down" => format!("Volume {}%", (self.volume * 100.0).round()),
+            "[" | "]" => format!("Speed {}", engine::speed_text(self.speed)),
+            "c" if !self.has_captions() => "No captions found".to_string(),
+            "c" if self.captions => "Captions on".to_string(),
+            "c" => "Captions off".to_string(),
+            "n" | "p" => film.name.to_string(),
+            _ => match film.total {
+                Some(total) => {
+                    format!("{} of {}", engine::clock(film.at), engine::clock(total))
+                }
+                None => engine::clock(film.at),
+            },
+        };
+        self.say(words.into(), window, cx);
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
-        self.stirred(window, cx);
+        // What these change shows in a notice while the controls are away;
+        // they do not bring them back.
+        let quiet = matches!(
+            keys.key.as_str(),
+            "space"
+                | "home"
+                | "left"
+                | "right"
+                | "up"
+                | "down"
+                | "m"
+                | "n"
+                | "p"
+                | "["
+                | "]"
+                | ","
+                | "."
+                | "c"
+                | "s"
+                | "z"
+        ) || keys.key.parse::<u8>().is_ok_and(|digit| digit < 10);
+        let away = self.calm && quiet && !keys.modifiers.modified();
+        if away {
+            self.stirred = Instant::now();
+        } else {
+            self.stirred(window, cx);
+        }
         if keys.modifiers.control && keys.key == "o" {
             return self.choose(window, cx);
         }
@@ -1345,7 +1611,11 @@ impl ReelView {
             return self.on_recent_key(keys.key.as_str(), window, cx);
         }
         if let Some(tenth) = keys.key.parse::<u8>().ok().filter(|digit| *digit < 10) {
-            return self.seek_fraction(f32::from(tenth) / 10.0, window, cx);
+            self.seek_fraction(f32::from(tenth) / 10.0, window, cx);
+            if away {
+                self.notice(&keys.key, window, cx);
+            }
+            return;
         }
         match keys.key.as_str() {
             "space" => self.toggle(window, cx),
@@ -1354,11 +1624,13 @@ impl ReelView {
             "right" => self.skip(true, window, cx),
             "up" | "down" => {
                 let step = if keys.key == "up" { VOLUME_STEP } else { -VOLUME_STEP };
-                self.set_volume(self.volume + step, cx);
-                // The slider may be in More, in a narrow window.
-                let words = format!("Volume {}%", (self.volume * 100.0).round());
-                self.say(words.into(), window, cx);
+                self.wheel(step, window, cx);
+                // A narrow window has no room for the slider: say it.
+                if !away && ui::narrow(window) {
+                    self.notice(&keys.key, window, cx);
+                }
             }
+            "z" => self.toggle_fill(cx),
             "m" => self.toggle_mute(window, cx),
             "n" => self.next(true, window, cx),
             "p" => self.previous(window, cx),
@@ -1379,6 +1651,11 @@ impl ReelView {
                 }
             }
             _ => {}
+        }
+        // Paused, the controls are back and say it themselves; the volume and
+        // a saved picture said theirs.
+        if away && self.calm && !matches!(keys.key.as_str(), "up" | "down" | "s" | "z") {
+            self.notice(&keys.key, window, cx);
         }
     }
 

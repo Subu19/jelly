@@ -148,7 +148,7 @@ fn pending(surface: &Weak<WlSurface>, change: impl FnOnce(&mut Regions)) {
 
 impl Jelly {
     pub fn init_regions(dh: &DisplayHandle) {
-        dh.create_global::<Jelly, JellyGlassManagerV1, _>(2, Manager);
+        dh.create_global::<Jelly, JellyGlassManagerV1, _>(3, Manager);
     }
 
     /// Tells every app whether the look draws glass, once it changed.
