@@ -12,7 +12,7 @@ use gpui::{
 use super::{
     Band, Dragged, Field, FilesView, HEAD, INSET, MenuOn, Overlay, PREVIEW, PinDrag, Then, View,
     Which,
-    icons::{folder_colour, glyph as g},
+    icons::{glyph as g, place_colour},
     model::{Kind, Line, Sort, Source, segments, size_text},
 };
 use crate::{
@@ -436,10 +436,7 @@ impl FilesView {
         pinned: bool,
         cx: &mut Context<Self>,
     ) -> ui::SidebarItem {
-        let colour = match glyph == g::DRIVE {
-            true => color(SLATE),
-            false => folder_colour(&path.file_name().unwrap_or_default().to_string_lossy()),
-        };
+        let colour = color(place_colour(glyph));
         let (go, menu, drop, ext) = (path.clone(), path.clone(), path.clone(), path.clone());
         let (hint, dev) = (path.clone(), cx.has_active_drag().then(|| self.want_dev(&path, cx)));
         let mut row = ui::SidebarItem::new(id, glyph, colour, name)

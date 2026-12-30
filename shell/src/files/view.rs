@@ -13,7 +13,7 @@ use gpui::{
 use super::{
     DragView, Dragged, Field, FilesView, HEAD, MenuOn, ROW, Resize, View,
     chrome::line_view,
-    icons::{file_art, folder_art, folder_colour, glyph as g},
+    icons::{file_art, folder_art, glyph as g},
     model::{
         Entry, Folder, Kind, Shelf, Shelves, columns_fit, columns_shown, count_text, day_word,
     },
@@ -224,7 +224,7 @@ impl FilesView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if entry.dir {
-            return folder_art(size, folder_colour(entry.shown())).into_any_element();
+            return folder_art(size, entry.shown(), Vec::new()).into_any_element();
         }
         let path = entry.path_in(&dir);
         let media = crate::fileops::thumbs::media(&entry.name);

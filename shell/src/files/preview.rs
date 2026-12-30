@@ -1126,8 +1126,7 @@ impl gpui::Render for DragView {
                     .object_fit(gpui::ObjectFit::Cover)
                     .into_any_element(),
                 DragCard::Folder(name) => {
-                    super::icons::folder_art(44.0, super::icons::folder_colour(name))
-                        .into_any_element()
+                    super::icons::folder_art(44.0, name, Vec::new()).into_any_element()
                 }
                 DragCard::File(name, kind) => {
                     super::icons::file_art(44.0, name, *kind).into_any_element()

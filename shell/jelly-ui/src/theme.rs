@@ -279,18 +279,6 @@ pub fn selection(accent: Hsla, typing: bool) -> Hsla {
     accent.opacity(if typing { 0.45 } else { 0.2 })
 }
 
-/// The sheet of a file as Jelly draws it.
-pub fn paper() -> Hsla {
-    by_tone(white(0.92), pure_white())
-}
-
-pub fn folder_shadows() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.0), px(1.5), white(0.4)).inset(),
-        BoxShadow::new(px(0.0), px(2.0), black(0.1)).blur_radius(px(6.0)),
-    ]
-}
-
 // Settings' little pictures of the desktop: the same in either tone.
 
 /// Where a wallpaper has no picture yet.

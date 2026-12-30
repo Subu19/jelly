@@ -736,6 +736,8 @@ impl Jelly {
         let line = if minimal { 0.06 + 0.10 * s.focus } else { 0.10 + 0.08 * s.focus };
         let edge = if urgent { URGENT } else { [1.0, 1.0, 1.0, line] };
         let lift = if floats { lift } else { 0.22 + 0.30 * s.focus };
+        // On a pale desktop the same shade reads as soot.
+        let lift = if skin.tone == Tone::Light { 0.45 * lift } else { lift };
         let look = FrameLook {
             fill: [0.0; 4],
             edge,

@@ -17,7 +17,7 @@ use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::
 
 use super::{
     FilesView,
-    icons::{folder_art, folder_colour, glyph as g},
+    icons::{folder_art, glyph as g},
     model::size_text,
     places::usage,
 };
@@ -351,7 +351,7 @@ impl FilesView {
         let mut rows: Vec<AnyElement> = Vec::new();
         for (path, bytes) in s.folders.iter().take(FOLDERS) {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let art = folder_art(32.0, folder_colour(&name)).into_any_element();
+            let art = folder_art(32.0, &name, Vec::new()).into_any_element();
             let part = if largest > 0 { *bytes as f32 / largest as f32 } else { 0.0 };
             let bar =
                 div().w(px(bar_w)).flex_none().child(ui::Progress::bar(part).fill(ui::Fill::Ink));

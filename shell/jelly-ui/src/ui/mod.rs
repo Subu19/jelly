@@ -33,6 +33,7 @@ use crate::theme::{
     quiet, rule, sp, tabular, tx, well,
 };
 
+mod art;
 mod button;
 mod choice;
 mod dial;
@@ -57,6 +58,7 @@ mod tests;
 mod tile;
 mod tip;
 
+pub use art::*;
 pub use button::*;
 pub use choice::*;
 pub use dial::*;

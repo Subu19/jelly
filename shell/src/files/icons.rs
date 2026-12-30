@@ -1,11 +1,11 @@
-//! Pictures for files, drawn by Jelly: soft folders in the palette's
-//! colours, sheets that say their kind by colour and ending, and the
-//! Phosphor glyphs of the window's buttons and places.
+//! Which of Jelly's pictures a file or folder wears, and in what colour;
+//! and the Phosphor glyphs of the window's buttons and places.
 
-use gpui::{Div, FontWeight, Hsla, div, prelude::*, px};
+use gpui::Div;
+use jelly_ui::art::{Kind as Shape, Rgb};
 
 use super::model::{Kind, extension};
-use crate::theme::color;
+use crate::ui;
 
 /// The MIME type a name's ending stands for, as far as the views need it:
 /// the icon to show and the apps that open it.
@@ -82,90 +82,77 @@ pub fn mime(name: &str, dir: bool) -> &'static str {
     }
 }
 
-/// A folder as Jelly draws it, `size` wide: a soft tab behind a rounded
-/// body, in `colour`.
-pub fn folder_art(size: f32, colour: Hsla) -> Div {
-    let tab = Hsla { l: colour.l * 0.84, ..colour };
-    let body = div()
-        .absolute()
-        .left_0()
-        .bottom(px(size * 0.1))
-        .w(px(size))
-        .h(px(size * 0.64))
-        .rounded(px((size * 0.13).max(2.5)))
-        .bg(colour)
-        .when(size >= 32.0, |b| b.shadow(crate::theme::folder_shadows()));
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .bottom(px(size * 0.62))
-                .w(px(size * 0.42))
-                .h(px(size * 0.2))
-                .rounded(px((size * 0.07).max(1.5)))
-                .bg(tab),
-        )
-        .child(body)
+/// A folder as Jelly draws it, `size` wide, with what it holds looking out.
+pub fn folder_art(size: f32, name: &str, inside: Vec<ui::Inside>) -> Div {
+    ui::folder_art(size, folder_colour(name), inside, None)
 }
 
-/// A file as Jelly draws it, `size` high: a sheet with its kind's colour
-/// along the bottom and its ending written on it.
+/// A file as Jelly draws it, `size` wide: a shape for its kind.
 pub fn file_art(size: f32, name: &str, kind: Kind) -> Div {
-    let ext = extension(name).to_uppercase();
-    let words = (size >= 40.0 && !ext.is_empty() && ext.chars().count() <= 4).then_some(ext);
-    let sheet = div()
-        .w(px(size * 0.64))
-        .h(px(size * 0.8))
-        .flex()
-        .flex_col()
-        .justify_end()
-        .overflow_hidden()
-        .rounded(px((size * 0.1).max(2.0)))
-        .bg(crate::theme::paper())
-        .shadow(crate::theme::pill_shadows())
-        .child(
-            div()
-                .h(px(size * 0.36))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(kind_colour(name, kind))
-                .text_color(crate::theme::pure_white())
-                .text_size(px((size * 0.12).max(9.0)))
-                .font_weight(FontWeight::BOLD)
-                .children(words),
-        );
-    div().flex_none().size(px(size)).flex().items_center().justify_center().child(sheet)
+    ui::file_art(size, shape(name, kind), kind_colour(name, kind), &extension(name))
 }
 
-/// What colour a kind of file wears: Jelly's palette, by what it is.
-pub fn kind_colour(name: &str, kind: Kind) -> Hsla {
+/// The shape a file is drawn in, by its ending where that says more than its
+/// kind does.
+pub fn shape(name: &str, kind: Kind) -> Shape {
+    match extension(name).as_str() {
+        "xls" | "xlsx" | "ods" | "csv" | "tsv" => Shape::Sheet,
+        "ppt" | "pptx" | "odp" | "key" => Shape::Slides,
+        "epub" | "mobi" | "azw3" | "cbz" | "cbr" => Shape::Book,
+        "appimage" | "deb" | "rpm" | "exe" | "msi" | "apk" | "flatpak" | "flatpakref" | "snap"
+        | "jar" => Shape::Package,
+        "iso" | "img" | "dmg" | "qcow2" | "vdi" | "vmdk" => Shape::Disc,
+        "ttf" | "otf" | "woff" | "woff2" => Shape::Font,
+        "pem" | "crt" | "cer" | "gpg" | "asc" | "p12" | "pfx" | "pub" | "kdbx" => Shape::Key,
+        _ => match kind {
+            Kind::Pdf => Shape::Pdf,
+            Kind::Document => Shape::Document,
+            Kind::Text => Shape::Text,
+            Kind::Code => Shape::Code,
+            Kind::Image => Shape::Picture,
+            Kind::Video => Shape::Film,
+            Kind::Audio => Shape::Music,
+            Kind::Archive => Shape::Archive,
+            Kind::Program => Shape::Package,
+            Kind::Folder | Kind::Other => Shape::Unknown,
+        },
+    }
+}
+
+/// What colour a file wears: Jelly's palette, by what it is.
+pub fn kind_colour(name: &str, kind: Kind) -> Rgb {
     use crate::theme::{AMBER, HONEY, LEAF, LILAC, MINT, ROSE, SKY, SLATE};
-    let ext = extension(name);
-    color(match kind {
-        Kind::Pdf => ROSE,
-        _ if matches!(ext.as_str(), "xls" | "xlsx" | "ods" | "csv") => LEAF,
-        _ if matches!(ext.as_str(), "ppt" | "pptx" | "odp" | "key") => AMBER,
-        Kind::Document | Kind::Text => SKY,
-        Kind::Code => MINT,
-        Kind::Image => LEAF,
-        Kind::Video => LILAC,
-        Kind::Audio => HONEY,
-        Kind::Folder | Kind::Archive | Kind::Program | Kind::Other => SLATE,
-    })
+    match shape(name, kind) {
+        Shape::Pdf | Shape::Font => ROSE,
+        Shape::Sheet | Shape::Picture => LEAF,
+        Shape::Slides | Shape::Package => AMBER,
+        Shape::Document | Shape::Text => SKY,
+        Shape::Code => MINT,
+        Shape::Film | Shape::Book => LILAC,
+        Shape::Music | Shape::Key => HONEY,
+        Shape::Archive | Shape::Disc | Shape::Unknown => SLATE,
+    }
 }
 
-/// A folder's colour: one of the palette, picked by its name, so the same
-/// folder is the same colour everywhere.
-pub fn folder_colour(name: &str) -> Hsla {
-    use crate::theme::{HONEY, LEAF, LILAC, MINT, ROSE, SKY};
-    const COLOURS: [[u8; 3]; 7] = [SKY, LILAC, MINT, SKY, ROSE, HONEY, LEAF];
-    let hash = name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-    color(COLOURS[hash as usize % COLOURS.len()])
+/// A folder's colour until the user gives it one: all alike, so that a
+/// colour means something once it is there.
+pub fn folder_colour(_name: &str) -> Rgb {
+    crate::theme::SKY
+}
+
+/// A place's colour in the sidebar, by what it is for.
+pub fn place_colour(glyph: &[u8]) -> Rgb {
+    use crate::theme::{AMBER, HONEY, LEAF, LILAC, MINT, ROSE, SKY, SLATE};
+    match glyph {
+        glyph::HOME => AMBER,
+        glyph::DOWNLOADS => ROSE,
+        glyph::DESKTOP => MINT,
+        glyph::PICTURES => LEAF,
+        glyph::MUSIC => HONEY,
+        glyph::VIDEOS => LILAC,
+        glyph::DRIVE => SLATE,
+        _ => SKY,
+    }
 }
 
 /// The window's glyphs: Phosphor, as the rest of the shell's icons.
@@ -197,11 +184,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_keeps_its_colour_and_files_wear_their_kind() {
-        assert_eq!(folder_colour("Receipts"), folder_colour("Receipts"));
-        let pdf = kind_colour("a.pdf", Kind::Pdf);
-        assert_eq!(pdf, color(crate::theme::ROSE));
-        assert_eq!(kind_colour("b.xlsx", Kind::Document), color(crate::theme::LEAF));
-        assert_ne!(kind_colour("c.txt", Kind::Text), pdf);
+    fn a_file_wears_the_shape_and_colour_of_what_it_is() {
+        use crate::theme::{AMBER, LEAF, ROSE, SLATE};
+        let of =
+            |name| (shape(name, Kind::of(name, false)), kind_colour(name, Kind::of(name, false)));
+        assert_eq!(of("a.pdf"), (Shape::Pdf, ROSE));
+        assert_eq!(of("b.xlsx"), (Shape::Sheet, LEAF));
+        assert_eq!(of("T3-Code-x86_64.AppImage"), (Shape::Package, AMBER));
+        assert_eq!(of("setup.exe"), (Shape::Package, AMBER));
+        assert_eq!(of("arch.iso"), (Shape::Disc, SLATE));
+        assert_eq!(of("no ending"), (Shape::Unknown, SLATE));
     }
 }
