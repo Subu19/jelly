@@ -125,15 +125,17 @@ pub fn style(skin: Skin, material: Material, scale: f32) -> GlassStyle {
                 ..GlassStyle::lens()
             },
             Material::Panel if light => GlassStyle {
-                tint: [0.96, 0.965, 0.98, 0.45],
-                range: (0.55, 1.0),
+                // Under white, so that white cards show on it.
+                tint: [0.87, 0.88, 0.90, 0.35],
+                range: (0.68, 0.93),
                 darkness: 0.0,
-                shadow: 0.16,
+                shadow: 0.22,
                 ..GlassStyle::panel()
             },
             Material::Window if light => GlassStyle {
-                tint: [0.95, 0.96, 0.98, 0.30],
-                range: (0.5, 1.0),
+                tint: [0.89, 0.90, 0.92, 0.30],
+                // Not up to white: a pale wallpaper keeps its colour.
+                range: (0.55, 0.88),
                 darkness: 0.0,
                 ..GlassStyle::window()
             },
@@ -419,6 +421,16 @@ mod tests {
         assert_eq!(style(dark, Material::Lens, 1.0), GlassStyle::lens());
         let solid = style(Skin::plain(Look::Solid, Tone::Light), Material::Panel, 1.0);
         assert!(solid.tint[0] > 0.9 && solid.darkness == 0.0);
+    }
+
+    #[test]
+    fn a_pane_within_a_window_has_no_bright_edge_of_its_own() {
+        for tone in [Tone::Dark, Tone::Light] {
+            let panel = style(Skin::plain(Look::Liquid, tone), Material::Panel, 1.0);
+            let within = panel.within();
+            assert!(within.rim < panel.rim / 2.0 && within.iris == 0.0 && within.shadow == 0.0);
+            assert_eq!((within.tint, within.range), (panel.tint, panel.range), "the same face");
+        }
     }
 
     const MATERIALS: [Material; 4] =

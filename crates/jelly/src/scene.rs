@@ -160,6 +160,8 @@ impl Painter<'_> {
         from: [f32; 2],
         by: Scale<f64>,
         alpha: f32,
+        // On the window's own glass, not over a film under it.
+        within: bool,
         skip: impl Fn(Rect) -> bool,
     ) -> Vec<Scene> {
         let mut behind = Vec::new();
@@ -184,6 +186,7 @@ impl Painter<'_> {
             let material = if lens.panel { Material::Panel } else { Material::Control };
             let look = style(skin, material, self.scale as f32);
             let look = match lens.panel {
+                true if within => look.within(),
                 true => look,
                 false => look.over_words([lens.rect[2], lens.rect[3]]),
             };
@@ -264,7 +267,9 @@ impl Painter<'_> {
                 let from = self.corner + place.loc;
                 let from = [from.x as f32, from.y as f32];
                 behind =
-                    self.lenses(lenses.iter(), from, Scale::from(1.0), alpha(layer), |_| false);
+                    self.lenses(lenses.iter(), from, Scale::from(1.0), alpha(layer), true, |_| {
+                        false
+                    });
             }
             let mut parts = parts;
             let lower = parts.split_off(under(&parts, layer.wl_surface()));
@@ -692,6 +697,7 @@ impl Jelly {
                 // it, so its words stay sharp, but over any subsurface below
                 // the window's own. The scene is front to back.
                 let mut behind = Vec::new();
+                let glass_at = under(&parts, win.surface());
                 if s.above.is_none() {
                     let from = [
                         s.rect.x - geometry.x as f32 * by.x as f32,
@@ -701,9 +707,8 @@ impl Jelly {
                     let poured =
                         |rect| self.popovers.iter().any(|pop| pop.stands_for(win.id, rect));
                     let lenses = lenses.into_iter().flatten().chain(&placed);
-                    behind = p.lenses(lenses, from, by, alpha, poured);
+                    behind = p.lenses(lenses, from, by, alpha, glass_at == parts.len(), poured);
                 }
-                let glass_at = under(&parts, win.surface());
                 for (at, part) in parts.into_iter().enumerate() {
                     if at == glass_at {
                         p.scene.append(&mut behind);
