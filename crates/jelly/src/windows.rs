@@ -180,7 +180,15 @@ impl Jelly {
         let id = WindowId(self.next_id);
         self.desktop.open(self.describe(&window, id));
         let ours = self.shells_own(&window);
-        self.put_back(id, &crate::ipc::names(&window).0);
+        let app_id = crate::ipc::names(&window).0;
+        // The helper for X11 apps only says whose a window is if that one
+        // was there first. The Android emulator shows its tools first.
+        for win in self.windows.iter().filter(|_| !app_id.is_empty()) {
+            if crate::ipc::names(&win.window).0 == app_id {
+                self.desktop.give_strip(win.id, id);
+            }
+        }
+        self.put_back(id, &app_id);
         let surface = window.toplevel().map(|t| t.wl_surface().clone());
         self.float_plans.retain(|(known, _)| Some(known) != surface.as_ref());
         if window.toplevel().is_some_and(wants_fullscreen) {

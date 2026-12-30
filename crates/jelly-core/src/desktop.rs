@@ -314,6 +314,11 @@ fn float_size(usable: IRect) -> (i32, i32) {
     }
 }
 
+/// Tall and thin, as a strip of tools is and a question never.
+fn is_strip((w, h): (i32, i32)) -> bool {
+    w * 4 < h
+}
+
 fn centered((w, h): (i32, i32), area: IRect) -> IRect {
     let (w, h) = (w.min(area.w), h.min(area.h));
     IRect { x: (area.w - w) / 2, y: (area.h - h) / 2, w, h }
@@ -552,6 +557,19 @@ impl Desktop {
             window.own_size = afloat;
         }
         self.attach(at, id, afloat);
+    }
+
+    /// Gives a strip of tools that opened before its window to that window.
+    /// `of` is a window of the same app that just opened.
+    pub fn give_strip(&mut self, id: WindowId, of: WindowId) {
+        let (Some(strip), Some(window)) = (self.windows.get(&id), self.windows.get(&of)) else {
+            return;
+        };
+        let tools = |w: &Window| w.own_size && w.size_hint.is_some_and(is_strip);
+        // The new window has no parent of its own, so there can be no circle.
+        if id != of && tools(strip) && !tools(window) && strip.parent.or(window.parent).is_none() {
+            self.windows.entry(id).and_modify(|w| w.parent = Some(of));
+        }
     }
 
     pub fn close(&mut self, id: WindowId) {
@@ -1218,7 +1236,24 @@ impl Desktop {
     fn float_rect(&self, id: WindowId, usable: IRect) -> IRect {
         let window = &self.windows[&id];
         let hint = window.size_hint.filter(|_| window.own_size);
-        fit(window.rect.unwrap_or(centered(hint.unwrap_or(float_size(usable)), usable)), usable)
+        let rect = window.rect.or_else(|| self.beside_parent(id, hint?, usable));
+        fit(rect.unwrap_or(centered(hint.unwrap_or(float_size(usable)), usable)), usable)
+    }
+
+    /// Where a tall strip of tools stands, as the Android emulator's: next to
+    /// the floating window it belongs to, not in the middle on top of it.
+    /// Relative to `usable`, like the place of any floating window.
+    fn beside_parent(&self, id: WindowId, (w, h): (i32, i32), usable: IRect) -> Option<IRect> {
+        let parent = self.windows[&id].parent.filter(|_| is_strip((w, h)))?;
+        let at = self.workspace_of(id).filter(|at| self.workspace_of(parent) == Some(*at))?;
+        if !self.workspaces[at].floats.contains(&parent) {
+            return None;
+        }
+        let of = self.float_rect(parent, usable);
+        let (left, right) = (of.x - self.gap - w, of.x + of.w + self.gap);
+        let no_room = right + w > usable.x + usable.w && left >= usable.x;
+        let x = if no_room { left } else { right };
+        Some(IRect { x: x - usable.x, y: of.y - usable.y, w, h })
     }
 
     /// Cards leave room above for the strips of the cards behind.
@@ -1820,6 +1855,54 @@ mod tests {
         d.set_size_hint(w(2), (100, 100));
         assert_eq!(place(&d, 2).unwrap().rect.w, 540);
         assert!(!d.picks_own_size(w(1)), "tiles never pick");
+    }
+
+    #[test]
+    fn a_strip_of_tools_stands_beside_its_window() {
+        let mut d = desktop(1);
+        let phone = NewWindow { size_hint: Some((408, 907)), float: true, ..new(2) };
+        d.open(phone);
+        let tools = |id| NewWindow {
+            parent: Some(w(2)),
+            size_hint: Some((54, 506)),
+            dialog: true,
+            ..new(id)
+        };
+        d.open(tools(3));
+        let rects = |d: &Desktop| (place(d, 2).unwrap().rect, place(d, 3).unwrap().rect);
+        let (phone, strip) = rects(&d);
+        assert_eq!((strip.w, strip.h), (54, 506));
+        assert_eq!((strip.x, strip.y), (phone.x + phone.w + d.gap, phone.y));
+        // It goes where the phone goes, on the other side at the screen's edge.
+        d.restore_float(w(2), IRect { x: 2560 - 408, ..phone });
+        let (phone, strip) = rects(&d);
+        assert_eq!((strip.x + strip.w + d.gap, strip.y), (phone.x, phone.y));
+        // A question the phone asks still comes in the middle.
+        d.open(NewWindow { size_hint: Some((400, 300)), ..tools(4) });
+        assert_eq!(place(&d, 4).unwrap().rect.x, (2560 - 400) / 2);
+    }
+
+    #[test]
+    fn a_strip_of_tools_that_opens_first_finds_its_window() {
+        let mut d = desktop(1);
+        let strip = NewWindow { size_hint: Some((54, 506)), dialog: true, ..new(2) };
+        d.open(strip);
+        d.open(NewWindow { size_hint: Some((408, 907)), float: true, ..new(3) });
+        d.give_strip(w(2), w(3));
+        let phone = place(&d, 3).unwrap().rect;
+        assert_eq!(place(&d, 2).unwrap().rect.x, phone.x + phone.w + d.gap);
+        // It has one, so another window of the app does not take it. Nor does
+        // a strip take a window, or a window another window.
+        d.open(NewWindow { size_hint: Some((408, 907)), float: true, ..new(4) });
+        d.give_strip(w(2), w(4));
+        d.give_strip(w(3), w(2));
+        d.give_strip(w(3), w(4));
+        let parents = [2, 3, 4].map(|id| d.windows[&w(id)].parent);
+        assert_eq!(parents, [Some(w(3)), None, None]);
+        // Its window hides and comes back as a new one.
+        d.close(w(3));
+        d.give_strip(w(2), w(4));
+        assert_eq!(d.windows[&w(2)].parent, Some(w(4)));
     }
 
     #[test]
