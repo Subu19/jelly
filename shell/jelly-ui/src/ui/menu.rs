@@ -426,9 +426,12 @@ impl Render for Popover {
                         .child(face),
                 )
         });
+        // An app's menu has glass only where it asks for it; the shell's has
+        // it either way.
+        let whole = div().size_full().flex().flex_col().child(poured_from(None));
         match up {
-            true => div().size_full().flex().flex_col().child(surface).children(top),
-            false => div().size_full().flex().flex_col().children(top).child(surface),
+            true => whole.child(surface).children(top),
+            false => whole.children(top).child(surface),
         }
     }
 }

@@ -1724,8 +1724,10 @@ fn reel_is_an_app_like_any_other() {
     s.button(0x110, false);
     std::thread::sleep(Duration::from_millis(900));
     let menu = s.screenshot();
-    let at = (x + w - 120, y + h - 200);
-    assert_ne!(menu.at(at.0, at.1), before.at(at.0, at.1), "its menu is open");
+    // Its lines alone would leave most of the film as it was.
+    let square = (0..50).flat_map(|n| (0..100).map(move |m| (x + w - 60 + n, y + h - 300 + m)));
+    let glass = square.filter(|(x, y)| menu.at(*x, *y) != before.at(*x, *y)).count();
+    assert!(glass > 4000, "its menu has no glass behind it: {glass} of 5000");
     s.press("escape");
     // Playing on a workspace nobody looks at, it draws nothing.
     s.press("space");

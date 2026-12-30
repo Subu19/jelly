@@ -30,10 +30,12 @@ out=$PWD/target/release-out
 src=$(mktemp -d)
 trap 'rm -rf "$src"' EXIT
 rm -rf "$out" && mkdir -p "$out" "$src/jelly/target/release"
-git archive HEAD | tar -x -C "$src/jelly"
+# -m: the files are new now, not as old as the commit. Cargo keeps what it built
+# before for a file older than that build, and would pack the old program.
+git archive HEAD | tar -xm -C "$src/jelly"
 docker run --rm -v "$src/jelly:/src" -v jelly-release-registry:/opt/cargo/registry \
     -v jelly-release-git:/opt/cargo/git -v jelly-release-target:/cache \
-    -e OWNER="$(id -u):$(id -g)" jelly-release sh -euc '
+    -e OWNER="$(id -u):$(id -g)" -e JELLY_TAG="$tag" jelly-release sh -euc '
     # The cache only grows: past this many GB it starts over.
     [ "$(du -s --block-size=1G /cache | cut -f1)" -lt 20 ] || find /cache -mindepth 1 -delete
     cd /src && CARGO_TARGET_DIR=/cache/main cargo build --locked --release -p jelly

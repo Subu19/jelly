@@ -83,7 +83,12 @@ impl PillView {
                 cx.notify();
             }
         });
-        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |_, _, cx| cx.notify());
+        // Another monitor's island may be the one that is seen.
+        let ticks = cx.observe(&model.read(cx).share_clock.clone(), |view: &mut Self, _, cx| {
+            if !view.under(view.model.read(cx)) {
+                cx.notify();
+            }
+        });
         let (hovered, leaving, over) = (false, false, false);
         let (_seen, _heard, _ticks) = (seen, heard, ticks);
         let (place, seeking, follows, carries) = (None, None, false, Vec::new());
@@ -109,6 +114,11 @@ impl PillView {
             _heard,
             _ticks,
         }
+    }
+
+    /// It lies under a fullscreen window, where nobody sees it.
+    fn under(&self, model: &Model) -> bool {
+        !self.over && model.state.monitors.iter().any(|m| m.name == self.monitor && m.covered)
     }
 
     /// Asks the player where it is, now and each second while its card shows.
@@ -707,6 +717,8 @@ impl PillView {
                         Some((job, _)) => doing::part(job),
                         None => model.near.moving().and_then(|(moving, _)| moving.part()),
                     };
+                    // Unseen it holds still: turning wakes the bar 8 times a second.
+                    let done = done.or(self.under(model).then_some(0.3));
                     ui::Progress::ring(done).glyph().into_any_element()
                 }
                 End::Keyboard => icon(icons::KEYBOARD, ICON_SMALL, remote()).into_any_element(),

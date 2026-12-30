@@ -38,6 +38,11 @@ get() {
 # What is installed: "version time repository". Anything else counts as old.
 installed=$(cat "$dir/installed" 2>/dev/null) || installed=
 since=$(echo "$installed" | awk '$2 ~ /^[0-9]+$/ { print $2 }')
+# The updater from before releases wrote only a commit's name. That build is no
+# newer than the file, and must not be replaced by an older release.
+if [ -z "$since" ] && echo "$installed" | grep -qxE '[0-9a-f]{40}'; then
+    since=$(stat -c %Y "$dir/installed")
+fi
 since=${since:-0}
 work=$dir/download
 mkdir -p "$work"
@@ -136,7 +141,7 @@ cd jelly
 read -r version made from <VERSION
 sed "s|^from=.@FROM@.\$|from=\x27$from\x27|" dist/jelly-update >target/jelly-update
 sh dist/install-files' "$work"
-[ ! -e "$dir/installed" ] || cp "$dir/installed" "$dir/installed.old"
+[ ! -e "$dir/installed" ] || cp -p "$dir/installed" "$dir/installed.old"
 cp "$work/VERSION" "$dir/installed"
 rm -rf "$work"
 portals_changed=

@@ -124,8 +124,8 @@ private ones.
   starts. It reads the settings portal and hears its changes; on another
   desktop it brings that one's tone and accent.
 - **Glass**: put `ui::lenses(|_| {})` last in the window's root, and use the
-  parts. `jelly-ui` lays their glass over `jelly_glass_v1`, and menus pour out
-  of their buttons. Where the compositor has no such protocol the parts are
+  parts. `jelly-ui` lays their glass over `jelly_glass_v1`, and menus hang
+  under their buttons on glass of their own. Where the compositor has no such protocol the parts are
   flat. A floating pane is `ui::float(.., Material::Panel, window)`.
 - **Being seen** (law 1): `window.observe_window_visibility`. Jelly says
   `suspended` for a window on another workspace, under a fullscreen one, and
