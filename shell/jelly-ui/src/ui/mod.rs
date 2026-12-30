@@ -54,6 +54,7 @@ mod press;
 mod row;
 mod sidebar;
 mod slider;
+mod split;
 mod surface;
 mod switch;
 #[cfg(test)]
@@ -81,6 +82,7 @@ pub use press::*;
 pub use row::*;
 pub use sidebar::*;
 pub use slider::*;
+pub use split::*;
 pub use surface::*;
 pub use switch::*;
 pub use tile::*;
