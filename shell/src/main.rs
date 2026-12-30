@@ -1867,6 +1867,7 @@ fn fake_island(what: &str, tell: link::Teller) {
                     eta: None,
                     failures: Vec::new(),
                     made: Vec::new(),
+                    moved: Vec::new(),
                 };
                 let _ = tell.unbounded_send(News::Work(Box::new(job)));
             }

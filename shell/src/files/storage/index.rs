@@ -33,6 +33,9 @@ const MOST: u64 = 8 << 20;
 const NODES: usize = 3000;
 /// Smaller than this is never a node of its own.
 const SMALLEST: u64 = 64 << 10;
+/// The most folders in one another kept as a tree: reading it back stops at
+/// 128 levels of JSON, and a folder is two.
+const DEEPEST: usize = 40;
 /// A file this large has a node of its own.
 const LEAF: u64 = 8 << 20;
 /// "Large files".
@@ -876,14 +879,15 @@ fn assemble(state: Walking, places: &Places, at: i64) -> Index {
     for id in kept {
         under.entry(entries[id].parent as usize).or_default().push(id);
     }
-    fn node(id: usize, entries: &[Entry], under: &HashMap<usize, Vec<usize>>) -> Node {
-        let children = under.get(&id).map_or_else(Vec::new, |ids| {
-            ids.iter().map(|&child| node(child, entries, under)).collect()
+    fn node(id: usize, deep: usize, entries: &[Entry], under: &HashMap<usize, Vec<usize>>) -> Node {
+        let inside = under.get(&id).filter(|_| deep < DEEPEST);
+        let children = inside.map_or_else(Vec::new, |ids| {
+            ids.iter().map(|&child| node(child, deep + 1, entries, under)).collect()
         });
         let entry = &entries[id];
         Node { name: entry.name.clone(), kinds: entry.kinds, file: entry.file, children }
     }
-    index.tree = node(0, &entries, &under);
+    index.tree = node(0, 0, &entries, &under);
     index
 }
 
@@ -1079,6 +1083,19 @@ pub(crate) mod tests {
         assert_eq!(index.tree.children.iter().filter(|c| c.name == "Videos").count(), 1);
         let sorted = index.tree.children.windows(2).all(|w| w[0].bytes() >= w[1].bytes());
         assert!(sorted, "largest first");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_very_deep_folder_is_counted_and_still_read_back() {
+        let home = scratch("storage-deep");
+        let deep: PathBuf = std::iter::repeat_n("d", 100).collect();
+        file(&home.join(deep).join("film.mkv"), 300_000, 1);
+        let index = count(&home);
+        assert!(index.tree.bytes() >= 300_000);
+        let kept = home.join("index.json");
+        index.save(&kept).unwrap();
+        assert!(Index::load(&kept, &home).is_some_and(|read| read.tree == index.tree));
         fs::remove_dir_all(&home).unwrap();
     }
 

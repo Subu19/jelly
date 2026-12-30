@@ -17,7 +17,6 @@ use crate::{
     Model,
     audio::Levels,
     device::Battery,
-    doing,
     fileops::{Engine, JobId, JobInfo, State},
     files::{DragView, eta_text, size_text},
     held::{self, Thing},
@@ -293,7 +292,7 @@ fn work(job: &JobInfo, more: usize, engine: &Engine) -> AnyElement {
     let speed = (job.speed > 0 && !paused).then(|| format!("{}/s", size_text(job.speed)));
     let left = job.eta.filter(|eta| eta.as_secs() >= 5 && !paused);
     let left = left.map(|eta| format!("{} left", eta_text(eta.as_secs())));
-    let others = (more > 0).then(|| format!("{more} more after it"));
+    let others = (more > 0).then(|| format!("{more} more to do"));
     let said: Vec<String> = [speed, left, others].into_iter().flatten().collect();
     let title = match &job.state {
         State::Asking(_) => "Files has a question".to_string(),
@@ -301,10 +300,10 @@ fn work(job: &JobInfo, more: usize, engine: &Engine) -> AnyElement {
     };
     Card {
         id: "work",
-        lead: ("rest.Work", ui::Progress::ring(doing::part(job)).into_any_element()),
+        lead: ("rest.Work", ui::Progress::ring(job.part()).into_any_element()),
         title: title.into(),
         more: if paused { "Paused".into() } else { said.join(" · ").into() },
-        end: percent(doing::part(job)),
+        end: percent(job.part()),
     }
     .with(vec![
         does(ui::Button::icon("work-end", icons::CLOSE, "Cancel"), |e, id, _| e.cancel(id)),

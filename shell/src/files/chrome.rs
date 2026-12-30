@@ -207,6 +207,12 @@ impl FilesView {
                 view.drag_moved(event.bounds.contains(&event.event.position), cx);
             }))
             .on_drag_move(cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                // Another program's, or our own come back: heard before the
+                // folders are, which do not open into what is carried.
+                let paths = event.drag(cx).paths();
+                if view.carried != paths {
+                    view.carried = paths.to_vec();
+                }
                 view.drag_moved(event.bounds.contains(&event.event.position), cx);
             }))
             .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
@@ -1320,7 +1326,6 @@ impl FilesView {
     }
 }
 
-/// A time left, roughly: "40 s", "3 min", "2 h 5 min".
 /// How a job goes, in a few words: how much of it, how long yet, and how many
 /// wait behind it.
 fn job_detail(job: &JobInfo, more: usize) -> String {
@@ -1347,6 +1352,7 @@ fn job_detail(job: &JobInfo, more: usize) -> String {
     words.join(" · ")
 }
 
+/// A time left, roughly: "40 s", "3 min", "2 h 5 min".
 pub fn eta_text(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs} s"),

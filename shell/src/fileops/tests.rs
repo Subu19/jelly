@@ -962,6 +962,76 @@ fn many_renames_never_overwrite_and_undo_restores_what_did_move() {
 }
 
 #[test]
+fn an_undo_done_in_part_can_be_gone_on_with() {
+    let sandbox = Sandbox::new("undo-part");
+    sandbox.write("d/a", b"A");
+    sandbox.write("d/b", b"B");
+    let engine = sandbox.engine();
+    let pair = |from: &str, to: &str| (sandbox.at(from), sandbox.at(to));
+    let pairs = vec![pair("d/a", "d/x"), pair("d/b", "d/y")];
+    let info = wait(&engine, engine.start(Task::RenameMany(pairs.clone())));
+    assert_eq!(info.moved, pairs);
+    let way = sandbox.write("d/a", b"in the way");
+    let info = wait(&engine, engine.undo().unwrap());
+    assert_eq!(info.failures.len(), 1);
+    assert_eq!(sandbox.names("d"), ["a", "b", "x"]);
+    assert_eq!(engine.undo_label().unwrap(), "Rename of 1 item");
+    fs::remove_file(way).unwrap();
+    let info = wait(&engine, engine.undo().unwrap());
+    assert_eq!(info.failures, []);
+    assert_eq!(sandbox.names("d"), ["a", "b"]);
+    assert_eq!(fs::read(sandbox.at("d/a")).unwrap(), b"A");
+    // One that goes nowhere at all does not stand before the older steps.
+    wait(&engine, engine.redo().unwrap());
+    sandbox.write("d/a", b"in the way");
+    wait(&engine, engine.undo().unwrap());
+    assert_eq!(engine.undo_label(), None);
+}
+
+/// Run again as root of a user namespace of its own, where it may mount.
+#[test]
+fn deleting_a_folder_leaves_a_disk_mounted_in_it_alone() {
+    const INSIDE: &str = "JELLY_TEST_MOUNTS";
+    if std::env::var_os(INSIDE).is_none() {
+        let unshare = || {
+            let mut command = std::process::Command::new("unshare");
+            command.arg("-rm");
+            command
+        };
+        if !unshare().arg("true").status().is_ok_and(|status| status.success()) {
+            return eprintln!("skipped: no user namespaces here");
+        }
+        let name = "fileops::tests::deleting_a_folder_leaves_a_disk_mounted_in_it_alone";
+        let mut again = unshare();
+        again.arg(std::env::current_exe().unwrap()).args(["--exact", name]).env(INSIDE, "1");
+        let out = again.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let sandbox = Sandbox::new("mounted");
+    let precious = sandbox.write("elsewhere/precious", b"P");
+    sandbox.write("d/plain/file", b"F");
+    fs::create_dir_all(sandbox.at("d/disk")).unwrap();
+    // The same disk, so a device number would not tell.
+    let mount = |args: &[&std::ffi::OsStr], program: &str| {
+        assert!(std::process::Command::new(program).args(args).status().unwrap().success());
+    };
+    let (from, at) = (sandbox.at("elsewhere"), sandbox.at("d/disk"));
+    mount(&["--bind".as_ref(), from.as_ref(), at.as_ref()], "mount");
+    symlink(sandbox.at("d"), sandbox.at("link")).unwrap();
+    let engine = sandbox.engine();
+    // By a link to the folder above it too.
+    for path in ["link/disk", "d"] {
+        let info = wait(&engine, engine.start(Task::Delete(vec![sandbox.at(path)])));
+        assert_eq!(info.failures.len(), 1, "{:?}", info.failures);
+        assert!(precious.exists(), "{path}");
+    }
+    assert_eq!(sandbox.names("d"), ["disk"], "the rest went");
+    mount(&[at.as_ref()], "umount");
+}
+
+#[test]
 fn how_far_a_job_is_is_never_a_guess() {
     let mut info = JobInfo {
         id: 1,
@@ -977,6 +1047,7 @@ fn how_far_a_job_is_is_never_a_guess() {
         eta: None,
         failures: Vec::new(),
         made: Vec::new(),
+        moved: Vec::new(),
     };
     assert_eq!(info.part(), None, "still counting");
     info.counted = true;

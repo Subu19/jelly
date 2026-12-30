@@ -714,7 +714,7 @@ impl PillView {
                 End::Left => number(left.clone()).into_any_element(),
                 End::Work => {
                     let done = match model.works.shown() {
-                        Some((job, _)) => doing::part(job),
+                        Some((job, _)) => job.part(),
                         None => model.near.moving().and_then(|(moving, _)| moving.part()),
                     };
                     // Unseen it holds still: turning wakes the bar 8 times a second.

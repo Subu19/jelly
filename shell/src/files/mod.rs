@@ -940,18 +940,21 @@ impl FilesView {
 
     /// A job renamed or moved something: folders' colours and pins go with
     /// what really got there.
-    fn follow(&mut self, task: &Task, cx: &mut Context<Self>) {
-        let mut moved: Vec<(PathBuf, PathBuf)> = match task {
-            Task::Rename { path, name } => vec![(path.clone(), path.with_file_name(name))],
-            Task::Move { sources, into } => sources
-                .iter()
-                .filter_map(|from| Some((from.clone(), into.join(from.file_name()?))))
-                .collect(),
-            // ponytail: swapped folders keep their own colours; follow them
-            // by the order of the renames if anyone swaps painted folders.
-            Task::Relocate(pairs) | Task::RenameMany(pairs) => pairs.clone(),
-            _ => return,
-        };
+    fn follow(&mut self, job: &JobInfo, cx: &mut Context<Self>) {
+        // ponytail: swapped folders keep their own colours; follow them by
+        // the order of the renames if anyone swaps painted folders.
+        let mut moved = job.moved.clone();
+        // One that went into a folder of its name there: only what was in it
+        // is told.
+        if let Task::Move { sources, into } = &job.task {
+            for from in sources.iter().filter(|from| self.prefs.keeps(from)) {
+                if let Some(name) = from.file_name()
+                    && !job.moved.iter().any(|(was, _)| was == from)
+                {
+                    moved.push((from.clone(), into.join(name)));
+                }
+            }
+        }
         moved.retain(|(from, to)| from != to && self.prefs.keeps(from));
         if moved.is_empty() {
             return;
@@ -1534,7 +1537,7 @@ impl FilesView {
         for dir in touched(&info.task) {
             self.reread(&dir, cx);
         }
-        self.follow(&info.task, cx);
+        self.follow(&info, cx);
         if matches!(
             info.task,
             Task::Trash(_)

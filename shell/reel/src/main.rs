@@ -335,6 +335,7 @@ fn frames(
     window: &Window,
     cx: &mut Context<ReelView>,
 ) -> Task<()> {
+    let under = under.map(|under| (under.run(), under));
     cx.spawn_in(window, async move |view, cx| {
         let mut gap = None;
         loop {
@@ -352,8 +353,8 @@ fn frames(
                     let at = weak.upgrade().map(|player| player.position());
                     let grabbed = if heard_only { None } else { engine::grab(&weak, shown) };
                     // Straight to the screen: the window is not redrawn.
-                    if let (Some(under), Some((_, picture))) = (&under, &grabbed) {
-                        under.frame(picture);
+                    if let (Some((run, under)), Some((_, picture))) = (&under, &grabbed) {
+                        under.frame(*run, picture);
                     }
                     (grabbed, at)
                 })

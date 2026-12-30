@@ -596,7 +596,6 @@ impl ReelView {
         let pane = div().id("controls").relative();
         Some(
             ui::film_pane(pane, Some(TILE_RADIUS), shown, self.under.as_ref(), window)
-                .when(!ui::liquid(), |pane| pane.bg(theme::float_fill().opacity(0.92)))
                 .w(px(wide))
                 .flex()
                 .flex_col()
@@ -620,7 +619,6 @@ impl ReelView {
     /// A small capsule of glass with `words`, over the film.
     fn capsule(&self, words: SharedString, shown: f32, window: &Window) -> Div {
         ui::film_pane(div().relative(), None, shown, self.under.as_ref(), window)
-            .when(!ui::liquid(), |pane| pane.bg(theme::float_fill().opacity(0.92)))
             .flex()
             .items_center()
             .h(px(theme::SMALL))
@@ -656,7 +654,6 @@ impl ReelView {
         };
         let card =
             ui::film_pane(div().relative(), Some(CARD_RADIUS), 1.0, self.under.as_ref(), window)
-                .when(!ui::liquid(), |pane| pane.bg(theme::float_fill().opacity(0.92)))
                 .flex()
                 .flex_col()
                 .items_center()

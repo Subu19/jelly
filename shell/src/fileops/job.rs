@@ -222,6 +222,8 @@ pub struct JobInfo {
     pub failures: Vec<Failure>,
     /// What the job made: new folders, copies, where a drive was mounted.
     pub made: Vec<PathBuf>,
+    /// Where each thing it moved or renamed was, and is. Told at the end.
+    pub moved: Vec<(PathBuf, PathBuf)>,
 }
 
 impl JobInfo {
@@ -351,6 +353,7 @@ impl Engine {
             eta: None,
             failures: Vec::new(),
             made: Vec::new(),
+            moved: Vec::new(),
         };
         let job = Arc::new(Job {
             task,
@@ -487,6 +490,7 @@ fn run(inner: &Inner, job: &Arc<Job>) {
         info.current = None;
         info.speed = 0;
         info.eta = None;
+        info.moved = done.as_ref().map(Done::moved).unwrap_or_default();
     });
     let clean = info.state == State::Done && info.failures.is_empty();
     {
@@ -494,6 +498,11 @@ fn run(inner: &Inner, job: &Arc<Job>) {
         match (&job.purpose, done) {
             (Purpose::Do, Some(done)) => history.push(done),
             (Purpose::Undo(undone), _) if clean => history.undone(undone.clone()),
+            (Purpose::Undo(undone), _) => {
+                let (gone, left) = undone.parted(&info.moved);
+                gone.into_iter().for_each(|done| history.undone(done));
+                left.into_iter().for_each(|done| history.redone(done));
+            }
             (Purpose::Redo, Some(done)) => history.redone(done),
             _ => {}
         }

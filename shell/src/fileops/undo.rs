@@ -1,7 +1,7 @@
 //! What was done, so it can be undone and done again. Undo never deletes for
 //! good: copies it takes back go to the trash.
 
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use super::{job::Task, trash::TrashItem};
 
@@ -72,6 +72,39 @@ impl Done {
             },
             Done::Made(path, _) => Task::RemoveEmpty(path.clone()),
             Done::Packed(_, made) => Task::Trash(vec![made.clone()]),
+        }
+    }
+
+    /// Undone only in part, each of `went` having gone back: what can be done
+    /// again, and what can still be undone. Only of what moves things.
+    pub fn parted(&self, went: &[(PathBuf, PathBuf)]) -> (Option<Done>, Option<Done>) {
+        let (pairs, kind): (_, fn(_) -> Done) = match self {
+            Done::Moved(pairs) => (pairs, Done::Moved),
+            Done::RenamedMany(pairs) => (pairs, Done::RenamedMany),
+            _ => return (None, None),
+        };
+        let back: HashMap<_, _> = went.iter().map(|(from, to)| (from, to)).collect();
+        let (mut gone, mut left) = (Vec::new(), Vec::new());
+        for (from, to) in pairs {
+            match back.get(to) {
+                Some(now) => gone.push(((*now).clone(), to.clone())),
+                None => left.push((from.clone(), to.clone())),
+            }
+        }
+        // None went: trying again would only fail again, before every older
+        // step.
+        if gone.is_empty() {
+            return (None, None);
+        }
+        (Some(kind(gone)), (!left.is_empty()).then(|| kind(left)))
+    }
+
+    /// Where each thing it moved or renamed was, and is.
+    pub fn moved(&self) -> Vec<(PathBuf, PathBuf)> {
+        match self {
+            Done::Moved(pairs) | Done::RenamedMany(pairs) => pairs.clone(),
+            Done::Renamed(from, to) => vec![(from.clone(), to.clone())],
+            _ => Vec::new(),
         }
     }
 

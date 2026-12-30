@@ -37,7 +37,7 @@ use gio::{FileCopyFlags, IOErrorEnum, glib, prelude::*};
 use super::{
     drives,
     job::{Answer, Choice, Clash, Failure, Inner, Job, State, Task, lock},
-    remove_tree, rename_new, say,
+    mounted_on, remove_tree, rename_new, say,
     trash::{self, TrashItem},
     undo::Done,
 };
@@ -1007,7 +1007,8 @@ impl<'a> Work<'a> {
 
     // ---- deleting and the rest ----
 
-    /// Deletes for good, never following a link. Whether all of it went.
+    /// Deletes for good, never following a link nor going into a disk mounted
+    /// in it. Whether all of it went.
     fn delete(&mut self, path: &Path) -> Result<bool, Stop> {
         self.check()?;
         self.current(path);
@@ -1015,6 +1016,10 @@ impl<'a> Work<'a> {
             Ok(meta) => meta,
             Err(error) => return self.fail(path, error).map(|()| false),
         };
+        if meta.is_dir() && mounted_on(path) {
+            self.fail_why(path, "A disk is mounted here: eject it first".into());
+            return Ok(false);
+        }
         let mut whole = true;
         if meta.is_dir() {
             match fs::read_dir(path) {

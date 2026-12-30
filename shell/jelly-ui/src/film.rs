@@ -436,10 +436,22 @@ impl Film {
         self.stage().shown
     }
 
-    /// Shows `picture` (blue first, as GPUI keeps them) from now on. Copies
-    /// it: call it off the UI thread.
-    pub fn frame(&self, picture: &Arc<RenderImage>) {
-        self.stage().picture = Some(picture.clone());
+    /// Which film it is now: another after each [`Film::clear`].
+    pub fn run(&self) -> u64 {
+        self.stage().made
+    }
+
+    /// Shows `picture` (blue first, as GPUI keeps them) from now on, unless
+    /// the film it is of, `run`, was cleared since. Copies it: call it off
+    /// the UI thread.
+    pub fn frame(&self, run: u64, picture: &Arc<RenderImage>) {
+        {
+            let mut stage = self.stage();
+            if stage.made != run {
+                return;
+            }
+            stage.picture = Some(picture.clone());
+        }
         put(&self.0);
     }
 

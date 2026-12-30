@@ -95,6 +95,19 @@ pub(crate) fn device(path: &Path) -> Option<u64> {
     path.ancestors().find_map(|place| std::fs::metadata(place).ok()).map(|meta| meta.dev())
 }
 
+/// Another disk, or a folder from elsewhere, is mounted on `path` itself. The
+/// kernel says so, whatever way the path was come by; a device number would
+/// miss a folder of the same disk.
+pub(crate) fn mounted_on(path: &Path) -> bool {
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: an all-zero statx is valid, and the call only writes into it.
+    let mut stat: libc::statx = unsafe { std::mem::zeroed() };
+    let flags = libc::AT_SYMLINK_NOFOLLOW | libc::AT_NO_AUTOMOUNT;
+    // SAFETY: a valid C string and a valid struct.
+    let read = unsafe { libc::statx(libc::AT_FDCWD, path.as_ptr(), flags, 0, &mut stat) };
+    read == 0 && stat.stx_attributes & libc::STATX_ATTR_MOUNT_ROOT as u64 != 0
+}
+
 /// Space this user may still fill on the disk of `path`.
 pub fn free_space(path: &Path) -> Option<u64> {
     disk_space(path).map(|(_, free)| free)

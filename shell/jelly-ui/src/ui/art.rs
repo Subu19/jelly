@@ -30,8 +30,15 @@ enum Of {
 
 type Key = (Of, i32);
 
-/// The most pictures kept. A folder's is about 100 KB at a common size.
-const KEPT: usize = 600;
+/// The most bytes of pictures kept. A folder's is about 100 KB at a common
+/// size, and 1 MB at the largest on a dense screen.
+const KEPT: usize = 64 << 20;
+
+/// What a picture `pixels` wide takes; the least of them something too, so
+/// that small ones are not kept without end.
+fn room(pixels: i32) -> usize {
+    (pixels as usize * pixels as usize * 4).max(16 << 10)
+}
 
 #[derive(Default)]
 struct Drawn {
@@ -114,6 +121,8 @@ fn drawn(key: Key, small: bool, window: &mut Window, cx: &mut App) -> Option<Arc
     };
     match known {
         Some(Some(picture)) => return Some(picture),
+        // It could not be drawn, and nothing simpler stands in for it.
+        Some(None) if !reads => return None,
         Some(None) => return drawn((meanwhile(&key.0, key.1), key.1), small, window, cx),
         None if !reads => {
             let picture = draw(&key, small, &cx.svg_renderer());
@@ -159,7 +168,7 @@ fn keep(key: Key, picture: Option<Arc<RenderImage>>, cx: &mut App) {
     let gone = DRAWN.with_borrow_mut(|d| {
         let now = d.now;
         d.all.insert(key, (picture, now));
-        if d.all.len() <= KEPT {
+        if d.all.keys().map(|(_, pixels)| room(*pixels)).sum::<usize>() <= KEPT {
             return Vec::new();
         }
         // The half asked for longest ago; those being drawn stay.
