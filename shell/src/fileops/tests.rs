@@ -960,3 +960,27 @@ fn many_renames_never_overwrite_and_undo_restores_what_did_move() {
     wait(&engine, engine.undo().unwrap());
     assert_eq!(sandbox.names("d"), ["a", "b", "in-the-way"]);
 }
+
+#[test]
+fn how_far_a_job_is_is_never_a_guess() {
+    let mut info = JobInfo {
+        id: 1,
+        task: Task::EmptyTrash,
+        state: State::Running,
+        total_items: 4,
+        total_bytes: 0,
+        counted: false,
+        done_items: 1,
+        done_bytes: 0,
+        current: None,
+        speed: 0,
+        eta: None,
+        failures: Vec::new(),
+        made: Vec::new(),
+    };
+    assert_eq!(info.part(), None, "still counting");
+    info.counted = true;
+    assert_eq!(info.part(), Some(0.25));
+    (info.total_bytes, info.done_bytes) = (10, 20);
+    assert_eq!(info.part(), Some(1.0), "a file that grew");
+}

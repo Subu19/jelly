@@ -90,7 +90,13 @@ fn replaced(bytes: &[u8], find: &[u8], with: &[u8]) -> Vec<u8> {
 
 /// The new name of the `at`th of `count` things, and why it may not be, but
 /// for clashing.
-fn renamed(rule: &Rule, old: &OsStr, dir: bool, at: usize, count: usize) -> (OsString, Option<Problem>) {
+fn renamed(
+    rule: &Rule,
+    old: &OsStr,
+    dir: bool,
+    at: usize,
+    count: usize,
+) -> (OsString, Option<Problem>) {
     let bytes = old.as_bytes();
     let keep = rule.how == How::Number || !rule.endings;
     let (stem, ending) = bytes.split_at(if keep { ending_at(bytes, dir) } else { bytes.len() });

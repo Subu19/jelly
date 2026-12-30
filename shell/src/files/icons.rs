@@ -12,6 +12,7 @@ use jelly_ui::art::{Kind as Shape, Rgb};
 use super::{
     model::{Kind, extension},
     places::Place,
+    preview::peek_text,
 };
 use crate::{fileops::thumbs, ui};
 
@@ -162,11 +163,12 @@ pub struct Held {
     pub modified: Option<SystemTime>,
 }
 
-/// Which up to three things look out of a folder: the newest, hidden ones
-/// left out, nearest (the newest) last.
+/// Which up to three things look out of a folder: the newest files,
+/// then the newest folders, hidden ones left out, the nearest last.
 pub fn look_out(mut held: Vec<Held>) -> Vec<Held> {
     held.retain(|h| !h.name.as_encoded_bytes().starts_with(b"."));
-    held.sort_by(|a, b| a.modified.cmp(&b.modified).then_with(|| b.name.cmp(&a.name)));
+    let age = |h: &Held| (!h.dir, h.modified);
+    held.sort_by(|a, b| age(a).cmp(&age(b)).then_with(|| b.name.cmp(&a.name)));
     held.split_off(held.len().saturating_sub(3))
 }
 
@@ -178,8 +180,11 @@ pub struct Peeking {
     /// A picture or a film, which shows as itself once it has a thumbnail.
     pub picture: bool,
     pub thumb: Option<PathBuf>,
-    /// The one of the folder whose thumbnail is worth making.
+    /// Its thumbnail is worth making: any picture, but a film only where it
+    /// is the newest, as that takes a decoder.
     pub make: bool,
+    /// A file of words: the shape of its first lines.
+    pub lines: Vec<[u8; 2]>,
     pub colour: Rgb,
 }
 
@@ -211,13 +216,31 @@ pub fn holds(dir: &Path, cache: &Path, large: bool, look: bool) -> Option<(usize
             let picture = matches!(kind, Kind::Image | Kind::Video);
             let thumb = picture.then(|| kept(cache, &path, large)).flatten();
             let colour = kind_colour(&name, kind);
-            Peeking { path, dir: h.dir, picture, thumb, make: false, colour }
+            let make = kind == Kind::Image && thumb.is_none();
+            let lines = match kind {
+                Kind::Text | Kind::Code => peek_text(&path).map_or_else(Vec::new, |t| shape_of(&t)),
+                _ => Vec::new(),
+            };
+            Peeking { path, dir: h.dir, picture, thumb, make, lines, colour }
         })
         .collect();
     if let Some(newest) = peeks.iter_mut().rev().find(|p| p.picture) {
         newest.make = newest.thumb.is_none();
     }
+    // What shows itself stands in front, where most of it is seen.
+    peeks.sort_by_key(|p| p.picture as u8 * 2 + !p.lines.is_empty() as u8);
     Some((all.len(), peeks))
+}
+
+/// Where a text's first lines begin and how long they are, in hundredths of
+/// a page 60 letters wide: all that is left to see of it on a folder.
+fn shape_of(text: &str) -> Vec<[u8; 2]> {
+    let part = |letters: usize| (letters.min(60) * 100 / 60) as u8;
+    let line = |line: &str| {
+        let from = part(line.chars().take_while(|c| c.is_whitespace()).count().min(30));
+        [from, part(line.trim().chars().take(60).count()).min(100 - from)]
+    };
+    text.lines().take(12).map(line).collect()
 }
 
 /// A picture's thumbnail already made and still true, of either size.
@@ -314,10 +337,14 @@ mod tests {
         let names: Vec<_> = look_out(all).into_iter().map(|h| h.name).collect();
         assert_eq!(names, ["a", "b", "c"]);
         assert!(look_out(vec![held(".x", 1)]).is_empty());
+        let folder = Held { dir: true, ..held("folder", 9) };
+        let names: Vec<_> =
+            look_out(vec![held("file", 1), folder]).into_iter().map(|h| h.name).collect();
+        assert_eq!(names, ["folder", "file"], "a file has more to show");
     }
 
     #[test]
-    fn a_folder_is_counted_and_one_thumbnail_is_asked_for() {
+    fn a_folder_is_counted_and_what_shows_itself_stands_in_front() {
         let dir = crate::files::model::tests::scratch("holds");
         let at = |name: &str, secs: u64| {
             let file = std::fs::File::options().write(true).open(dir.join(name)).unwrap();
@@ -325,7 +352,7 @@ mod tests {
                 .unwrap();
         };
         for (age, name) in ["a.png", "b.png", "c.txt", ".hidden"].into_iter().enumerate() {
-            std::fs::write(dir.join(name), "x").unwrap();
+            std::fs::write(dir.join(name), "x\n    let long").unwrap();
             at(name, 100 + age as u64);
         }
         let cache = dir.join("none");
@@ -335,7 +362,8 @@ mod tests {
             .iter()
             .map(|p| (p.path.file_name().unwrap().to_str().unwrap(), p.picture, p.make))
             .collect();
-        assert_eq!(seen, [("a.png", true, false), ("b.png", true, true), ("c.txt", false, false)]);
+        assert_eq!(seen, [("c.txt", false, false), ("a.png", true, true), ("b.png", true, true)]);
+        assert_eq!(peeks[0].lines, [[0, 1], [6, 13]]);
         assert_eq!(holds(&dir, &cache, false, false).unwrap(), (3, Vec::new()));
         assert!(holds(&dir.join("gone"), &cache, false, true).is_none());
         std::fs::remove_dir_all(&dir).unwrap();

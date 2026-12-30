@@ -278,10 +278,11 @@ impl FilesView {
                 "Drop files here, or make a new folder with Ctrl+Shift+N.".into(),
             )
         };
-        let widen = (folder.narrowed > 0 && !folder.reading && folder.trouble.is_none()).then(|| {
-            ui::Button::new("show-everything", "Show everything")
-                .on_click(cx.listener(|view, _, _, cx| view.narrow(Narrow::default(), cx)))
-        });
+        let widen =
+            (folder.narrowed > 0 && !folder.reading && folder.trouble.is_none()).then(|| {
+                ui::Button::new("show-everything", "Show everything")
+                    .on_click(cx.listener(|view, _, _, cx| view.narrow(Narrow::default(), cx)))
+            });
         Some(
             div()
                 .flex_1()
@@ -451,9 +452,9 @@ impl FilesView {
         })
         .when(entry.dir, |el| {
             let hint = into.clone();
-            el.on_mouse_move(cx.listener(move |view, _, window, cx| {
-                view.hold_over(&over, pane, window, cx)
-            }))
+            el.on_mouse_move(
+                cx.listener(move |view, _, window, cx| view.hold_over(&over, pane, window, cx)),
+            )
             .drag_over::<Dragged>(move |s, dragged, window, _| {
                 dragged.over(&hint, Some(folder_dev), window);
                 s.bg(theme::drop_tint_item(accent))
@@ -1019,9 +1020,9 @@ impl FilesView {
             .rounded(px(ROW_HIGHLIGHT_RADIUS))
             .when(here, |b| b.bg(chosen(accent)))
             .when(is_dir, |b| {
-                b.on_mouse_move(cx.listener(move |view, _, window, cx| {
-                    view.hold_over(&over, pane, window, cx)
-                }))
+                b.on_mouse_move(
+                    cx.listener(move |view, _, window, cx| view.hold_over(&over, pane, window, cx)),
+                )
             })
             .on_mouse_down(MouseButton::Left, cx.listener(|view, _, _, _| view.pressed_item = true))
             .child(press)

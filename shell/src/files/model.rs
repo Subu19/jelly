@@ -1908,7 +1908,8 @@ pub mod tests {
         let job = folder.rearrange();
         assert!(!folder.reading, "nothing is read again");
         folder.done(job.run());
-        let shown = |f: &Folder| (0..f.order.len()).map(|r| f.at(r).name.clone()).collect::<Vec<_>>();
+        let shown =
+            |f: &Folder| (0..f.order.len()).map(|r| f.at(r).name.clone()).collect::<Vec<_>>();
         assert_eq!(shown(&folder), ["boat.jpg"]);
         assert_eq!(folder.narrowed, 4);
         // What still streams in obeys it too.

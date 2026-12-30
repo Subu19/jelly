@@ -64,6 +64,8 @@ pub const SIZE: (f32, f32) = (1100.0, 680.0);
 const CHIPS: usize = Sorts::ALL.len() + When::ALL.len();
 /// Rows Page Up and Page Down move.
 const PAGE: usize = 12;
+/// Work shorter than this is only told of when it is done.
+const LONG: Duration = Duration::from_millis(400);
 /// `ui::sidebar`'s width.
 pub const SIDEBAR: f32 = 236.0;
 pub const PREVIEW: f32 = 290.0;
@@ -440,6 +442,8 @@ pub struct FilesView {
     ahead: (String, Instant),
     /// Jobs not finished, oldest first, as the engine last told.
     jobs: Vec<JobInfo>,
+    /// Since when there has been one.
+    busy: Option<Instant>,
     /// The jobs this window started, and what follows each.
     then: HashMap<JobId, Option<Then>>,
     /// Paths cut onto the clipboard and still there, shown faded, and
@@ -540,7 +544,7 @@ impl FilesView {
                 }
             }
         }));
-        let jobs = engine.jobs().into_iter().filter(|job| !job.finished()).collect();
+        let jobs: Vec<JobInfo> = engine.jobs().into_iter().filter(|job| !job.finished()).collect();
         let mut view = FilesView {
             requests,
             keeper,
@@ -577,6 +581,7 @@ impl FilesView {
             band: None,
             pressed_item: false,
             ahead: (String::new(), Instant::now()),
+            busy: (!jobs.is_empty()).then(Instant::now),
             jobs,
             then: HashMap::new(),
             cut: HashSet::new(),
@@ -709,7 +714,8 @@ impl FilesView {
             pane.folder.end_search();
         }
         self.tabs.remove(at);
-        self.tab = self.tab.min(self.tabs.len() - 1);
+        // One before the one in use went: it is the same one still.
+        self.tab = (self.tab - usize::from(at < self.tab)).min(self.tabs.len() - 1);
         self.went(window, cx);
     }
 
@@ -899,8 +905,8 @@ impl FilesView {
     }
 
     /// What looks out of a folder, as its picture is to draw it. A picture
-    /// or film shows as itself once it has a thumbnail; one a folder is
-    /// made for that.
+    /// or film shows as itself once it has a thumbnail; they are
+    /// made for that; a text shows its lines.
     fn inside(&mut self, path: &Path, cx: &mut Context<Self>) -> Vec<ui::Inside> {
         let peeks = self.want_holds(path, true, cx).peeks;
         peeks
@@ -924,7 +930,10 @@ impl FilesView {
                         return ui::Inside::Sheet(crate::theme::SLATE);
                     }
                 }
-                ui::Inside::Sheet(peek.colour)
+                match peek.lines.is_empty() {
+                    true => ui::Inside::Sheet(peek.colour),
+                    false => ui::Inside::Page(peek.colour, peek.lines.clone()),
+                }
             })
             .collect()
     }
@@ -1444,6 +1453,12 @@ impl FilesView {
         cx.notify();
     }
 
+    /// Whether work has gone on long enough to be worth showing: what is done
+    /// in a blink says so when it is done, and nothing flashes by.
+    fn long_job(&self) -> bool {
+        self.busy.is_some_and(|since| since.elapsed() >= LONG)
+    }
+
     /// News of a job from the engine: how far it is, a question, or its end.
     fn job_news(&mut self, info: JobInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.jobs.retain(|job| job.id != info.id);
@@ -1461,7 +1476,19 @@ impl FilesView {
                 self.overlay = Some(Overlay::Clash(info.id, clash.clone(), false));
             }
             self.jobs.push(info);
+            if self.busy.is_none() {
+                self.busy = Some(Instant::now());
+                cx.spawn(async move |view, cx| {
+                    // cost: one wake as a job begins, for one that says nothing more until then.
+                    cx.background_executor().timer(LONG).await;
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
             return cx.notify();
+        }
+        if self.jobs.is_empty() {
+            self.busy = None;
         }
         self.engine.clear_finished();
         if matches!(self.overlay, Some(Overlay::Clash(job, ..)) if job == info.id) {
@@ -2277,9 +2304,7 @@ impl FilesView {
             "backspace" | "left" => self.up(window, cx),
             "h" if moves("h") => self.up(window, cx),
             "space" if !ahead_going => self.toggle_look(cx),
-            "escape" if self.finding() => {
-                self.end_search(cx)
-            }
+            "escape" if self.finding() => self.end_search(cx),
             "escape" if self.asked().is_some() => return self.pick_cancel(window),
             "escape" => {
                 self.ahead.0.clear();

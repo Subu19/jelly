@@ -137,9 +137,10 @@ Every colour and shadow is made in jelly-ui's `theme.rs` or `ui/`; `dev/check` r
 ## 8. Icons
 
 - One set, [Phosphor Icons](https://phosphoricons.com) (MIT, licence in `shell/jelly-ui/PHOSPHOR-LICENSE`), in `theme::icons`: each a filled path on a 256 square, so `icon()` tints it. Regular weight in rows, the bar, the island and toolbars; Fill for media controls and for the glyph of a chosen item where the part can show one. Plain glyphs in rows and on the island; white on a colour tile in the sidebar and hero rows.
+- **One part, one look.** What marks the chosen one of several side by side is always the glass pill of `turning`, never a fill of an app's own; a job under way is always a ring. What shows only for a while (tabs, a running job, an error) gets a picture test of its own, as nobody meets it by chance: `pictures_of_files_at_work`.
 - **Files and folders** are pictures, not glyphs: `ui::file_art` and `ui::folder_art`, drawn as SVG in `shell/jelly-ui/src/art.rs` on a 128 square. No app draws its own.
   - Each kind has a shape of its own (a song is a record in its sleeve, a package a box, code a dark window, an archive a zip), so it is told apart before its name is read. The colour repeats what the shape says. Letters (`PDF`) are written only where the shape cannot say it.
-  - A folder is two leaves of glass with what it holds between them: up to three things look out, pictures as themselves, the rest as sheets in their kind's colour, and the nearest shines through the frosted front. An empty folder is empty.
+  - A folder is two leaves of glass with a bright rim, and up to three of the things it holds stand between them: pictures as themselves, texts by the shape of their lines, the rest as sheets in their kind's colour. Above the front leaf they are sharp; through it the same things are seen out of focus, over a little of the folder's colour. An empty folder is empty.
   - Every folder is sky until the user gives it a colour: a colour that means nothing is noise. The places everyone has (Downloads, Music…) wear their sidebar colour and their glyph.
   - Under 36 px the same picture is drawn bold: one glyph, no fine lines.
 - An icon-only button always has a name for screen readers, and the name is its tooltip (see Tooltips).
@@ -187,6 +188,8 @@ The parts every screen is built from live in `shell/jelly-ui/src/ui/`; `JELLY_TE
 | `Row::new`, `::hero`, `::pick`, `List`, `Section`, `Card` | a page's content |
 | `Sidebar` `.top .heading .item`, `SidebarItem` | a window's places; the marker comes with it |
 | `Meter::level`, `::music`, `Progress::ring`, `::bar`, `BigValue`, `Chip`, `IconTile` | what is shown, not pressed |
+| `page_tabs(id, names, chosen)` `.on_change .on_close .each` | what a window has open (Files' folders), across its width: the capsule and glass pill of `tabs`, the cross on the one in use and on the one under the pointer |
+| `Working::new(done, title)` `.detail .paused .narrow .button` | a job under way, in any app: a ring, two short lines and its buttons, always as wide so it holds still. Shown only once the work has taken 0.4 s; what is not known yet turns, it is never given a made-up part |
 | `Pressable::flush`, `::bare` `.corner .chosen .tip` | anything to press that has no part: an emoji, a workspace's dot |
 | `switch`, `slider`, `dial`, `choice`, `tabs`, `tile` | as below |
 

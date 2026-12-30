@@ -29,8 +29,8 @@ use super::{
 };
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
-    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, NAME_RADIUS, PANEL_RADIUS, S1, S2, S3, S4, alarm, ink,
-    nested, quiet, sp, tx, well,
+    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, NAME_RADIUS, PANEL_RADIUS, S1, S2, S3, S4,
+    alarm, ink, nested, quiet, sp, tx, well,
 };
 use crate::ui;
 
@@ -1226,9 +1226,11 @@ fn renamed_row(row: &rename::Row) -> Div {
         .text_size(tx(LABEL))
         .child(half().text_color(quiet()).child(words(row.old())))
         .child(div().flex_none().text_color(quiet()).child("→"))
-        .child(half().text_color(if row.problem.is_some() { alarm() } else { new }).child(
-            words(&row.new),
-        ))
+        .child(
+            half()
+                .text_color(if row.problem.is_some() { alarm() } else { new })
+                .child(words(&row.new)),
+        )
         .children(row.problem.map(|problem| {
             div().flex_none().text_size(tx(CAPTION)).text_color(alarm()).child(problem.words())
         }))

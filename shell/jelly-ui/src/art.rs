@@ -92,11 +92,13 @@ impl Kind {
     }
 }
 
-/// What looks out of a folder: a colour for a file, or a picture (a PNG or
-/// JPEG as a `data:` address).
+/// What looks out of a folder: a colour for a file, a page of text by where
+/// its lines begin and how long they are (parts of its width), or a picture
+/// (a PNG or JPEG as a `data:` address).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Peek {
     Sheet(Rgb),
+    Page(Rgb, Vec<[f32; 2]>),
     Picture(String, Rgb),
 }
 
@@ -141,88 +143,121 @@ const GROUND: &str = r##"<ellipse cx="64" cy="113" rx="46" ry="3.6" fill="#000" 
 
 /// The folder's two leaves. The back stands up at the right, the front at
 /// the left, so what is inside is seen between them.
-const BACK: &str = "M8 41a10 10 0 0 1 10-10h38c5 0 8-1.500 11.500-5l3-3c3.500-3.500 6.500-5 11.500-5h28a10 10 0 0 1 10 10v66a10 10 0 0 1-10 10h-92a10 10 0 0 1-10-10z";
+const BACK: &str = "M8 34a10 10 0 0 1 10-10h38c5 0 8-1.500 11.500-5l3-3c3.500-3.500 6.500-5 11.500-5h28a10 10 0 0 1 10 10v73a10 10 0 0 1-10 10h-92a10 10 0 0 1-10-10z";
 const FRONT: &str = "M5 64a10 10 0 0 1 10-10h37c5 0 8.500 1.800 12 5l3 2.800c3.500 3.200 7 5.200 12 5.200h34a10 10 0 0 1 10 10v25a10 10 0 0 1-10 10h-98a10 10 0 0 1-10-10z";
 
-/// A folder in its colour, with up to three things looking out of it, the
-/// nearest last. Empty, nothing does: seen before it is opened.
+/// Where the up to three things in a folder stand, the nearest last: from the
+/// left, from the top, and how wide.
+const STACK: [[f32; 3]; 3] = [[11.0, 26.0, 96.0], [16.0, 34.0, 99.0], [11.0, 42.5, 107.0]];
+/// They reach down behind the front leaf, nearly to its foot.
+const FOOT: f32 = 105.0;
+
+/// One thing in a folder, as it stands there.
+fn standing(defs: &mut String, at: usize, peek: &Peek) -> String {
+    let [x, y, w] = STACK[at];
+    let h = FOOT - y;
+    let edge = format!(
+        r##"<rect x="{}" y="{}" width="{}" height="{}" rx="7.400" fill="none" stroke="#fff" stroke-width="1.200" opacity=".6"/>"##,
+        x + 0.6,
+        y + 0.6,
+        w - 1.2,
+        h - 1.2
+    );
+    let card = |fill: &str| {
+        format!(r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="8" fill="{fill}"/>"##)
+    };
+    match peek {
+        Peek::Sheet(c) => {
+            *defs += &fade(&format!("s{at}"), &light(*c, 0.55), &light(*c, 0.12));
+            card(&format!("url(#s{at})")) + &edge
+        }
+        Peek::Page(c, lines) => {
+            *defs += &fade(&format!("s{at}"), "#ffffff", &light(*c, 0.62));
+            let mut page = card(&format!("url(#s{at})"));
+            let (left, room) = (x + 8.0, w - 16.0);
+            for (row, [from, long]) in lines.iter().enumerate().filter(|(_, l)| l[1] > 0.0) {
+                let _ = write!(
+                    page,
+                    r##"<rect x="{}" y="{}" width="{}" height="2.200" rx="1.100" fill="{}"/>"##,
+                    left + room * from,
+                    y + 5.0 + 4.6 * row as f32,
+                    (room * long).max(2.6),
+                    if row == 0 { hex(*c) } else { light(*c, 0.35) }
+                );
+            }
+            page + &edge
+        }
+        Peek::Picture(data, c) => {
+            let _ = write!(
+                defs,
+                r#"<clipPath id="p{at}"><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="8"/></clipPath>"#
+            );
+            format!(
+                r##"<g clip-path="url(#p{at})">{}<image x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice" xlink:href="{data}"/></g>{edge}"##,
+                card(&hex(*c))
+            )
+        }
+    }
+}
+
+/// A folder of glass in its colour, with up to three things standing in it,
+/// the nearest last: sharp above its front leaf, out of focus through it.
+/// Empty, nothing does: seen before it is opened.
 pub fn folder(colour: Rgb, inside: &[Peek], small: bool) -> String {
+    leaves(colour, inside, small, 0.22)
+}
+
+/// [`folder`], with `tint` of its colour over what is seen through the front.
+fn leaves(colour: Rgb, inside: &[Peek], small: bool, tint: f32) -> String {
     let mut defs = String::from(RIM);
     defs += &fade("back", &light(colour, 0.10), &deep(colour, 0.30));
     defs += &fade("front", &light(colour, 0.34), &hex(colour));
-    let _ = write!(defs, r#"<clipPath id="leaf"><path d="{FRONT}"/></clipPath>"#);
     let mut body = String::from(GROUND);
-    let _ = write!(
-        body,
-        r##"<path d="{BACK}" fill="url(#back)"/><path d="{BACK}" fill="none" stroke="url(#rim)" stroke-width="{}" opacity=".7"/>"##,
-        if small { 3.0 } else { 1.5 }
-    );
-    let peeks = &inside[inside.len().saturating_sub(if small { 1 } else { 3 })..];
-    let mut glow = String::new();
-    for (at, peek) in peeks.iter().enumerate() {
-        // The furthest is the narrowest and the highest.
-        let from_front = (peeks.len() - 1 - at) as f32;
-        let (x, y) = (14.0 + 5.0 * from_front, 42.0 - 6.5 * from_front);
-        let (w, h) = (128.0 - 2.0 * x, 60.0);
-        let edge = format!(
-            r##"<rect x="{}" y="{}" width="{}" height="{h}" rx="6.500" fill="none" stroke="#fff" stroke-width="1" opacity=".55"/>"##,
-            x + 0.5,
-            y + 0.5,
-            w - 1.0
-        );
-        match peek {
-            Peek::Sheet(c) => {
-                let _ = write!(
-                    body,
-                    r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="7" fill="{}"/>{edge}"##,
-                    light(*c, 0.42)
-                );
-                if at + 1 == peeks.len() {
-                    let _ = write!(
-                        glow,
-                        r#"<ellipse cx="42" cy="76" rx="30" ry="22" fill="{}"/>"#,
-                        light(*c, 0.45)
-                    );
-                }
-            }
-            Peek::Picture(data, c) => {
-                let _ = write!(
-                    defs,
-                    r#"<clipPath id="p{at}"><rect x="{x}" y="{y}" width="{w}" height="{h}" rx="7"/></clipPath>"#
-                );
-                let _ = write!(
-                    body,
-                    r##"<g clip-path="url(#p{at})"><rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{}"/><image x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice" xlink:href="{data}"/></g>{edge}"##,
-                    hex(*c)
-                );
-                if at + 1 == peeks.len() {
-                    // The same picture again, out of focus behind the glass.
-                    let _ = write!(
-                        glow,
-                        r#"<image x="0" y="34" width="128" height="86" preserveAspectRatio="xMidYMid slice" xlink:href="{data}"/>"#
-                    );
-                }
-            }
-        }
-    }
-    // The front leaf: frosted, so the nearest thing shines through it.
-    let _ = write!(
-        body,
-        r##"<path d="{FRONT}" fill="#0b0d14" opacity=".16" transform="translate(0 -1.500)"/>"##
-    );
-    if glow.is_empty() || small {
-        let _ = write!(body, r##"<path d="{FRONT}" fill="url(#front)"/>"##);
-    } else {
-        defs += r#"<filter id="frost" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="9"/></filter>"#;
+    if small {
+        // Too small for glass: two leaves, and that there is something.
         let _ = write!(
             body,
-            r##"<path d="{FRONT}" fill="url(#front)"/><g clip-path="url(#leaf)"><g filter="url(#frost)" opacity=".62">{glow}</g><path d="{FRONT}" fill="url(#front)" opacity=".38"/></g>"##
+            r##"<path d="{BACK}" fill="url(#back)"/><path d="{BACK}" fill="none" stroke="url(#rim)" stroke-width="3" opacity=".7"/>"##
+        );
+        if let Some(peek) = inside.last() {
+            body += &standing(&mut defs, 2, peek);
+        }
+        let _ = write!(
+            body,
+            r##"<path d="{FRONT}" fill="url(#front)"/><path d="{FRONT}" fill="none" stroke="url(#rim)" stroke-width="3.400"/>"##
+        );
+        return svg(&defs, &body);
+    }
+    let peeks = &inside[inside.len().saturating_sub(3)..];
+    let stack: String = (peeks.iter().enumerate())
+        .map(|(at, peek)| standing(&mut defs, at + 3 - peeks.len(), peek))
+        .collect();
+    // Each leaf is seen once: the back one ends where the front begins.
+    let _ = write!(
+        defs,
+        r##"<clipPath id="over"><path clip-rule="evenodd" d="M0 0h128v128h-128z{FRONT}"/></clipPath>"##
+    );
+    let _ = write!(
+        body,
+        r##"<g clip-path="url(#over)"><path d="{BACK}" fill="url(#back)" opacity=".62"/><path d="{BACK}" fill="none" stroke="#fff" stroke-opacity=".72" stroke-width="1.800"/>{stack}</g>"##
+    );
+    if stack.is_empty() {
+        let _ = write!(body, r##"<path d="{FRONT}" fill="url(#front)" opacity=".86"/>"##);
+    } else {
+        // Only what is above the front leaf is sharp; through it the same
+        // things are out of focus, over a little of the folder's colour.
+        let _ = write!(
+            defs,
+            r##"<clipPath id="leaf"><path d="{FRONT}"/></clipPath><filter id="frost" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="4.200"/></filter><linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".34"/><stop offset=".45" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity=".12"/></linearGradient>"##
+        );
+        let _ = write!(
+            body,
+            r##"<g clip-path="url(#leaf)"><path d="{FRONT}" fill="url(#front)" opacity=".80"/><g filter="url(#frost)" opacity=".90">{stack}</g><path d="{FRONT}" fill="url(#front)" opacity="{tint}"/><path d="{FRONT}" fill="url(#sheen)"/></g>"##
         );
     }
     let _ = write!(
         body,
-        r##"<path d="{FRONT}" fill="none" stroke="url(#rim)" stroke-width="{}"/>"##,
-        if small { 3.4 } else { 1.8 }
+        r##"<path d="{FRONT}" fill="none" stroke="#fff" stroke-opacity=".88" stroke-width="2"/>"##
     );
     svg(&defs, &body)
 }
@@ -509,7 +544,8 @@ pub fn file(kind: Kind, colour: Rgb, small: bool) -> String {
 /// A place: the glyph of what it is for on a folder's front, for the folders
 /// everyone has (Downloads, Music). `glyph` is a path on a 256 square.
 pub fn place(colour: Rgb, inside: &[Peek], glyph: &str, small: bool) -> String {
-    let art = folder(colour, inside, small);
+    // More colour under the white glyph: what stands behind may be paper.
+    let art = leaves(colour, inside, small, 0.60);
     let mark = format!(
         r##"<g transform="translate({} {}) scale({})" fill="#fff" opacity=".95">{glyph}</g></svg>"##,
         if small { 41.0 } else { 49.0 },
@@ -539,7 +575,7 @@ mod tests {
         assert!(!empty.contains("frost"), "nothing shines through an empty one");
         let four = [sheet(1), sheet(60), sheet(120), sheet(180)];
         let full = folder([90, 169, 242], &four, false);
-        assert_eq!(full.matches(r#"rx="7""#).count(), 3, "the three nearest");
-        assert_eq!(folder([90, 169, 242], &four, true).matches(r#"rx="7""#).count(), 1);
+        assert_eq!(full.matches(r#"rx="8""#).count(), 6, "the three nearest, sharp and frosted");
+        assert_eq!(folder([90, 169, 242], &four, true).matches(r#"rx="8""#).count(), 1);
     }
 }
