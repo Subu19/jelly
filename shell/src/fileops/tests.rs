@@ -907,3 +907,27 @@ fn a_broken_locked_or_stopped_archive_says_why_and_leaves_nothing() {
     let names = sandbox.names("in");
     assert!(!names.iter().any(|n| n.ends_with(".part") || n == "big.zip"), "{names:?}");
 }
+
+#[test]
+fn how_far_a_job_is_is_never_a_guess() {
+    let mut info = JobInfo {
+        id: 1,
+        task: Task::EmptyTrash,
+        state: State::Running,
+        total_items: 4,
+        total_bytes: 0,
+        counted: false,
+        done_items: 1,
+        done_bytes: 0,
+        current: None,
+        speed: 0,
+        eta: None,
+        failures: Vec::new(),
+        made: Vec::new(),
+    };
+    assert_eq!(info.part(), None, "still counting");
+    info.counted = true;
+    assert_eq!(info.part(), Some(0.25));
+    (info.total_bytes, info.done_bytes) = (10, 20);
+    assert_eq!(info.part(), Some(1.0), "a file that grew");
+}

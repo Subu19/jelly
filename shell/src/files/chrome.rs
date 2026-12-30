@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     appimage::{self, Offer},
-    fileops::{State, Task},
+    fileops::{JobInfo, State, Task},
     nearby,
     theme::{
         self, BODY, CAPTION, HONEY, LABEL, MINT, S1, S2, S3, S4, SKY, SLATE, alarm, color, ink,
@@ -181,10 +181,10 @@ impl FilesView {
             .px(px(super::gutter(window)))
             .pt(sp(S3))
             .child(self.toolbar(cx))
-            .children((self.tabs.len() > 1).then(|| self.tab_strip(window, cx)))
+            .children((self.tabs.len() > 1).then(|| self.tab_strip(cx)))
             .children(self.trash_bar(cx))
             .child(content)
-            .child(self.status(window, cx))
+            .child(self.status(cx))
             .children(self.pick_bar(cx));
         let overlay = self.overlay_view(window, cx);
         // Typing, and a question, take the keys from the control they were on.
@@ -651,82 +651,56 @@ impl FilesView {
         field
     }
 
-    fn tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tab_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = self.accent;
-        let capsule = div().relative().flex_1().min_w_0().flex().gap(sp(S1)).p(px(2.0));
-        // As tall as the controls over it: its lens needs room to bend beside
-        // the words, not through them.
-        let tall = theme::CONTROL;
-        let mut strip = ui::float(capsule, None, ui::Material::Control, window);
-        for at in 0..self.tabs.len() {
-            let tab = &self.tabs[at];
+        let open: Vec<_> = (self.tabs.iter())
+            .map(|tab| {
+                let pane = &tab.panes[tab.active];
+                (pane.folder.dir.clone(), pane.dev, pane.folder.listed())
+            })
+            .collect();
+        let names = self.tabs.iter().map(|tab| {
             let folder = &tab.panes[tab.active].folder;
-            let name = if let Some(label) = folder.label() {
-                label.to_string()
-            } else {
-                folder_name(&folder.dir, &self.dirs.home)
-            };
-            let (into, dev) = (folder.dir.clone(), tab.panes[tab.active].dev);
-            let hint = (!folder.listed()).then(|| into.clone());
-            let on = at == self.tab;
-            // The chosen one rides its pill; the others are drops of jelly.
-            let close = ui::Button::icon(("close-tab", at), g::CLOSE, "Close tab")
-                .size(ui::Size::Small)
-                .on_glass()
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    cx.stop_propagation();
-                    v.close_tab(at, window, cx)
-                }));
-            let face = div()
-                .flex()
-                .items_center()
-                .gap(sp(S2))
-                .h(px(tall - 4.0))
-                .pl(px(S3 + 2.0))
-                .pr(sp(S1))
-                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .child(close);
-            let tab = div()
-                .id(("tab", at))
-                .flex_1()
-                .min_w_0()
-                .rounded_full()
-                .cursor_pointer()
-                .text_size(tx(LABEL))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(if on { ink() } else { quiet() })
-                .role(gpui::Role::Tab)
-                .aria_selected(on)
-                // one-off: a tab takes drops and holds its own close button.
-                .child(ui::Pressable::bare(("tab-face", at), name).chosen(on).child(face))
-                .drag_over::<Dragged>(move |s, dragged, window, _| {
+            match folder.label() {
+                Some(label) => label.to_string(),
+                None => folder_name(&folder.dir, &self.dirs.home),
+            }
+        });
+        let files = cx.entity().downgrade();
+        let strip = ui::page_tabs("tabs", names, self.tab)
+            .on_change(cx.listener(|view, at: &usize, window, cx| {
+                view.tab = (*at).min(view.tabs.len() - 1);
+                view.went(window, cx);
+            }))
+            .on_close(cx.listener(|view, at: &usize, window, cx| view.close_tab(*at, window, cx)))
+            // What is dropped on a tab goes into its folder.
+            .each(move |at, tab| {
+                let (into, dev, listed) = open[at].clone();
+                let (files, hint) = (files.clone(), (!listed).then(|| into.clone()));
+                tab.drag_over::<Dragged>(move |style, dragged, window, _| {
                     if let Some(into) = &hint {
                         dragged.over(into, Some(dev), window);
                     }
-                    s.bg(theme::drop_tint(accent))
+                    style.bg(theme::drop_tint(accent))
                 })
-                .on_drop(cx.listener(move |view, dragged: &Dragged, window, cx| {
-                    let paths = view.drag_paths(dragged);
-                    view.drop_paths(paths, Some(dragged.dev), into.clone(), None, window, cx);
-                }))
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    v.tab = at;
-                    v.went(window, cx);
-                }));
-            strip = strip.child(tab);
-        }
-        let new = ui::Button::icon("new-tab", g::PLUS, "New tab").size(ui::Size::Small).floating();
-        div().flex().flex_none().items_center().gap(sp(S1)).h(px(tall)).child(strip).child(
-            new.on_click(
-                cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
-            ),
-        )
+                .on_drop(move |dragged: &Dragged, window, cx| {
+                    let _ = files.update(cx, |view, cx| {
+                        let paths = view.drag_paths(dragged);
+                        view.drop_paths(paths, Some(dragged.dev), into.clone(), None, window, cx);
+                    });
+                })
+            });
+        let new = ui::Button::icon("new-tab", g::PLUS, "New tab").key("Ctrl+T").floating();
+        let new = new.on_click(
+            cx.listener(|v, _, window, cx| v.new_tab(v.pane().folder.dir.clone(), window, cx)),
+        );
+        div().flex().flex_none().items_center().gap(sp(S2)).child(strip).child(new)
     }
 
     // The status line: quiet words under the folder, and what is being
     // copied as a chip beside them.
 
-    fn status(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = self.pane();
         let folder = &pane.folder;
         let mut left = super::model::count_text(folder.order.len());
@@ -758,51 +732,20 @@ impl FilesView {
         }
         let room = self.room.views;
         let mut right = div().flex_1().flex().justify_end().items_center().gap(sp(S2)).min_w_0();
-        if let Some(job) = self.jobs.first() {
-            let (done, total) = match job.total_bytes {
-                0 => (job.done_items, job.total_items),
-                bytes => (job.done_bytes, bytes),
-            };
-            let part = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
-            let mut words = job.task.title();
-            if job.speed > 0 {
-                words += &format!(" · {}/s", size_text(job.speed));
-            }
-            if let Some(eta) = job.eta.filter(|eta| eta.as_secs() >= 5) {
-                words += &format!(" · {} left", eta_text(eta.as_secs()));
-            }
-            if self.jobs.len() > 1 {
-                words += &format!(" (+{})", self.jobs.len() - 1);
-            }
+        if let Some(job) = self.jobs.first().filter(|_| self.long_job()) {
             let (id, paused) = (job.id, job.state == State::Paused);
-            let glyph = if paused { g::PLAY } else { g::PAUSE };
-            let small = |id: &'static str, glyph, name: &'static str| {
-                ui::Button::icon(id, glyph, name).size(ui::Size::Small).on_glass()
-            };
-            let name = if paused { "Go on" } else { "Pause" };
-            let bar = ui::Progress::bar(part.max(0.04)).on_glass().fill(if paused {
-                ui::Fill::Paused
-            } else {
-                ui::Fill::Accent
-            });
-            // one-off: a capsule of glass holding the running job.
-            let capsule =
-                div().relative().h(px(theme::INLINE)).flex().items_center().rounded_full();
+            let (glyph, name) = if paused { (g::PLAY, "Go on") } else { (g::PAUSE, "Pause") };
             right =
                 right.child(
-                    ui::float(capsule, None, ui::Material::Control, window)
-                        .gap(sp(S2))
-                        .pl(sp(S3))
-                        .pr(sp(S1))
-                        .min_w_0()
-                        .text_color(ink())
-                        .child(div().min_w_0().truncate().child(words))
-                        .child(div().w(px(if room { 110.0 } else { 48.0 })).flex_none().child(bar))
-                        .child(small("pause-job", glyph, name).on_click(
+                    ui::Working::new(job.part(), job.task.title())
+                        .detail(job_detail(job, self.jobs.len() - 1))
+                        .paused(paused)
+                        .narrow(!room)
+                        .button(ui::Button::icon("pause-job", glyph, name).on_click(
                             cx.listener(move |view, _, _, _| view.engine.pause(id, !paused)),
                         ))
-                        .child(
-                            small("cancel-job", g::CLOSE, "Stop")
+                        .button(
+                            ui::Button::icon("cancel-job", g::CLOSE, "Stop")
                                 .on_click(cx.listener(move |view, _, _, _| view.engine.cancel(id))),
                         ),
                 );
@@ -832,8 +775,9 @@ impl FilesView {
         } else if folder.reading {
             right = right.child("Reading…");
         }
+        // As tall as a job's capsule, so nothing moves when one comes.
         div()
-            .h(px(36.0))
+            .h(px(theme::CONTROL + S1))
             .flex_none()
             .flex()
             .items_center()
@@ -1291,6 +1235,32 @@ impl FilesView {
 }
 
 /// A time left, roughly: "40 s", "3 min", "2 h 5 min".
+/// How a job goes, in a few words: how much of it, how long yet, and how many
+/// wait behind it.
+fn job_detail(job: &JobInfo, more: usize) -> String {
+    let mut words = Vec::new();
+    if job.state == State::Paused {
+        words.push("Paused".to_string());
+    }
+    if job.counted && job.total_bytes > 0 {
+        let done = size_text(job.done_bytes.min(job.total_bytes));
+        words.push(format!("{done} of {}", size_text(job.total_bytes)));
+    } else if job.counted && job.total_items > 1 {
+        words.push(format!("{} of {}", job.done_items.min(job.total_items), job.total_items));
+    } else if job.done_items > 0 {
+        words.push(format!("{} so far", super::model::count_text(job.done_items as usize)));
+    }
+    if job.state != State::Paused
+        && let Some(eta) = job.eta.filter(|eta| eta.as_secs() >= 5)
+    {
+        words.push(format!("{} left", eta_text(eta.as_secs())));
+    }
+    if more > 0 {
+        words.push(format!("{more} more to do"));
+    }
+    words.join(" · ")
+}
+
 pub fn eta_text(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs} s"),

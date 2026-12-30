@@ -6082,6 +6082,85 @@ fn pictures_of_the_panels() {
     }
 }
 
+/// What Files shows only for a while: a few tabs, and a job under way. An
+/// archiver that never gets on holds the job half done.
+#[test]
+#[ignore]
+fn pictures_of_files_at_work() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else { return };
+    let out = std::env::var("JELLY_FILES_OUT").unwrap_or("/tmp/jelly-files-pics".into());
+    std::fs::create_dir_all(&out).unwrap();
+    let tone = std::env::var("JELLY_PICS_TONE").unwrap_or("dark".into());
+    let own = std::env::temp_dir().join(format!("jelly-files-work-{tone}-{}", std::process::id()));
+    std::fs::create_dir_all(&own).unwrap();
+    let wall = own.join("wall.png");
+    let paint = |x: u32, y: u32| image::Rgb([(x / 9) as u8, (y / 6) as u8, 150]);
+    image::RgbImage::from_fn(1600, 900, paint).save(&wall).unwrap();
+    let tar = own.join("bsdtar");
+    std::fs::write(&tar, "#!/bin/sh\necho 'a notes-1.txt' >&2\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&tar, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", own.display(), std::env::var("PATH").unwrap_or_default());
+    let xdg = own.to_str().unwrap();
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+        ("PATH", path.as_str()),
+        ("XDG_CACHE_HOME", xdg),
+        ("XDG_DATA_HOME", xdg),
+        ("XDG_STATE_HOME", xdg),
+    ];
+    let config = format!("look = 'liquid'\ntone = '{tone}'\nwallpaper = '{}'", wall.display());
+    let Some(mut s) = Session::start_with(&config, &[], &env) else { return };
+    for name in ["Documents", "Downloads", "Pictures"] {
+        std::fs::create_dir_all(s.dir.join(name)).unwrap();
+        for at in 0..30 {
+            std::fs::write(s.dir.join(name).join(format!("notes-{at}.txt")), "a\nb").unwrap();
+        }
+    }
+    let shoot = |s: &mut Session, what: &str| {
+        std::thread::sleep(Duration::from_millis(900));
+        s.screenshot();
+        let to = std::path::Path::new(&out).join(format!("{tone}-work-{what}.png"));
+        std::fs::copy(s.dir.join("shot.png"), to).unwrap();
+    };
+    let started = Instant::now();
+    while !s.windows().iter().any(|w| w.app_id == "jelly-files") {
+        assert!(started.elapsed() < Duration::from_secs(30), "no Files\n{}", s.log());
+        s.act("files");
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    for key in ["shift+d", "o", "w", "return"] {
+        s.press(key);
+    }
+    s.press("ctrl+t");
+    shoot(&mut s, "tabs");
+    // Over the tab that is not chosen: how it lights, and its close button.
+    s.pointer(650, 215);
+    s.pointer(652, 215);
+    shoot(&mut s, "tabs-over");
+    s.press("ctrl+t");
+    s.press("ctrl+t");
+    shoot(&mut s, "tabs-many");
+    for _ in 0..3 {
+        s.press("ctrl+w");
+    }
+    // The folder is read again as its tab comes back, and a key is the
+    // menu's only once it is up.
+    std::thread::sleep(Duration::from_millis(600));
+    s.press("ctrl+a");
+    s.press("shift+f10");
+    std::thread::sleep(Duration::from_millis(1200));
+    for key in ["up", "up", "up"] {
+        s.press(key);
+    }
+    shoot(&mut s, "menu");
+    s.press("return");
+    shoot(&mut s, "job");
+    drop(s);
+    let _ = std::fs::remove_dir_all(own);
+}
+
 /// Pictures of Files in both tones, for a person to look at: a folder of
 /// downloads in date groups, by name, as a list, an empty folder and a
 /// search that found nothing, saved to `/tmp/jelly-files-pics/`. Needs a

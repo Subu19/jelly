@@ -223,6 +223,15 @@ impl JobInfo {
     pub fn finished(&self) -> bool {
         matches!(self.state, State::Done | State::Failed(_) | State::Cancelled)
     }
+
+    /// How far it is, 0 to 1; none until it is known how much there is.
+    pub fn part(&self) -> Option<f32> {
+        let (done, total) = match self.total_bytes {
+            0 => (self.done_items, self.total_items),
+            bytes => (self.done_bytes, bytes),
+        };
+        (self.counted && total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
+    }
 }
 
 /// Why a job runs, which says where its record goes when it ends.

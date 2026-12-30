@@ -12,11 +12,13 @@ use gpui::{DevicePixels, ObjectFit, RenderImage, Size as Area, img};
 use super::*;
 use crate::art::{self, Kind, Peek, Rgb, SMALL};
 
-/// What looks out of a folder: something of a colour, or a picture, by its
-/// thumbnail (a PNG, JPEG or WebP).
+/// What looks out of a folder: something of a colour; a page of text, by
+/// where its lines begin and how long they are, in hundredths of its width;
+/// or a picture, by its thumbnail (a PNG, JPEG or WebP).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Inside {
     Sheet(Rgb),
+    Page(Rgb, Vec<[u8; 2]>),
     Picture(PathBuf),
 }
 
@@ -94,8 +96,9 @@ fn picture(size: f32, of: Of) -> Div {
         .child(img(source).size(px(size)).object_fit(ObjectFit::Fill))
 }
 
-/// The picture for `key`. What needs no reading is drawn at once; a folder
-/// with pictures in it is drawn on a thread, and is plain until then.
+/// The picture for `key`. A file and an empty folder are drawn at once; a
+/// folder with things in it, which takes reading and a blur, is drawn on a
+/// thread, and looks empty until then.
 fn drawn(key: Key, small: bool, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
     let known = DRAWN.with_borrow_mut(|d| {
         d.now += 1;
@@ -106,12 +109,12 @@ fn drawn(key: Key, small: bool, window: &mut Window, cx: &mut App) -> Option<Arc
         })
     });
     let reads = match &key.0 {
-        Of::Folder { inside, .. } => inside.iter().any(|i| matches!(i, Inside::Picture(_))),
+        Of::Folder { inside, .. } => !inside.is_empty(),
         Of::File(..) => false,
     };
     match known {
         Some(Some(picture)) => return Some(picture),
-        Some(None) => return drawn((plain(&key.0), key.1), small, window, cx),
+        Some(None) => return drawn((meanwhile(&key.0, key.1), key.1), small, window, cx),
         None if !reads => {
             let picture = draw(&key, small, &cx.svg_renderer());
             keep(key, picture.clone(), cx);
@@ -121,7 +124,7 @@ fn drawn(key: Key, small: bool, window: &mut Window, cx: &mut App) -> Option<Arc
     }
     keep(key.clone(), None, cx);
     let (renderer, view) = (cx.svg_renderer(), window.current_view());
-    let asked = key.clone();
+    let (asked, asked_for) = (key.clone(), key.clone());
     let work = cx.background_executor().spawn(async move { draw(&asked, small, &renderer) });
     cx.spawn(async move |cx| {
         let picture = work.await;
@@ -131,24 +134,24 @@ fn drawn(key: Key, small: bool, window: &mut Window, cx: &mut App) -> Option<Arc
         })
     })
     .detach();
-    None
+    drawn((meanwhile(&asked_for.0, asked_for.1), asked_for.1), small, window, cx)
 }
 
-/// The same folder with sheets where its pictures are, until they are read.
-fn plain(of: &Of) -> Of {
-    match of {
-        Of::Folder { colour, inside, glyph } => {
-            let sheet = |i: &Inside| match i {
-                Inside::Sheet(c) => Inside::Sheet(*c),
-                Inside::Picture(_) => Inside::Sheet(theme::SLATE),
-            };
-            Of::Folder {
-                colour: *colour,
-                inside: inside.iter().map(sheet).collect(),
-                glyph: *glyph,
-            }
-        }
-        file => file.clone(),
+/// What stands in for a folder being drawn: itself as it was before its
+/// pictures were read, so that it does not blink as they come, or empty.
+fn meanwhile(of: &Of, pixels: i32) -> Of {
+    let Of::Folder { colour, inside, glyph } = of else { return of.clone() };
+    let sheet = |i: &Inside| match i {
+        Inside::Picture(_) => Inside::Sheet(theme::SLATE),
+        other => other.clone(),
+    };
+    let before = inside.iter().map(sheet).collect();
+    let before = Of::Folder { colour: *colour, inside: before, glyph: *glyph };
+    let key = (before, pixels);
+    let drawn = DRAWN.with_borrow(|d| matches!(d.all.get(&key), Some((Some(_), _))));
+    match drawn {
+        true => key.0,
+        false => Of::Folder { colour: *colour, inside: Vec::new(), glyph: *glyph },
     }
 }
 
@@ -204,6 +207,10 @@ fn peek(of: &Inside) -> Peek {
     let read = |path: &Path| art::data(&std::fs::read(path).ok()?);
     match of {
         Inside::Sheet(colour) => Peek::Sheet(*colour),
+        Inside::Page(colour, lines) => {
+            let part = |line: &[u8; 2]| line.map(|part| f32::from(part) / 100.0);
+            Peek::Page(*colour, lines.iter().map(part).collect())
+        }
         Inside::Picture(path) => match read(path) {
             Some(data) => Peek::Picture(data, theme::SLATE),
             None => Peek::Sheet(theme::LEAF),
@@ -232,7 +239,11 @@ mod tests {
                 assert!(draw(&key, small, &by).is_some(), "{kind:?}");
             }
             for glyph in [None, Some(icons::FOLDER)] {
-                let inside = vec![Inside::Sheet(theme::ROSE), Inside::Picture("/none".into())];
+                let inside = vec![
+                    Inside::Sheet(theme::ROSE),
+                    Inside::Page(theme::SKY, vec![[0, 40], [0, 0], [8, 92]]),
+                    Inside::Picture("/none".into()),
+                ];
                 let key = (Of::Folder { colour: theme::SKY, inside, glyph }, 96);
                 let picture = draw(&key, small, &by).expect("a folder");
                 assert_eq!(picture.size(0).width, DevicePixels(96));
