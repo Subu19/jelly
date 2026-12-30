@@ -6232,6 +6232,12 @@ fn pictures_of_files() {
             s.screenshot();
             std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
         };
+        // At once: a drag held on a folder opens it.
+        let snap = |s: &mut Session, what: &str| {
+            std::thread::sleep(Duration::from_millis(150));
+            s.screenshot();
+            std::fs::copy(s.dir.join("shot.png"), out.join(format!("{tone}-{what}.png"))).unwrap();
+        };
         // Opens Files afresh in Downloads, typed ahead to and opened.
         let open = |s: &mut Session| {
             let started = Instant::now();
@@ -6277,7 +6283,11 @@ fn pictures_of_files() {
                         s.pointer(at.0 - by, at.1);
                         std::thread::sleep(Duration::from_millis(60));
                     }
-                    shoot(&mut s, &format!("files-{what}"));
+                    let name = format!("files-{what}");
+                    match what {
+                        "drag" => snap(&mut s, &name),
+                        _ => shoot(&mut s, &name),
+                    }
                 }
                 s.pointer(1000, 700);
                 s.pointer(1002, 700);
@@ -6361,6 +6371,62 @@ fn pictures_of_files() {
             }
             close(&mut s);
         }
+        // A search narrowed by its chips, to nothing, and rename of many.
+        prefs("grid", "name");
+        open(&mut s);
+        std::thread::sleep(Duration::from_millis(600));
+        for key in ["ctrl+f", "o", "return"] {
+            s.press(key);
+        }
+        shoot(&mut s, "find-chips");
+        // Tab goes to the chips: two on is Pictures, six more is Today.
+        for key in ["tab", "right", "right", "return"] {
+            s.press(key);
+        }
+        shoot(&mut s, "find-pictures");
+        for key in ["right", "right", "right", "right", "right", "right", "return"] {
+            s.press(key);
+        }
+        shoot(&mut s, "find-hidden");
+        for key in ["escape", "escape"] {
+            s.press(key);
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        for key in ["ctrl+a", "f2"] {
+            s.press(key);
+        }
+        shoot(&mut s, "rename-many");
+        let typed = |s: &mut Session, keys: &[&str]| keys.iter().for_each(|key| s.press(key));
+        typed(&mut s, &["shift+e", "m", "p", "t", "y", "tab"]);
+        typed(&mut s, &["shift+r", "e", "c", "e", "i", "p", "t", "s"]);
+        shoot(&mut s, "rename-clash");
+        // Round to how, two on to numbers, then the name.
+        typed(&mut s, &["shift+tab", "shift+tab", "right", "right", "tab"]);
+        typed(&mut s, &["shift+t", "r", "i", "p"]);
+        shoot(&mut s, "rename-number");
+        s.press("return");
+        shoot(&mut s, "rename-done");
+        s.press("ctrl+z");
+        shoot(&mut s, "rename-undone");
+        s.press("escape");
+        close(&mut s);
+        // A file held over a folder: it says it is about to open, and does.
+        prefs("grid", "name");
+        open(&mut s);
+        std::thread::sleep(Duration::from_millis(900));
+        s.pointer(598, 625);
+        s.button(LEFT, true);
+        for by in [8, 4, 0] {
+            s.pointer(1078 - by, 275);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        snap(&mut s, "spring-arming");
+        std::thread::sleep(Duration::from_millis(900));
+        shoot(&mut s, "spring-open");
+        s.button(LEFT, false);
+        std::thread::sleep(Duration::from_millis(300));
+        s.press("ctrl+z");
+        close(&mut s);
         // What the preview and Quick Look make of each sort of thing.
         prefs("grid", "name");
         open(&mut s);

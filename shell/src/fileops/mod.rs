@@ -41,6 +41,7 @@ use std::{
 // What a view codes against; unused until the Files window is wired up.
 #[allow(unused_imports)]
 pub use job::{Answer, Choice, Clash, Engine, Failure, JobId, JobInfo, State, Task};
+pub(crate) use work::ending_at;
 
 type Pair = Arc<dyn Fn(&Path, &Path) -> bool + Send + Sync>;
 type Look<T> = Arc<dyn Fn(&Path) -> T + Send + Sync>;
