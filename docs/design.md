@@ -26,10 +26,10 @@ Glass comes in named materials, picked by what the thing is for (`pane::style` i
 | Material | Used for | Face | Rim |
 |---|---|---|---|
 | **Lens** | the island pill, the centre blob, workspace and status chips | lightly frosted (blur 6), dark tint 22%, range 0.03–0.55, so the clock stays ≥7:1 | clearer rim (35% of the face's blur), strongest bend (48 px over a 36 px bevel), prism rim (iris 0.85) |
-| **Panel** | launcher, quick menus, popovers, notices, dialogs, sidebars, key list and hints, lock screen, knobs | frosted (blur 18), smoke tint 45%, range 0.05–0.58, so white text stays ≥4.5:1 and the panel is lighter than a dark window under it: what is nearer is lighter | clear (7% of the face's blur) over a bend of 34 px in a 22 px bevel, which ends before the words begin, dispersion 0.10, a faint prism (iris 0.4). Laid in a window (a sidebar) its rim is a quiet line, with no prism and no shadow (`GlassStyle::within`): the window's edge is the only bright one |
+| **Panel** | launcher, quick menus, popovers, notices, dialogs, sidebars, key list and hints, lock screen, knobs | frosted (blur 18), dark tint 40%, range 0.02–0.58, so white text stays ≥4.5:1 | clear (3% of the face's blur) and stays clear over the bend: 50 px over a 34 px bevel, dispersion 0.25, prism rim |
 | **Window** | behind Settings, Files, dialogs and apps that ask for blur | frosted (blur 14), tint 24%; the shell darkens the body further (about 72%) so its colour still comes through | gentle bend (14 px over 18 px), hairline rim, no shadow (the frame draws it) |
 | **Control** | small floats; a switch's knob, a slider's bead and a chosen pill while touched or moving | clear: blur 0.3, white tint 5–10%, full range, so the track under it shows, bent | bend fitted to a thumb (14 px over 9 px), prism rim, small shadow. A piece more than twice as wide as tall lies over words or a row's icon and bends its rim alone (4 px over 2.5 px from three times on), so nothing shows twice at its ends |
-| **Solid content** | cards, rows of words | near-solid `#2b2e35` at 88%; long text never sits on clear glass. The user may slide cards from solid to clear (`ui.card_clear`, 0 to 1; an old `cards = "frosted"` reads as 0.6): the fill mixes toward white at 7% dark, white at 45% light, over the window's frost | none |
+| **Solid content** | cards, rows of words | near-solid `#202329` at about 92%; long text never sits on clear glass. The user may slide cards from solid to clear (`ui.card_clear`, 0 to 1; an old `cards = "frosted"` reads as 0.6): the fill mixes toward white at 7% dark, white at 45% light, over the window's frost | none |
 
 The island is one piece of glass: it is a Lens and frosts into a Panel as a panel or notice pours out of it, and back.
 The bevel fits each piece: a small drop gets a smaller curve than the launcher it is fused with.
@@ -156,8 +156,8 @@ Every colour and shadow is made in jelly-ui's `theme.rs` or `ui/`; `dev/check` r
 
 `tone = "dark" | "light"` in the config (default dark; Settings › Appearance › Tone). The compositor reads it and tells the shell in its state, so glass and words always flip together; an older compositor that does not say means dark.
 
-- **Dark:** as above. Ink `#ecf0ee`, quiet `#bac7c8`, cards `#2b2e35` at 88%, window frost `#0f1113` at 50%.
-- **Light:** light glass (no darkening, a pale tint, the face kept bright enough that dark words read at 4.5 : 1 or more), ink `#1b1e24`, quiet `#474d57`, cards white at 82%, window frost `#f6f7fa` at 38%, so the wallpaper's colour comes through; glass stops short of white, or white cards do not show on it, fills and rules dark-on-light. Solid and Minimal draw a light fill.
+- **Dark:** as above. Ink `#ecf0ee`, quiet `#bac7c8`, cards `#202329` at 92%, window frost `#0f1113` at 50%.
+- **Light:** light glass (no darkening, a pale tint, the face kept bright enough that dark words read at 4.5 : 1 or more), ink `#1b1e24`, quiet `#4f5560`, cards white at 82%, window frost `#f6f7fa` at 72%, fills and rules dark-on-light. Solid and Minimal draw a light fill.
 - The lock screen stays dark in both: its clock sits on the darkened wallpaper.
 - In the shell, colours are functions in `theme.rs` (`ink()`, `quiet()`, `well()`, `card_fill()`…) that read the tone when called. Call them while drawing; never keep what they return.
 - Words on the accent or on a white knob or pill are always dark (`theme::on_accent()`).

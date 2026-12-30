@@ -503,7 +503,7 @@ pub fn ink() -> Hsla {
 /// Words that say more about something: 3 : 1 on the brightest glass, and
 /// 4.5 : 1 on a light card.
 pub fn quiet() -> Hsla {
-    by_tone(rgb(0xbac7c8).into(), rgb(0x474d57).into())
+    by_tone(rgb(0xbac7c8).into(), rgb(0x4f5560).into())
 }
 
 /// What cannot be used now.
@@ -535,7 +535,7 @@ pub fn well() -> Hsla {
 /// Where words are: a content card, near solid (design.md, "Solid content"),
 /// or, as the user slides it clear, see-through so the window's glass shows.
 pub fn card_fill() -> Hsla {
-    let solid = by_tone(Hsla::from(rgb(0x2b2e35)).opacity(0.88), gpui::white().opacity(0.82));
+    let solid = by_tone(Hsla::from(rgb(0x202329)).opacity(0.92), gpui::white().opacity(0.82));
     let clear = by_tone(gpui::white().opacity(0.07), gpui::white().opacity(0.45));
     let t = f32::from_bits(CLEAR.load(Ordering::Relaxed)).clamp(0.0, 1.0);
     let (a, b) = (Rgba::from(solid), Rgba::from(clear));
@@ -562,7 +562,7 @@ pub fn ring_edge(accent: Hsla) -> Hsla {
 pub fn smoke() -> Hsla {
     match crate::ui::liquid() {
         true => {
-            by_tone(Hsla::from(rgb(0x0f1113)).opacity(0.5), Hsla::from(rgb(0xf6f7fa)).opacity(0.38))
+            by_tone(Hsla::from(rgb(0x0f1113)).opacity(0.5), Hsla::from(rgb(0xf6f7fa)).opacity(0.72))
         }
         false => by_tone(rgb(0x0e161b).into(), rgb(0xedeff3).into()),
     }
