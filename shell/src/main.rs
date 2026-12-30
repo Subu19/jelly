@@ -1973,7 +1973,13 @@ fn main() {
     chooser::serve(_portal.as_ref(), tell.clone());
     asking::serve(_portal.as_ref(), tell.clone());
     let appearance = appearance::serve(_portal.as_ref());
-    let inputs = remote::serve(_portal.as_ref(), requests.clone(), tell.clone(), keeper.clone());
+    let inputs = remote::serve(
+        _portal.as_ref(),
+        requests.clone(),
+        tell.clone(),
+        keeper.clone(),
+        sharing.clone(),
+    );
     // A shell started by tests stays off the real system: its password asks,
     // unanswered, would count as wrong passwords and lock the owner out.
     let testing = std::env::var_os("JELLY_TEST").is_some();

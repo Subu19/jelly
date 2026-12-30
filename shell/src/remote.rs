@@ -29,6 +29,7 @@ use zbus::{
 use crate::{
     copies::{self, Copy, Keeper},
     link::{News, Requests, Teller},
+    portal::{self, Sharing},
     share::{Asked, Consenting},
 };
 
@@ -40,6 +41,8 @@ const TRANSFER: Duration = Duration::from_secs(5);
 const DONE: u32 = 0;
 const CANCELLED: u32 = 1;
 const FAILED: u32 = 2;
+/// Restore data of ours carries this name and version.
+const VENDOR: &str = "jelly";
 /// Devices, as both portals count them.
 const KEYBOARD: u32 = 1;
 const POINTER: u32 = 2;
@@ -52,6 +55,9 @@ struct Session {
     capture: bool,
     app: String,
     devices: u32,
+    /// Whether the app wants the yes remembered, and one it was given.
+    persist: u32,
+    restore: Option<String>,
     started: bool,
     /// The connections handed to the app: closing them cuts it off.
     links: Vec<UnixStream>,
@@ -87,6 +93,7 @@ pub struct Inputs {
     tell: Teller,
     bus: Option<Connection>,
     keeper: Keeper,
+    sharing: Sharing,
 }
 
 impl Inputs {
@@ -182,6 +189,29 @@ impl Inputs {
         }
         self.inner.lock().unwrap().sessions.insert(key.to_string(), session);
         true
+    }
+
+    /// Drops a session: its input, its picture and its capture.
+    fn forget(&self, key: &str) {
+        let session = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.transfers.retain(|_, (owner, _)| owner != key);
+            inner.sessions.remove(key)
+        };
+        for link in session.iter().flat_map(|s| &s.links) {
+            let _ = link.shutdown(Shutdown::Both);
+        }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.capturing.as_deref() == Some(key) {
+                inner.capturing = None;
+            }
+        }
+        self.sharing.end(key);
+        // The pill goes with the picture; nobody else says it ended.
+        let _ = self.tell.unbounded_send(News::Sharing(self.sharing.shown()));
+        self.arm();
+        self.told();
     }
 
     /// A connection to the compositor's libei for the app, if its session
@@ -312,22 +342,7 @@ struct InputSession {
 #[interface(name = "org.freedesktop.impl.portal.Session")]
 impl InputSession {
     async fn close(&self, #[zbus(connection)] bus: &zbus::Connection) {
-        let session = {
-            let mut inner = self.inputs.inner.lock().unwrap();
-            inner.transfers.retain(|_, (key, _)| *key != self.key);
-            inner.sessions.remove(&self.key)
-        };
-        for link in session.iter().flat_map(|s| &s.links) {
-            let _ = link.shutdown(Shutdown::Both);
-        }
-        {
-            let mut inner = self.inputs.inner.lock().unwrap();
-            if inner.capturing.as_deref() == Some(self.key.as_str()) {
-                inner.capturing = None;
-            }
-        }
-        self.inputs.arm();
-        self.inputs.told();
+        self.inputs.forget(&self.key);
         // Not from inside its own call: the object is busy with it.
         let (bus, key) = (Connection::from(bus.clone()), self.key.clone());
         std::thread::spawn(move || bus.object_server().remove::<InputSession, _>(key.as_str()));
@@ -610,6 +625,7 @@ impl RemoteDesktop {
         if !self.0.open(&key, session, server).await {
             return (FAILED, HashMap::new());
         }
+        self.0.sharing.open(&key);
         let mut results = HashMap::new();
         put(&mut results, "session_id", Value::from(key));
         (DONE, results)
@@ -633,6 +649,8 @@ impl RemoteDesktop {
         };
         session.devices =
             number(&options, "types").unwrap_or(KEYBOARD | POINTER) & (KEYBOARD | POINTER);
+        session.persist = number(&options, "persist_mode").unwrap_or(0).min(2);
+        session.restore = options.get("restore_data").and_then(|data| portal::restore_text(data));
         (DONE, HashMap::new())
     }
 
@@ -650,11 +668,31 @@ impl RemoteDesktop {
             return (FAILED, HashMap::new());
         }
         let key = session_handle.to_string();
-        let found =
-            self.0.inner.lock().unwrap().sessions.get(&key).map(|s| (s.app.clone(), s.devices));
-        let Some((app, devices)) = found else { return (FAILED, HashMap::new()) };
-        if !self.0.ask(&app, false).await {
+        let found = self
+            .0
+            .inner
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&key)
+            .map(|s| (s.app.clone(), s.devices, s.persist, s.restore.clone()));
+        let Some((app, devices, persist, restore)) = found else {
+            return (FAILED, HashMap::new());
+        };
+        // Said yes before, to this much: not asked again, so it works with
+        // nobody at the machine.
+        let before = restore.and_then(|text| remembered(&text, devices));
+        if before.is_none() && !self.0.ask(&app, false).await {
             return (CANCELLED, HashMap::new());
+        }
+        let mut streams = None;
+        let mut shown = String::new();
+        if self.0.sharing.wanted(&key) {
+            let (sharing, tell) = (&self.0.sharing, &self.0.tell);
+            match portal::begin(sharing, tell, bus, &key, app, before).await {
+                Ok((begun, text)) => (streams, shown) = (Some(begun), text),
+                Err(code) => return (code, HashMap::new()),
+            }
         }
         let mut inner = self.0.inner.lock().unwrap();
         // The app gave up while the user chose.
@@ -670,6 +708,18 @@ impl RemoteDesktop {
         let mut results = HashMap::new();
         put(&mut results, "devices", Value::from(devices));
         put(&mut results, "clipboard_enabled", Value::from(clipboard));
+        if let Some(streams) = streams {
+            put(&mut results, "streams", Value::from(streams));
+        }
+        if persist > 0 {
+            let data = format!("devices:{devices}\n{shown}");
+            put(&mut results, "persist_mode", Value::from(persist));
+            put(
+                &mut results,
+                "restore_data",
+                Value::from((VENDOR.to_string(), 1u32, Value::from(data))),
+            );
+        }
         (DONE, results)
     }
 
@@ -825,8 +875,31 @@ impl Clipboard {
     }
 }
 
-pub fn serve(bus: Option<&Connection>, requests: Requests, tell: Teller, keeper: Keeper) -> Inputs {
-    let inputs = Inputs { inner: Arc::default(), requests, tell, bus: bus.cloned(), keeper };
+/// A remote session whose picture was stopped is over: its input goes too.
+pub(crate) fn ended(bus: &Connection, key: &str) {
+    let Ok(session) = bus.object_server().interface::<_, InputSession>(key) else { return };
+    let inputs = session.get().inputs.clone();
+    inputs.forget(key);
+    let _ = bus.object_server().remove::<InputSession, _>(key);
+}
+
+/// What a remembered session showed, if it was allowed at least these
+/// devices.
+fn remembered(text: &str, devices: u32) -> Option<String> {
+    let (first, shown) = text.split_once('\n').unwrap_or((text, ""));
+    let allowed: u32 = first.strip_prefix("devices:")?.parse().ok()?;
+    (devices & !allowed == 0).then(|| shown.to_string())
+}
+
+pub fn serve(
+    bus: Option<&Connection>,
+    requests: Requests,
+    tell: Teller,
+    keeper: Keeper,
+    sharing: Sharing,
+) -> Inputs {
+    let inputs =
+        Inputs { inner: Arc::default(), requests, tell, bus: bus.cloned(), keeper, sharing };
     if let Some(bus) = bus {
         let server = bus.object_server();
         let served = server
@@ -843,6 +916,15 @@ pub fn serve(bus: Option<&Connection>, requests: Requests, tell: Teller, keeper:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remembered_yes_covers_no_more_than_it_was_given() {
+        assert_eq!(remembered("devices:3\nmonitor:eDP-1", 3).as_deref(), Some("monitor:eDP-1"));
+        assert_eq!(remembered("devices:3\n", 1).as_deref(), Some(""));
+        assert_eq!(remembered("devices:1\nmonitor:eDP-1", 3), None);
+        // A share's restore data is not a yes to being controlled.
+        assert_eq!(remembered("monitor:eDP-1", 1), None);
+    }
 
     fn barrier(id: u32, line: (i32, i32, i32, i32)) -> HashMap<String, OwnedValue> {
         let mut asked = HashMap::new();
