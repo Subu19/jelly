@@ -103,6 +103,11 @@ pub fn fit_height(content: impl IntoElement) -> Div {
         let Some(wanted) = children.first().map(|child| child.size.height.ceil()) else {
             return;
         };
+        // Emptied as it closes: a surface of no height is a protocol error,
+        // which would end the whole shell.
+        if wanted < px(1.0) {
+            return;
+        }
         let now = window.viewport_size();
         if (wanted - now.height).abs() >= px(1.0) {
             let to = gpui::Size::new(now.width, wanted);

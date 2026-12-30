@@ -172,6 +172,10 @@ impl FilesView {
         // preview is over them.
         ui::cover(window, self.overlay.is_some() && !ui::popover_glass());
         self.pour_dialog(window, cx);
+        // The storage page says what it measures itself: with no job and
+        // nothing to tell, the room is the page's.
+        let told = self.note.as_ref().is_some_and(|note| note.shown());
+        let still = self.storage_shown() && !told && !self.long_job();
         let main = div()
             .flex_1()
             .min_w_0()
@@ -184,7 +188,7 @@ impl FilesView {
             .children((self.tabs.len() > 1).then(|| self.tab_strip(cx)))
             .children(self.trash_bar(cx))
             .child(content)
-            .child(self.status(cx))
+            .children((!still).then(|| self.status(cx)))
             .children(self.pick_bar(cx));
         let overlay = self.overlay_view(window, cx);
         // Typing, and a question, take the keys from the control they were on.
@@ -726,7 +730,6 @@ impl FilesView {
         if !self.ahead.0.is_empty() && self.ahead.1.elapsed() < super::model::AHEAD {
             left += &format!(" · “{}”", self.ahead.0);
         }
-        // The storage page says what it measures itself.
         if self.storage_shown() {
             left.clear();
         }
