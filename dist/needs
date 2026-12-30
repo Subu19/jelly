@@ -15,6 +15,7 @@ iw hostapd dnsmasq iptables
 bluez
 wireplumber
 libpulse
+playerctl
 brightnessctl
 power-profiles-daemon
 xwayland-satellite
@@ -28,12 +29,18 @@ seatd libinput libxkbcommon mesa vulkan-icd-loader wayland pipewire pam glib2 al
 # gvfs: drives, phones and network shares in Files.
 # xdg-utils: the default app for folders. polkit: the password dialog.
 # networkmanager, bluez: Wi-Fi and Bluetooth. iw, hostapd, dnsmasq, iptables: the hotspot. wireplumber (wpctl), libpulse
-# (pactl, parec): sound and the music. brightnessctl, power-profiles-daemon:
+# (pactl, parec): sound and the music. playerctl: the media keys. brightnessctl, power-profiles-daemon:
 # the screen and power settings. xwayland-satellite: X11 apps.
 # deepfilternet-ladspa, lsp-plugins-lv2: the studio mic's noise removal and
 # voice chain. ffmpeg: video wallpapers.
 # fuse2: most AppImages need it to start. curl, diffutils: jelly-update.
 # The last line: the libraries a release's programs load.
+
+# The terminal Super+Enter opens until another is chosen. Only the first time:
+# an update never brings back one that was taken out.
+first=
+[ -e /usr/local/bin/jelly ] || first=alacritty
+needs="$needs $first"
 
 # Each one at a time: one that conflicts or that this release of the system
 # does not have must not keep the others out.
@@ -50,7 +57,8 @@ if ! command -v pacman >/dev/null; then
     # The same things by their names there, and the libraries a release's
     # programs load (Arch has those with the packages above).
     common='xdg-desktop-portal xdg-desktop-portal-gtk gvfs xdg-utils iw hostapd bluez wireplumber
-        pulseaudio-utils brightnessctl power-profiles-daemon xwayland-satellite curl'
+        pulseaudio-utils playerctl brightnessctl power-profiles-daemon xwayland-satellite curl'
+    common="$common $first"
     if command -v apt-get >/dev/null; then
         echo "Installing what Jelly needs"
         export DEBIAN_FRONTEND=noninteractive

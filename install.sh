@@ -84,7 +84,12 @@ install)
         running=${display%.sock}
     done
     if [ -z "$running" ]; then
-        echo "Done. Log out and pick Jelly on the login screen."
+        # Every login screen is enabled under this name.
+        if [ -e /etc/systemd/system/display-manager.service ]; then
+            echo "Done. Log out and pick Jelly on the login screen."
+        else
+            echo "Done. There is no login screen here: log in on a text console and run: exec jelly session"
+        fi
     else
         case "$changed " in
         *" jelly "*) echo "Done. Restart Jelly to finish: on the island, or Settings, About." ;;
