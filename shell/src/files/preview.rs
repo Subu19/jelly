@@ -15,24 +15,110 @@ use std::{
     time::SystemTime,
 };
 
+use alhazen_core::demux::{self, Codec, StreamKind};
 use gpui::{
-    AnyElement, Context, MouseButton, SharedString, Window, div, img, prelude::*, px, relative,
+    AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window, div, img, prelude::*,
+    px, relative,
 };
 
 use super::{
-    FilesView, Overlay, Peek,
+    FilesView, MenuOn, Overlay, Peek,
     icons::{glyph as g, mime},
-    model::{Kind, count_text, date_text, size_text},
+    model::{self, Entry, Kind, count_text, date_text, size_text},
 };
 use crate::fileops::{Choice, Clash, Failure};
 use crate::theme::{
-    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, PANEL_RADIUS, S2, S3, S4, icon, ink, nested,
-    quiet, sp, tx, well,
+    self, BODY, CAPTION, CARD_RADIUS, HERO, LABEL, NAME_RADIUS, PANEL_RADIUS, S1, S2, S3, S4, ink,
+    nested, quiet, sp, tx, well,
 };
 use crate::ui;
 
 /// Text files are read this far for a preview.
 const PEEK: usize = 64 * 1024;
+/// The things of a folder its preview shows.
+const PEEKED: usize = 12;
+
+/// A monospace family that is installed, for code: GPUI knows none by the
+/// name "monospace". Looked for once.
+fn mono(cx: &gpui::App) -> Option<SharedString> {
+    static MONO: std::sync::OnceLock<Option<SharedString>> = std::sync::OnceLock::new();
+    MONO.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        [
+            "JetBrains Mono",
+            "JetBrainsMono Nerd Font",
+            "Fira Code",
+            "Source Code Pro",
+            "Adwaita Mono",
+            "Noto Sans Mono",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+        ]
+        .into_iter()
+        .find(|name| installed.iter().any(|font| font == name))
+        .map(SharedString::from)
+    })
+    .clone()
+}
+
+/// A film's length.
+fn length_text(length: std::time::Duration) -> String {
+    let secs = length.as_secs();
+    match secs / 3600 {
+        0 => format!("{}:{:02}", secs / 60, secs % 60),
+        hours => format!("{hours}:{:02}:{:02}", secs / 60 % 60, secs % 60),
+    }
+}
+
+fn codec_text(codec: &Codec) -> String {
+    match codec {
+        Codec::H264 => "H.264".into(),
+        Codec::Hevc => "HEVC".into(),
+        Codec::Av1 => "AV1".into(),
+        Codec::Vp8 => "VP8".into(),
+        Codec::Vp9 => "VP9".into(),
+        Codec::ProRes => "ProRes".into(),
+        Codec::Aac => "AAC".into(),
+        Codec::Mp3 => "MP3".into(),
+        Codec::Flac => "FLAC".into(),
+        Codec::Pcm(_) => "PCM".into(),
+        Codec::Other(name) => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// What a picture's, film's or song's header says, without decoding it.
+fn facts(path: &Path, kind: Kind) -> Vec<(&'static str, String)> {
+    let mut facts = Vec::new();
+    // A named pipe would hold the thread until written to.
+    if !std::fs::metadata(path).is_ok_and(|m| m.is_file()) {
+        return facts;
+    }
+    if kind == Kind::Image {
+        if let Ok((w, h)) = image::image_dimensions(path) {
+            facts.push(("Dimensions", format!("{w} × {h}")));
+        }
+        return facts;
+    }
+    let file = alhazen_core::Source::File(path.to_path_buf());
+    let streams = (|| {
+        let mut src = file.open().ok()?;
+        let format = demux::probe(src.as_mut()).ok()??;
+        let registry = crate::fileops::thumbs::registry();
+        Some(registry.open_demuxer(&file, format, src, None).ok()?.streams().to_vec())
+    })()
+    .unwrap_or_default();
+    let want = if kind == Kind::Video { StreamKind::Video } else { StreamKind::Audio };
+    let Some(stream) = streams.iter().find(|s| s.kind == want) else { return facts };
+    if let Some(length) = stream.duration.filter(|d| !d.is_zero()) {
+        facts.push(("Length", length_text(length)));
+    }
+    if stream.width > 0 && stream.height > 0 {
+        facts.push(("Dimensions", format!("{} × {}", stream.width, stream.height)));
+    }
+    facts.push(("Codec", codec_text(&stream.codec)));
+    facts
+}
 
 /// The first part of a file as text, if it is text: binary has a NUL in
 /// its first bytes.
@@ -248,20 +334,35 @@ impl FilesView {
         .detach();
     }
 
-    /// Reads what the preview shows of the chosen file, once per file.
+    /// Reads what the preview shows of the chosen file, once per file and
+    /// again once it changes.
     pub(super) fn peek_chosen(&mut self, cx: &mut Context<Self>) {
         let pane = self.pane();
         let Some(entry) = pane.folder.entry() else { return };
         let path = entry.path_in(&pane.folder.dir);
-        if self.peek.as_ref().is_some_and(|(p, _)| *p == path) {
+        let same = self.peek.as_ref().is_some_and(|(p, _)| *p == path);
+        if same && !self.peek_stale {
             return;
         }
         let (dir, kind, size) = (entry.dir, entry.kind, entry.size);
-        self.peek = Some((path.clone(), Peek::Coming));
+        let (sort, rev, hidden) = (pane.folder.sort, pane.folder.rev, pane.folder.hidden);
+        // Read again, it keeps showing what it showed.
+        if !same {
+            self.peek = Some((path.clone(), Peek::Coming));
+        }
+        self.peek_stale = false;
         let wanted = path.clone();
         let work = cx.background_executor().spawn(async move {
             if dir {
-                return Peek::Folder(std::fs::read_dir(&path).map_or(0, |list| list.count()));
+                let all = model::read(&path).unwrap_or_default();
+                let mut order = model::arrange(&all, sort, rev, hidden, "");
+                // Pictures and films first: they say what is in there.
+                order.sort_by_key(|&i| !matches!(all[i].kind, Kind::Image | Kind::Video));
+                let first = order.iter().take(PEEKED).map(|&i| all[i].clone()).collect();
+                return Peek::Folder(first, order.len());
+            }
+            if matches!(kind, Kind::Image | Kind::Video | Kind::Audio) {
+                return Peek::Facts(facts(&path, kind));
             }
             let texty = matches!(kind, Kind::Text | Kind::Code | Kind::Other);
             match texty && size < 50_000_000 {
@@ -285,109 +386,194 @@ impl FilesView {
         self.peek.as_ref().filter(|(p, _)| p == path).map(|(_, peek)| peek)
     }
 
-    /// Beside the folder: the chosen file large, what it is, and its first
-    /// lines; or what the selection adds up to.
+    /// The first things of a folder as small pictures, `size` wide, and how
+    /// many more there are.
+    fn folder_grid(
+        &mut self,
+        dir: &Path,
+        items: &[Entry],
+        total: usize,
+        size: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut grid = div().w_full().flex().flex_wrap().justify_center().gap(sp(S2));
+        for entry in items {
+            let pictured = matches!(entry.kind, Kind::Image | Kind::Video) && !entry.dir;
+            let thumb = pictured.then(|| self.want_thumb(entry.path_in(dir), cx)).flatten();
+            let art = match thumb {
+                // Filling their squares, so the grid reads as one.
+                Some(thumb) => img(thumb)
+                    .size(px(size))
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .rounded(px(NAME_RADIUS))
+                    .into_any_element(),
+                None => self.entry_art(dir, entry, size, cx),
+            };
+            grid = grid.child(div().flex_none().size(px(size)).child(art));
+        }
+        let more = total.saturating_sub(items.len());
+        let more = (more > 0).then(|| {
+            div()
+                .w_full()
+                .text_center()
+                .text_size(tx(CAPTION))
+                .text_color(quiet())
+                .child(format!("and {more} more"))
+        });
+        grid.children(more)
+    }
+
+    /// Beside the folder: the chosen file large, what it is, what can be
+    /// done with it and its first lines; or what the selection adds up to.
     pub(super) fn preview_pane(&mut self, _width: f32, cx: &mut Context<Self>) -> AnyElement {
         let pane = self.pane();
-        let mut col = div()
+        let col = div()
             .id("preview")
             .size_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.0))
-            .p(px(14.0));
+            .gap(sp(S3))
+            .p(sp(S4));
         if pane.sel.len() > 1 {
-            let f = &pane.folder;
-            let size: u64 =
-                f.entries.iter().filter(|e| pane.sel.has(&e.name)).map(|e| e.size).sum();
-            return col
-                .justify_center()
-                .child(
-                    // one-off: the picture of many files at once, larger than any tile.
-                    div()
-                        .flex_none()
-                        .size(px(56.0))
-                        .rounded(px(17.0)) // one-off: see above.
-                        .bg(theme::color(theme::SLATE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(g::FILE, 31.0, theme::pure_white())),
-                )
-                .child(
-                    div()
-                        .text_size(tx(HERO))
-                        .child(format!("{} selected", count_text(pane.sel.len()))),
-                )
-                .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(size_text(size)))
-                .into_any_element();
+            return self.many_view(col, cx);
         }
         let Some(entry) = pane.folder.entry().cloned() else {
-            return col.child(div().text_color(quiet()).child("Nothing chosen")).into_any_element();
+            return col
+                .justify_center()
+                .child(div().text_color(quiet()).child("Nothing chosen"))
+                .into_any_element();
         };
         let dir = pane.folder.dir.clone();
         let path = entry.path_in(&dir);
+        let peek = self.peek_for(&path).cloned();
         // A thumbnail, not the picture: arrowing through photos never
         // keeps a dozen full-size ones in memory.
-        let thumb =
-            (entry.kind == Kind::Image).then(|| self.want_thumb(path.clone(), cx)).flatten();
-        let big: AnyElement = match thumb {
-            Some(thumb) => img(thumb)
+        let thumb = (matches!(entry.kind, Kind::Image | Kind::Video) && !entry.dir)
+            .then(|| self.want_thumb(path.clone(), cx))
+            .flatten();
+        let mut kind = entry.kind_text.to_string();
+        let big: AnyElement = match (&peek, thumb) {
+            (Some(Peek::Folder(items, total)), _) => {
+                kind += &format!(" · {}", count_text(*total));
+                match items.is_empty() {
+                    true => self.entry_art(&dir, &entry, 128.0, cx),
+                    false => self.folder_grid(&path, items, *total, 56.0, cx).into_any_element(),
+                }
+            }
+            (_, Some(thumb)) => img(thumb)
                 .w_full()
-                .h(px(200.0))
+                // one-off: a picture's frame, not a control.
+                .h(px(180.0))
                 .object_fit(gpui::ObjectFit::Contain)
-                .rounded(px(nested(CARD_RADIUS, 6.0)))
+                .rounded(px(nested(CARD_RADIUS, S2)))
                 .into_any_element(),
-            None => self.entry_art(&dir, &entry, 120.0, cx),
+            _ => self.entry_art(&dir, &entry, 128.0, cx),
         };
-        col = col
+        if !entry.dir {
+            kind += &format!(" · {}", entry.size_text);
+        }
+        let mut facts = vec![("Modified", entry.date_text.to_string())];
+        if let Some(within) = entry.within() {
+            facts.push(("Where", within.to_string()));
+        }
+        if let Some(Peek::Facts(more)) = &peek {
+            facts.extend(more.iter().cloned());
+        }
+        let col = col
             .child(big)
             .child(
                 div()
                     .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(S1))
                     .text_center()
-                    .text_size(tx(BODY))
-                    .line_clamp(3)
-                    .child(SharedString::from(entry.shown().to_string())),
+                    .child(
+                        div()
+                            .text_size(tx(BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(entry.shown().to_string())),
+                    )
+                    .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(kind)),
             )
-            .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(entry.kind_text.clone()));
-        let fact = |label: &'static str, value: SharedString| {
-            div()
-                .w_full()
-                .flex()
-                .text_size(tx(CAPTION))
-                .child(div().w(px(80.0)).flex_none().text_color(quiet()).child(label))
-                .child(div().flex_1().min_w_0().truncate().child(value))
-        };
-        if !entry.dir {
-            col = col.child(fact("Size", entry.size_text.clone()));
+            .child(details(facts))
+            .child(self.preview_actions(cx));
+        match peek {
+            Some(Peek::Text(text)) => col.child(
+                excerpt(&text, (entry.kind == Kind::Code).then(|| mono(cx)).flatten(), 40)
+                    .flex_none()
+                    .w_full()
+                    .p(sp(S3))
+                    .rounded(px(nested(CARD_RADIUS, S2)))
+                    .bg(well())
+                    .text_size(tx(CAPTION)),
+            ),
+            _ => col,
         }
-        col = col.child(fact("Modified", entry.date_text.clone()));
-        if let Some(within) = entry.within() {
-            col = col.child(fact("Where", within.to_string().into()));
+        .into_any_element()
+    }
+
+    /// Several chosen: their pictures in a stack, and what they add up to.
+    fn many_view(&mut self, col: gpui::Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
+        const ART: f32 = 96.0;
+        const ASIDE: f32 = 22.0;
+        let pane = self.pane();
+        let f = &pane.folder;
+        let chosen = f.order.iter().map(|&i| &f.entries[i]).filter(|e| pane.sel.has(&e.name));
+        let size: u64 = chosen.clone().map(|e| e.size).sum();
+        let first: Vec<Entry> = chosen.take(3).cloned().collect();
+        let (dir, many) = (f.dir.clone(), pane.sel.len());
+        let under = first.len().saturating_sub(1) as f32;
+        let mut stack =
+            div().relative().flex_none().w(px(ART + ASIDE * 2.0 * under)).h(px(ART + S3 * under));
+        // The furthest first: each further back is higher and to a side.
+        for (at, entry) in first.iter().enumerate().rev() {
+            let art = self.entry_art(&dir, entry, ART, cx);
+            let x = match at {
+                0 => ASIDE * under,
+                1 => 0.0,
+                _ => ASIDE * 2.0 * under,
+            };
+            let y = S3 * (under - at.min(1) as f32);
+            stack = stack.child(div().absolute().left(px(x)).top(px(y)).child(art));
         }
-        match self.peek_for(&path) {
-            Some(Peek::Folder(n)) => col = col.child(fact("Holds", count_text(*n).into())),
-            Some(Peek::Text(text)) => {
-                let lines: String = text.lines().take(60).collect::<Vec<_>>().join("\n");
-                col = col.child(
-                    div()
-                        .w_full()
-                        .mt(px(6.0))
-                        .p(px(10.0))
-                        .rounded(px(nested(CARD_RADIUS, 6.0)))
-                        .bg(well())
-                        .font_family("monospace")
-                        .text_size(tx(CAPTION))
-                        .text_color(ink())
-                        .child(lines),
-                );
-            }
-            _ => {}
-        }
-        col.into_any_element()
+        col.justify_center()
+            .child(stack)
+            .child(
+                div()
+                    .text_size(tx(HERO))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{} selected", count_text(many))),
+            )
+            .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(size_text(size)))
+            .into_any_element()
+    }
+
+    /// Open, Send and the rest of the file's menu.
+    fn preview_actions(&mut self, cx: &mut Context<Self>) -> Div {
+        let place = self.preview_place.clone();
+        let more = place.clone();
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(sp(S2))
+            .child(
+                ui::Button::new("preview-open", "Open")
+                    .on_click(cx.listener(|view, _, window, cx| view.open(window, cx))),
+            )
+            .child(ui::Button::new("preview-send", "Send").on_click(
+                cx.listener(|view, _, _, cx| {
+                    crate::nearby::send_to(view.pane().chosen_paths(), cx)
+                }),
+            ))
+            .child(ui::Button::icon("preview-more", g::DOTS, "More").place(&place).on_click(
+                cx.listener(move |view, _, window, cx| {
+                    view.open_menu(MenuOn::Files, Some(more.over(g::DOTS)), window, cx)
+                }),
+            ))
     }
 
     pub(super) fn overlay_view(
@@ -516,9 +702,10 @@ impl FilesView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
-    /// Quick Look: the file large, over the folder. Pictures at full size
-    /// with zoom (+ and -), text in a monospace view, the rest as a big
-    /// icon with what is known of it. Arrows go to the next file.
+    /// Quick Look: the file large, over the folder, on a card so its words
+    /// read over anything. Pictures at full size with zoom (+ and -), text
+    /// in a view of its own, a folder's things as small pictures, the rest
+    /// as a big picture with what is known of it. Arrows go to the next.
     fn look_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = self.pane();
         let entry = pane.folder.entry()?.clone();
@@ -527,9 +714,20 @@ impl FilesView {
         let size = self.window_size;
         let (w, h) = (f32::from(size.width) * 0.82, f32::from(size.height) * 0.84);
         let zoom = self.look_zoom;
-        let art = (entry.kind != Kind::Image).then(|| self.entry_art(&pane_dir, &entry, 160.0, cx));
-        let body: AnyElement = match (entry.kind, self.peek_for(&path)) {
-            (Kind::Image, _) => div()
+        let peek = self.peek_for(&path).cloned();
+        let centred = || {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(sp(S3))
+                .p(sp(S4))
+        };
+        let body: AnyElement = match (entry.kind, &peek) {
+            (Kind::Image, _) if !entry.dir => div()
                 .id("look-scroll")
                 .flex_1()
                 .min_h_0()
@@ -541,44 +739,31 @@ impl FilesView {
                         .object_fit(gpui::ObjectFit::Contain),
                 )
                 .into_any_element(),
-            (_, Some(Peek::Text(text))) => {
-                let text = text.clone();
-                div()
+            (kind, Some(Peek::Text(text))) => {
+                excerpt(text, (kind == Kind::Code).then(|| mono(cx)).flatten(), 2000)
                     .id("look-text")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p(px(16.0))
-                    .rounded(px(nested(PANEL_RADIUS, S3)))
-                    .bg(well())
-                    .font_family("monospace")
+                    .p(sp(S4))
                     .text_size(tx(LABEL))
-                    .children(
-                        text.lines()
-                            .take(2000)
-                            .map(|l| div().min_h(px(17.0)).child(SharedString::from(l.to_string())))
-                            .collect::<Vec<_>>(),
-                    )
                     .into_any_element()
             }
-            (_, peek) => {
-                let mut col = div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.0))
-                    .children(art)
-                    .child(div().text_color(quiet()).child(entry.kind_text.clone()));
-                if let Some(Peek::Folder(n)) = peek {
-                    col = col.child(div().text_color(quiet()).child(count_text(*n)));
+            (_, Some(Peek::Folder(items, total))) if !items.is_empty() => {
+                let grid = self.folder_grid(&path, items, *total, 96.0, cx);
+                centred().child(grid.max_w(px(640.0))).into_any_element()
+            }
+            _ => {
+                let mut facts = Vec::new();
+                if let Some(Peek::Folder(_, total)) = &peek {
+                    facts.push(("Holds", count_text(*total)));
                 }
-                if !entry.dir {
-                    col = col.child(div().text_color(quiet()).child(entry.size_text.clone()));
+                if let Some(Peek::Facts(more)) = &peek {
+                    facts.extend(more.iter().cloned());
                 }
-                col.child(div().text_color(quiet()).child(entry.date_text.clone()))
-                    .into_any_element()
+                facts.push(("Modified", entry.date_text.to_string()));
+                let art = self.entry_art(&pane_dir, &entry, 192.0, cx);
+                centred().child(art).child(details(facts).max_w(px(320.0))).into_any_element()
             }
         };
         let open = ui::Button::new("look-open", "Open").on_click(cx.listener(|view, _, _, cx| {
@@ -592,38 +777,47 @@ impl FilesView {
                 cx.notify();
             },
         ));
-        let zoomed = if zoom > 1.0 { format!("  ·  {:.0}%", zoom * 100.0) } else { String::new() };
+        let mut about = entry.kind_text.to_string();
+        if !entry.dir {
+            about += &format!(" · {}", entry.size_text);
+        } else if let Some(Peek::Folder(_, total)) = &peek {
+            about += &format!(" · {}", count_text(*total));
+        }
+        if zoom > 1.0 {
+            about += &format!(" · {:.0}%", zoom * 100.0);
+        }
+        let head = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(sp(S3))
+            .p(sp(S3))
+            .border_b_1()
+            .border_color(theme::rule())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl(sp(S2))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(tx(HERO))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(entry.shown().to_string())),
+                    )
+                    .child(div().text_size(tx(CAPTION)).text_color(quiet()).child(about)),
+            )
+            .child(open)
+            .child(close);
         Some(
             self.card()
                 .w(px(w))
                 .h(px(h))
-                .p(px(12.0))
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .px(px(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(tx(HERO))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(SharedString::from(entry.shown().to_string())),
-                        )
-                        .child(
-                            div()
-                                .text_size(tx(CAPTION))
-                                .text_color(quiet())
-                                .child(format!("{}  {}{zoomed}", entry.kind_text, entry.size_text)),
-                        )
-                        .child(open)
-                        .child(close),
-                )
-                .child(body)
+                .p(sp(S2))
+                .text_color(ink())
+                .rounded(px(PANEL_RADIUS))
+                .child(ui::Card::new().fill().child(head).child(body))
                 .into_any_element(),
         )
     }
@@ -867,6 +1061,44 @@ impl FilesView {
     }
 }
 
+/// Facts in two columns, their names and what they are, lined up.
+fn details(facts: Vec<(&'static str, String)>) -> Div {
+    let line = |(label, value): (&'static str, String)| {
+        div()
+            .flex()
+            .gap(sp(S3))
+            .child(div().w(px(84.0)).flex_none().text_right().text_color(quiet()).child(label))
+            .child(div().flex_1().min_w_0().child(value))
+    };
+    div()
+        .flex_none()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(sp(S1))
+        .text_size(tx(CAPTION))
+        .children(facts.into_iter().map(line))
+}
+
+/// The first `most` lines of a text: code as written, in its `mono` family
+/// and cut where it is too wide; words as words, wrapped.
+fn excerpt(text: &str, mono: Option<SharedString>, most: usize) -> Div {
+    let code = mono.is_some();
+    let lines = text.lines().take(most).map(|line| {
+        let words = SharedString::from(line.to_string());
+        let line = div().flex_none().min_h(px(18.0)).line_height(px(18.0));
+        match code {
+            true => line.truncate().child(words),
+            false => line.child(words),
+        }
+    });
+    let view = div().flex().flex_col().overflow_hidden().text_color(ink()).children(lines);
+    match mono {
+        Some(family) => view.font_family(family),
+        None => view,
+    }
+}
+
 /// `?`: every key, by what it is for, so nothing needs the mouse. `most` is
 /// how tall it gets before it scrolls.
 fn keys_view(width: f32, most: f32) -> AnyElement {
@@ -1017,18 +1249,24 @@ pub struct DragView {
 /// One card of the stack.
 pub enum DragCard {
     Thumb(PathBuf),
-    Folder(String),
+    /// A folder's colour and the glyph on its front.
+    Folder(jelly_ui::art::Rgb, Option<&'static [u8]>),
     File(String, Kind),
 }
 
 impl DragCard {
     /// A dragged path's card: its thumbnail when there is one made, else
     /// its kind's picture.
-    pub fn of(path: &Path, dir: bool, thumb: Option<PathBuf>) -> DragCard {
+    pub fn of(
+        path: &Path,
+        dir: bool,
+        thumb: Option<PathBuf>,
+        (colour, glyph): (jelly_ui::art::Rgb, Option<&'static [u8]>),
+    ) -> DragCard {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match (thumb, dir) {
             (Some(thumb), false) => DragCard::Thumb(thumb),
-            (_, true) => DragCard::Folder(name),
+            (_, true) => DragCard::Folder(colour, glyph),
             (None, false) => {
                 let kind = Kind::of(&name, false);
                 DragCard::File(name, kind)
@@ -1046,7 +1284,9 @@ const PEEK_OUT: f32 = 6.0;
 impl DragView {
     /// Files by name alone, each card its kind's picture.
     pub fn files(paths: &[PathBuf]) -> DragView {
-        DragView::stack(paths, |path| DragCard::of(path, false, None), Default::default())
+        let plain =
+            |path: &Path| DragCard::of(path, false, None, (super::icons::folder_colour(""), None));
+        DragView::stack(paths, plain, Default::default())
     }
 
     pub fn stack(
@@ -1125,8 +1365,8 @@ impl gpui::Render for DragView {
                     .size_full()
                     .object_fit(gpui::ObjectFit::Cover)
                     .into_any_element(),
-                DragCard::Folder(name) => {
-                    super::icons::folder_art(44.0, name, Vec::new()).into_any_element()
+                DragCard::Folder(colour, glyph) => {
+                    ui::folder_art(44.0, *colour, Vec::new(), *glyph).into_any_element()
                 }
                 DragCard::File(name, kind) => {
                     super::icons::file_art(44.0, name, *kind).into_any_element()
@@ -1193,15 +1433,46 @@ mod tests {
     fn a_dragged_file_shows_its_thumbnail_or_its_kind() {
         let p = Path::new;
         let thumb = Some(PathBuf::from("/cache/t.png"));
-        assert!(matches!(DragCard::of(p("/a/sea.jpg"), false, thumb.clone()), DragCard::Thumb(_)));
-        assert!(
-            matches!(DragCard::of(p("/a/Photos"), true, thumb), DragCard::Folder(n) if n == "Photos")
-        );
-        assert!(matches!(DragCard::of(p("/a/b.pdf"), false, None), DragCard::File(_, Kind::Pdf)));
+        let rose = (crate::theme::ROSE, None);
+        let of = |path, dir, thumb| DragCard::of(p(path), dir, thumb, rose);
+        assert!(matches!(of("/a/sea.jpg", false, thumb.clone()), DragCard::Thumb(_)));
+        assert!(matches!(
+            of("/a/Photos", true, thumb),
+            DragCard::Folder(colour, None) if colour == rose.0
+        ));
+        assert!(matches!(of("/a/b.pdf", false, None), DragCard::File(_, Kind::Pdf)));
         let many = [PathBuf::from("/a/1"), PathBuf::from("/a/2"), "/a/3".into(), "/a/4".into()];
         let drag =
-            DragView::stack(&many, |path| DragCard::of(path, true, None), Default::default());
+            DragView::stack(&many, |path| DragCard::of(path, true, None, rose), Default::default());
         assert_eq!((drag.cards.len(), drag.count, drag.words.as_ref()), (3, 4, "4 items"));
+    }
+
+    #[test]
+    fn a_song_says_its_length_from_its_header() {
+        // Two seconds of silence: 8 kHz, one channel, 16 bits.
+        let data = 32_000u32;
+        let mut wav = Vec::from(*b"RIFF");
+        wav.extend((36 + data).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend([16, 0, 0, 0, 1, 0, 1, 0]);
+        wav.extend(8_000u32.to_le_bytes());
+        wav.extend(16_000u32.to_le_bytes());
+        wav.extend([2, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(data.to_le_bytes());
+        wav.resize(wav.len() + data as usize, 0);
+        let path = std::env::temp_dir().join(format!("jelly-facts-{}.wav", std::process::id()));
+        std::fs::write(&path, wav).unwrap();
+        let said = facts(&path, Kind::Audio);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(said.first(), Some(&("Length", "0:02".to_string())), "{said:?}");
+    }
+
+    #[test]
+    fn a_length_reads_as_a_clock() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(length_text(s(65)), "1:05");
+        assert_eq!(length_text(s(3 * 3600 + 7)), "3:00:07");
     }
 
     #[test]

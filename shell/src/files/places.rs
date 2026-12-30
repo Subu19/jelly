@@ -114,7 +114,15 @@ pub struct Prefs {
     pub pins: Vec<PathBuf>,
     /// The details list's columns: name, size, modified, kind.
     pub widths: [f32; 4],
+    /// Folders the user gave a colour, as an index into `theme::PALETTE`,
+    /// the last given last.
+    pub colours: Vec<(PathBuf, usize)>,
 }
+
+/// The names of `theme::PALETTE`, in its order.
+pub const COLOURS: [&str; 8] = ["Amber", "Rose", "Lilac", "Sky", "Mint", "Leaf", "Honey", "Slate"];
+/// The most folders kept a colour; the longest ago given goes first.
+const COLOURED: usize = 500;
 
 impl Default for Prefs {
     fn default() -> Prefs {
@@ -127,6 +135,7 @@ impl Default for Prefs {
             rev: false,
             pins: Vec::new(),
             widths: [320.0, 90.0, 150.0, 130.0],
+            colours: Vec::new(),
         }
     }
 }
@@ -161,7 +170,54 @@ impl Prefs {
                 prefs.widths[at] = (width as f32).clamp(60.0, 900.0);
             }
         }
+        if let Some(colours) = doc.get("colours").and_then(|v| v.as_table_like()) {
+            let named = |v: &str| COLOURS.iter().position(|c| *c == v);
+            prefs.colours = colours
+                .iter()
+                .filter_map(|(path, v)| Some((PathBuf::from(path), named(v.as_str()?)?)))
+                .take(COLOURED)
+                .collect();
+        }
         prefs
+    }
+
+    pub fn colour(&self, folder: &Path) -> Option<usize> {
+        self.colours.iter().find(|(path, _)| path == folder).map(|(_, colour)| *colour)
+    }
+
+    /// Gives these folders a colour, or with `None` takes theirs away.
+    pub fn paint(&mut self, folders: &[PathBuf], colour: Option<usize>) {
+        self.colours.retain(|(path, _)| !folders.contains(path));
+        if let Some(colour) = colour {
+            self.colours.extend(folders.iter().map(|path| (path.clone(), colour)));
+        }
+        let over = self.colours.len().saturating_sub(COLOURED);
+        self.colours.drain(..over);
+    }
+
+    /// Whether a colour or a pin is kept for `path` or something in it.
+    pub fn keeps(&self, path: &Path) -> bool {
+        let coloured = self.colours.iter().map(|(at, _)| at);
+        coloured.chain(&self.pins).any(|at| at.starts_with(path))
+    }
+
+    /// What was at `from` is at `to` now: its colour and pin, and those of
+    /// what is in it, go along.
+    pub fn follow(&mut self, from: &Path, to: &Path) {
+        let moved = |at: &Path| {
+            let rest = at.strip_prefix(from).ok()?;
+            Some(if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) })
+        };
+        // What had a colour under the new name has been replaced.
+        if self.colours.iter().any(|(at, _)| at.starts_with(from)) {
+            self.colours.retain(|(at, _)| !at.starts_with(to));
+        }
+        let coloured = self.colours.iter_mut().map(|(at, _)| at);
+        for at in coloured.chain(self.pins.iter_mut()) {
+            if let Some(new) = moved(at) {
+                *at = new;
+            }
+        }
     }
 
     /// Written whole, through a file beside it, so a crash never leaves
@@ -178,6 +234,15 @@ impl Prefs {
         doc["pins"] = value(pins);
         let widths: Array = self.widths.iter().map(|w| *w as i64).collect();
         doc["columns"] = value(widths);
+        let mut colours = toml_edit::Table::new();
+        for (path, colour) in &self.colours {
+            if let (Some(path), Some(name)) = (path.to_str(), COLOURS.get(*colour)) {
+                colours.insert(path, value(*name));
+            }
+        }
+        if !colours.is_empty() {
+            doc["colours"] = toml_edit::Item::Table(colours);
+        }
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -225,6 +290,7 @@ mod tests {
             rev: true,
             pins: vec![dir.join("Projects"), PathBuf::from("/srv/it's")],
             widths: [400.0, 80.0, 160.0, 120.0],
+            colours: vec![(dir.join("Projects"), 1), (PathBuf::from("/srv/it's \"a\""), 7)],
         };
         prefs.save(&file).unwrap();
         assert_eq!(Prefs::load(&file), prefs);
@@ -232,6 +298,31 @@ mod tests {
         let odd = Prefs::load(&file);
         assert_eq!((odd.view, odd.icon, odd.pins.len()), (View::Grid, 192.0, 0));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_colour_is_given_capped_and_follows_what_it_was_given_to() {
+        let p = PathBuf::from;
+        let mut prefs = Prefs { pins: vec![p("/a/work/x")], ..Prefs::default() };
+        prefs.paint(&[p("/a/work"), p("/a/work/x"), p("/a/play")], Some(2));
+        prefs.paint(&[p("/a/play")], None);
+        assert_eq!((prefs.colour(&p("/a/work")), prefs.colour(&p("/a/play"))), (Some(2), None));
+        assert!(prefs.keeps(&p("/a/work")) && !prefs.keeps(&p("/a/play")));
+        assert!(!prefs.keeps(&p("/a/wor")), "a name's start is not the folder");
+        prefs.follow(&p("/a/work"), &p("/b/job"));
+        assert_eq!(prefs.colour(&p("/b/job")), Some(2));
+        assert_eq!(prefs.colour(&p("/b/job/x")), Some(2));
+        assert_eq!(prefs.colour(&p("/a/work")), None);
+        assert_eq!(prefs.pins, [p("/b/job/x")]);
+        // Moved over a coloured one with none of its own: that one keeps.
+        prefs.follow(&p("/a/play"), &p("/b/job"));
+        assert_eq!(prefs.colour(&p("/b/job")), Some(2));
+        let many: Vec<PathBuf> =
+            (0..COLOURED + 3).map(|n| PathBuf::from(format!("/m/{n}"))).collect();
+        prefs.paint(&many, Some(0));
+        assert_eq!(prefs.colours.len(), COLOURED);
+        assert_eq!(prefs.colour(&p("/m/0")), None, "the longest ago goes");
+        assert_eq!(COLOURS.len(), crate::theme::PALETTE.len());
     }
 
     #[test]
