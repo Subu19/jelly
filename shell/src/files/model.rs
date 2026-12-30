@@ -333,6 +333,11 @@ pub fn segments(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
     way
 }
 
+/// What a folder is called where it is the title: Home for the home folder.
+pub fn folder_name(path: &Path, home: &Path) -> String {
+    segments(path, home).pop().map_or("/".into(), |(name, _)| name)
+}
+
 /// A path as one word for the shell.
 pub fn quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
@@ -1361,6 +1366,9 @@ pub mod tests {
         assert_eq!(names, ["/", "usr", "lib"]);
         assert_eq!(way[2].1, Path::new("/usr/lib"));
         assert_eq!(segments(Path::new("/"), home).len(), 1);
+        assert_eq!(folder_name(home, home), "Home");
+        assert_eq!(folder_name(Path::new("/"), home), "/");
+        assert_eq!(folder_name(Path::new("/usr/lib"), home), "lib");
     }
 
     #[test]

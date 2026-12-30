@@ -93,7 +93,7 @@ pub(super) fn popover(
     let items = picks.into_iter().enumerate().map(|(at, pick)| {
         let chose = chose.clone();
         let act: Act = Rc::new(move |window, cx| chose(&at, window, cx));
-        MenuItem { pick, act: Some(act), more: None, parted: false }
+        MenuItem { pick, act: Some(act), more: None, parted: false, swatch: None }
     });
     hung(hang, width, items.collect(), window, cx)
 }
@@ -526,7 +526,8 @@ impl Menu {
             let words = words_width(&item.pick.words, window) + edges;
             let keys = words_width(&item.pick.keys, window) + 2.0 * gap;
             let more = item.more.as_ref().map_or(0.0, |more| more.wide(window));
-            more.max(words + keys + ICON_SMALL + gap)
+            let dot = item.swatch.map_or(0.0, |_| ICON_SMALL + gap);
+            more.max(words + keys + dot + ICON_SMALL + gap)
         };
         self.items.iter().map(|item| line(item, window)).fold(0.0, f32::max)
     }
@@ -544,6 +545,7 @@ pub struct MenuItem {
     act: Option<Act>,
     more: Option<Menu>,
     parted: bool,
+    swatch: Option<Hsla>,
 }
 
 impl MenuItem {
@@ -552,16 +554,28 @@ impl MenuItem {
         words: impl Into<SharedString>,
         act: impl Fn(&mut Window, &mut App) + 'static,
     ) -> MenuItem {
-        MenuItem { pick: line(words.into()), act: Some(Rc::new(act)), more: None, parted: false }
+        MenuItem {
+            pick: line(words.into()),
+            act: Some(Rc::new(act)),
+            more: None,
+            parted: false,
+            swatch: None,
+        }
     }
 
     /// Leads to more lines, in the same place, with a way back.
     pub fn more(words: impl Into<SharedString>, menu: Menu) -> MenuItem {
-        MenuItem { pick: line(words.into()), act: None, more: Some(menu), parted: false }
+        MenuItem {
+            pick: line(words.into()),
+            act: None,
+            more: Some(menu),
+            parted: false,
+            swatch: None,
+        }
     }
 
     fn back(words: SharedString) -> MenuItem {
-        MenuItem { pick: line(words), act: None, more: None, parted: false }
+        MenuItem { pick: line(words), act: None, more: None, parted: false, swatch: None }
     }
 
     /// The keys that do the same.
@@ -582,6 +596,12 @@ impl MenuItem {
         self
     }
 
+    /// The colour it stands for, as a dot before its words.
+    pub fn swatch(mut self, colour: Option<Hsla>) -> Self {
+        self.swatch = colour;
+        self
+    }
+
     /// It cannot be chosen now.
     pub fn disabled(mut self, on: bool) -> Self {
         self.pick.on = !on;
@@ -591,7 +611,12 @@ impl MenuItem {
     fn line(&self, at: usize, lit_now: bool) -> Stateful<Div> {
         let mark = |glyph| icon(glyph, ICON_SMALL, quiet());
         let back = self.act.is_none() && self.more.is_none();
-        let line = pick_line(at, &self.pick, lit_now, back.then(|| mark(icons::BACK)));
+        let dot = |colour| div().flex_none().size(px(ICON_SMALL)).rounded_full().bg(colour);
+        let lead = match self.swatch {
+            _ if back => Some(mark(icons::BACK).into_any_element()),
+            colour => colour.map(|colour| dot(colour).into_any_element()),
+        };
+        let line = pick_line(at, &self.pick, lit_now, lead);
         line.when(self.more.is_some(), |line| line.child(mark(icons::MORE)))
     }
 }

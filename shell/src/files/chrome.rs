@@ -13,7 +13,7 @@ use super::{
     Band, Dragged, Field, FilesView, HEAD, INSET, MenuOn, Overlay, PREVIEW, PinDrag, Then, View,
     Which,
     icons::{glyph as g, place_colour},
-    model::{Kind, Line, Sort, Source, segments, size_text},
+    model::{Kind, Line, Sort, Source, folder_name, segments, size_text},
     places::COLOURS,
 };
 use crate::{
@@ -95,11 +95,21 @@ pub struct Item {
     parted: bool,
     /// It leads to these instead of doing something.
     more: Vec<Item>,
+    swatch: Option<jelly_ui::art::Rgb>,
 }
 
 fn item(words: impl Into<SharedString>, keys: &'static str, act: Act) -> Item {
     let words = words.into();
-    Item { words, keys, act, on: true, ticked: false, parted: false, more: Vec::new() }
+    Item {
+        words,
+        keys,
+        act,
+        on: true,
+        ticked: false,
+        parted: false,
+        more: Vec::new(),
+        swatch: None,
+    }
 }
 
 /// A line that leads to more.
@@ -130,7 +140,11 @@ impl Item {
             let more = self.more.into_iter().map(|item| item.line(files));
             ui::MenuItem::more(self.words, ui::Menu::new(more))
         };
-        line.key(self.keys).ticked(self.ticked).disabled(!self.on).parted(self.parted)
+        line.swatch(self.swatch.map(color))
+            .key(self.keys)
+            .ticked(self.ticked)
+            .disabled(!self.on)
+            .parted(self.parted)
     }
 }
 
@@ -577,7 +591,7 @@ impl FilesView {
             _ if storage => "Storage".to_string(),
             (_, Some(query)) => format!("“{query}”"),
             (Some(label), _) => label.to_string(),
-            _ => folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned()),
+            _ => folder_name(&folder.dir, &self.dirs.home),
         };
         let fixed = folder.label().is_none() && !storage;
         let folder_name = SharedString::from(name.clone());
@@ -650,7 +664,7 @@ impl FilesView {
             let name = if let Some(label) = folder.label() {
                 label.to_string()
             } else {
-                folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
+                folder_name(&folder.dir, &self.dirs.home)
             };
             let (into, dev) = (folder.dir.clone(), tab.panes[tab.active].dev);
             let hint = (!folder.listed()).then(|| into.clone());
@@ -1045,7 +1059,7 @@ impl FilesView {
             let default = item("Default", "", Act::Colour(None)).ticked(worn(None));
             let colours = COLOURS.iter().enumerate().map(|(at, name)| {
                 let line = item(*name, "", Act::Colour(Some(at))).ticked(worn(Some(at)));
-                if at == 0 { line.parted() } else { line }
+                Item { swatch: theme::PALETTE.get(at).copied(), parted: at == 0, ..line }
             });
             rest.push(more("Colour", std::iter::once(default).chain(colours).collect()));
         }

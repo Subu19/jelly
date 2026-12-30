@@ -386,8 +386,8 @@ impl FilesView {
         self.peek.as_ref().filter(|(p, _)| p == path).map(|(_, peek)| peek)
     }
 
-    /// The first things of a folder as small pictures, `size` wide, and how
-    /// many more there are.
+    /// The first things of a folder as small pictures, `size` wide, each over
+    /// its name, and how many more there are.
     fn folder_grid(
         &mut self,
         dir: &Path,
@@ -409,7 +409,12 @@ impl FilesView {
                     .into_any_element(),
                 None => self.entry_art(dir, entry, size, cx),
             };
-            grid = grid.child(div().flex_none().size(px(size)).child(art));
+            let name = SharedString::from(entry.shown().to_string());
+            let name = div().w_full().truncate().text_center().text_size(tx(CAPTION)).child(name);
+            // Room past the picture for the name, and none between two names
+            // but the gap.
+            let cell = div().flex_none().w(px(size + 2.0 * S2)).flex().flex_col().items_center();
+            grid = grid.child(cell.gap(sp(S1)).child(div().size(px(size)).child(art)).child(name));
         }
         let more = total.saturating_sub(items.len());
         let more = (more > 0).then(|| {
@@ -751,7 +756,7 @@ impl FilesView {
             }
             (_, Some(Peek::Folder(items, total))) if !items.is_empty() => {
                 let grid = self.folder_grid(&path, items, *total, 96.0, cx);
-                centred().child(grid.max_w(px(640.0))).into_any_element()
+                centred().child(grid.max_w(px(760.0))).into_any_element()
             }
             _ => {
                 let mut facts = Vec::new();
@@ -786,14 +791,18 @@ impl FilesView {
         if zoom > 1.0 {
             about += &format!(" · {:.0}%", zoom * 100.0);
         }
+        // What needs no more room gets no more: a picture and a page do.
+        let roomy =
+            !entry.dir && (entry.kind == Kind::Image || matches!(peek, Some(Peek::Text(_))));
+        // one-off: two rows of a folder's things with their names.
+        let h = if roomy { h } else { h.min(440.0) };
         let head = div()
             .flex_none()
             .flex()
             .items_center()
             .gap(sp(S3))
-            .p(sp(S3))
-            .border_b_1()
-            .border_color(theme::rule())
+            .px(sp(S2))
+            .pb(sp(S1))
             .child(
                 div()
                     .flex_1()
@@ -815,9 +824,12 @@ impl FilesView {
                 .w(px(w))
                 .h(px(h))
                 .p(sp(S2))
+                .gap(sp(S2))
                 .text_color(ink())
                 .rounded(px(PANEL_RADIUS))
-                .child(ui::Card::new().fill().child(head).child(body))
+                // Its name and buttons on the glass, the file on a card.
+                .child(head)
+                .child(ui::Card::new().fill().child(body))
                 .into_any_element(),
         )
     }
@@ -1061,14 +1073,14 @@ impl FilesView {
     }
 }
 
-/// Facts in two columns, their names and what they are, lined up.
+/// Facts, a line each: its name at one edge, what it is at the other.
 fn details(facts: Vec<(&'static str, String)>) -> Div {
     let line = |(label, value): (&'static str, String)| {
         div()
             .flex()
             .gap(sp(S3))
-            .child(div().w(px(84.0)).flex_none().text_right().text_color(quiet()).child(label))
-            .child(div().flex_1().min_w_0().child(value))
+            .child(div().flex_none().text_color(quiet()).child(label))
+            .child(div().flex_1().min_w_0().text_right().child(value))
     };
     div()
         .flex_none()

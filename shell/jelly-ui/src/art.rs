@@ -142,7 +142,7 @@ const GROUND: &str = r##"<ellipse cx="64" cy="113" rx="46" ry="3.6" fill="#000" 
 /// The folder's two leaves. The back stands up at the right, the front at
 /// the left, so what is inside is seen between them.
 const BACK: &str = "M8 41a10 10 0 0 1 10-10h38c5 0 8-1.500 11.500-5l3-3c3.500-3.500 6.500-5 11.500-5h28a10 10 0 0 1 10 10v66a10 10 0 0 1-10 10h-92a10 10 0 0 1-10-10z";
-const FRONT: &str = "M5 57a10 10 0 0 1 10-10h37c5 0 8.500 1.800 12 5l3 2.800c3.500 3.200 7 5.200 12 5.200h34a10 10 0 0 1 10 10v32a10 10 0 0 1-10 10h-98a10 10 0 0 1-10-10z";
+const FRONT: &str = "M5 64a10 10 0 0 1 10-10h37c5 0 8.500 1.800 12 5l3 2.800c3.500 3.200 7 5.200 12 5.200h34a10 10 0 0 1 10 10v25a10 10 0 0 1-10 10h-98a10 10 0 0 1-10-10z";
 
 /// A folder in its colour, with up to three things looking out of it, the
 /// nearest last. Empty, nothing does: seen before it is opened.
@@ -422,7 +422,7 @@ pub fn file(kind: Kind, colour: Rgb, small: bool) -> String {
         }
         Kind::Music => {
             defs += &fade("face", &light(colour, 0.25), &c);
-            defs += &fade("disc", "#3a404d", "#1c2028");
+            defs += &fade("disc", "#667085", "#343b49");
             let disc = if small {
                 String::new()
             } else {
@@ -513,7 +513,7 @@ pub fn place(colour: Rgb, inside: &[Peek], glyph: &str, small: bool) -> String {
     let mark = format!(
         r##"<g transform="translate({} {}) scale({})" fill="#fff" opacity=".95">{glyph}</g></svg>"##,
         if small { 41.0 } else { 49.0 },
-        if small { 62.0 } else { 71.0 },
+        if small { 66.0 } else { 74.0 },
         if small { 0.18 } else { 0.118 }
     );
     art.trim_end_matches("</svg>").to_string() + &mark

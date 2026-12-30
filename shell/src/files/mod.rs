@@ -38,7 +38,7 @@ use jelly_core::desktop::Action;
 use self::{
     model::{
         AHEAD, Fit, Folder, Grid, History, Line, Mode, Selection, Shelves, Sort, Source,
-        count_text, jump, letter_moves, quote, resolve,
+        count_text, folder_name, jump, letter_moves, quote, resolve,
     },
     places::{Dirs, ICON_SIZES, Place, Prefs, View, favourites},
     watch::Watch,
@@ -992,7 +992,7 @@ impl FilesView {
         } else if let Some(label) = folder.label() {
             label.to_string()
         } else {
-            folder.dir.file_name().map_or("/".into(), |n| n.to_string_lossy().into_owned())
+            folder_name(&folder.dir, &self.dirs.home)
         };
         window.set_window_title(&title);
         let (dir, id, home) = (folder.dir.clone(), self.pane().id, self.dirs.home.clone());
