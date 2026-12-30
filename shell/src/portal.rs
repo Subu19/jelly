@@ -148,6 +148,25 @@ struct Asked {
 pub struct Sharing(Arc<Mutex<HashMap<String, Asked>>>);
 
 impl Sharing {
+    /// A session that may come to share: a share's own, or a remote
+    /// desktop's, which asks for the screen on the session it already has.
+    pub(crate) fn open(&self, key: &str) {
+        self.0.lock().unwrap().insert(key.to_string(), Asked::default());
+    }
+
+    /// Whether the session asked for something to see.
+    pub(crate) fn wanted(&self, key: &str) -> bool {
+        self.0.lock().unwrap().get(key).is_some_and(|asked| asked.types != 0)
+    }
+
+    /// Forgets a session and ends its streams.
+    pub(crate) fn end(&self, key: &str) {
+        let asked = self.0.lock().unwrap().remove(key);
+        for link in asked.iter().flat_map(|asked| &asked.links) {
+            let _ = link.shutdown(Shutdown::Both);
+        }
+    }
+
     /// Ends every share. Each session then closes as if the compositor had
     /// ended it.
     pub fn stop_all(&self) {
@@ -157,7 +176,7 @@ impl Sharing {
         }
     }
 
-    fn shown(&self) -> Vec<CastTarget> {
+    pub(crate) fn shown(&self) -> Vec<CastTarget> {
         let sessions = self.0.lock().unwrap();
         sessions.values().flat_map(|asked| asked.shown.clone()).collect()
     }
@@ -179,10 +198,7 @@ struct ShareSession {
 impl ShareSession {
     /// The app is done: its streams end.
     async fn close(&self, #[zbus(connection)] bus: &zbus::Connection) {
-        let asked = self.sharing.0.lock().unwrap().remove(&self.key);
-        for link in asked.iter().flat_map(|asked| &asked.links) {
-            let _ = link.shutdown(Shutdown::Both);
-        }
+        self.sharing.end(&self.key);
         let _ = self.tell.unbounded_send(News::Sharing(self.sharing.shown()));
         // Not from inside its own call: the object is busy with it.
         let (bus, key) = (Connection::from(bus.clone()), self.key.clone());
@@ -204,7 +220,7 @@ fn number(options: &HashMap<String, OwnedValue>, key: &str) -> Option<u32> {
 }
 
 /// The text inside restore data, if it is ours.
-fn restore_text(value: &Value) -> Option<String> {
+pub(crate) fn restore_text(value: &Value) -> Option<String> {
     let Value::Structure(fields) = value else { return None };
     let fields = fields.fields();
     let ours = matches!(fields.first(), Some(Value::Str(vendor)) if vendor.as_str() == VENDOR);
@@ -310,6 +326,81 @@ fn cast_all(
     Ok(started)
 }
 
+/// Streams to hand the app, and what to remember them by.
+pub(crate) type Begun = (Vec<(u32, HashMap<String, OwnedValue>)>, String);
+
+/// Starts what the session asked to see: what `restore` remembers if it is
+/// all still there, else what the user picks. The error is the portal's code.
+pub(crate) async fn begin(
+    sharing: &Sharing,
+    tell: &Teller,
+    bus: &zbus::Connection,
+    key: &str,
+    app_id: String,
+    restore: Option<String>,
+) -> Result<Begun, u32> {
+    let (types, cursor) = {
+        let sessions = sharing.0.lock().unwrap();
+        let asked = sessions.get(key).ok_or(FAILED)?;
+        (asked.types, asked.cursor == EMBEDDED)
+    };
+    // Talking to the compositor blocks: not on the bus's own thread.
+    let (known, heard) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = known.send(monitors_and_windows());
+    });
+    let (monitors, windows) = heard.await.ok().flatten().unwrap_or_default();
+    // Allowed before and still there: no need to ask again.
+    let recalled = restore.and_then(|text| recall(&text, &monitors, &windows));
+    let shown = match recalled {
+        Some(shown) => shown,
+        None => {
+            let (answer, chosen) = oneshot::channel();
+            let choosing = crate::share::Choosing {
+                app: app_id,
+                monitors: types & MONITOR != 0,
+                windows: types & WINDOW != 0,
+                answer,
+            };
+            let _ = tell.unbounded_send(News::Choose(choosing));
+            match chosen.await {
+                Ok(Some(target)) => vec![target],
+                _ => return Err(CANCELLED),
+            }
+        }
+    };
+    let (done, started) = oneshot::channel();
+    let asked = shown.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(cast_all(&asked, cursor));
+    });
+    let started = match started.await {
+        Ok(Ok(started)) => started,
+        Ok(Err(why)) => {
+            log::warn!("could not share the screen: {why}");
+            return Err(FAILED);
+        }
+        Err(_) => return Err(FAILED),
+    };
+    let mut streams = Vec::new();
+    {
+        let mut sessions = sharing.0.lock().unwrap();
+        // The app gave up while the user chose: the streams end at once.
+        let asked = sessions.get_mut(key).ok_or(CANCELLED)?;
+        for (link, info, target) in started {
+            streams.push((info.node, stream_properties(&target, &info)));
+            if let Ok(copy) = link.try_clone() {
+                asked.links.push(copy);
+            }
+            asked.shown.push(target);
+            let blocking = Connection::from(bus.clone());
+            watch(link, key.to_string(), sharing.clone(), tell.clone(), blocking);
+        }
+    }
+    let _ = tell.unbounded_send(News::Sharing(sharing.shown()));
+    Ok((streams, remember(&shown, &windows)))
+}
+
 /// Waits for a stream to end, from either side, then ends its session.
 fn watch(mut link: UnixStream, key: String, sharing: Sharing, tell: Teller, bus: Connection) {
     std::thread::spawn(move || {
@@ -325,6 +416,8 @@ fn watch(mut link: UnixStream, key: String, sharing: Sharing, tell: Teller, bus:
         let _ = tell.unbounded_send(News::Sharing(sharing.shown()));
         let _ = bus.emit_signal(None::<&str>, key.as_str(), SESSION, "Closed", &());
         let _ = bus.object_server().remove::<ShareSession, _>(key.as_str());
+        // A remote desktop's session ends whole: input with picture.
+        crate::remote::ended(&bus, &key);
     });
 }
 
@@ -353,7 +446,7 @@ impl ScreenCast {
             log::warn!("no screen sharing session: {error}");
             return (FAILED, HashMap::new());
         }
-        self.sharing.0.lock().unwrap().insert(key.clone(), Asked::default());
+        self.sharing.open(&key);
         let mut results = HashMap::new();
         if let Ok(id) = OwnedValue::try_from(Value::from(key)) {
             results.insert("session_id".to_string(), id);
@@ -398,65 +491,16 @@ impl ScreenCast {
             return (FAILED, HashMap::new());
         }
         let key = session_handle.to_string();
-        let (types, cursor, persist, restore) = {
+        let (persist, restore) = {
             let sessions = self.sharing.0.lock().unwrap();
             let Some(asked) = sessions.get(&key) else { return (FAILED, HashMap::new()) };
-            (asked.types, asked.cursor == EMBEDDED, asked.persist, asked.restore.clone())
+            (asked.persist, asked.restore.clone())
         };
-        // Talking to the compositor blocks: not on the bus's own thread.
-        let (known, heard) = oneshot::channel();
-        std::thread::spawn(move || {
-            let _ = known.send(monitors_and_windows());
-        });
-        let (monitors, windows) = heard.await.ok().flatten().unwrap_or_default();
-        // Allowed before and still there: no need to ask again.
-        let recalled = restore.and_then(|text| recall(&text, &monitors, &windows));
-        let shown = match recalled {
-            Some(shown) => shown,
-            None => {
-                let (answer, chosen) = oneshot::channel();
-                let choosing = crate::share::Choosing {
-                    app: app_id,
-                    monitors: types & MONITOR != 0,
-                    windows: types & WINDOW != 0,
-                    answer,
-                };
-                let _ = self.tell.unbounded_send(News::Choose(choosing));
-                match chosen.await {
-                    Ok(Some(target)) => vec![target],
-                    _ => return (CANCELLED, HashMap::new()),
-                }
-            }
+        let begun = begin(&self.sharing, &self.tell, bus, &key, app_id, restore).await;
+        let (streams, remembered) = match begun {
+            Ok(begun) => begun,
+            Err(code) => return (code, HashMap::new()),
         };
-        let (done, started) = oneshot::channel();
-        let asked = shown.clone();
-        std::thread::spawn(move || {
-            let _ = done.send(cast_all(&asked, cursor));
-        });
-        let started = match started.await {
-            Ok(Ok(started)) => started,
-            Ok(Err(why)) => {
-                log::warn!("could not share the screen: {why}");
-                return (FAILED, HashMap::new());
-            }
-            Err(_) => return (FAILED, HashMap::new()),
-        };
-        let mut streams = Vec::new();
-        {
-            let mut sessions = self.sharing.0.lock().unwrap();
-            // The app gave up while the user chose: the streams end at once.
-            let Some(asked) = sessions.get_mut(&key) else { return (CANCELLED, HashMap::new()) };
-            for (link, info, target) in started {
-                streams.push((info.node, stream_properties(&target, &info)));
-                if let Ok(copy) = link.try_clone() {
-                    asked.links.push(copy);
-                }
-                asked.shown.push(target);
-                let blocking = Connection::from(bus.clone());
-                watch(link, key.clone(), self.sharing.clone(), self.tell.clone(), blocking);
-            }
-        }
-        let _ = self.tell.unbounded_send(News::Sharing(self.sharing.shown()));
         let mut results = HashMap::new();
         let mut put = |name: &str, value: Value| {
             if let Ok(value) = OwnedValue::try_from(value) {
@@ -465,7 +509,7 @@ impl ScreenCast {
         };
         put("streams", Value::from(streams));
         if persist > 0 {
-            let data = (VENDOR.to_string(), 1u32, Value::from(remember(&shown, &windows)));
+            let data = (VENDOR.to_string(), 1u32, Value::from(remembered));
             put("persist_mode", Value::from(persist));
             put("restore_data", Value::from(data));
         }
