@@ -1,15 +1,25 @@
 //! The rules of Reel's looks that need no window: which controls fit the
-//! room there is and when they go away, how large music's cover is, and how
-//! the films played before lie in rows. Pure, so each is tested.
+//! room there is and when they go away, the shape a window takes for a film,
+//! how large music's cover is, and how the films played before lie in rows.
+//! Pure, so each is tested.
 
 use std::time::Duration;
 
-use jelly_ui::theme::{CONTROL, S1, S2, S3, S4};
+use jelly_ui::theme::{CONTROL, S1, S2, S3, SMALL};
 
 /// The volume slider's width.
 pub(super) const LEVEL: f32 = 120.0;
-/// The speed button's width, for "1.25×".
-pub(super) const SPEED: f32 = 76.0;
+/// The widest the controls' pane is drawn.
+pub(super) const PANE: f32 = 860.0;
+/// A pane narrower than this gives the seek line a row of its own.
+const ONE_ROW: f32 = 560.0;
+/// A bare glyph in the pane, with the room after it.
+const GLYPH: f32 = 32.0;
+/// A time beside the seek line, and the shortest that line is drawn.
+pub(super) const TIME: f32 = 48.0;
+const SEEK: f32 = 120.0;
+/// The speed's chip, "1.25×".
+const CHIP: f32 = 56.0;
 /// How long the pointer and the keys must rest for the controls to go.
 pub(super) const STILL: Duration = Duration::from_secs(2);
 
@@ -52,40 +62,66 @@ pub(super) fn cover(wide: f32, tall: f32) -> f32 {
     (wide.min(tall) * 0.4).clamp(140.0, 320.0)
 }
 
-/// Which controls the bar has room for. Previous, play, next, full screen
-/// and More always show; the rest collapse into More, the least important
-/// first: the volume slider, the playlist, the speed, mute, captions.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Which controls the pane has room for. Previous, play, next, full screen
+/// and More always show, and the times with their line; the rest are also
+/// in More.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Fit {
+    /// The seek line has a row of its own.
+    pub two: bool,
     pub captions: bool,
     pub mute: bool,
-    pub speed: bool,
     pub playlist: bool,
+    pub speed: bool,
+    /// The volume slider, beside its glyph.
     pub volume: bool,
 }
 
-/// What shows in a bar `room` pixels wide (inside its padding). Each one
-/// takes the room it needs after those more important; the first that
-/// does not fit and every one after it collapse.
-pub(super) fn fit(room: f32) -> Fit {
-    // The five that stay, the gaps between them and a gap between the two
-    // groups.
-    let mut used = 5.0 * CONTROL + 4.0 * S1 + S4;
+/// What shows in a pane `pane` wide, of what there is to show: `captions`
+/// when the film has any, `speed` when it is not the usual one, `volume`
+/// while the slider is asked for. Each takes its room after those more
+/// important; the first that does not fit and every one after it collapse.
+pub(super) fn fit(pane: f32, captions: bool, speed: bool, volume: bool) -> Fit {
+    let two = pane < ONE_ROW;
+    let inner = pane - 2.0 * S3;
+    let line = if two { 0.0 } else { 2.0 * (TIME + S2) + SEEK };
+    let mut used = 5.0 * GLYPH + line;
     let mut room_left = true;
-    let mut take = |wide: f32| {
-        room_left = room_left && used + S1 + wide <= room;
-        if room_left {
-            used += S1 + wide;
+    let mut take = |wanted: bool, wide: f32| {
+        room_left = room_left && (!wanted || used + wide <= inner);
+        if wanted && room_left {
+            used += wide;
         }
-        room_left
+        wanted && room_left
     };
     Fit {
-        captions: take(CONTROL),
-        mute: take(CONTROL),
-        speed: take(SPEED),
-        playlist: take(CONTROL),
-        volume: take(LEVEL + S2),
+        two,
+        captions: take(captions, GLYPH),
+        mute: take(true, GLYPH),
+        playlist: take(true, GLYPH),
+        speed: take(speed, CHIP),
+        volume: take(volume, LEVEL + S2),
     }
+}
+
+/// How tall the pane is: one row in its padding, or two.
+pub(super) fn pane_height(two: bool) -> f32 {
+    let row = if two { SMALL + CONTROL + S1 } else { CONTROL };
+    row + 2.0 * S1
+}
+
+/// The least a window is made wide for a film, and the most of its screen
+/// it is made.
+const NARROWEST: f32 = 420.0;
+const OF_SCREEN: f32 = 0.9;
+
+/// The size a floating window takes for a film `aspect` wide to 1 tall: the
+/// film's shape, about as large as `usual`, within the screen.
+pub(super) fn shape(aspect: f32, usual: (f32, f32), screen: (f32, f32)) -> (f32, f32) {
+    let aspect = aspect.clamp(0.2, 5.0);
+    let wide = (usual.0 * usual.1 * aspect).sqrt().max(NARROWEST);
+    let wide = wide.min(screen.0 * OF_SCREEN).min(screen.1 * OF_SCREEN * aspect);
+    (wide.round(), (wide / aspect).round())
 }
 
 /// Whether the controls take their turn to go: a film plays, its window
@@ -112,40 +148,57 @@ mod tests {
 
     #[test]
     fn what_collapses_first_is_what_matters_least() {
-        let all = fit(1000.0);
-        assert!(all.captions && all.mute && all.speed && all.playlist && all.volume);
-        let least = fit(0.0);
-        assert!(!(least.captions || least.mute || least.speed || least.playlist || least.volume));
-        // Slowly narrower, one at a time and in this order, never back.
-        let mut gone = Vec::new();
-        let mut was = all;
-        for room in (0..1000).rev() {
-            let now = fit(room as f32);
-            for (name, then, now) in [
-                ("volume", was.volume, now.volume),
-                ("playlist", was.playlist, now.playlist),
-                ("speed", was.speed, now.speed),
-                ("mute", was.mute, now.mute),
-                ("captions", was.captions, now.captions),
-            ] {
-                assert!(then || !now, "{name} came back at {room}");
-                if then && !now {
-                    gone.push(name);
+        let all = fit(PANE, true, true, true);
+        assert!(all.captions && all.mute && all.playlist && all.speed && all.volume && !all.two);
+        // Nothing to show takes no room: no captions, the usual speed.
+        let bare = fit(PANE, false, false, false);
+        assert!(!bare.captions && !bare.speed && !bare.volume && bare.mute && bare.playlist);
+        // Slowly narrower, within one layout: one at a time, never back.
+        for (from, to) in [(860, 560), (559, 0)] {
+            let mut gone = Vec::new();
+            let mut was = fit(from as f32, true, true, true);
+            for pane in (to..from).rev() {
+                let now = fit(pane as f32, true, true, true);
+                for (name, then, now) in [
+                    ("volume", was.volume, now.volume),
+                    ("speed", was.speed, now.speed),
+                    ("playlist", was.playlist, now.playlist),
+                    ("mute", was.mute, now.mute),
+                    ("captions", was.captions, now.captions),
+                ] {
+                    assert!(then || !now, "{name} came back at {pane}");
+                    if then && !now {
+                        gone.push(name);
+                    }
                 }
+                was = now;
             }
-            was = now;
+            let order = ["volume", "speed", "playlist", "mute", "captions"];
+            assert_eq!(gone, order[..gone.len()], "from {from}");
         }
-        assert_eq!(gone, ["volume", "playlist", "speed", "mute", "captions"]);
     }
 
     #[test]
-    fn a_small_window_keeps_the_playlist_and_volume_in_more() {
-        // 640 wide with the playlist beside the picture: about 370 left.
-        let small = fit(370.0);
-        assert!(small.captions && small.mute);
-        assert!(!small.volume && !small.playlist);
-        // 640 wide without it: everything fits but nothing is cramped.
-        assert!(fit(640.0 - 8.0 - 2.0 * 12.0 - 2.0 * 8.0).volume);
+    fn a_narrow_pane_gives_the_seek_line_a_row_of_its_own() {
+        assert!(fit(559.0, false, false, false).two);
+        assert!(!fit(560.0, false, false, false).two);
+        assert!(pane_height(true) > pane_height(false));
+        // A small window still has mute and the playlist in reach.
+        let small = fit(396.0, false, false, false);
+        assert!(small.mute && small.playlist);
+    }
+
+    #[test]
+    fn a_window_takes_its_films_shape_about_as_large_as_it_was() {
+        let screen = (1600.0, 900.0);
+        let (w, h) = shape(16.0 / 9.0, (960.0, 600.0), screen);
+        assert_eq!((w, h), (1012.0, 569.0));
+        assert!((w * h - 960.0 * 600.0).abs() < 1000.0);
+        // A portrait film: within the screen's height.
+        let (w, h) = shape(9.0 / 16.0, (960.0, 600.0), screen);
+        assert!(h <= 810.0 && (w / h - 9.0 / 16.0).abs() < 0.01, "{w} by {h}");
+        // A very wide one on a small screen.
+        assert!(shape(2.4, (960.0, 600.0), (800.0, 600.0)).0 <= 720.0);
     }
 
     #[test]
