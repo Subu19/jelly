@@ -815,6 +815,11 @@ impl App {
         self.run();
     }
 
+    /// Takes back what it copied, as browsers do just before the next copy.
+    pub fn uncopy(&mut self) {
+        self.device.set_selection(None, self.data.serial);
+    }
+
     /// Drags this out of its first window; the button is down on it.
     pub fn drag(&mut self, kinds: &[&str], what: &str) {
         while !self.data.pointer_buttons.last().is_some_and(|(_, down)| *down) {

@@ -5129,6 +5129,38 @@ fn clipboard_survives_between_apps() {
     assert_eq!(read_all(&mut [&mut one, &mut two], pipe.unwrap()), "hällo");
 }
 
+/// A browser empties the clipboard just before each copy. The shell, which
+/// keeps the copies of closed apps, must not put the old one over the new.
+/// Needs a built `jelly-shell` in `JELLY_TEST_SHELL`; skipped without one.
+#[test]
+fn the_real_shell_keeps_copies_but_never_over_a_new_one() {
+    let Some(shell) = std::env::var_os("JELLY_TEST_SHELL") else {
+        return eprintln!("skipped: JELLY_TEST_SHELL names no jelly-shell");
+    };
+    let env = [
+        ("JELLY_SHELL", shell.to_str().unwrap()),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent"),
+    ];
+    let Some(mut s) = Session::start_with("", &[], &env) else { return };
+    std::thread::sleep(Duration::from_secs(3));
+    let mut browser = App::open(&mut s, "browser");
+    s.press("h");
+    idle(&mut [&mut browser], Duration::from_millis(50));
+    for text in ["first", "second", "third"] {
+        browser.uncopy();
+        browser.copy(text);
+        idle(&mut [&mut browser], Duration::from_millis(800));
+        let pipe = browser.paste().expect("nothing on the clipboard");
+        assert_eq!(read_all(&mut [&mut browser], pipe), text, "{}", s.log());
+    }
+    // The app goes, and what it copied stays.
+    drop(browser);
+    let mut other = App::open(&mut s, "other");
+    idle(&mut [&mut other], Duration::from_millis(800));
+    let pipe = other.paste().expect("the copy went with its app");
+    assert_eq!(read_all(&mut [&mut other], pipe), "third");
+}
+
 #[test]
 fn no_focus_stealing() {
     let mut s = session!("");
