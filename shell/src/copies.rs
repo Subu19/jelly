@@ -10,7 +10,7 @@ use std::{
         unix::net::UnixStream,
     },
     sync::{Arc, mpsc},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use wayland_client::{
@@ -47,6 +47,11 @@ const PICTURE_KINDS: [&str; 5] =
 const SECRET: &str = "x-kde-passwordManagerHint";
 /// Marks what we put on the clipboard, so we do not read it back.
 const OURS: &str = "application/x-jelly-copy";
+
+/// An empty clipboard is left alone this long before the last copy goes back.
+/// Browsers empty it just before every copy: put back at once, the old copy
+/// would land on top of the new one.
+const EMPTY: Duration = Duration::from_millis(250);
 
 /// Something copied.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +190,8 @@ struct Watcher {
     ours: Option<(ZwlrDataControlSourceV1, Copy)>,
     /// The last thing copied, to keep when its app goes.
     last: Option<Copy>,
+    /// When to put the last copy back, while the clipboard is empty.
+    put_back: Option<Instant>,
     now: Now,
 }
 
@@ -219,8 +226,16 @@ fn listen(
     let seat: WlSeat = globals.bind(&handle, 1..=1, ())?;
     let manager: ZwlrDataControlManagerV1 = globals.bind(&handle, 1..=2, ())?;
     let device = manager.get_data_device(&seat, &handle, ());
-    let mut watcher =
-        Watcher { tell, manager, device: Some(device), offer: None, ours: None, last: None, now };
+    let mut watcher = Watcher {
+        tell,
+        manager,
+        device: Some(device),
+        offer: None,
+        ours: None,
+        last: None,
+        put_back: None,
+        now,
+    };
     loop {
         queue.dispatch_pending(&mut watcher)?;
         connection.flush()?;
@@ -234,8 +249,13 @@ fn listen(
             },
             libc::pollfd { fd: woken.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
+        // cost: one wake, only after the clipboard was emptied; no event says
+        // that no new copy follows. Otherwise it sleeps without end.
+        let wait = watcher.put_back.map_or(-1, |at| {
+            at.saturating_duration_since(Instant::now()).as_millis() as libc::c_int
+        });
         // SAFETY: two valid descriptors, and the array lives through the call.
-        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) };
         if ready < 0 {
             drop(guard);
             let error = std::io::Error::last_os_error();
@@ -243,6 +263,15 @@ fn listen(
                 continue;
             }
             return Err(error.into());
+        }
+        if ready == 0 {
+            // Still empty: the app that had the clipboard is gone.
+            drop(guard);
+            watcher.put_back = None;
+            if let Some(copy) = watcher.last.clone() {
+                watcher.own(copy, &handle);
+            }
+            continue;
         }
         if fds[0].revents != 0 {
             match guard.read() {
@@ -293,6 +322,7 @@ impl Watcher {
     /// Puts a copy on the clipboard, offered by us.
     fn own(&mut self, copy: Copy, handle: &QueueHandle<Self>) {
         let Some(device) = &self.device else { return };
+        self.put_back = None;
         let source = self.manager.create_data_source(handle, ());
         for kind in copy.offers() {
             source.offer(kind.into());
@@ -314,7 +344,7 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for Watcher {
         event: device::Event,
         _: &(),
         connection: &Connection,
-        handle: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
         match event {
             device::Event::DataOffer { id } => {
@@ -323,6 +353,7 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for Watcher {
                 }
             }
             device::Event::Selection { id: Some(id) } => {
+                watcher.put_back = None;
                 let newest = watcher.offer.as_ref().filter(|(offer, _)| *offer == id);
                 let Some((_, kinds)) = newest else { return };
                 if kinds.iter().any(|kind| kind == OURS) {
@@ -340,9 +371,10 @@ impl Dispatch<ZwlrDataControlDeviceV1, ()> for Watcher {
                     let _ = watcher.tell.unbounded_send(News::Copied(copy));
                 }
             }
-            // The app that had the clipboard is gone: what it copied stays.
-            device::Event::Selection { id: None } => match watcher.last.clone() {
-                Some(copy) => watcher.own(copy, handle),
+            // The app that had the clipboard is gone, and what it copied stays;
+            // or it is about to copy something else. A moment tells.
+            device::Event::Selection { id: None } => match watcher.last {
+                Some(_) => watcher.put_back = Some(Instant::now() + EMPTY),
                 None => set_now(&watcher.now, None),
             },
             device::Event::Finished => watcher.device = None,
