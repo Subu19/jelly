@@ -20,7 +20,8 @@ pub fn cuts(secs: f64) -> Option<(f64, (f64, f64))> {
     Some((fade, (fade, secs - fade)))
 }
 
-/// How long a play takes to dissolve out of the picture it found.
+/// How long a play takes to dissolve out of the picture it found, and a
+/// wallpaper that goes out of sight to dissolve back to its first.
 pub const BEGIN_SECS: f64 = 0.6;
 
 /// How much of picture `n` (from 0) of a play shows over the picture that was
