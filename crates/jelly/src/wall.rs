@@ -1,10 +1,11 @@
 //! The wallpaper: our own, or a picture or a video from the config.
 //!
-//! A video rests on its first picture, or once played through on its last,
-//! which costs nothing. It plays when
-//! the wallpaper comes into sight (once), or while it is seen (loop), by an
-//! `ffmpeg` that runs only while it plays. Without `ffmpeg` it is our own:
-//! a decoder in its own process, so a bad file never takes the session.
+//! A video rests on its first picture until it has played, then on the last
+//! one shown, which costs nothing. It plays when the wallpaper comes into
+//! sight (once), or while it is seen (loop), by an `ffmpeg` that runs only
+//! while it plays. Each play dissolves out of the picture that was there.
+//! Without `ffmpeg` it is our own: a decoder in its own process, so a bad
+//! file never takes the session.
 
 use std::{
     collections::HashMap,
@@ -138,6 +139,8 @@ struct Live {
     texture: Option<GlesTexture>,
     /// The newest picture, until it is drawn.
     pending: Option<Vec<u8>>,
+    /// The picture on screen: the next play dissolves out of it.
+    shown: Option<Arc<Vec<u8>>>,
     player: Option<Player>,
     /// A play asked for before the poster was there.
     wanted: bool,
@@ -252,10 +255,9 @@ impl Wall {
             self.bake();
         }
         if !seen {
-            if self.live.player.take().is_some() {
-                // Unseen, so no one sees it jump back to its first picture.
-                self.live.pending = self.live.poster.as_ref().map(|p| p.pixels.clone());
-            }
+            // It stays on the picture it got to: it still slides away, and
+            // shows between tiles and through glass.
+            self.live.player = None;
             self.live.wanted = false;
         } else if again || self.plays == Some(WallpaperPlays::Loop) {
             self.play();
@@ -279,10 +281,11 @@ impl Wall {
         let looped = self.plays == Some(WallpaperPlays::Loop);
         let stop = Arc::new(AtomicBool::new(false));
         let (play, stopped) = (self.live.plays, stop.clone());
+        let from = self.live.shown.clone();
         // The seamless copy, once it is made; the original until then.
         let path = self.baked.clone().filter(|_| looped).unwrap_or(path);
         std::thread::spawn(move || {
-            let ended = run(&path, &poster, looped, &stopped, |pixels| {
+            let ended = run(&path, &poster, from, looped, &stopped, |pixels| {
                 sender.send(Msg::Frame(play, pixels)).is_ok()
             });
             if let Err(error) = ended {
@@ -349,6 +352,7 @@ impl Wall {
                     None => renderer.import_memory(&pixels, Fourcc::Abgr8888, size, false)?,
                 };
                 self.live.texture = Some(texture);
+                self.live.shown = Some(Arc::new(pixels));
                 self.version += 1;
             }
         }
@@ -549,11 +553,13 @@ fn timing(probed: &str) -> f64 {
 }
 
 /// Plays the video at its own pace, handing each picture to `show`, until
-/// it ends, `show` says no more, or `stop`. Played once, it rests on its
+/// it ends, `show` says no more, or `stop`. It begins as a dissolve out of
+/// `from`, the picture that was there. Played once, it rests on its
 /// last picture: it ends at full speed, with no slowing a person sees step.
 fn run(
     path: &PathBuf,
     poster: &Poster,
+    mut from: Option<Arc<Vec<u8>>>,
     looped: bool,
     stop: &AtomicBool,
     mut show: impl FnMut(Vec<u8>) -> bool,
@@ -581,19 +587,26 @@ fn run(
     let mut last = vec![0; poster.pixels.len()];
     let frame = Duration::from_secs_f64(1.0 / poster.rate);
     let mut due = Instant::now();
-    let mut shown = 0.0;
+    let mut shown = 0;
     let finished = loop {
         // Reading waits for ffmpeg, which decodes only a picture ahead.
         if out.read_exact(&mut last).is_err() {
-            break shown > 0.0;
+            break shown > 0;
+        }
+        let mut picture = last.clone();
+        if let Some(there) = &from {
+            match loopwall::begins(shown, poster.rate) {
+                Some(over) => loopwall::dissolve(there, &mut picture, over),
+                None => from = None,
+            }
         }
         // cost: one wake per picture of the video while it plays, as the
         // reading above; it stops with the play.
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        if stop.load(Ordering::Relaxed) || !show(last.clone()) {
+        if stop.load(Ordering::Relaxed) || !show(picture) {
             break false;
         }
-        shown += 1.0;
+        shown = shown.saturating_add(1);
         // Late pictures are not hurried after: it goes on from now.
         due = due.max(Instant::now()) + frame;
     };

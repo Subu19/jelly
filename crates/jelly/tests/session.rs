@@ -7344,6 +7344,8 @@ fn a_video_wallpaper_plays_again_on_a_bare_workspace_and_loops_when_asked() {
     wait(&mut [&mut app], || s.windows().is_empty());
     let again = colours(&mut s, &mut [&mut app], Duration::from_secs(3));
     assert!(again.len() >= 5, "it plays again: {again:?}");
+    // Out of the cyan it rested on: a cut to its first picture would be red.
+    assert!(again.iter().all(|c| c[0] < 200), "it dissolves into the replay: {again:?}");
     drop(s);
     let config = format!("wallpaper = '{}'\nwallpaper_plays = 'loop'", video.display());
     let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
