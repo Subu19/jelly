@@ -1,6 +1,7 @@
 //! A looping video wallpaper's seamless copy: its last seconds dissolve into
-//! its first, so replaying shows no jump. The rules are here; `jelly`'s
-//! `wall.rs` runs ffmpeg with them.
+//! its first, so replaying shows no jump. And how a play begins: out of the
+//! picture that was there. The rules are here; `jelly`'s `wall.rs` runs
+//! ffmpeg with them.
 
 use std::path::Path;
 
@@ -17,6 +18,28 @@ pub fn cuts(secs: f64) -> Option<(f64, (f64, f64))> {
     }
     let fade = if secs < 3.0 { secs / 3.0 } else { 1.0 };
     Some((fade, (fade, secs - fade)))
+}
+
+/// How long a play takes to dissolve out of the picture it found.
+pub const BEGIN_SECS: f64 = 0.6;
+
+/// How much of picture `n` (from 0) of a play shows over the picture that was
+/// there, of 256: eased at both ends. `None` once it shows whole.
+pub fn begins(n: u32, rate: f64) -> Option<u16> {
+    let t = (f64::from(n) + 1.0) / (rate * BEGIN_SECS);
+    (t < 1.0).then(|| (t * t * (3.0 - 2.0 * t) * 256.0) as u16)
+}
+
+/// Lays `over` of 256 of `picture` over `from`, in place. Pictures of other
+/// sizes are left as they are.
+pub fn dissolve(from: &[u8], picture: &mut [u8], over: u16) {
+    if from.len() != picture.len() {
+        return;
+    }
+    let over = over.min(256);
+    for (new, old) in picture.iter_mut().zip(from) {
+        *new = ((u16::from(*old) * (256 - over) + u16::from(*new) * over) >> 8) as u8;
+    }
 }
 
 /// The copy's file stem: the same for the same file at the same time and
@@ -96,6 +119,26 @@ mod tests {
         assert!(cuts(1.5).is_some());
         assert_eq!(cuts(f64::NAN), None);
         assert!(bake_args("a.mp4".as_ref(), "b.mp4".as_ref(), 1.0, 30.0, 8, 8).is_none());
+    }
+
+    #[test]
+    fn a_play_begins_out_of_the_picture_that_was_there() {
+        let shares: Vec<u16> = (0..).map_while(|n| begins(n, 60.0)).collect();
+        assert!((34..=36).contains(&shares.len()), "0.6 s at 60: {}", shares.len());
+        assert!(shares[0] < 4 && *shares.last().unwrap() > 250, "no step at either end");
+        assert!(shares.windows(2).all(|w| w[0] <= w[1] && w[1] - w[0] < 14), "{shares:?}");
+
+        let mix = |over| {
+            let mut picture = [255, 0, 100, 255];
+            dissolve(&[0, 255, 100, 255], &mut picture, over);
+            picture
+        };
+        assert_eq!(mix(0), [0, 255, 100, 255]);
+        assert_eq!(mix(128), [127, 127, 100, 255]);
+        assert_eq!(mix(256), [255, 0, 100, 255]);
+        let mut other = [9; 8];
+        dissolve(&[0; 4], &mut other, 128);
+        assert_eq!(other, [9; 8], "another size is left alone");
     }
 
     #[test]
