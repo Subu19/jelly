@@ -1,7 +1,8 @@
 //! The wallpaper: our own, or a picture or a video from the config.
 //!
-//! A video rests on its first picture until it has played, then on the last
-//! one shown, which costs nothing. It plays when the wallpaper comes into
+//! A video played through rests on its last picture, and dissolves back to
+//! its first as it goes out of sight, so the next play starts from what is
+//! there. At rest it costs nothing. It plays when the wallpaper comes into
 //! sight (once), or while it is seen (loop), by an `ffmpeg` that runs only
 //! while it plays. Each play dissolves out of the picture that was there.
 //! Without `ffmpeg` it is our own: a decoder in its own process, so a bad
@@ -54,7 +55,7 @@ struct Loaded {
 struct Poster {
     w: i32,
     h: i32,
-    pixels: Vec<u8>,
+    pixels: Arc<Vec<u8>>,
     /// Pictures a second, when the file says.
     rate: f64,
 }
@@ -65,6 +66,8 @@ enum Msg {
     /// A picture of the play numbered so; older plays' are let go.
     Frame(u64, Vec<u8>),
     Ended(u64),
+    /// A picture on the way back to the first, numbered as plays are.
+    Back(u64, Arc<Vec<u8>>),
     /// A looping video's seamless copy is made (`None`: none, or not needed).
     Baked(PathBuf, Option<PathBuf>),
 }
@@ -138,10 +141,12 @@ struct Live {
     asked: bool,
     texture: Option<GlesTexture>,
     /// The newest picture, until it is drawn.
-    pending: Option<Vec<u8>>,
+    pending: Option<Arc<Vec<u8>>>,
     /// The picture on screen: the next play dissolves out of it.
     shown: Option<Arc<Vec<u8>>>,
     player: Option<Player>,
+    /// The way back to the first picture, after it went out of sight.
+    back: Option<Player>,
     /// A play asked for before the poster was there.
     wanted: bool,
     plays: u64,
@@ -192,7 +197,7 @@ impl Wall {
             if self.live.player.take().is_some() {
                 self.live.pending = self.live.poster.as_ref().map(|p| p.pixels.clone());
             }
-            self.see(self.seen, plays == WallpaperPlays::Loop);
+            self.see(self.seen, plays == WallpaperPlays::Loop, false);
         }
         if self.plays == Some(WallpaperPlays::Loop) {
             self.bake();
@@ -247,21 +252,66 @@ impl Wall {
     /// Whether it can be seen, and whether it just came into sight. Once:
     /// it plays through when it comes into sight. Loop: while it is seen.
     /// Either way it stops when it cannot be seen.
-    fn see(&mut self, seen: bool, again: bool) {
-        self.seen = seen;
+    /// Out of sight it goes back to its first picture: at once where
+    /// nothing is drawn (`dark`), or else dissolving, as it still slides away
+    /// and shows between tiles and through glass.
+    fn see(&mut self, seen: bool, again: bool, dark: bool) {
+        let left = std::mem::replace(&mut self.seen, seen) && !seen;
         if let Some(baking) = &self.baking {
             baking.hold(!seen);
         } else if self.plays == Some(WallpaperPlays::Loop) {
             self.bake();
         }
         if !seen {
-            // It stays on the picture it got to: it still slides away, and
-            // shows between tiles and through glass.
             self.live.player = None;
             self.live.wanted = false;
+            if left && dark {
+                self.live.back = None;
+                self.live.pending = self.live.poster.as_ref().map(|p| p.pixels.clone());
+            } else if left {
+                self.rewind();
+            }
         } else if again || self.plays == Some(WallpaperPlays::Loop) {
             self.play();
         }
+    }
+
+    /// The newest picture: on screen, or about to be.
+    fn newest(&self) -> Option<Arc<Vec<u8>>> {
+        self.live.pending.clone().or_else(|| self.live.shown.clone())
+    }
+
+    /// Dissolves back to the video's first picture.
+    fn rewind(&mut self) {
+        let (Some(from), Some(poster), Some(sender)) =
+            (self.newest(), self.live.poster.clone(), self.sender.clone())
+        else {
+            return;
+        };
+        if Arc::ptr_eq(&from, &poster.pixels) {
+            return;
+        }
+        self.live.plays += 1;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (play, stopped) = (self.live.plays, stop.clone());
+        std::thread::spawn(move || {
+            const RATE: f64 = 60.0;
+            for over in (0..).map_while(|n| loopwall::begins(n, RATE)) {
+                let mut picture = poster.pixels.to_vec();
+                loopwall::dissolve(&from, &mut picture, over);
+                if stopped.load(Ordering::Relaxed)
+                    || sender.send(Msg::Back(play, Arc::new(picture))).is_err()
+                {
+                    return;
+                }
+                // cost: 60 wakes a second for the 0.6 s it takes, once each
+                // time the wallpaper goes out of sight after a play; sooner
+                // when it is seen again.
+                std::thread::sleep(Duration::from_secs_f64(1.0 / RATE));
+            }
+            let _ = sender.send(Msg::Back(play, poster.pixels.clone()));
+        });
+        self.live.back = Some(Player(stop));
     }
 
     /// Plays the video from the start, unless it is playing.
@@ -276,12 +326,14 @@ impl Wall {
             return;
         };
         self.live.wanted = false;
+        self.live.back = None;
         self.live.plays += 1;
         info!("playing the wallpaper");
         let looped = self.plays == Some(WallpaperPlays::Loop);
         let stop = Arc::new(AtomicBool::new(false));
         let (play, stopped) = (self.live.plays, stop.clone());
-        let from = self.live.shown.clone();
+        // None to dissolve out of when it is at its first already.
+        let from = self.newest().filter(|from| !Arc::ptr_eq(from, &poster.pixels));
         // The seamless copy, once it is made; the original until then.
         let path = self.baked.clone().filter(|_| looped).unwrap_or(path);
         std::thread::spawn(move || {
@@ -319,6 +371,9 @@ impl Wall {
                 }
             }
             Msg::Frame(play, pixels) if play == self.live.plays && self.live.player.is_some() => {
+                self.live.pending = Some(Arc::new(pixels));
+            }
+            Msg::Back(play, pixels) if play == self.live.plays && self.live.back.is_some() => {
                 self.live.pending = Some(pixels);
             }
             Msg::Ended(play) if play == self.live.plays => {
@@ -352,7 +407,7 @@ impl Wall {
                     None => renderer.import_memory(&pixels, Fourcc::Abgr8888, size, false)?,
                 };
                 self.live.texture = Some(texture);
-                self.live.shown = Some(Arc::new(pixels));
+                self.live.shown = Some(pixels);
                 self.version += 1;
             }
         }
@@ -539,7 +594,7 @@ fn poster(path: &PathBuf) -> Res<Poster> {
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
         .unwrap_or_default();
     let rate = timing(&probed);
-    Ok(Poster { w, h, pixels: picture.into_raw(), rate })
+    Ok(Poster { w, h, pixels: Arc::new(picture.into_raw()), rate })
 }
 
 /// Pictures a second (30 when unsaid) and how many, from what ffprobe says.
@@ -648,7 +703,8 @@ impl Jelly {
             jelly_core::desktop::shows_wall(crate::state::rect(screen.area()), &on)
         };
         let shows: Vec<_> = self.screens.iter().filter(|s| shows(s)).map(|s| s.id).collect();
-        let seen = !self.dark && !self.away() && self.lock.is_none() && !shows.is_empty();
+        let dark = self.dark || self.away();
+        let seen = !dark && self.lock.is_none() && !shows.is_empty();
         let bare: Vec<_> = self
             .screens
             .iter()
@@ -660,7 +716,7 @@ impl Jelly {
         let again = (seen && !wall.seen) || bare.iter().any(|id| !wall.bare.contains(id));
         wall.bare = bare;
         wall.shows = shows;
-        wall.see(seen, again);
+        wall.see(seen, again, dark);
     }
 }
 

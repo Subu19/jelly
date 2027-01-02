@@ -7301,11 +7301,20 @@ fn playing(video: &std::path::Path) -> bool {
 
 /// The colours the middle of the screen goes through for a while.
 fn colours(s: &mut Session, apps: &mut [&mut App], for_: Duration) -> Vec<[u8; 3]> {
+    colours_at(s, apps, for_, (800, 450))
+}
+
+fn colours_at(
+    s: &mut Session,
+    apps: &mut [&mut App],
+    for_: Duration,
+    (x, y): (i32, i32),
+) -> Vec<[u8; 3]> {
     let mut seen = Vec::new();
     let started = Instant::now();
     while started.elapsed() < for_ {
         apps.iter_mut().for_each(|app| app.run());
-        let at = s.screenshot().at(800, 450);
+        let at = s.screenshot().at(x, y);
         if seen.last() != Some(&at) {
             seen.push(at);
         }
@@ -7339,13 +7348,16 @@ fn a_video_wallpaper_plays_again_on_a_bare_workspace_and_loops_when_asked() {
     let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
     let _ = colours(&mut s, &mut [], Duration::from_secs(4));
     let mut app = App::open(&mut s, "plain");
-    let _ = colours(&mut s, &mut [&mut app], Duration::from_millis(500));
+    // Covered, it goes back to its first picture: seen beside the window.
+    let back = colours_at(&mut s, &mut [&mut app], Duration::from_millis(1500), (3, 450));
+    assert!(back.last().unwrap()[0] > 240, "back at red, its first: {back:?}");
+    assert!(back.iter().any(|c| (40..220).contains(&c[0])), "it dissolves back: {back:?}");
     app.close(0);
     wait(&mut [&mut app], || s.windows().is_empty());
     let again = colours(&mut s, &mut [&mut app], Duration::from_secs(3));
     assert!(again.len() >= 5, "it plays again: {again:?}");
-    // Out of the cyan it rested on: a cut to its first picture would be red.
-    assert!(again.iter().all(|c| c[0] < 200), "it dissolves into the replay: {again:?}");
+    // From the red that is there: the cyan it had rested on is not seen first.
+    assert!(again[0][0] > 150, "it plays on from its first picture: {again:?}");
     drop(s);
     let config = format!("wallpaper = '{}'\nwallpaper_plays = 'loop'", video.display());
     let Some(mut s) = Session::start_with(&config, &[], &[]) else { return };
